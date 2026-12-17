@@ -75,7 +75,7 @@ Start minimal. Add optional capabilities as their owning extensions require them
 
 1. Build the minimal native executable with mlua, Tokio, Ratatui/Crossterm, Serde and basic logging.
 2. Prototype inline viewport plus stable history insertion using upstream Ratatui; run compatibility tests in Rex, tmux, SSH and common terminals. Import Codex's low-level fixes as needed.
-3. Expose native primitives and use a bundled Luau agent loop with a fake streaming model. Demonstrate replacing the default loop and storage without rebuilding Rust.
+3. Implement a Rust-native agent loop with a fake streaming model. Expose lifecycle and interception hooks; demonstrate replacing context policy, tools and session storage without rebuilding Rust.
 4. Add one real provider through genai or raw HTTP, then read/write/exec/search primitives; only import additional Codex modules at this point.
 5. Benchmark cold startup, extension initialization/reload, long-session rendering, subprocess cancellation and memory; features not required for an initial interactive frame should be lazily initialized.
 
