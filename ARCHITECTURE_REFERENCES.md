@@ -41,18 +41,19 @@ Research snapshot: 2026-12-16. Based on upstream main branches and documentation
                     |
           typed commands + events
                     |
-       Rust host: async runtime, Luau VM,
-       terminal I/O, primitives, capability enforcement
+       Rust host: native agent loop, async runtime,
+       Luau VM, terminal I/O and capability enforcement
                     |
           public extension contracts
                     |
        Bundled Luau defaults (user-replaceable)
-         agent loop | context policy | tools
+         context policy | tools | workflows
          session store | commands | UI composition
 ```
 
-- **One API for everyone:** Built-in agent components are bundled Luau extensions, with no private behavioral API. Native Rust primitives may implement expensive operations; the same operations are exposed to replacements.
-- **Explicit services and hooks:** Register implementations of service contracts (e.g. SessionStore, ContextPolicy, AgentLoop, ModelProvider, UI renderer/composition). Use events for observation and middleware, not as a substitute for replacement. Define deterministic selection, ordering and lifecycle.
+- **One API for everyone:** Replaceable built-in agent policies and components are bundled Luau extensions, with no private behavioral API. Native Rust primitives may implement expensive operations; the same operations are exposed to replacements.
+- **Native agent loop:** Rust owns the agent state machine, streaming, scheduling, cancellation, and dispatch. Like Pi's agent core, it exposes lifecycle events, interception, context transformations, steering/follow-up queues and continuation controls to extensions; the loop itself is not a bundled Luau extension.
+- **Explicit services and hooks:** Register implementations of service contracts (e.g. SessionStore, ContextPolicy, ModelProvider, UI renderer/composition). Use events for observation and middleware, not as a substitute for replacement. Define deterministic selection, ordering and lifecycle.
 - **Storage independence:** A session's identity and transcript must not depend on a filename. Define append/read/list/query/fork/flush semantics independently of format; keep logical events, context projection, and index storage distinct. Early implementations could be JSONL and in-memory, with SQLite as a replacement test.
 - **Frontend independence:** Shared event model and cancellation semantics; an inline native-scrollback renderer as default. Keep stable rendered history separate from the mutable streaming tail; retain source for reflow. Coalesce updates and invalidate only affected components.
 - **Performance and safety:** Benchmark cold start to first interactive frame, reload, long-session memory and per-frame work. Batch native/script crossings; don't hold host locks while awaiting extension callbacks. Expose explicit permissions for filesystem/process/network access, rather than assuming Luau alone provides a security boundary.
