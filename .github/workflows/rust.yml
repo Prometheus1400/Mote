@@ -1,0 +1,46 @@
+name: Rust
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare toolchain and fetch locked dependencies
+        run: |
+          docker volume create mote-rustup
+          docker volume create mote-cargo-registry
+          docker run --rm --network bridge \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -v mote-rustup:/usr/local/rustup \
+            -v mote-cargo-registry:/usr/local/cargo/registry \
+            rust:1-bookworm \
+            sh -eu -c '
+              rustup component add rustfmt
+              cargo fetch --locked
+            '
+
+      - name: Run acceptance checks offline
+        run: |
+          docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -v mote-rustup:/usr/local/rustup \
+            -v mote-cargo-registry:/usr/local/cargo/registry \
+            -e CARGO_NET_OFFLINE=true \
+            rust:1-bookworm \
+            sh -eu -c '
+              cargo fmt --check
+              cargo test --locked --test readme_turn
+              cargo test --locked
+            '
