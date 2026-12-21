@@ -1,6 +1,8 @@
 # Phase 2 · Extensions, context and storage
 
-**Proposed worker assignments · 2026-12-21 · Unstarted** · [Delivery plan](../implementation-plan.md) · [First turn](first-turn.md)
+**2A–2E complete · 2026-12-21** · [Delivery plan](../implementation-plan.md) · [First turn](first-turn.md)
+
+**Verified offline:** `cargo fmt --check`, `cargo check --locked --all-targets`, both integration targets (`readme_turn` and `extensions_storage`) and `cargo test --locked` passed. The full suite ran 161 tests, including the 19 [extension and storage traces](../../tests/extensions_storage.rs).
 
 Phase 1 leaves a Rust core in `src/{contracts,session,agent_loop,tools,prepare,headless}.rs` and fixtures in `tests/support/`. Keep it passing. Every model response comes from a deterministic script. Tests never contact a real LLM, including for plugin requests or compaction.
 

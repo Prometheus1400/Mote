@@ -1,8 +1,8 @@
 # Mote implementation plan
 
-**2026-12-21 · First milestone agreed · Proposed work breakdown · Implementation has not started**
+**2026-12-21 · Phases 1 and 2 complete · Next: Phase 3, terminal and controls**
 
-[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 1A](implementation/first-turn.md#dispatch-order)
+[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 3A](implementation/terminal-and-controls.md#3a--capture-state-and-subscribe-in-one-operation)
 
 **Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
@@ -43,9 +43,9 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 ### 2. Prove users can replace behavior
 
-One worker implements [the Luau host](design/extension-host.md) and `init.luau` setup. Load a replacement reader, then prove a nested call can yield and resume. With those interfaces settled, split [prompt and context defaults](design/context-and-session-store.md) from the Luau JSONL store over Rust I/O. Use the scripted model for direct summary requests. Include completion checks, custom events and exports.
+**Complete.** The [persistent headless client](../src/headless.rs) runs Luau extensions, prepares context and saves sessions. The [offline integration suite](../tests/extensions_storage.rs) runs the README edit with the reader, context manager and store replaced one at a time via `init.luau`.
 
-**Advance when** the same test executable can swap the reader, context manager and store independently via `init.luau`. Check each contract.
+**Regression checks** · Run `cargo test --locked --test extensions_storage` alongside `readme_turn`.
 
 - Collect guidance once per step, reuse it on retry and refresh cached project instructions and skills on idle reload. Check that competing editors warn and keep the native default.
 - Resume in the original working directory. Only the selected store lists and opens its sessions. Fork before the edit and verify the child sees no later history or callbacks from the parent VM.

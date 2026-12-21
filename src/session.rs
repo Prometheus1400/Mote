@@ -1,12 +1,16 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
-    ActiveTurn, Entry, Event, Fault, HistoryView, Next, Observe, Pending, Pos, Preview, Record,
-    ResultOf, StepEnd, Store, TurnId,
+    ActiveTurn, Entry, Event, ExtensionEntry, Fault, HistoryView, JsonValue, Next, Observe,
+    OpenedSession, Outcome, Page, Pending, Pos, Preview, Record, ResultOf, SessionBackend,
+    SessionId, Status, StepEnd, Store, TurnId,
 };
+use crate::store::BackendWriter;
 
 type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
 
@@ -36,6 +40,10 @@ enum Command {
     },
     Retrying {
         turn: TurnId,
+    },
+    ExternalAppend {
+        entry: Entry,
+        reply: oneshot::Sender<ResultOf<Pos>>,
     },
     Shutdown {
         reply: oneshot::Sender<()>,
@@ -78,16 +86,83 @@ pub struct Session {
     inbox: JoinHandle<ResultOf<()>>,
     writer: JoinHandle<ResultOf<()>>,
     save_rx: watch::Receiver<Option<Fault>>,
+    confirmed_rx: watch::Receiver<Pos>,
+    history: Arc<Mutex<AcceptedHistory>>,
+    confirmed: Arc<AtomicU64>,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
+    active: Arc<AtomicBool>,
 }
 
+/// In-memory session: accepted entries stay in the local window and reads
+/// are served entirely from it (the [`Store`] here is append-only).
 pub fn start(store: Arc<dyn Store>, observe: Observe) -> Session {
+    start_inner(
+        store,
+        observe,
+        AcceptedHistory::new(1),
+        0,
+        false,
+        None,
+        None,
+    )
+}
+
+/// Backend-backed session starting at the opened session's confirmed
+/// position. Nothing is preloaded: views read the persisted prefix from
+/// the backend on demand, merge it with the pending (accepted but not yet
+/// confirmed) suffix held locally, and entries are released from the
+/// local window as soon as the backend acknowledges them.
+pub fn start_backend(
+    backend: Arc<dyn SessionBackend>,
+    id: impl Into<SessionId>,
+    opened: OpenedSession,
+    observe: Observe,
+) -> Session {
+    let session_id: SessionId = id.into();
+    let confirmed = opened.descriptor.confirmed;
+    let store: Arc<dyn Store> = Arc::new(BackendWriter::new(Arc::clone(&backend)));
+    start_inner(
+        store,
+        observe,
+        AcceptedHistory::new(confirmed + 1),
+        confirmed,
+        true,
+        Some(backend),
+        Some(session_id),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_inner(
+    store: Arc<dyn Store>,
+    observe: Observe,
+    history_init: AcceptedHistory,
+    start_confirmed: Pos,
+    release_on_ack: bool,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
+) -> Session {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (writer_tx, writer_rx) = mpsc::unbounded_channel::<Record>();
     let (report_tx, report_rx) = mpsc::unbounded_channel::<Report>();
     let (save_tx, save_rx) = watch::channel(None);
-    let records = Arc::new(Mutex::new(Vec::new()));
+    let (confirmed_tx, confirmed_rx) = watch::channel(start_confirmed);
+    let history = Arc::new(Mutex::new(history_init));
 
-    let state = InboxState::new(Arc::clone(&records), observe);
+    let confirmed = Arc::new(AtomicU64::new(start_confirmed));
+    let active = Arc::new(AtomicBool::new(false));
+    let state = InboxState::new(
+        Arc::clone(&history),
+        Arc::clone(&confirmed),
+        observe,
+        start_confirmed,
+        release_on_ack,
+        backend.clone(),
+        session_id.clone(),
+        Arc::clone(&active),
+        confirmed_tx,
+    );
     let inbox = tokio::spawn(inbox_task(
         state,
         cmd_rx,
@@ -102,6 +177,12 @@ pub fn start(store: Arc<dyn Store>, observe: Observe) -> Session {
         inbox,
         writer,
         save_rx,
+        confirmed_rx,
+        history,
+        confirmed,
+        backend,
+        session_id,
+        active,
     }
 }
 
@@ -116,6 +197,168 @@ impl Session {
             })
             .map_err(|_| self.closed_fault())?;
         reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Fixed read-only view through `through` (clamped to accepted).
+    pub fn view(&self, through: Pos) -> Arc<dyn HistoryView> {
+        bound_view(
+            Arc::clone(&self.history),
+            Arc::clone(&self.confirmed),
+            self.backend.clone(),
+            self.session_id.clone(),
+            through,
+        )
+    }
+
+    /// Whether a turn is currently active (submitted but not finished,
+    /// including a held end-step awaiting confirmation). Idle extension
+    /// callbacks and lifecycle switches (reload, session switch) must
+    /// retire or reject while this is true.
+    pub fn is_busy(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// A view bounded by the current accepted maximum, which grows as
+    /// entries are accepted. For trusted callback paths (tool checks,
+    /// listeners) that must see in-turn entries; ordinary preparation
+    /// uses fixed [`Session::view`] bounds instead.
+    pub fn live_view(&self) -> Arc<dyn HistoryView> {
+        bound_view(
+            Arc::clone(&self.history),
+            Arc::clone(&self.confirmed),
+            self.backend.clone(),
+            self.session_id.clone(),
+            Pos::MAX,
+        )
+    }
+
+    /// Recovery on (re)open: append and confirm one unresolved outcome
+    /// for each top-level call saved without a recorded result, and
+    /// return the appended positions. The tail is read backwards in
+    /// bounded pages until the newest assistant call-group is resolved;
+    /// calls are never replayed. A second call finds the outcomes
+    /// recorded by the first and appends nothing.
+    pub async fn recover_tail(&self) -> ResultOf<Vec<Pos>> {
+        let through = self.confirmed_through();
+        if through == 0 {
+            return Ok(Vec::new());
+        }
+        let view = self.view(through);
+        let mut resolved: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut missing: Vec<crate::contracts::Call> = Vec::new();
+        let mut end = through;
+        // Scan backwards only until the newest call-group or the first
+        // answer/user entry: an answer or a new user turn is only ever
+        // recorded after its call-group completed, so every earlier
+        // group is complete too and need not be read.
+        'scan: loop {
+            let start = end.saturating_sub(63).max(1);
+            let records = view.read(start, end).await?;
+            for record in records.iter().rev() {
+                match &record.entry {
+                    Entry::Tool(outcome) => {
+                        resolved.insert(outcome.id.clone());
+                    }
+                    Entry::Assistant(reply) if !reply.calls.is_empty() => {
+                        missing = reply
+                            .calls
+                            .iter()
+                            .filter(|call| !resolved.contains(&call.id))
+                            .cloned()
+                            .collect();
+                        break 'scan;
+                    }
+                    Entry::Assistant(_) | Entry::User(_) => break 'scan,
+                    _ => {}
+                }
+            }
+            if start == 1 {
+                break;
+            }
+            end = start - 1;
+        }
+        let mut appended = Vec::new();
+        for call in missing {
+            let entry = Entry::Tool(Outcome {
+                id: call.id.clone(),
+                status: Status::Unresolved,
+                content: format!(
+                    "unresolved outcome for call {} ({}): no result was recorded before the session closed",
+                    call.id, call.name
+                ),
+            });
+            let pos = self.append_entry(entry).await?;
+            appended.push(pos);
+        }
+        if let Some(&last) = appended.last() {
+            self.wait_confirmed(last).await?;
+        }
+        Ok(appended)
+    }
+
+    /// Wait until `pos` is confirmed (durably acknowledged), or the
+    /// save channel faults. Driven by the confirmation watch the inbox
+    /// updates on every acknowledgement — the same barrier idle
+    /// appends (manual compaction, recovery) wait on.
+    pub async fn wait_confirmed(&self, pos: Pos) -> ResultOf<()> {
+        let mut confirmed_rx = self.confirmed_rx.clone();
+        let mut save_rx = self.save_rx.clone();
+        loop {
+            if *confirmed_rx.borrow() >= pos && self.confirmed_through() >= pos {
+                return Ok(());
+            }
+            if let Some(fault) = save_rx.borrow().clone() {
+                return Err(fault);
+            }
+            let mut confirmed_changed = Box::pin(confirmed_rx.changed());
+            let mut save_changed = Box::pin(save_rx.changed());
+            tokio::select! {
+                changed = &mut confirmed_changed => {
+                    if changed.is_err() && self.confirmed_through() < pos {
+                        return Err(Fault::Save("session writer stopped".into()));
+                    }
+                }
+                _ = &mut save_changed => {}
+            }
+        }
+    }
+
+    /// Highest contiguous confirmed position accepted so far.
+    pub fn confirmed_through(&self) -> Pos {
+        let accepted = self
+            .history
+            .lock()
+            .expect("accepted records lock poisoned")
+            .accepted_max();
+        self.confirmed.load(Ordering::SeqCst).min(accepted)
+    }
+
+    /// Append an entry outside a turn. Busy while a turn is active.
+    pub fn append_entry(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+        let tx = self.cmd_tx.clone();
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(Command::ExternalAppend {
+                entry,
+                reply: reply_tx,
+            })
+            .map_err(|_| Fault::StaleTurn)?;
+            reply_rx.await.map_err(|_| Fault::StaleTurn)?
+        })
+    }
+
+    /// Append a namespaced extension entry outside a turn.
+    pub fn append_extension(
+        &self,
+        owner: String,
+        kind: String,
+        payload: JsonValue,
+    ) -> Pending<'_, ResultOf<Pos>> {
+        self.append_entry(Entry::Extension(ExtensionEntry {
+            owner,
+            kind,
+            payload,
+        }))
     }
 
     pub(crate) async fn save_failure(&self) -> Fault {
@@ -138,6 +381,7 @@ impl Session {
             inbox,
             writer,
             save_rx,
+            ..
         } = self;
 
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -173,20 +417,21 @@ fn join_result<T>(result: Result<ResultOf<T>, JoinError>) -> ResultOf<T> {
 struct TurnHandle {
     turn: TurnId,
     tx: mpsc::UnboundedSender<Command>,
-    records: Arc<Mutex<Vec<Record>>>,
+    history: Arc<Mutex<AcceptedHistory>>,
+    confirmed: Arc<AtomicU64>,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
 }
 
 impl ActiveTurn for TurnHandle {
     fn view(&self, through: Pos) -> Arc<dyn HistoryView> {
-        let accepted = self
-            .records
-            .lock()
-            .expect("accepted records lock poisoned")
-            .len() as u64;
-        Arc::new(BoundView {
-            records: Arc::clone(&self.records),
-            through: through.min(accepted),
-        })
+        bound_view(
+            Arc::clone(&self.history),
+            Arc::clone(&self.confirmed),
+            self.backend.clone(),
+            self.session_id.clone(),
+            through,
+        )
     }
 
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
@@ -245,52 +490,248 @@ impl ActiveTurn for TurnHandle {
     }
 }
 
-struct BoundView {
-    records: Arc<Mutex<Vec<Record>>>,
+/// Locally held suffix of accepted entries: `[first, first + len)`.
+/// In backend mode `first` starts after the persisted prefix and advances
+/// as acknowledgements release entries; in memory mode it stays at 1.
+#[derive(Debug)]
+struct AcceptedHistory {
+    first: Pos,
+    records: Vec<Record>,
+}
+
+impl AcceptedHistory {
+    fn new(first: Pos) -> AcceptedHistory {
+        AcceptedHistory {
+            first,
+            records: Vec::new(),
+        }
+    }
+
+    fn accepted_max(&self) -> Pos {
+        if self.records.is_empty() {
+            self.first - 1
+        } else {
+            self.first + self.records.len() as u64 - 1
+        }
+    }
+
+    fn push(&mut self, record: Record) {
+        debug_assert_eq!(record.pos, self.first + self.records.len() as u64);
+        self.records.push(record);
+    }
+
+    fn pop_last(&mut self) {
+        self.records.pop();
+    }
+
+    fn drop_through(&mut self, pos: Pos) {
+        if pos < self.first {
+            return;
+        }
+        let drop_count = ((pos - self.first + 1) as usize).min(self.records.len());
+        self.records.drain(..drop_count);
+        self.first += drop_count as u64;
+    }
+
+    /// Records in `[first, last]`, which must lie inside the held window.
+    fn slice(&self, first: Pos, last: Pos) -> Vec<Record> {
+        let from = (first - self.first) as usize;
+        let to = (last - self.first + 1) as usize;
+        self.records[from..to].to_vec()
+    }
+}
+
+fn bound_view(
+    history: Arc<Mutex<AcceptedHistory>>,
+    confirmed: Arc<AtomicU64>,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
     through: Pos,
+) -> Arc<dyn HistoryView> {
+    let accepted = history
+        .lock()
+        .expect("accepted records lock poisoned")
+        .accepted_max();
+    Arc::new(BoundView {
+        history,
+        confirmed,
+        through: through.min(accepted),
+        backend,
+        session_id,
+    })
+}
+
+struct BoundView {
+    history: Arc<Mutex<AcceptedHistory>>,
+    confirmed: Arc<AtomicU64>,
+    through: Pos,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
+}
+
+impl BoundView {
+    fn validate(&self, first: Pos, last: Pos) -> ResultOf<()> {
+        if first == 0 || last == 0 || first > last {
+            return Err(Fault::Read(format!(
+                "invalid history range {first}..={last}"
+            )));
+        }
+        if last > self.through {
+            return Err(Fault::Read(format!(
+                "history range {first}..={last} exceeds view bound {}",
+                self.through
+            )));
+        }
+        let accepted = self
+            .history
+            .lock()
+            .map_err(|_| Fault::Read("history view poisoned".into()))?
+            .accepted_max();
+        if last > accepted {
+            return Err(Fault::Read(format!(
+                "history range {first}..={last} exceeds accepted history {accepted}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merge the persisted prefix (served by the backend, when this is a
+    /// backend-backed view) with the locally held pending suffix. Only the
+    /// requested range is read from the backend; the lock is never held
+    /// across the backend call.
+    async fn fetch(&self, first: Pos, last: Pos) -> ResultOf<Vec<Record>> {
+        let (window_first, pending) = {
+            let history = self
+                .history
+                .lock()
+                .map_err(|_| Fault::Read("history view poisoned".into()))?;
+            let from = first.max(history.first);
+            let to = last.min(history.accepted_max());
+            let pending = if from <= to {
+                history.slice(from, to)
+            } else {
+                Vec::new()
+            };
+            (history.first, pending)
+        };
+        let mut records = Vec::new();
+        if first < window_first {
+            let backend_end = last.min(window_first - 1);
+            let (backend, id) = match (&self.backend, &self.session_id) {
+                (Some(backend), Some(id)) => (backend, id),
+                _ => {
+                    return Err(Fault::Read(format!(
+                        "history range {first}..={backend_end} is not held locally"
+                    )));
+                }
+            };
+            let page = backend.read(id, first, backend_end).await.map_err(|err| {
+                Fault::Read(format!(
+                    "backend read {first}..={backend_end} failed: {err:?}"
+                ))
+            })?;
+            let expected = (backend_end - first + 1) as usize;
+            if page.records.len() != expected
+                || page
+                    .records
+                    .iter()
+                    .enumerate()
+                    .any(|(index, record)| record.pos != first + index as u64)
+            {
+                return Err(Fault::Read(format!(
+                    "backend read {first}..={backend_end} returned a mismatched page"
+                )));
+            }
+            records.extend(page.records);
+        }
+        records.extend(pending);
+        Ok(records)
+    }
 }
 
 impl HistoryView for BoundView {
+    fn bound(&self) -> Pos {
+        self.through
+    }
+
+    fn confirmed_through(&self) -> Pos {
+        self.confirmed.load(Ordering::SeqCst).min(self.through)
+    }
+
     fn read(&self, first: Pos, last: Pos) -> Pending<'_, ResultOf<Vec<Record>>> {
         Box::pin(async move {
-            if first == 0 || last == 0 || first > last {
-                return Err(Fault::Read(format!(
-                    "invalid history range {first}..={last}"
-                )));
+            self.validate(first, last)?;
+            self.fetch(first, last).await
+        })
+    }
+
+    fn read_page(&self, first: Pos, last: Pos, limit: usize) -> Pending<'_, ResultOf<Page>> {
+        Box::pin(async move {
+            if limit == 0 {
+                return Err(Fault::Invalid("read_page limit must be positive".into()));
             }
-            if last > self.through {
-                return Err(Fault::Read(format!(
-                    "history range {first}..={last} exceeds view bound {}",
-                    self.through
-                )));
+            self.validate(first, last)?;
+            let end = last.min(first.saturating_add(limit as u64 - 1));
+            let records = self.fetch(first, end).await?;
+            Ok(Page {
+                records,
+                next: if end < last { Some(end + 1) } else { None },
+            })
+        })
+    }
+
+    fn latest(&self, owner: &str, key: &str) -> Pending<'_, ResultOf<Option<Record>>> {
+        let owner = owner.to_string();
+        let key = key.to_string();
+        Box::pin(async move {
+            let matches = |record: &Record| match &record.entry {
+                Entry::Extension(ext) => ext.owner == owner && ext.payload.get(&key).is_some(),
+                _ => false,
+            };
+            let (window_first, found) = {
+                let history = self
+                    .history
+                    .lock()
+                    .map_err(|_| Fault::Read("history view poisoned".into()))?;
+                let found = history
+                    .records
+                    .iter()
+                    .filter(|record| record.pos <= self.through)
+                    .rev()
+                    .find(|record| matches(record))
+                    .cloned();
+                (history.first, found)
+            };
+            if found.is_some() {
+                return Ok(found);
             }
-            let end = usize::try_from(last).map_err(|_| {
-                Fault::Read(format!(
-                    "history range {first}..={last} exceeds addressable history"
-                ))
-            })?;
-            let from = usize::try_from(first - 1).map_err(|_| {
-                Fault::Read(format!(
-                    "history range {first}..={last} exceeds addressable history"
-                ))
-            })?;
-            let records = self
-                .records
-                .lock()
-                .map_err(|_| Fault::Read("history view poisoned".into()))?;
-            if records.len() < end {
-                return Err(Fault::Read(format!(
-                    "history range {first}..={last} exceeds accepted history {}",
-                    records.len()
-                )));
+            if let (Some(backend), Some(id)) = (&self.backend, &self.session_id) {
+                let mut end = self.through.min(window_first.saturating_sub(1));
+                while end >= 1 {
+                    let start = end.saturating_sub(63).max(1);
+                    let page = backend.read(id, start, end).await.map_err(|err| {
+                        Fault::Read(format!("backend read {start}..={end} failed: {err:?}"))
+                    })?;
+                    if let Some(record) = page.records.iter().rev().find(|r| matches(r)) {
+                        return Ok(Some(record.clone()));
+                    }
+                    if start == 1 {
+                        break;
+                    }
+                    end = start - 1;
+                }
             }
-            Ok(records[from..end].to_vec())
+            Ok(None)
         })
     }
 }
 
 struct InboxState {
-    records: Arc<Mutex<Vec<Record>>>,
+    history: Arc<Mutex<AcceptedHistory>>,
+    confirmed: Arc<AtomicU64>,
+    backend: Option<Arc<dyn SessionBackend>>,
+    session_id: Option<SessionId>,
+    release_on_ack: bool,
     observe: Observe,
     next_pos: Pos,
     next_turn_id: TurnId,
@@ -299,20 +740,38 @@ struct InboxState {
     held: Option<HeldEnd>,
     confirmed_through: Pos,
     save_fault: Option<Fault>,
+    active_flag: Arc<AtomicBool>,
+    confirmed_tx: watch::Sender<Pos>,
 }
 
 impl InboxState {
-    fn new(records: Arc<Mutex<Vec<Record>>>, observe: Observe) -> InboxState {
+    fn new(
+        history: Arc<Mutex<AcceptedHistory>>,
+        confirmed: Arc<AtomicU64>,
+        observe: Observe,
+        start_confirmed: Pos,
+        release_on_ack: bool,
+        backend: Option<Arc<dyn SessionBackend>>,
+        session_id: Option<SessionId>,
+        active_flag: Arc<AtomicBool>,
+        confirmed_tx: watch::Sender<Pos>,
+    ) -> InboxState {
         InboxState {
-            records,
+            history,
+            confirmed,
+            backend,
+            session_id,
+            release_on_ack,
             observe,
-            next_pos: 1,
+            next_pos: start_confirmed + 1,
             next_turn_id: 1,
             last_turn_id: 0,
             active: None,
             held: None,
-            confirmed_through: 0,
+            confirmed_through: start_confirmed,
             save_fault: None,
+            active_flag,
+            confirmed_tx,
         }
     }
 
@@ -326,6 +785,13 @@ impl InboxState {
 
     fn is_active(&self, turn: TurnId) -> bool {
         self.active == Some(turn)
+    }
+
+    fn sync_active_flag(&self) {
+        self.active_flag.store(
+            self.active.is_some() || self.held.is_some(),
+            Ordering::SeqCst,
+        );
     }
 
     fn sync_save_fault(&mut self, save_rx: &watch::Receiver<Option<Fault>>) {
@@ -363,15 +829,15 @@ impl InboxState {
         }
         let pos = self.next_pos;
         let record = Record { pos, entry };
-        self.records
+        self.history
             .lock()
             .expect("accepted records lock poisoned")
             .push(record.clone());
         if writer_tx.send(record).is_err() {
-            self.records
+            self.history
                 .lock()
                 .expect("accepted records lock poisoned")
-                .pop();
+                .pop_last();
             let fault = Fault::Save("session writer is unavailable".into());
             self.handle_save_fault(fault.clone());
             return Err(fault);
@@ -401,6 +867,7 @@ impl InboxState {
             return;
         };
         self.last_turn_id = turn;
+        self.sync_active_flag();
         (self.observe)(turn, Event::Completed(through));
         let _ = reply.send(Ok(Next::Closed));
     }
@@ -411,6 +878,7 @@ impl InboxState {
             return;
         };
         self.last_turn_id = turn;
+        self.sync_active_flag();
         (self.observe)(turn, Event::Failed(fault.clone()));
         let _ = reply.send(Err(fault));
     }
@@ -450,12 +918,16 @@ async fn inbox_task(
                         state.next_turn_id += 1;
                         state.last_turn_id = id;
                         state.active = Some(id);
+                        state.sync_active_flag();
                         match state.accept(id, Entry::User(text), &writer_tx) {
                             Ok(pos) => {
                                 let handle = Arc::new(TurnHandle {
                                     turn: id,
                                     tx: turn_tx,
-                                    records: Arc::clone(&state.records),
+                                    history: Arc::clone(&state.history),
+                                    confirmed: Arc::clone(&state.confirmed),
+                                    backend: state.backend.clone(),
+                                    session_id: state.session_id.clone(),
                                 });
                                 let _ = reply.send(Ok((id, pos, handle as Arc<dyn ActiveTurn>)));
                             }
@@ -503,6 +975,34 @@ async fn inbox_task(
                                     state.held = Some(HeldEnd::Answer { through, reply });
                                 }
                             }
+                            StepEnd::Workflow(feedback) => {
+                                let mut result = Ok(Next::Continue(state.accepted_max()));
+                                for fb in feedback {
+                                    let entry = Entry::Extension(ExtensionEntry {
+                                        owner: fb.owner,
+                                        kind: FEEDBACK_KIND.to_string(),
+                                        payload: serde_json::json!({
+                                            "source": fb.source,
+                                            "text": fb.text,
+                                        }),
+                                    });
+                                    match state.accept(turn, entry, &writer_tx) {
+                                        Ok(_) => result = Ok(Next::Continue(state.accepted_max())),
+                                        Err(fault) => {
+                                            result = Err(fault);
+                                            break;
+                                        }
+                                    }
+                                }
+                                match result {
+                                    Ok(next) => {
+                                        let _ = reply.send(Ok(next));
+                                    }
+                                    Err(fault) => {
+                                        let _ = reply.send(Err(fault));
+                                    }
+                                }
+                            }
                             StepEnd::Failed(fault) => {
                                 let through = state.accepted_max();
                                 if state.confirmed_through >= through {
@@ -545,6 +1045,17 @@ async fn inbox_task(
                         }
                         (state.observe)(turn, Event::Retrying);
                     }
+                    Command::ExternalAppend { entry, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if state.active.is_some() || state.held.is_some() {
+                            Err(Fault::Busy)
+                        } else {
+                            let turn = state.active_turn_id();
+                            state.accept(turn, entry, &writer_tx)
+                        };
+                        let _ = reply.send(result);
+                    }
                     Command::Shutdown { reply } => {
                         if state.save_fault.is_none()
                             && let Some(held) = state.held.take()
@@ -577,6 +1088,15 @@ async fn inbox_task(
                         }
                         if ack > state.confirmed_through {
                             state.confirmed_through = ack;
+                            state.confirmed.store(ack, Ordering::SeqCst);
+                            let _ = state.confirmed_tx.send(ack);
+                            if state.release_on_ack {
+                                state
+                                    .history
+                                    .lock()
+                                    .expect("accepted records lock poisoned")
+                                    .drop_through(ack);
+                            }
                             let turn = state.active_turn_id();
                             (state.observe)(turn, Event::Confirmed(ack));
                             state.resolve_held();
@@ -1327,6 +1847,306 @@ mod tests {
                 .expect("shutdown timed out"),
             Ok(())
         );
+    }
+
+    #[tokio::test]
+    async fn workflow_feedback_and_idle_append_and_lazy_pages() {
+        use crate::contracts::Feedback;
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, _, turn) = session.submit("first".into()).await.unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(1)));
+        let req = next_append(&mut store_rx).await;
+        req.reply.send(Ok(1)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(1)));
+        assert_eq!(session.confirmed_through(), 1);
+
+        // Idle append is busy during a turn.
+        assert_eq!(
+            session
+                .append_extension(
+                    "bundled.context".into(),
+                    "summary".into(),
+                    serde_json::json!({"v": 0})
+                )
+                .await,
+            Err(Fault::Busy)
+        );
+
+        // Workflow feedback records one extension entry and continues.
+        let fb = Feedback {
+            owner: "reviewer".into(),
+            source: "check-1".into(),
+            text: "cite the file".into(),
+        };
+        assert_eq!(
+            turn.end_step(StepEnd::Workflow(vec![fb])).await,
+            Ok(Next::Continue(2))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let req2 = next_append(&mut store_rx).await;
+        assert_eq!(req2.record.pos, 2);
+        match &req2.record.entry {
+            Entry::Extension(ext) => {
+                assert_eq!(ext.owner, "reviewer");
+                assert_eq!(ext.kind, crate::contracts::FEEDBACK_KIND);
+                assert_eq!(ext.payload["text"], "cite the file");
+            }
+            other => panic!("expected feedback entry, got {other:?}"),
+        }
+        // Pending: readable, page 1 at a time, confirmed still 1.
+        let view = turn.view(2);
+        assert_eq!(view.bound(), 2);
+        assert_eq!(view.confirmed_through(), 1);
+        let page = view.read_page(1, 2, 1).await.unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.next, Some(2));
+        let page = view.read_page(2, 2, 10).await.unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.next, None);
+        req2.reply.send(Ok(2)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(session.confirmed_through(), 2);
+        assert_eq!(view.confirmed_through(), 2);
+
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+
+        // Idle append now succeeds and is read back through a session view.
+        let pos = session
+            .append_extension(
+                "bundled.context".into(),
+                "summary".into(),
+                serde_json::json!({"covered_through": 2}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pos, 3);
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        let idle_view = session.view(3);
+        let latest = idle_view
+            .latest("bundled.context", "covered_through")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.pos, 3);
+        let req3 = next_append(&mut store_rx).await;
+        req3.reply.send(Ok(3)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    struct FakeBackend {
+        records: Arc<Mutex<Vec<Record>>>,
+        reads: Arc<Mutex<Vec<(Pos, Pos)>>>,
+        append_tx: mpsc::UnboundedSender<AppendRequest>,
+    }
+
+    impl FakeBackend {
+        fn descriptor(&self, id: &str, confirmed: Pos) -> crate::contracts::SessionDescriptor {
+            crate::contracts::SessionDescriptor {
+                id: id.to_string(),
+                directory: std::path::PathBuf::from(id),
+                lineage: crate::contracts::Lineage {
+                    parent: None,
+                    forked_through: None,
+                },
+                confirmed,
+            }
+        }
+    }
+
+    impl SessionBackend for FakeBackend {
+        fn list(&self) -> Pending<'_, ResultOf<Vec<crate::contracts::SessionDescriptor>>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn create(
+            &self,
+            id: &str,
+            directory: &std::path::Path,
+        ) -> Pending<'_, ResultOf<crate::contracts::SessionDescriptor>> {
+            let mut descriptor = self.descriptor(id, 0);
+            descriptor.directory = directory.to_path_buf();
+            Box::pin(async move { Ok(descriptor) })
+        }
+
+        fn open(&self, id: &str) -> Pending<'_, ResultOf<OpenedSession>> {
+            let confirmed = self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|record| record.pos)
+                .max()
+                .unwrap_or(0);
+            let descriptor = self.descriptor(id, confirmed);
+            Box::pin(async move { Ok(OpenedSession { descriptor }) })
+        }
+
+        fn read(&self, _id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
+            self.reads.lock().unwrap().push((first, last));
+            let records = self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|record| record.pos >= first && record.pos <= last)
+                .cloned()
+                .collect();
+            Box::pin(async move {
+                Ok(Page {
+                    records,
+                    next: None,
+                })
+            })
+        }
+
+        fn fork(
+            &self,
+            _req: crate::contracts::ForkRequest,
+        ) -> Pending<'_, ResultOf<crate::contracts::SessionDescriptor>> {
+            Box::pin(async move { Err(Fault::Invalid("fork is not exercised here".into())) })
+        }
+
+        fn append(&self, record: Record) -> Pending<'_, ResultOf<Pos>> {
+            let tx = self.append_tx.clone();
+            let records = self.records.clone();
+            let stored = record.clone();
+            Box::pin(async move {
+                let (reply, reply_rx) = oneshot::channel();
+                tx.send(AppendRequest { record, reply })
+                    .map_err(|_| Fault::Save("test backend closed".into()))?;
+                let result = reply_rx
+                    .await
+                    .map_err(|_| Fault::Save("test backend dropped ack".into()))?;
+                if result.is_ok() {
+                    records.lock().unwrap().push(stored);
+                }
+                result
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn backend_backed_session_merges_persisted_and_pending_then_releases() {
+        let (append_tx, mut store_rx) = mpsc::unbounded_channel();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let persisted = vec![
+            Record {
+                pos: 1,
+                entry: Entry::User("old".into()),
+            },
+            Record {
+                pos: 2,
+                entry: Entry::Assistant(Reply {
+                    text: "earlier".into(),
+                    calls: Vec::new(),
+                }),
+            },
+        ];
+        let backend = Arc::new(FakeBackend {
+            records: Arc::new(Mutex::new(persisted)),
+            reads: reads.clone(),
+            append_tx,
+        });
+        let opened = backend.open("s1").await.unwrap();
+        assert_eq!(opened.descriptor.confirmed, 2);
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let observe: Observe = Arc::new(move |turn, event| {
+            let _ = event_tx.send((turn, event));
+        });
+        let session = start_backend(backend.clone(), "s1", opened, observe);
+        // Starting is lazy: nothing was read from the backend.
+        assert!(reads.lock().unwrap().is_empty());
+        assert_eq!(session.confirmed_through(), 2);
+
+        let (turn_id, pos, turn) = session.submit("new".into()).await.unwrap();
+        assert_eq!((turn_id, pos), (1, 3));
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(3)));
+        let held = next_append(&mut store_rx).await;
+        assert_eq!(held.record.pos, 3);
+
+        // Held save: the persisted prefix comes from the backend, entry 3
+        // from the pending suffix, merged in order.
+        let view = turn.view(3);
+        let records = view.read(1, 3).await.unwrap();
+        assert_eq!(
+            records.iter().map(|record| record.pos).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(records[2].entry, Entry::User("new".into()));
+        assert_eq!(*reads.lock().unwrap(), vec![(1, 2)]);
+
+        // The view bound is still enforced across the merge seam.
+        assert!(matches!(turn.view(2).read(1, 3).await, Err(Fault::Read(_))));
+        let page = view.read_page(1, 3, 2).await.unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .map(|record| record.pos)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(page.next, Some(3));
+
+        held.reply.send(Ok(3)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(3)));
+
+        // Acknowledged entries are released locally and now served by the
+        // backend on demand.
+        {
+            let history = session.history.lock().unwrap();
+            assert!(history.records.is_empty());
+            assert_eq!(history.first, 4);
+        }
+        reads.lock().unwrap().clear();
+        let records = view.read(3, 3).await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].entry, Entry::User("new".into()));
+        assert_eq!(*reads.lock().unwrap(), vec![(3, 3)]);
+
+        // A summary recorded and acknowledged this session is found by
+        // `latest` through the backend after release.
+        let summary = Entry::Extension(ExtensionEntry {
+            owner: "bundled.context".into(),
+            kind: "summary".into(),
+            payload: serde_json::json!({ "covered_through": 2 }),
+        });
+        assert_eq!(turn.record(summary).await, Ok(4));
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(4)));
+        let req4 = next_append(&mut store_rx).await;
+        req4.reply.send(Ok(4)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(4)));
+        assert!(session.history.lock().unwrap().records.is_empty());
+
+        let latest = turn
+            .view(4)
+            .latest("bundled.context", "covered_through")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.pos, 4);
+
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Completed(4)));
+        assert_eq!(session.shutdown().await, Ok(()));
     }
 
     struct PanicStore;

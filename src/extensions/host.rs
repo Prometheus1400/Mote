@@ -1,0 +1,5137 @@
+//! Luau VM host: the single owner of one `mlua::Lua` instance.
+//!
+//! Invariants this implementation upholds:
+//! - Exactly one `mlua::Lua` (features `luau,async,serde,send`) is created
+//!   during [`load`] and moved to the owner task spawned by
+//!   `runtime::spawn_owner`; it is never shared. Outstanding callback
+//!   futures are multiplexed by the owner task, and dropping a callback
+//!   future is its cancellation.
+//! - Specs, enablement, options and explicit role choices are resolved
+//!   *before* any `setup(opts)` runs (see `extensions::resolve_role`);
+//!   disabled owners never run; a failed setup discards that owner's
+//!   pending registrations and reports owner+error. Inline `init.luau`
+//!   registrations follow the same transactional rules under owner
+//!   `init`. Files that are not named (or explicitly imported) never
+//!   load: there is no directory scan.
+//! - Each plugin evaluates in a private globals table whose only extra
+//!   bindings are its own `mote` table and an ordinary `require` scoped
+//!   to that plugin. The public `mote` API is installed from
+//!   `req.services` for each invoke: read-only `mote.history` over
+//!   `services.history`, `mote.record_extension(kind,payload)` over
+//!   `services.appender` stamped with the invoking owner,
+//!   `mote.tools.call(name,args)` routing through `services.tools.run_ctx`
+//!   with a context derived from `services.tool_context` (preserving the
+//!   parent chain), and `mote.model.request(...)` over
+//!   `services.direct_model` only.
+//! - Services are keyed by Luau thread: an invoke registers its
+//!   `HostServices` under its coroutine's pointer for exactly the
+//!   lifetime of the suspended thread, so concurrent callbacks of the
+//!   same plugin that yield on host operations never overwrite each
+//!   other's services.
+//! - Callbacks run on explicit Luau threads driven by mlua async, so a
+//!   callback awaiting a host op suspends its coroutine without blocking
+//!   nested callbacks in the same VM (a reviewer check calling a reader
+//!   tool re-enters through the handle and completes). Queued custom
+//!   events are delivered only after the publisher yields or returns —
+//!   the single owner task cannot run a listener mid-resume.
+//! - On generation bump the owner task drops suspended callback futures
+//!   and the handle rejects stale requests, so late results surface as
+//!   `Fault::Cancelled` and stale callbacks cannot mutate the host. A
+//!   rebuild is a fresh [`load`]: fresh VM, counters reset.
+//! - Bundled specs are injected by `(owner, source)` registry entries —
+//!   never by directory scan.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use mlua::{Function, Lua, MultiValue, Table, Value};
+use serde_json::json;
+
+use crate::contracts::{
+    ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest, Entry, ExtensionEntry,
+    Fault, Generation, JsonValue, MessageData, OutcomeData, Pending, RecordData, ReplyData,
+    ResultOf, StoreHandle, TokenEstimator, ToolContext,
+};
+use crate::extensions::{RoleChoice, resolve_role};
+use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
+
+/// Exclusive-role names a registration can fill. `mote.use(role, owner)`
+/// names one of these (or `tool.<name>`) in configuration.
+pub const ROLE_CONTEXT_MANAGER: &str = "context.manager";
+pub const ROLE_SESSION_STORE: &str = "session.store";
+pub const ROLE_PROMPT_BUILDER: &str = "prompt.builder";
+
+/// Owner attributed to inline registrations made directly by `init.luau`.
+pub const INIT_OWNER: &str = "init";
+
+/// A load-time problem attributed to an owner (`None` for host-level
+/// issues): failed setup, ambiguous/missing role selection, unreadable
+/// spec or import, and queued-event delivery failures after load.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub owner: Option<String>,
+    pub message: String,
+}
+
+impl Diagnostic {
+    pub fn new(owner: Option<String>, message: impl Into<String>) -> Diagnostic {
+        Diagnostic {
+            owner,
+            message: message.into(),
+        }
+    }
+}
+
+/// One registered completion check: invoke `export` on `owner` (kind
+/// `CompletionCheck`) per proposed closure and reduce the outcomes with
+/// `extensions::collect_feedback`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckRef {
+    pub owner: String,
+    pub source: String,
+    pub export: String,
+}
+
+/// One registered pre-dispatch tool check: invoke `export` on `owner`
+/// (kind `Tool`) with the proposed call before dispatch. A check
+/// returns nil/true to allow, or a string/false to reject with a reason.
+/// Tool checks are independent of exclusive tool selection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCheckRef {
+    pub owner: String,
+    pub tool: String,
+    pub export: String,
+}
+
+/// Schema recorded for a tool registered through `mote.register_tool`.
+/// `schema` is JSON text (`"{}"` when the plugin supplied none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDef {
+    pub owner: String,
+    pub name: String,
+    pub schema: String,
+}
+
+/// One committed `mote.on(event, fn)` listener. Lifecycle events from
+/// the session (e.g. `tool_result_accepted`) are delivered to these via
+/// [`Loaded::dispatch_event`] or the queued [`Loaded::publish`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListenerRef {
+    pub owner: String,
+    pub event: String,
+    pub export: String,
+}
+
+/// Result of [`load`]: the live host handle plus the resolved load-time
+/// snapshot. Checks, listeners and non-exclusive registrations from
+/// every successfully loaded owner stay live; only exclusive roles are
+/// subject to selection.
+pub struct Loaded {
+    pub host: HostHandle,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Owners that registered a prompt contribution, in registration
+    /// order. Invoke each owner's `prompt.contribute` export (see
+    /// [`Loaded::contribution_exports`]) once per agent step.
+    pub contribution_owners: Vec<String>,
+    selected_roles: BTreeMap<String, String>,
+    checks: Vec<CheckRef>,
+    contribution_exports: Vec<(String, String)>,
+    export_names: BTreeMap<String, Vec<String>>,
+    owners: Vec<String>,
+    tool_checks: Vec<ToolCheckRef>,
+    tool_defs: Vec<ToolDef>,
+    shared: Arc<Shared>,
+    _handle_guard: Arc<HostHandle>,
+}
+
+impl Loaded {
+    /// The owner selected for an exclusive role (`context.manager`,
+    /// `session.store`, `prompt.builder`, `tool.<name>`), if any.
+    /// `None` means no replacement was selected: the caller falls back
+    /// to its built-in (and, for required services such as the session
+    /// store, must fail the open instead of silently substituting).
+    pub fn selected(&self, role: &str) -> Option<&str> {
+        self.selected_roles.get(role).map(String::as_str)
+    }
+
+    /// Every independently registered completion check, in load order.
+    pub fn checks(&self) -> &[CheckRef] {
+        &self.checks
+    }
+
+    /// `(owner, export)` pairs for prompt contributions; multiple
+    /// contributions from one owner appear as successive pairs whose
+    /// first export is `prompt.contribute`.
+    pub fn contribution_exports(&self) -> &[(String, String)] {
+        &self.contribution_exports
+    }
+
+    /// Owners whose setup completed (their registrations are live).
+    pub fn owners(&self) -> &[String] {
+        &self.owners
+    }
+
+    /// Committed export names for one owner, sorted.
+    pub fn exports_of(&self, owner: &str) -> Vec<String> {
+        self.export_names.get(owner).cloned().unwrap_or_default()
+    }
+
+    /// Every independently registered pre-dispatch tool check, in load
+    /// order. Unlike completion checks these gate tool dispatch and are
+    /// not subject to exclusive-role selection.
+    pub fn tool_checks(&self) -> &[ToolCheckRef] {
+        &self.tool_checks
+    }
+
+    /// Tool checks registered for one tool name (exact or `"*"` entries
+    /// are both returned; the caller decides wildcard policy).
+    pub fn tool_checks_for(&self, tool: &str) -> Vec<ToolCheckRef> {
+        self.tool_checks
+            .iter()
+            .filter(|check| check.tool == tool || check.tool == "*")
+            .cloned()
+            .collect()
+    }
+
+    /// Schemas recorded by `mote.register_tool` at load.
+    pub fn tool_definitions(&self) -> &[ToolDef] {
+        &self.tool_defs
+    }
+
+    /// Currently committed event listeners (live registrations made
+    /// from callbacks are included).
+    pub fn listeners(&self) -> Vec<ListenerRef> {
+        self.shared
+            .listeners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|listener| ListenerRef {
+                owner: listener.owner.clone(),
+                event: listener.event.clone(),
+                export: listener.export.clone(),
+            })
+            .collect()
+    }
+
+    /// Queue a lifecycle/custom event for delivery to committed
+    /// listeners. Delivery happens after the caller yields or returns
+    /// (the drainer re-enters through the owner task); the event is
+    /// stamped with the current generation and discarded if that
+    /// generation retires before delivery.
+    pub fn publish(&self, event: &str, payload: JsonValue) {
+        self.publish_with_services(event, payload, None);
+    }
+
+    pub fn publish_with_services(
+        &self,
+        event: &str,
+        payload: JsonValue,
+        services: Option<HostServices>,
+    ) {
+        let targets: Vec<(String, String)> = self
+            .shared
+            .listeners
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|listener| listener.event == event)
+            .map(|listener| (listener.owner.clone(), listener.export.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let services = services.map(Arc::new);
+        let (generation, cancel) = self.shared.event_stamp(&services);
+        self.shared
+            .events
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(QueuedEvent {
+                targets,
+                payload,
+                services,
+                generation,
+                cancel,
+                gate: None,
+            });
+        maybe_spawn_drain(&self.shared);
+    }
+
+    /// Deliver a lifecycle event (e.g. `tool_result_accepted`) to
+    /// committed listeners now, awaiting each in registration order.
+    /// Returns one result per listener for the event. This is the
+    /// awaited counterpart of [`Loaded::publish`] for outcomes the
+    /// session has already accepted; queued emits from listeners still
+    /// drain after the emitting callback yields or returns.
+    pub async fn dispatch_event(
+        &self,
+        event: &str,
+        payload: JsonValue,
+        services: Option<HostServices>,
+    ) -> Vec<ResultOf<JsonValue>> {
+        let generation = self.host.generation();
+        let cancel = self.host.cancel_token();
+        let services = services.unwrap_or_else(|| {
+            HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator))
+        });
+        let mut results = Vec::new();
+        for listener in self.listeners() {
+            if listener.event != event {
+                continue;
+            }
+            let req = InvokeRequest::new(
+                generation,
+                cancel.clone(),
+                listener.owner.clone(),
+                listener.export.clone(),
+                CallbackKind::Event,
+                vec![payload.clone()],
+            )
+            .with_services(services.clone());
+            let result = self.host.invoke(req).await;
+            if let Err(fault) = &result {
+                if !matches!(fault, Fault::Cancelled) {
+                    self.shared.diagnostic(
+                        Some(&listener.owner),
+                        format!("event listener for '{event}' failed: {fault:?}"),
+                    );
+                }
+            }
+            results.push(result);
+        }
+        results
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared registry state. Luau closures capture `Arc<PluginCtx>`; the VM
+// owner and the event drainer share the same `Arc<Shared>`. Only owned
+// handles (`Function`, DTOs, strings) live here — never borrowed Lua
+// state — so nothing can form a reference cycle back into itself.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct PendingRegs {
+    exports: Vec<(String, Value)>,
+    listeners: Vec<(String, Value)>,
+    checks: Vec<(String, Value)>,
+    candidates: Vec<String>,
+    contributions: Vec<(String, Value)>,
+    tool_checks: Vec<(String, Value)>,
+    tool_defs: Vec<(String, String)>,
+    explicit: Vec<(String, String)>,
+}
+
+struct ListenerInfo {
+    owner: String,
+    event: String,
+    export: String,
+}
+
+struct QueuedEvent {
+    targets: Vec<(String, String)>,
+    payload: JsonValue,
+    services: Option<Arc<HostServices>>,
+    /// Generation and token captured when the event was emitted.
+    /// Delivery never re-stamps a queued event into a newer generation.
+    generation: Generation,
+    cancel: CancelToken,
+    /// Emitting plugin context when the event was emitted during its
+    /// (not yet committed) setup: the event is dropped unless that
+    /// setup commits, so a failed setup leaks no events.
+    gate: Option<Arc<PluginCtx>>,
+}
+
+#[derive(Default)]
+struct EventQueue {
+    queue: VecDeque<QueuedEvent>,
+    draining: bool,
+}
+
+struct Shared {
+    /// Per-coroutine services, keyed by Luau thread pointer.
+    services: Mutex<HashMap<usize, Arc<HostServices>>>,
+    main_key: OnceLock<usize>,
+    functions: Mutex<BTreeMap<(String, String), Value>>,
+    listeners: Mutex<Vec<ListenerInfo>>,
+    checks: Mutex<Vec<CheckRef>>,
+    candidates: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    explicit: Mutex<BTreeMap<String, String>>,
+    diagnostics: Mutex<Vec<Diagnostic>>,
+    contributor_owners: Mutex<Vec<String>>,
+    contribution_exports: Mutex<Vec<(String, String)>>,
+    committed_owners: Mutex<BTreeSet<String>>,
+    tool_checks: Mutex<Vec<ToolCheckRef>>,
+    tool_defs: Mutex<Vec<ToolDef>>,
+    events: Mutex<EventQueue>,
+    /// Weak on purpose: the owner task holds this `Shared` (through the
+    /// closures in the VM) and the drainer needs the handle, so a
+    /// strong handle here would be a permanent self-cycle keeping the
+    /// owner task alive after `Loaded` is dropped. `Loaded` keeps the
+    /// strong `Arc<HostHandle>` guard.
+    handle: Mutex<Option<Weak<HostHandle>>>,
+    counter: AtomicU64,
+}
+
+impl Shared {
+    fn new() -> Shared {
+        Shared {
+            services: Mutex::new(HashMap::new()),
+            main_key: OnceLock::new(),
+            functions: Mutex::new(BTreeMap::new()),
+            listeners: Mutex::new(Vec::new()),
+            checks: Mutex::new(Vec::new()),
+            candidates: Mutex::new(BTreeMap::new()),
+            explicit: Mutex::new(BTreeMap::new()),
+            diagnostics: Mutex::new(Vec::new()),
+            contributor_owners: Mutex::new(Vec::new()),
+            contribution_exports: Mutex::new(Vec::new()),
+            committed_owners: Mutex::new(BTreeSet::new()),
+            tool_checks: Mutex::new(Vec::new()),
+            tool_defs: Mutex::new(Vec::new()),
+            events: Mutex::new(EventQueue::default()),
+            handle: Mutex::new(None),
+            counter: AtomicU64::new(0),
+        }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn diagnostic(&self, owner: Option<&str>, message: impl Into<String>) {
+        self.diagnostics
+            .lock()
+            .unwrap()
+            .push(Diagnostic::new(owner.map(str::to_string), message));
+    }
+
+    fn insert_function(&self, owner: &str, export: &str, value: Value) {
+        self.functions
+            .lock()
+            .unwrap()
+            .insert((owner.to_string(), export.to_string()), value);
+    }
+
+    fn apply_pending(&self, owner: &str, pending: PendingRegs) {
+        for (export, value) in pending.exports {
+            self.insert_function(owner, &export, value);
+        }
+        for (source, value) in pending.checks {
+            let export = format!("completion:{source}");
+            self.insert_function(owner, &export, value);
+            let mut checks = self.checks.lock().unwrap();
+            checks.retain(|check| !(check.owner == owner && check.source == source));
+            checks.push(CheckRef {
+                owner: owner.to_string(),
+                source,
+                export,
+            });
+        }
+        for (event, value) in pending.listeners {
+            let export = format!("event:{event}:{}", self.next_id());
+            self.insert_function(owner, &export, value);
+            self.listeners.lock().unwrap().push(ListenerInfo {
+                owner: owner.to_string(),
+                event,
+                export,
+            });
+        }
+        for (export, value) in pending.contributions {
+            self.insert_function(owner, &export, value);
+            self.contribution_exports
+                .lock()
+                .unwrap()
+                .push((owner.to_string(), export));
+            let mut owners = self.contributor_owners.lock().unwrap();
+            if !owners.iter().any(|existing| existing == owner) {
+                owners.push(owner.to_string());
+            }
+        }
+        for (tool, value) in pending.tool_checks {
+            let export = format!("tool-check:{tool}:{}", self.next_id());
+            self.insert_function(owner, &export, value);
+            self.tool_checks.lock().unwrap().push(ToolCheckRef {
+                owner: owner.to_string(),
+                tool,
+                export,
+            });
+        }
+        for (name, schema) in pending.tool_defs {
+            let mut defs = self.tool_defs.lock().unwrap();
+            defs.retain(|def| !(def.owner == owner && def.name == name));
+            defs.push(ToolDef {
+                owner: owner.to_string(),
+                name,
+                schema,
+            });
+        }
+        for (role, owner) in pending.explicit {
+            self.explicit.lock().unwrap().insert(role, owner);
+        }
+        if !pending.candidates.is_empty() {
+            let mut candidates = self.candidates.lock().unwrap();
+            for role in pending.candidates {
+                candidates
+                    .entry(role)
+                    .or_default()
+                    .insert(owner.to_string());
+            }
+        }
+        self.committed_owners
+            .lock()
+            .unwrap()
+            .insert(owner.to_string());
+    }
+
+    /// Generation/token stamp for a newly queued event: the emitting
+    /// callback's services when present, else the handle's current
+    /// generation at emit time.
+    fn event_stamp(&self, services: &Option<Arc<HostServices>>) -> (Generation, CancelToken) {
+        if let Some(services) = services {
+            return (services.generation, services.cancel.clone());
+        }
+        if let Some(handle) = self.handle.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+            return (handle.generation(), handle.cancel_token());
+        }
+        (1, CancelToken::new())
+    }
+
+    fn services_for(&self, lua: &Lua) -> Option<Arc<HostServices>> {
+        let key = lua.current_thread().to_pointer() as usize;
+        if let Some(services) = self.services.lock().unwrap().get(&key) {
+            return Some(services.clone());
+        }
+        // During load, synchronous top-level code runs on the main
+        // thread under the load-time default services.
+        let main = *self.main_key.get()?;
+        self.services.lock().unwrap().get(&main).cloned()
+    }
+}
+
+/// Per-plugin registration context captured by its `mote` closures.
+/// While `pending` is present (chunk evaluation + setup) registrations
+/// collect privately and commit only on success; afterwards (`None`)
+/// registrations commit immediately.
+struct PluginCtx {
+    owner: String,
+    shared: Arc<Shared>,
+    pending: Mutex<Option<PendingRegs>>,
+    contrib_seq: AtomicU64,
+    /// `mote.use` is configuration-only: true solely for the `init`
+    /// context (and inline spec entries defined by init), whose
+    /// pending selections commit only when the init evaluation or the
+    /// inline setup succeeds.
+    allow_use: bool,
+    committed: std::sync::atomic::AtomicBool,
+}
+
+impl PluginCtx {
+    fn new(owner: &str, shared: Arc<Shared>, allow_use: bool) -> Arc<PluginCtx> {
+        Arc::new(PluginCtx {
+            owner: owner.to_string(),
+            shared,
+            pending: Mutex::new(Some(PendingRegs::default())),
+            contrib_seq: AtomicU64::new(0),
+            allow_use,
+            committed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn is_committed(&self) -> bool {
+        self.committed.load(Ordering::SeqCst)
+    }
+
+    fn add_use(&self, role: String, owner: String) -> mlua::Result<()> {
+        if !self.allow_use {
+            return Err(runtime_err(
+                "mote.use may only be called from init.luau configuration",
+            ));
+        }
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => {
+                pending.explicit.push((role, owner));
+                Ok(())
+            }
+            None => Err(runtime_err(
+                "mote.use may only be called during init.luau configuration",
+            )),
+        }
+    }
+
+    fn commit(&self) {
+        let taken = self.pending.lock().unwrap().take();
+        if let Some(pending) = taken {
+            self.shared.apply_pending(&self.owner, pending);
+        }
+        self.committed.store(true, Ordering::SeqCst);
+    }
+
+    fn add_export(&self, export: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.exports.push((export, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        exports: vec![(export, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_listener(&self, event: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.listeners.push((event, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        listeners: vec![(event, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_check(&self, source: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.checks.push((source, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        checks: vec![(source, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_candidate(&self, role: String) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.candidates.push(role),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        candidates: vec![role],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_tool_check(&self, tool: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.tool_checks.push((tool, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        tool_checks: vec![(tool, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_tool_def(&self, name: String, schema: String) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.tool_defs.push((name, schema)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        tool_defs: vec![(name, schema)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_contribution(&self, value: Value) {
+        let seq = self.contrib_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let export = if seq == 1 {
+            "prompt.contribute".to_string()
+        } else {
+            format!("prompt.contribute#{seq}")
+        };
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.contributions.push((export, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        contributions: vec![(export, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Removes a per-thread services registration when the suspended
+/// callback future is dropped (completion or cancellation), so a dead
+/// thread pointer can never be reused under stale services.
+struct ServicesGuard {
+    shared: Arc<Shared>,
+    key: usize,
+    services: Arc<HostServices>,
+}
+
+impl Drop for ServicesGuard {
+    fn drop(&mut self) {
+        let mut map = self.shared.services.lock().unwrap();
+        if let Some(existing) = map.get(&self.key) {
+            if Arc::ptr_eq(existing, &self.services) {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn runtime_err(message: impl Into<String>) -> mlua::Error {
+    mlua::Error::RuntimeError(message.into())
+}
+
+fn fault_err(fault: Fault) -> mlua::Error {
+    runtime_err(format!("{fault:?}"))
+}
+
+fn services_or_err(shared: &Shared, lua: &Lua) -> mlua::Result<Arc<HostServices>> {
+    shared
+        .services_for(lua)
+        .ok_or_else(|| runtime_err("no active host services for this callback"))
+}
+
+// ---------------------------------------------------------------------------
+// JSON <-> Luau conversion. Arrays produced from JSON (or marked with
+// `mote.array()`) keep their array identity through empty tables, so
+// `[]` and `{}` stay distinguishable in both directions.
+// ---------------------------------------------------------------------------
+
+fn mark_array(lua: &Lua, table: &Table) -> mlua::Result<()> {
+    let meta = lua.create_table()?;
+    meta.raw_set("__mote_array", true)?;
+    table.set_metatable(Some(meta))
+}
+
+fn is_marked_array(table: &Table) -> bool {
+    table
+        .metatable()
+        .and_then(|meta| meta.raw_get::<bool>("__mote_array").ok())
+        .unwrap_or(false)
+}
+
+/// Per-`Lua` JSON-null sentinel, cached in Lua app-data so every
+/// conversion in one VM shares identity (`x == mote.null`). It is a
+/// table carrying a `__mote_null` metatable marker (and a `__call`
+/// that returns itself, so `lua.null()` also works). Unlike Nil it
+/// survives nesting in arrays/objects without dropping fields or
+/// punching holes, and round-trips back to JSON null.
+struct NullSentinel(Value);
+
+fn null_sentinel(lua: &Lua) -> mlua::Result<Value> {
+    if let Some(cached) = lua.app_data_ref::<NullSentinel>() {
+        return Ok(cached.0.clone());
+    }
+    let table = lua.create_table()?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__mote_null", true)?;
+    meta.raw_set(
+        "__call",
+        lua.create_function(|_lua, args: MultiValue| {
+            Ok(args.into_iter().next().unwrap_or(Value::Nil))
+        })?,
+    )?;
+    table.set_metatable(Some(meta))?;
+    let value = Value::Table(table);
+    let _ = lua.set_app_data(NullSentinel(value.clone()));
+    Ok(value)
+}
+
+fn is_null_sentinel(table: &Table) -> bool {
+    table
+        .metatable()
+        .and_then(|meta| meta.raw_get::<bool>("__mote_null").ok())
+        .unwrap_or(false)
+}
+
+fn lua_to_json(value: &Value) -> Result<JsonValue, String> {
+    lua_to_json_depth(value, 0)
+}
+
+fn lua_to_json_depth(value: &Value, depth: usize) -> Result<JsonValue, String> {
+    if depth > 64 {
+        return Err("value nested too deeply".to_string());
+    }
+    match value {
+        Value::Nil => Ok(JsonValue::Null),
+        Value::Boolean(flag) => Ok(json!(*flag)),
+        Value::Integer(number) => Ok(json!(*number)),
+        Value::Number(number) => Ok(serde_json::Number::from_f64(*number)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null)),
+        Value::String(text) => text
+            .to_str()
+            .map(|text| JsonValue::String(text.to_string()))
+            .map_err(|err| err.to_string()),
+        Value::Table(table) => {
+            if is_null_sentinel(table) {
+                Ok(JsonValue::Null)
+            } else {
+                table_to_json(table, depth)
+            }
+        }
+        other => Err(format!("cannot convert {} to JSON", other.type_name())),
+    }
+}
+
+fn table_to_json(table: &Table, depth: usize) -> Result<JsonValue, String> {
+    let mut pairs: Vec<(Value, Value)> = Vec::new();
+    for pair in table.pairs::<Value, Value>() {
+        pairs.push(pair.map_err(|err| err.to_string())?);
+    }
+    let marked = is_marked_array(table);
+    let array_like = marked
+        || (!pairs.is_empty()
+            && pairs.iter().all(|(key, _)| {
+                matches!(key, Value::Integer(n) if *n >= 1 && (*n as usize) <= pairs.len())
+            })
+            && {
+                let mut seen = std::collections::BTreeSet::new();
+                pairs.iter().all(|(key, _)| {
+                    let Value::Integer(n) = key else { unreachable!() };
+                    seen.insert(*n)
+                })
+            });
+    if array_like {
+        let mut indexed: Vec<(i64, Value)> = pairs
+            .into_iter()
+            .filter_map(|(key, value)| match key {
+                Value::Integer(n) => Some((n, value)),
+                _ => None,
+            })
+            .collect();
+        indexed.sort_by_key(|(n, _)| *n);
+        let mut out = Vec::new();
+        for (_, value) in indexed {
+            out.push(lua_to_json_depth(&value, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    let mut object = serde_json::Map::new();
+    for (key, value) in pairs {
+        let key = match &key {
+            Value::String(text) => text.to_str().map_err(|err| err.to_string())?.to_string(),
+            Value::Integer(n) => n.to_string(),
+            Value::Number(n) => {
+                if n.fract() == 0.0 && *n <= i64::MAX as f64 && *n >= i64::MIN as f64 {
+                    format!("{}", *n as i64)
+                } else {
+                    n.to_string()
+                }
+            }
+            Value::Boolean(flag) => flag.to_string(),
+            other => {
+                return Err(format!(
+                    "cannot use {} as a JSON object key",
+                    other.type_name()
+                ));
+            }
+        };
+        object.insert(key, lua_to_json_depth(&value, depth + 1)?);
+    }
+    Ok(JsonValue::Object(object))
+}
+
+fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
+    Ok(match value {
+        JsonValue::Null => null_sentinel(lua)?,
+        JsonValue::Bool(flag) => Value::Boolean(*flag),
+        JsonValue::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Value::Integer(int)
+            } else if let Some(uint) = number.as_u64() {
+                Value::Integer(uint as i64)
+            } else {
+                Value::Number(number.as_f64().unwrap_or(0.0))
+            }
+        }
+        JsonValue::String(text) => Value::String(lua.create_string(text)?),
+        JsonValue::Array(items) => {
+            let table = lua.create_table()?;
+            for (index, item) in items.iter().enumerate() {
+                table.raw_set(index + 1, json_to_lua(lua, item)?)?;
+            }
+            mark_array(lua, &table)?;
+            Value::Table(table)
+        }
+        JsonValue::Object(fields) => {
+            let table = lua.create_table()?;
+            for (key, item) in fields {
+                table.raw_set(key.clone(), json_to_lua(lua, item)?)?;
+            }
+            Value::Table(table)
+        }
+    })
+}
+
+/// Tool roles with a native Rust baseline implementation. Every other
+/// tool name is Luau-only: competing registrations activate none of
+/// them rather than being reported as retaining a native tool.
+const NATIVE_TOOL_NAMES: [&str; 2] = ["read", "edit"];
+
+fn native_tool_role(role: &str) -> bool {
+    role.strip_prefix("tool.")
+        .map(|name| NATIVE_TOOL_NAMES.contains(&name))
+        .unwrap_or(false)
+}
+
+/// An empty Luau table where an array is expected decodes as an empty
+/// array, not as a missing list.
+fn json_as_array(value: JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Object(fields) if fields.is_empty() => JsonValue::Array(Vec::new()),
+        other => other,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Event queue: `mote.emit` only enqueues (with the publisher's services
+// snapshot). Delivery runs as ordinary host invokes from a drainer task,
+// so the single owner task delivers strictly after the publisher yields
+// or returns, and listeners that themselves emit keep the queue moving.
+// ---------------------------------------------------------------------------
+
+fn maybe_spawn_drain(shared: &Arc<Shared>) {
+    let Some(handle) = shared
+        .handle
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(Weak::upgrade)
+    else {
+        return;
+    };
+    {
+        let mut events = shared.events.lock().unwrap();
+        if events.draining || events.queue.is_empty() {
+            return;
+        }
+        events.draining = true;
+    }
+    if tokio::runtime::Handle::try_current().is_err() {
+        shared.events.lock().unwrap().draining = false;
+        return;
+    }
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        drain_events(handle, shared).await;
+    });
+}
+
+async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
+    loop {
+        let event = {
+            let mut events = shared.events.lock().unwrap();
+            match events.queue.pop_front() {
+                Some(event) => event,
+                None => {
+                    events.draining = false;
+                    return;
+                }
+            }
+        };
+        if let Some(gate) = &event.gate {
+            if !gate.is_committed() {
+                continue;
+            }
+        }
+        for (owner, export) in event.targets {
+            let generation = event.generation;
+            let cancel = event.cancel.clone();
+            let services = event
+                .services
+                .as_ref()
+                .map(|services| (**services).clone())
+                .unwrap_or_else(|| {
+                    HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator))
+                });
+            let req = InvokeRequest::new(
+                generation,
+                cancel,
+                owner.clone(),
+                export,
+                CallbackKind::Event,
+                vec![event.payload.clone()],
+            )
+            .with_services(services);
+            if let Err(fault) = handle.invoke(req).await {
+                if !matches!(fault, Fault::Cancelled) {
+                    shared.diagnostic(Some(&owner), format!("event listener failed: {fault:?}"));
+                }
+            }
+        }
+    }
+}
+
+fn schema_from_value(value: &Value) -> mlua::Result<String> {
+    match value {
+        Value::String(text) => Ok(text.to_str()?.to_string()),
+        Value::Table(_) => {
+            let json = lua_to_json(value).map_err(runtime_err)?;
+            serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
+        }
+        Value::Nil => Ok("{}".to_string()),
+        other => Err(runtime_err(format!(
+            "tool schema must be a string or table, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The public `mote` API, installed per plugin owner.
+// ---------------------------------------------------------------------------
+
+fn make_mote_table(
+    lua: &Lua,
+    ctx: &Arc<PluginCtx>,
+    install_home: Option<Option<PathBuf>>,
+) -> mlua::Result<Table> {
+    let mote = lua.create_table()?;
+
+    // --- registration (synchronous, transactional until commit) ---
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "on",
+            lua.create_function(move |_lua, (event, func): (String, Function)| {
+                c.add_listener(event, Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "subscribe",
+            lua.create_function(move |_lua, (event, func): (String, Function)| {
+                c.add_listener(event, Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "emit",
+            lua.create_function(move |lua, (event, payload): (String, Value)| {
+                let json = lua_to_json(&payload).map_err(runtime_err)?;
+                let services = c.shared.services_for(lua);
+                let targets: Vec<(String, String)> = c
+                    .shared
+                    .listeners
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|listener| listener.event == event)
+                    .map(|listener| (listener.owner.clone(), listener.export.clone()))
+                    .collect();
+                if !targets.is_empty() {
+                    let (generation, cancel) = c.shared.event_stamp(&services);
+                    c.shared
+                        .events
+                        .lock()
+                        .unwrap()
+                        .queue
+                        .push_back(QueuedEvent {
+                            targets,
+                            payload: json,
+                            services,
+                            generation,
+                            cancel,
+                            gate: Some(c.clone()),
+                        });
+                    let shared = c.shared.clone();
+                    maybe_spawn_drain(&shared);
+                }
+                Ok(())
+            })?,
+        )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "publish",
+            lua.create_function(move |lua, (event, payload): (String, Value)| {
+                let json = lua_to_json(&payload).map_err(runtime_err)?;
+                let services = c.shared.services_for(lua);
+                let targets: Vec<(String, String)> = c
+                    .shared
+                    .listeners
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|listener| listener.event == event)
+                    .map(|listener| (listener.owner.clone(), listener.export.clone()))
+                    .collect();
+                if !targets.is_empty() {
+                    let (generation, cancel) = c.shared.event_stamp(&services);
+                    c.shared
+                        .events
+                        .lock()
+                        .unwrap()
+                        .queue
+                        .push_back(QueuedEvent {
+                            targets,
+                            payload: json,
+                            services,
+                            generation,
+                            cancel,
+                            gate: Some(c.clone()),
+                        });
+                    let shared = c.shared.clone();
+                    maybe_spawn_drain(&shared);
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "provide",
+            lua.create_function(move |_lua, (name, value): (String, Value)| {
+                match &value {
+                    Value::Table(table) => {
+                        for pair in table.pairs::<String, Value>() {
+                            let (field, field_value) = pair.map_err(|err| err)?;
+                            c.add_export(format!("{name}.{field}"), field_value);
+                        }
+                    }
+                    Value::Function(_) => c.add_export(name.clone(), value.clone()),
+                    _ => return Err(runtime_err("mote.provide expects a table or function")),
+                }
+                c.add_export(name, value);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_check = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, (source, func): (String, Function)| {
+                c.add_check(source, Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set("check", lua.create_function(make_check(c.clone()))?)?;
+        mote.raw_set(
+            "register_check",
+            lua.create_function(make_check(c.clone()))?,
+        )?;
+        mote.raw_set("completion_check", lua.create_function(make_check(c))?)?;
+    }
+    {
+        let c = ctx.clone();
+        let make_tool_check = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, (tool, func): (String, Function)| {
+                c.add_tool_check(tool, Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "check_tool",
+            lua.create_function(make_tool_check(c.clone()))?,
+        )?;
+        mote.raw_set("tool_check", lua.create_function(make_tool_check(c))?)?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_tool",
+            lua.create_function(move |_lua, args: MultiValue| {
+                let values: Vec<Value> = args.into_iter().collect();
+                let (name, func, schema) = match values.as_slice() {
+                    [Value::String(name), Value::Function(func)] => {
+                        (name.to_str()?.to_string(), func.clone(), "{}".to_string())
+                    }
+                    [Value::String(name), Value::Function(func), schema_value] => (
+                        name.to_str()?.to_string(),
+                        func.clone(),
+                        schema_from_value(schema_value)?,
+                    ),
+                    [Value::Table(table)] => {
+                        let name = table
+                            .get::<Option<String>>("name")?
+                            .ok_or_else(|| runtime_err("tool table needs a name"))?;
+                        let mut found = None;
+                        for field in ["execute", "run", "handler", "call"] {
+                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                                found = Some(func);
+                                break;
+                            }
+                        }
+                        let func = found.ok_or_else(|| {
+                            runtime_err("tool table needs an execute/run/handler function")
+                        })?;
+                        let schema = match table.get::<Option<Value>>("schema") {
+                            Ok(Some(value)) => schema_from_value(&value)?,
+                            _ => "{}".to_string(),
+                        };
+                        (name, func, schema)
+                    }
+                    _ => {
+                        return Err(runtime_err(
+                            "mote.register_tool expects (name, fn) or ({name=..., execute=fn})",
+                        ));
+                    }
+                };
+                c.add_export(format!("tool.{name}"), Value::Function(func));
+                c.add_tool_def(name.clone(), schema);
+                c.add_candidate(format!("tool.{name}"));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_context",
+            lua.create_function(move |_lua, value: Value| {
+                let table = value.as_table().ok_or_else(|| {
+                    runtime_err("mote.register_context expects {select=fn, compact=fn}")
+                })?;
+                let mut registered = false;
+                if let Ok(Some(func)) = table.get::<Option<Function>>("select") {
+                    c.add_export("context.select".to_string(), Value::Function(func));
+                    registered = true;
+                }
+                if let Ok(Some(func)) = table.get::<Option<Function>>("compact") {
+                    c.add_export("context.compact".to_string(), Value::Function(func));
+                    registered = true;
+                }
+                if !registered {
+                    return Err(runtime_err(
+                        "mote.register_context needs a select and/or compact function",
+                    ));
+                }
+                c.add_candidate(ROLE_CONTEXT_MANAGER.to_string());
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_store",
+            lua.create_function(move |_lua, value: Value| {
+                let table = value.as_table().ok_or_else(|| {
+                    runtime_err("mote.register_store expects {list=fn, create=fn, ...}")
+                })?;
+                let mut registered = false;
+                for field in ["list", "create", "open", "read", "fork", "append"] {
+                    if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                        c.add_export(format!("store.{field}"), Value::Function(func));
+                        registered = true;
+                    }
+                }
+                if !registered {
+                    return Err(runtime_err("mote.register_store needs store functions"));
+                }
+                c.add_candidate(ROLE_SESSION_STORE.to_string());
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_prompt",
+            lua.create_function(move |_lua, func: Function| {
+                c.add_export("prompt.build".to_string(), Value::Function(func));
+                c.add_candidate(ROLE_PROMPT_BUILDER.to_string());
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "contribute",
+            lua.create_function(move |_lua, func: Function| {
+                c.add_contribution(Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "use",
+            lua.create_function(move |_lua, (role, owner): (String, String)| {
+                c.add_use(role, owner)
+            })?,
+        )?;
+    }
+
+    // --- discovery (committed exports only) ---
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "get",
+            lua.create_function(move |_lua, (owner, name): (String, String)| {
+                Ok(c.shared
+                    .functions
+                    .lock()
+                    .unwrap()
+                    .get(&(owner, name))
+                    .cloned()
+                    .unwrap_or(Value::Nil))
+            })?,
+        )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "exports",
+            lua.create_function(move |lua: &Lua, ()| {
+                let snapshot: Vec<((String, String), Value)> = c
+                    .shared
+                    .functions
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                let out = lua.create_table()?;
+                let mut by_owner: BTreeMap<String, Table> = BTreeMap::new();
+                for ((owner, export), value) in snapshot {
+                    if !by_owner.contains_key(&owner) {
+                        by_owner.insert(owner.clone(), lua.create_table()?);
+                    }
+                    let table = by_owner.get(&owner).expect("just inserted");
+                    let _ = table.raw_set(export, value);
+                }
+                for (owner, table) in by_owner {
+                    out.raw_set(owner, table)?;
+                }
+                Ok(Value::Table(out))
+            })?,
+        )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "owners",
+            lua.create_function(move |lua: &Lua, ()| {
+                let owners: Vec<String> = c
+                    .shared
+                    .committed_owners
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect();
+                json_to_lua(lua, &json!(owners))
+            })?,
+        )?;
+    }
+
+    // --- synchronous services ---
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "estimate",
+            lua.create_function(move |lua, text: String| {
+                let estimator: Arc<dyn TokenEstimator> = c
+                    .shared
+                    .services_for(lua)
+                    .map(|services| services.estimator.clone())
+                    .unwrap_or_else(|| Arc::new(CharEstimator));
+                Ok(estimator.text(&text))
+            })?,
+        )?;
+        let history = lua.create_table()?;
+        {
+            let c = ctx.clone();
+            history.raw_set(
+                "bound",
+                lua.create_function(move |lua, ()| {
+                    Ok(c.shared
+                        .services_for(lua)
+                        .and_then(|services| services.history.clone())
+                        .map(|view| view.bound())
+                        .unwrap_or(0))
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            history.raw_set(
+                "read",
+                lua.create_async_function(move |lua: Lua, (first, last): (u64, u64)| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        services.cancel.check().map_err(fault_err)?;
+                        let view = services
+                            .history
+                            .clone()
+                            .ok_or_else(|| runtime_err("no history view in this callback"))?;
+                        let records = view.read(first, last).await.map_err(|fault| {
+                            runtime_err(format!("history.read failed: {fault:?}"))
+                        })?;
+                        let data: Vec<RecordData> = records.iter().map(RecordData::from).collect();
+                        json_to_lua(
+                            &lua,
+                            &serde_json::to_value(&data).unwrap_or(JsonValue::Array(vec![])),
+                        )
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            history.raw_set(
+                "latest",
+                lua.create_async_function(move |lua: Lua, (owner, key): (String, String)| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        services.cancel.check().map_err(fault_err)?;
+                        let view = services
+                            .history
+                            .clone()
+                            .ok_or_else(|| runtime_err("no history view in this callback"))?;
+                        let latest = view.latest(&owner, &key).await.map_err(|fault| {
+                            runtime_err(format!("history.latest failed: {fault:?}"))
+                        })?;
+                        match latest {
+                            Some(record) => {
+                                let data = RecordData::from(&record);
+                                json_to_lua(
+                                    &lua,
+                                    &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
+                                )
+                            }
+                            None => Ok(Value::Nil),
+                        }
+                    }
+                })?,
+            )?;
+        }
+        mote.raw_set("history", history)?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "record_extension",
+            lua.create_async_function(move |lua: Lua, (kind, payload): (String, Value)| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let appender = services
+                        .appender
+                        .clone()
+                        .ok_or_else(|| runtime_err("no appender in this callback"))?;
+                    let payload = lua_to_json(&payload).map_err(runtime_err)?;
+                    let pos = appender
+                        .append(Entry::Extension(ExtensionEntry {
+                            owner: c.owner.clone(),
+                            kind,
+                            payload,
+                        }))
+                        .await
+                        .map_err(|fault| {
+                            runtime_err(format!("record_extension failed: {fault:?}"))
+                        })?;
+                    Ok(Value::Integer(pos as i64))
+                }
+            })?,
+        )?;
+    }
+
+    // --- tools ---
+    {
+        let tools_table = lua.create_table()?;
+        {
+            let c = ctx.clone();
+            tools_table.raw_set(
+                "definitions",
+                lua.create_function(move |lua, ()| {
+                    let definitions = c
+                        .shared
+                        .services_for(lua)
+                        .and_then(|services| services.tools.clone())
+                        .map(|tools| tools.definitions())
+                        .unwrap_or_default();
+                    json_to_lua(
+                        lua,
+                        &serde_json::to_value(&definitions).unwrap_or(json!([])),
+                    )
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            tools_table.raw_set(
+                "call",
+                lua.create_async_function(move |lua: Lua, (name, args): (String, Value)| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        services.cancel.check().map_err(fault_err)?;
+                        let tools = services
+                            .tools
+                            .clone()
+                            .ok_or_else(|| runtime_err("no tools service in this callback"))?;
+                        let args_text = match &args {
+                            Value::Nil => String::new(),
+                            Value::String(text) => text.to_str()?.to_string(),
+                            other => {
+                                let json = lua_to_json(other).map_err(runtime_err)?;
+                                serde_json::to_string(&json)
+                                    .map_err(|err| err.to_string())
+                                    .map_err(runtime_err)?
+                            }
+                        };
+                        let seq = c.shared.next_id();
+                        let (call_id, parent) = match &services.tool_context {
+                            Some(parent_ctx) => (
+                                format!("{}:{seq}", parent_ctx.call_id),
+                                Some(parent_ctx.call_id.clone()),
+                            ),
+                            None => (format!("{}:{seq}", c.owner), None),
+                        };
+                        let tool_context = ToolContext {
+                            call_id: call_id.clone(),
+                            generation: services.generation,
+                            cancel: services.cancel.clone(),
+                            parent,
+                        };
+                        let outcome = tools
+                            .run_ctx(
+                                Call {
+                                    id: call_id,
+                                    name,
+                                    args: args_text,
+                                },
+                                tool_context,
+                            )
+                            .await;
+                        let data = OutcomeData::from(&outcome);
+                        json_to_lua(
+                            &lua,
+                            &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
+                        )
+                    }
+                })?,
+            )?;
+        }
+        mote.raw_set("tools", tools_table)?;
+    }
+
+    // --- direct model ---
+    {
+        let model_table = lua.create_table()?;
+        let c = ctx.clone();
+        model_table.raw_set(
+            "request",
+            lua.create_async_function(move |lua: Lua, value: Value| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let direct = services
+                        .direct_model
+                        .clone()
+                        .ok_or_else(|| runtime_err("no direct model in this callback"))?;
+                    let object = lua_to_json(&value).map_err(runtime_err)?;
+                    let model = object
+                        .get("model")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    let input_json = object.get("input").cloned().unwrap_or(json!([]));
+                    let input: Vec<MessageData> = serde_json::from_value(json_as_array(input_json))
+                        .map_err(|err| {
+                            runtime_err(format!("model.request input is not MessageData: {err}"))
+                        })?;
+                    let tools: Vec<Definition> = match object.get("tools") {
+                        Some(raw) => {
+                            serde_json::from_value(json_as_array(raw.clone())).map_err(|err| {
+                                runtime_err(format!("model.request tools invalid: {err}"))
+                            })?
+                        }
+                        None => Vec::new(),
+                    };
+                    let reply = direct
+                        .request(
+                            DirectRequest {
+                                model,
+                                input: input
+                                    .into_iter()
+                                    .map(crate::contracts::Message::from)
+                                    .collect(),
+                                tools,
+                            },
+                            services.cancel.clone(),
+                        )
+                        .await
+                        .map_err(|fault| runtime_err(format!("model.request failed: {fault:?}")))?;
+                    let data = ReplyData::from(&reply);
+                    json_to_lua(
+                        &lua,
+                        &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
+                    )
+                }
+            })?,
+        )?;
+        mote.raw_set("model", model_table)?;
+    }
+
+    // --- byte store IO ---
+    {
+        let io_table = lua.create_table()?;
+        // list(path) -> [{name, len}]
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "list",
+                lua.create_async_function(move |lua: Lua, path: String| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        let files = store.list(Path::new(&path)).await.map_err(fault_err)?;
+                        json_to_lua(&lua, &serde_json::to_value(&files).unwrap_or(json!([])))
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "open",
+                lua.create_async_function(move |lua: Lua, path: String| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        let handle = store.open(PathBuf::from(path)).await.map_err(fault_err)?;
+                        Ok(Value::Integer(handle.0 as i64))
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "create_exclusive",
+                lua.create_async_function(move |lua: Lua, path: String| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        let handle = store
+                            .create_exclusive(Path::new(&path))
+                            .await
+                            .map_err(fault_err)?;
+                        Ok(Value::Integer(handle.0 as i64))
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "read_at",
+                lua.create_async_function(
+                    move |lua: Lua, (handle, offset, len): (u64, u64, usize)| {
+                        let c = c.clone();
+                        async move {
+                            let services = services_or_err(&c.shared, &lua)?;
+                            let store = store_io(&services)?;
+                            let bytes = store
+                                .read_at(StoreHandle(handle), offset, len)
+                                .await
+                                .map_err(fault_err)?;
+                            Ok(Value::String(lua.create_string(&bytes)?))
+                        }
+                    },
+                )?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "append",
+                lua.create_async_function(
+                    move |lua: Lua, (handle, bytes): (u64, mlua::LuaString)| {
+                        let c = c.clone();
+                        async move {
+                            let services = services_or_err(&c.shared, &lua)?;
+                            let store = store_io(&services)?;
+                            store
+                                .append(StoreHandle(handle), bytes.as_bytes().to_vec())
+                                .await
+                                .map_err(fault_err)?;
+                            Ok(Value::Boolean(true))
+                        }
+                    },
+                )?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "sync",
+                lua.create_async_function(move |lua: Lua, handle: u64| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        let confirmed = store.sync(StoreHandle(handle)).await.map_err(fault_err)?;
+                        Ok(Value::Integer(confirmed as i64))
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "len",
+                lua.create_async_function(move |lua: Lua, handle: u64| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        let len = store.len(StoreHandle(handle)).await.map_err(fault_err)?;
+                        Ok(Value::Integer(len as i64))
+                    }
+                })?,
+            )?;
+        }
+        {
+            let c = ctx.clone();
+            io_table.raw_set(
+                "close",
+                lua.create_async_function(move |lua: Lua, handle: u64| {
+                    let c = c.clone();
+                    async move {
+                        let services = services_or_err(&c.shared, &lua)?;
+                        let store = store_io(&services)?;
+                        store.close(StoreHandle(handle)).await.map_err(fault_err)?;
+                        Ok(Value::Boolean(true))
+                    }
+                })?,
+            )?;
+        }
+        let store_table = lua.create_table()?;
+        store_table.raw_set("io", io_table)?;
+        mote.raw_set("store", store_table)?;
+    }
+
+    // --- JSON ---
+    {
+        let json_table = lua.create_table()?;
+        json_table.raw_set(
+            "encode",
+            lua.create_function(move |_lua, value: Value| {
+                let json = lua_to_json(&value).map_err(runtime_err)?;
+                serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
+            })?,
+        )?;
+        json_table.raw_set(
+            "decode",
+            lua.create_function(move |lua, text: String| {
+                let json: JsonValue = serde_json::from_str(&text)
+                    .map_err(|err| runtime_err(format!("json.decode: {err}")))?;
+                json_to_lua(lua, &json)
+            })?,
+        )?;
+        mote.raw_set("json", json_table)?;
+        mote.raw_set(
+            "array",
+            lua.create_function(move |lua, ()| {
+                let table = lua.create_table()?;
+                mark_array(lua, &table)?;
+                Ok(Value::Table(table))
+            })?,
+        )?;
+    }
+
+    mote.raw_set("null", null_sentinel(lua)?)?;
+    match &install_home {
+        // `load`: real home via context::install_api ($HOME resolution).
+        None => crate::context::install_api(lua, &mote)?,
+        // `load_with_home`: explicit home (tests/embedders inject fixtures).
+        Some(home) => crate::context::install_api_with_home(lua, &mote, home.clone())?,
+    }
+    Ok(mote)
+}
+
+fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
+    services
+        .store_io
+        .clone()
+        .ok_or_else(|| runtime_err("no byte store in this callback"))
+}
+
+// ---------------------------------------------------------------------------
+// Private environments and ordinary require.
+// ---------------------------------------------------------------------------
+
+fn make_require(
+    lua: &Lua,
+    env: Table,
+    base_dir: Option<PathBuf>,
+    bundled: Arc<BTreeMap<String, String>>,
+    cache: Arc<Mutex<BTreeMap<String, Value>>>,
+) -> mlua::Result<Function> {
+    lua.create_function(move |lua, path: String| {
+        let (key, source, name) = if let Some(text) = bundled.get(&path) {
+            (format!("bundled:{path}"), text.clone(), path.clone())
+        } else {
+            let Some(base) = base_dir.as_ref() else {
+                return Err(runtime_err(format!(
+                    "cannot require '{path}': no base directory"
+                )));
+            };
+            let candidate = base.join(&path);
+            let text = std::fs::read_to_string(&candidate)
+                .map_err(|err| runtime_err(format!("cannot require '{path}': {err}")))?;
+            (
+                candidate.display().to_string(),
+                text,
+                format!("@{}", candidate.display()),
+            )
+        };
+        if let Some(cached) = cache.lock().unwrap().get(&key) {
+            return Ok(cached.clone());
+        }
+        let value: Value = lua
+            .load(&source)
+            .set_name(name)
+            .set_environment(env.clone())
+            .call(())
+            .map_err(|err| runtime_err(format!("require '{path}' failed: {err}")))?;
+        let value = if matches!(value, Value::Nil) {
+            Value::Boolean(true)
+        } else {
+            value
+        };
+        cache.lock().unwrap().insert(key, value.clone());
+        Ok(value)
+    })
+}
+
+fn make_env(
+    lua: &Lua,
+    ctx: &Arc<PluginCtx>,
+    base_dir: Option<PathBuf>,
+    bundled: Arc<BTreeMap<String, String>>,
+    install_home: Option<Option<PathBuf>>,
+) -> mlua::Result<Table> {
+    let env = lua.create_table()?;
+    env.raw_set("mote", make_mote_table(lua, ctx, install_home)?)?;
+    let lua_table = lua.create_table()?;
+    lua_table.raw_set("null", null_sentinel(lua)?)?;
+    env.raw_set("lua", lua_table)?;
+    let cache = Arc::new(Mutex::new(BTreeMap::new()));
+    env.raw_set(
+        "require",
+        make_require(lua, env.clone(), base_dir, bundled, cache)?,
+    )?;
+    env.raw_set("_G", env.clone())?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", lua.globals())?;
+    env.set_metatable(Some(meta))?;
+    Ok(env)
+}
+
+// ---------------------------------------------------------------------------
+// Running Luau functions on threads with per-coroutine services.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Spec resolution (before any setup runs).
+// ---------------------------------------------------------------------------
+
+struct Spec {
+    owner: String,
+    source: Option<String>,
+    inline: Option<(Function, Table)>,
+    enabled: bool,
+    opts: JsonValue,
+    base_dir: Option<PathBuf>,
+}
+
+fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
+    specs.iter().position(|spec| spec.owner == owner)
+}
+
+fn upsert_named_spec(
+    specs: &mut Vec<Spec>,
+    shared: &Shared,
+    name: &str,
+    enabled: bool,
+    opts: Option<JsonValue>,
+    base_dir: &Path,
+) {
+    if let Some(index) = spec_index(specs, name) {
+        specs[index].enabled = enabled;
+        if let Some(opts) = opts {
+            specs[index].opts = opts;
+        }
+        return;
+    }
+    let candidate = if Path::new(name).is_absolute() {
+        PathBuf::from(name)
+    } else {
+        base_dir.join(name)
+    };
+    match std::fs::read_to_string(&candidate) {
+        Ok(text) => {
+            specs.push(Spec {
+                owner: name.to_string(),
+                base_dir: candidate.parent().map(Path::to_path_buf),
+                source: Some(text),
+                inline: None,
+                enabled,
+                opts: opts.unwrap_or_else(|| json!({})),
+            });
+        }
+        Err(err) => {
+            shared.diagnostic(Some(name), format!("cannot load extension '{name}': {err}"));
+        }
+    }
+}
+
+fn table_string_field(table: &Table, field: &str) -> Option<String> {
+    table.get::<Option<String>>(field).ok().flatten()
+}
+
+fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
+    table.get::<Option<bool>>(field).ok().flatten()
+}
+
+fn table_opts(table: &Table) -> Option<JsonValue> {
+    for field in ["opts", "options"] {
+        if let Ok(value) = table.raw_get::<Value>(field) {
+            if !matches!(value, Value::Nil) {
+                return lua_to_json(&value).ok();
+            }
+        }
+    }
+    None
+}
+
+/// Fresh environment for one inline spec entry: a shallow copy of the
+/// init environment (globals defined by init remain visible) whose
+/// `mote` field is this entry's own table. The setup function's
+/// environment is rebound to the copy, so callbacks created by this
+/// inline owner keep recording under it instead of whichever inline
+/// entry happened to run last against the shared init env. The init
+/// env itself is never mutated by inline setups.
+fn inline_env_for(lua: &Lua, func: &Function, init_env: &Table) -> Table {
+    let copy = lua.create_table();
+    match copy {
+        Ok(copy) => {
+            let copied = (|| -> mlua::Result<()> {
+                for pair in init_env.pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    copy.raw_set(key, value)?;
+                }
+                if let Some(meta) = init_env.metatable() {
+                    copy.set_metatable(Some(meta))?;
+                }
+                copy.raw_set("_G", copy.clone())?;
+                Ok(())
+            })();
+            if copied.is_ok() {
+                let _ = func.set_environment(copy.clone());
+                return copy;
+            }
+        }
+        Err(_) => {}
+    }
+    init_env.clone()
+}
+
+/// Owner id for an unnamed inline entry, unique within this load so
+/// successive unnamed inline specs never replace each other.
+fn fresh_inline_owner(specs: &[Spec]) -> String {
+    let mut n = specs.len();
+    loop {
+        let candidate = format!("{INIT_OWNER}:inline:{n}");
+        if spec_index(specs, &candidate).is_none() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_spec_value(
+    lua: &Lua,
+    value: &Value,
+    base_dir: &Path,
+    init_env: &Table,
+    bundled: &Arc<BTreeMap<String, String>>,
+    shared: &Shared,
+    specs: &mut Vec<Spec>,
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+) {
+    if depth > 16 {
+        shared.diagnostic(None, "extension spec imports nested too deeply");
+        return;
+    }
+    let Value::Table(table) = value else {
+        // Empty or side-effect-only init/imports (registrations made
+        // directly, no spec list returned) are normal quiet defaults.
+        if matches!(value, Value::Nil | Value::Boolean(true)) {
+            return;
+        }
+        shared.diagnostic(
+            Some(INIT_OWNER),
+            format!(
+                "init.luau must return a list of specs, got {}",
+                value.type_name()
+            ),
+        );
+        return;
+    };
+    // A single spec table (with setup/import/name) is a one-entry list.
+    let single = table_string_field(table, "import").is_some()
+        || matches!(table.raw_get::<Value>("setup"), Ok(Value::Function(_)))
+        || matches!(table.raw_get::<Value>("register"), Ok(Value::Function(_)));
+    let entries: Vec<Value> = if single {
+        vec![Value::Table(table.clone())]
+    } else {
+        let mut indexed: Vec<(i64, Value)> = Vec::new();
+        for pair in table.pairs::<Value, Value>() {
+            match pair {
+                Ok((Value::Integer(n), entry)) => indexed.push((n, entry)),
+                Ok(_) => {}
+                Err(err) => {
+                    shared.diagnostic(Some(INIT_OWNER), err.to_string());
+                }
+            }
+        }
+        indexed.sort_by_key(|(n, _)| *n);
+        indexed.into_iter().map(|(_, entry)| entry).collect()
+    };
+    for entry in entries {
+        process_spec_entry(
+            lua, entry, base_dir, init_env, bundled, shared, specs, depth, visited,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_spec_entry(
+    lua: &Lua,
+    entry: Value,
+    base_dir: &Path,
+    init_env: &Table,
+    bundled: &Arc<BTreeMap<String, String>>,
+    shared: &Shared,
+    specs: &mut Vec<Spec>,
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+) {
+    match entry {
+        Value::String(name) => {
+            let name = name
+                .to_str()
+                .map(|text| text.to_string())
+                .unwrap_or_default();
+            upsert_named_spec(specs, shared, &name, true, None, base_dir);
+        }
+        Value::Function(func) => {
+            let owner = fresh_inline_owner(specs);
+            let env = inline_env_for(lua, &func, init_env);
+            specs.push(Spec {
+                owner,
+                source: None,
+                inline: Some((func, env)),
+                enabled: true,
+                opts: json!({}),
+                base_dir: Some(base_dir.to_path_buf()),
+            });
+        }
+        Value::Table(table) => {
+            if let Some(import) = table_string_field(&table, "import") {
+                process_import(
+                    lua, &import, base_dir, init_env, bundled, shared, specs, depth, visited,
+                );
+                return;
+            }
+            let setup_fn = table
+                .get::<Option<Function>>("setup")
+                .ok()
+                .flatten()
+                .or_else(|| table.get::<Option<Function>>("register").ok().flatten());
+            let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
+            let opts = table_opts(&table);
+            if let Some(func) = setup_fn {
+                let owner =
+                    table_string_field(&table, "name").unwrap_or_else(|| fresh_inline_owner(specs));
+                let env = inline_env_for(lua, &func, init_env);
+                if let Some(index) = spec_index(specs, &owner) {
+                    specs[index].enabled = enabled;
+                    if let Some(opts) = opts {
+                        specs[index].opts = opts;
+                    }
+                    specs[index].inline = Some((func, env));
+                } else {
+                    specs.push(Spec {
+                        owner,
+                        source: None,
+                        inline: Some((func, env)),
+                        enabled,
+                        opts: opts.unwrap_or_else(|| json!({})),
+                        base_dir: Some(base_dir.to_path_buf()),
+                    });
+                }
+                return;
+            }
+            let name = ["name", "path", "source"]
+                .iter()
+                .find_map(|field| table_string_field(&table, field))
+                .or_else(|| match table.raw_get::<Value>(1) {
+                    Ok(Value::String(text)) => Some(
+                        text.to_str()
+                            .map(|text| text.to_string())
+                            .unwrap_or_default(),
+                    ),
+                    _ => None,
+                });
+            match name {
+                Some(name) => upsert_named_spec(specs, shared, &name, enabled, opts, base_dir),
+                None => shared.diagnostic(
+                    Some(INIT_OWNER),
+                    "unrecognized extension spec entry in init.luau",
+                ),
+            }
+        }
+        other => {
+            shared.diagnostic(
+                Some(INIT_OWNER),
+                format!("unrecognized extension spec entry ({})", other.type_name()),
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_import(
+    lua: &Lua,
+    import: &str,
+    base_dir: &Path,
+    init_env: &Table,
+    bundled: &Arc<BTreeMap<String, String>>,
+    shared: &Shared,
+    specs: &mut Vec<Spec>,
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+) {
+    let (key, source, name, dir) = if let Some(text) = bundled.get(import) {
+        (
+            format!("bundled:{import}"),
+            text.clone(),
+            import.to_string(),
+            base_dir.to_path_buf(),
+        )
+    } else {
+        let candidate = if Path::new(import).is_absolute() {
+            PathBuf::from(import)
+        } else {
+            base_dir.join(import)
+        };
+        // `{ import = "plugins" }` resolves `plugins.luau` when no
+        // exact file exists.
+        let read_exact = std::fs::read_to_string(&candidate);
+        let (candidate, text) = match read_exact {
+            Ok(text) => (candidate, text),
+            Err(err) => {
+                let with_extension = candidate.with_extension("luau");
+                let fallback = if with_extension != candidate {
+                    std::fs::read_to_string(&with_extension)
+                        .ok()
+                        .map(|text| (with_extension, text))
+                } else {
+                    None
+                };
+                match fallback {
+                    Some(resolved) => resolved,
+                    None => {
+                        shared.diagnostic(
+                            Some(INIT_OWNER),
+                            format!("cannot import extension specs from '{import}': {err}"),
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        (
+            candidate.display().to_string(),
+            text,
+            format!("@{}", candidate.display()),
+            candidate
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| base_dir.to_path_buf()),
+        )
+    };
+    if !visited.insert(key) {
+        shared.diagnostic(
+            Some(INIT_OWNER),
+            format!("cyclic extension spec import '{import}' skipped"),
+        );
+        return;
+    }
+    match lua
+        .load(&source)
+        .set_name(name)
+        .set_environment(init_env.clone())
+        .call::<Value>(())
+    {
+        Ok(value) => process_spec_value(
+            lua,
+            &value,
+            &dir,
+            init_env,
+            bundled,
+            shared,
+            specs,
+            depth + 1,
+            visited,
+        ),
+        Err(err) => shared.diagnostic(
+            Some(INIT_OWNER),
+            format!("importing extension specs from '{import}' failed: {err}"),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The VM owner.
+// ---------------------------------------------------------------------------
+
+pub struct LuaHostOwner {
+    lua: Lua,
+    shared: Arc<Shared>,
+    generation: Generation,
+}
+
+impl LuaHostOwner {
+    pub fn new() -> LuaHostOwner {
+        LuaHostOwner {
+            lua: Lua::new(),
+            shared: Arc::new(Shared::new()),
+            generation: 1,
+        }
+    }
+
+    /// Host with only the Lua VM and registry (no plugins loaded);
+    /// [`load`] is the normal constructor.
+    fn with_shared(lua: Lua, shared: Arc<Shared>) -> LuaHostOwner {
+        LuaHostOwner {
+            lua,
+            shared,
+            generation: 1,
+        }
+    }
+
+    pub fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
+impl Default for LuaHostOwner {
+    fn default() -> LuaHostOwner {
+        LuaHostOwner::new()
+    }
+}
+
+impl VmOwner for LuaHostOwner {
+    fn invoke(&mut self, req: InvokeRequest) -> Pending<'static, ResultOf<JsonValue>> {
+        let owner = req.owner.clone();
+        let export = req.export.clone();
+        if req.generation != self.generation {
+            return Box::pin(async move { Err(Fault::Cancelled) });
+        }
+        let stored = self
+            .shared
+            .functions
+            .lock()
+            .unwrap()
+            .get(&((req.owner.clone()), (req.export.clone())))
+            .cloned();
+        let lua = self.lua.clone();
+        let shared = self.shared.clone();
+        let kind = req.kind.clone();
+        Box::pin(async move {
+            let Some(stored) = stored else {
+                return Err(Fault::extension(
+                    owner,
+                    format!("no export '{export}' is registered for this owner"),
+                ));
+            };
+            let Value::Function(func) = stored else {
+                return lua_to_json(&stored).map_err(|err| Fault::extension(owner, err));
+            };
+            let mut args = Vec::new();
+            for arg in &req.args {
+                args.push(
+                    json_to_lua(&lua, arg)
+                        .map_err(|err| Fault::extension(owner.clone(), err.to_string()))?,
+                );
+            }
+            let services = Arc::new(req.services.clone());
+            let result = call_luau_services(&lua, &shared, services, &func, args).await;
+            let value = result.map_err(|message| Fault::extension(owner.clone(), message))?;
+            let mut json =
+                lua_to_json(&value).map_err(|err| Fault::extension(owner.clone(), err))?;
+            // An empty table returned where a list is expected is an
+            // empty list (Luau cannot distinguish the two empty forms
+            // unless the plugin marks it with `mote.array()`).
+            if matches!(kind, CallbackKind::ContextSelect | CallbackKind::StoreList) {
+                json = json_as_array(json);
+            }
+            maybe_spawn_drain(&shared);
+            Ok(json)
+        })
+    }
+
+    fn cancel(&mut self, generation: Generation, _cancel: CancelToken) {
+        self.generation = generation;
+    }
+}
+
+/// Runs one Luau function on a fresh thread with `services` registered
+/// under that thread for the duration of the call.
+async fn call_luau_services(
+    lua: &Lua,
+    shared: &Arc<Shared>,
+    services: Arc<HostServices>,
+    func: &Function,
+    args: Vec<Value>,
+) -> Result<Value, String> {
+    let thread = lua
+        .create_thread(func.clone())
+        .map_err(|err| err.to_string())?;
+    let key = thread.to_pointer() as usize;
+    shared
+        .services
+        .lock()
+        .unwrap()
+        .insert(key, services.clone());
+    let _guard = ServicesGuard {
+        shared: shared.clone(),
+        key,
+        services,
+    };
+    match thread.into_async::<Value>(MultiValue::from_vec(args)) {
+        Ok(future) => future.await.map_err(|err| err.to_string()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Loading: resolve specs first, then run each enabled setup once on a
+// thread (so a setup awaiting a host operation suspends cleanly), commit
+// successful registrations transactionally, resolve exclusive roles,
+// and hand the single VM to the owner task.
+// ---------------------------------------------------------------------------
+
+/// Load the extension host from `bundled` (owner, source) registry
+/// entries plus the optional `init.luau` at `init`.
+///
+/// The returned [`Loaded`] owns the live `HostHandle`; dropping it (and
+/// the last handle clone) closes the owner channel. Reload/session
+/// switch is a fresh `load` — callers must reject it while a turn is
+/// active (the session layer's guard), then bump the old generation so
+/// outstanding callbacks are cancelled and late results discarded.
+pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> ResultOf<Loaded> {
+    load_inner(init, bundled, None).await
+}
+
+/// [`load`] with an explicit home directory for context discovery
+/// (`mote.context.discover`): the home is passed to
+/// `context::install_api_with_home` for every owner. Offline tests and
+/// embedding hosts inject fixture homes so nothing reads the real
+/// `$HOME`. `home: None` means no home directory (project-only
+/// discovery), unlike [`load`] which resolves the real home.
+pub async fn load_with_home(
+    init: Option<&Path>,
+    bundled: Vec<(String, String)>,
+    home: Option<PathBuf>,
+) -> ResultOf<Loaded> {
+    load_inner(init, bundled, Some(home)).await
+}
+
+async fn load_inner(
+    init: Option<&Path>,
+    bundled: Vec<(String, String)>,
+    install_home: Option<Option<PathBuf>>,
+) -> ResultOf<Loaded> {
+    let lua = Lua::new();
+    let shared = Arc::new(Shared::new());
+
+    let main_key = lua.current_thread().to_pointer() as usize;
+    let _ = shared.main_key.set(main_key);
+    let load_cancel = CancelToken::new();
+    let load_services = Arc::new(HostServices::new(
+        1,
+        load_cancel.clone(),
+        Arc::new(CharEstimator),
+    ));
+    shared
+        .services
+        .lock()
+        .unwrap()
+        .insert(main_key, load_services.clone());
+
+    let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
+    let bundled_names: BTreeSet<String> = bundled_map.keys().cloned().collect();
+
+    let mut specs: Vec<Spec> = Vec::new();
+    for (owner, source) in &bundled {
+        if spec_index(&specs, owner).is_none() {
+            specs.push(Spec {
+                owner: owner.clone(),
+                source: Some(source.clone()),
+                inline: None,
+                enabled: true,
+                opts: json!({}),
+                base_dir: None,
+            });
+        }
+    }
+
+    // --- init.luau: inline registrations + declarative specs ---
+    if let Some(init_path) = init {
+        let base_dir = init_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        match std::fs::read_to_string(init_path) {
+            Ok(source) => {
+                let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true);
+                let env_result = make_env(
+                    &lua,
+                    &init_ctx,
+                    Some(base_dir.clone()),
+                    bundled_map.clone(),
+                    install_home.clone(),
+                );
+                match env_result {
+                    Ok(env) => {
+                        let chunk = lua
+                            .load(&source)
+                            .set_name(format!("@{}", init_path.display()))
+                            .set_environment(env.clone());
+                        match chunk.call::<Value>(()) {
+                            Ok(returned) => {
+                                let mut visited = BTreeSet::new();
+                                process_spec_value(
+                                    &lua,
+                                    &returned,
+                                    &base_dir,
+                                    &env,
+                                    &bundled_map,
+                                    &shared,
+                                    &mut specs,
+                                    0,
+                                    &mut visited,
+                                );
+                                init_ctx.commit();
+                            }
+                            Err(err) => {
+                                shared.diagnostic(
+                                    Some(INIT_OWNER),
+                                    format!("init.luau failed: {err}"),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        shared.diagnostic(
+                            Some(INIT_OWNER),
+                            format!("creating init environment failed: {err}"),
+                        );
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // No init file is a normal quiet default: bundled set only.
+            }
+            Err(err) => {
+                shared.diagnostic(None, format!("cannot read {}: {err}", init_path.display()));
+            }
+        }
+    }
+
+    // --- setup phase: each enabled spec exactly once, transactional ---
+    for spec in &specs {
+        if !spec.enabled {
+            continue;
+        }
+        let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some());
+        let result: Result<(), String> = async {
+            let (setup_fn, returned) = if let Some((func, inline_env)) = &spec.inline {
+                let mote_table = make_mote_table(&lua, &ctx, install_home.clone())
+                    .map_err(|err| err.to_string())?;
+                inline_env
+                    .raw_set("mote", mote_table)
+                    .map_err(|err| err.to_string())?;
+                (Some(func.clone()), Value::Nil)
+            } else {
+                let source = spec.source.clone().unwrap_or_default();
+                let env = make_env(
+                    &lua,
+                    &ctx,
+                    spec.base_dir.clone(),
+                    bundled_map.clone(),
+                    install_home.clone(),
+                )
+                .map_err(|err| err.to_string())?;
+                let chunk_fn = lua
+                    .load(&source)
+                    .set_name(format!("@{}", spec.owner))
+                    .set_environment(env)
+                    .into_function()
+                    .map_err(|err| err.to_string())?;
+                let returned =
+                    call_luau_services(&lua, &shared, load_services.clone(), &chunk_fn, Vec::new())
+                        .await?;
+                let setup_fn = match &returned {
+                    Value::Function(func) => Some(func.clone()),
+                    Value::Table(table) => table
+                        .get::<Option<Function>>("setup")
+                        .ok()
+                        .flatten()
+                        .or_else(|| table.get::<Option<Function>>("register").ok().flatten()),
+                    _ => None,
+                };
+                (setup_fn, returned)
+            };
+            let _ = returned;
+            if let Some(setup_fn) = setup_fn {
+                let opts = json_to_lua(&lua, &spec.opts).map_err(|err| err.to_string())?;
+                call_luau_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => ctx.commit(),
+            Err(message) => {
+                shared.diagnostic(Some(&spec.owner), message);
+            }
+        }
+    }
+
+    shared.services.lock().unwrap().remove(&main_key);
+
+    // --- resolve exclusive roles (checks/listeners already committed) ---
+    let mut selected_roles: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let candidates = shared.candidates.lock().unwrap().clone();
+        let explicit = shared.explicit.lock().unwrap().clone();
+        let mut roles: Vec<String> = vec![
+            ROLE_CONTEXT_MANAGER.to_string(),
+            ROLE_SESSION_STORE.to_string(),
+            ROLE_PROMPT_BUILDER.to_string(),
+        ];
+        for role in candidates.keys().chain(explicit.keys()) {
+            if !roles.contains(role) {
+                roles.push(role.clone());
+            }
+        }
+        for role in roles {
+            let role_candidates: Vec<String> = candidates
+                .get(&role)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            // Bundled defaults are the baseline implementation, not
+            // competitors: only user candidates compete against each
+            // other (and a sole user candidate wins over the bundled
+            // default automatically). The native Rust tools `read`
+            // and `edit` are the baseline for their `tool.*` roles;
+            // other tool names have no native baseline.
+            let bundled_candidates: Vec<String> = role_candidates
+                .iter()
+                .filter(|owner| bundled_names.contains(*owner))
+                .cloned()
+                .collect();
+            let user_candidates: Vec<String> = role_candidates
+                .iter()
+                .filter(|owner| !bundled_names.contains(*owner))
+                .cloned()
+                .collect();
+            let retain_bundled = if bundled_candidates.len() == 1 {
+                Some(bundled_candidates[0].clone())
+            } else {
+                None
+            };
+            if let Some(explicit_owner) = explicit.get(&role) {
+                if role_candidates.iter().any(|owner| owner == explicit_owner) {
+                    selected_roles.insert(role, explicit_owner.clone());
+                } else {
+                    // Reported even when nothing registered for the role
+                    // at all; the built-in (if any) is retained, never a
+                    // quietly substituted competitor.
+                    shared.diagnostic(
+                        None,
+                        format!(
+                            "role '{role}' explicitly selected '{explicit_owner}', but that owner did not register it"
+                        ),
+                    );
+                    if let Some(bundled) = retain_bundled {
+                        selected_roles.insert(role, bundled);
+                    }
+                }
+                continue;
+            }
+            let builtin_present = !bundled_candidates.is_empty() || native_tool_role(&role);
+            match resolve_role(None, &user_candidates, builtin_present) {
+                RoleChoice::Selected(owner) | RoleChoice::SoleAuto(owner) => {
+                    selected_roles.insert(role, owner);
+                }
+                RoleChoice::Ambiguous { owners, .. } => {
+                    shared.diagnostic(
+                        None,
+                        format!(
+                            "multiple extensions register role '{role}' ({}) with no selection; {}",
+                            owners.join(", "),
+                            match &retain_bundled {
+                                Some(bundled) => {
+                                    format!("keeping the built-in implementation ({bundled})")
+                                }
+                                None if native_tool_role(&role) => {
+                                    "keeping the native built-in tool".to_string()
+                                }
+                                None => "activating none of them".to_string(),
+                            }
+                        ),
+                    );
+                    if let Some(bundled) = retain_bundled {
+                        selected_roles.insert(role, bundled);
+                    }
+                }
+                RoleChoice::None => {
+                    if bundled_candidates.len() == 1 {
+                        selected_roles.insert(role, bundled_candidates[0].clone());
+                    } else if bundled_candidates.len() > 1 {
+                        shared.diagnostic(
+                            None,
+                            format!(
+                                "multiple bundled extensions register role '{role}' ({})",
+                                bundled_candidates.join(", ")
+                            ),
+                        );
+                    }
+                }
+                RoleChoice::MissingExplicit { .. } => {
+                    unreachable!("explicit selection handled above; no explicit owner here")
+                }
+            }
+        }
+    }
+
+    let diagnostics = shared.diagnostics.lock().unwrap().clone();
+    let checks = shared.checks.lock().unwrap().clone();
+    let contribution_owners = shared.contributor_owners.lock().unwrap().clone();
+    let contribution_exports = shared.contribution_exports.lock().unwrap().clone();
+    let owners: Vec<String> = shared
+        .committed_owners
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+    let mut export_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (owner, export) in shared.functions.lock().unwrap().keys() {
+        export_names
+            .entry(owner.clone())
+            .or_default()
+            .push(export.clone());
+    }
+
+    let tool_checks = shared.tool_checks.lock().unwrap().clone();
+    let tool_defs = shared.tool_defs.lock().unwrap().clone();
+
+    let owner = LuaHostOwner::with_shared(lua, shared.clone());
+    let handle = spawn_owner(owner);
+    // `Shared` (reachable from the VM closures) holds only a Weak to
+    // the handle; `Loaded` keeps the strong guard. Dropping `Loaded`
+    // therefore drops the last strong sender owned here and the owner
+    // task can exit — no permanent self-cycle.
+    let handle_guard = Arc::new(handle.clone());
+    *shared.handle.lock().unwrap() = Some(Arc::downgrade(&handle_guard));
+    maybe_spawn_drain(&shared);
+
+    Ok(Loaded {
+        host: handle,
+        diagnostics,
+        contribution_owners,
+        selected_roles,
+        checks,
+        contribution_exports,
+        export_names,
+        owners,
+        tool_checks,
+        tool_defs,
+        shared,
+        _handle_guard: handle_guard,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{
+        Appender, DirectModel, EntryData, HistoryView, Outcome, Pos, Status, Tools,
+    };
+    use crate::extensions::{CallbackOutcome, collect_feedback};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::{Barrier, oneshot};
+
+    // ---- deterministic offline fakes (scripted services only) ----
+
+    struct FakeView {
+        records: Vec<crate::contracts::Record>,
+        barrier: Option<Arc<Barrier>>,
+        entered: Option<Arc<Mutex<Option<oneshot::Sender<()>>>>>,
+        release: Option<Arc<Mutex<Option<oneshot::Receiver<()>>>>>,
+    }
+
+    impl FakeView {
+        fn new(records: Vec<crate::contracts::Record>) -> Arc<FakeView> {
+            Arc::new(FakeView {
+                records,
+                barrier: None,
+                entered: None,
+                release: None,
+            })
+        }
+        fn barrier_view(text: &str, barrier: Arc<Barrier>) -> Arc<FakeView> {
+            Arc::new(FakeView {
+                records: vec![user_record(1, text)],
+                barrier: Some(barrier),
+                entered: None,
+                release: None,
+            })
+        }
+        fn blocked_view(
+            entered: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+            release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+        ) -> Arc<FakeView> {
+            Arc::new(FakeView {
+                records: vec![user_record(1, "late")],
+                barrier: None,
+                entered: Some(entered),
+                release: Some(release),
+            })
+        }
+    }
+
+    fn user_record(pos: Pos, text: &str) -> crate::contracts::Record {
+        crate::contracts::Record {
+            pos,
+            entry: Entry::User(text.to_string()),
+        }
+    }
+
+    fn ext_record(
+        pos: Pos,
+        owner: &str,
+        kind: &str,
+        payload: JsonValue,
+    ) -> crate::contracts::Record {
+        crate::contracts::Record {
+            pos,
+            entry: Entry::Extension(ExtensionEntry {
+                owner: owner.to_string(),
+                kind: kind.to_string(),
+                payload,
+            }),
+        }
+    }
+
+    impl HistoryView for FakeView {
+        fn read(
+            &self,
+            first: Pos,
+            last: Pos,
+        ) -> Pending<'_, ResultOf<Vec<crate::contracts::Record>>> {
+            let records = self
+                .records
+                .iter()
+                .filter(|record| record.pos >= first && record.pos <= last)
+                .cloned()
+                .collect::<Vec<_>>();
+            let barrier = self.barrier.clone();
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            Box::pin(async move {
+                if let Some(entered) = entered {
+                    if let Some(sender) = entered.lock().unwrap().take() {
+                        let _ = sender.send(());
+                    }
+                }
+                if let Some(barrier) = barrier {
+                    barrier.wait().await;
+                }
+                if let Some(release) = release {
+                    let receiver = release.lock().unwrap().take();
+                    if let Some(mut receiver) = receiver {
+                        let _ = (&mut receiver).await;
+                    }
+                }
+                Ok(records)
+            })
+        }
+        fn bound(&self) -> Pos {
+            self.records.last().map(|record| record.pos).unwrap_or(0)
+        }
+    }
+
+    struct FakeAppender {
+        entries: Arc<Mutex<Vec<Entry>>>,
+        signal: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    }
+
+    impl FakeAppender {
+        fn new() -> (Arc<FakeAppender>, Arc<Mutex<Vec<Entry>>>) {
+            let entries = Arc::new(Mutex::new(Vec::new()));
+            (
+                Arc::new(FakeAppender {
+                    entries: entries.clone(),
+                    signal: Arc::new(Mutex::new(None)),
+                }),
+                entries,
+            )
+        }
+    }
+
+    impl Appender for FakeAppender {
+        fn append(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+            let mut entries = self.entries.lock().unwrap();
+            entries.push(entry);
+            let pos = entries.len() as u64;
+            if let Some(sender) = self.signal.lock().unwrap().take() {
+                let _ = sender.send(());
+            }
+            Box::pin(async move { Ok(pos) })
+        }
+    }
+
+    struct FakeDirect {
+        seen: Arc<Mutex<Vec<(Option<String>, usize)>>>,
+    }
+
+    impl DirectModel for FakeDirect {
+        fn request(
+            &self,
+            req: DirectRequest,
+            _cancel: CancelToken,
+        ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((req.model.clone(), req.input.len()));
+            let text = format!(
+                "model:{}:{}",
+                req.model.as_deref().unwrap_or("default"),
+                req.input.len()
+            );
+            Box::pin(async move {
+                Ok(crate::contracts::Reply {
+                    text,
+                    calls: Vec::new(),
+                })
+            })
+        }
+    }
+
+    struct NestedTools {
+        host: Arc<Mutex<Option<HostHandle>>>,
+        seen: Arc<Mutex<Vec<(String, String, Option<String>, Generation)>>>,
+    }
+
+    impl Tools for NestedTools {
+        fn definitions(&self) -> Vec<Definition> {
+            vec![Definition {
+                name: "read".to_string(),
+                schema: "{}".to_string(),
+            }]
+        }
+        fn run(&self, _call: Call) -> Pending<'_, Outcome> {
+            Box::pin(async move {
+                Outcome {
+                    id: String::new(),
+                    status: Status::Failed,
+                    content: "direct run unsupported".to_string(),
+                }
+            })
+        }
+        fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
+            self.seen.lock().unwrap().push((
+                call.id.clone(),
+                call.name.clone(),
+                ctx.parent.clone(),
+                ctx.generation,
+            ));
+            let host = self.host.lock().unwrap().clone();
+            Box::pin(async move {
+                let Some(host) = host else {
+                    return Outcome {
+                        id: call.id.clone(),
+                        status: Status::Failed,
+                        content: "no host".to_string(),
+                    };
+                };
+                let args: JsonValue = serde_json::from_str(&call.args).unwrap_or(JsonValue::Null);
+                let req = InvokeRequest::new(
+                    host.generation(),
+                    host.cancel_token(),
+                    "reader",
+                    "tool.read",
+                    CallbackKind::Tool,
+                    vec![json!({"id": call.id, "name": call.name, "args": args})],
+                );
+                match host.invoke(req).await {
+                    Ok(value) => Outcome {
+                        id: call.id.clone(),
+                        status: Status::Succeeded,
+                        content: value
+                            .as_str()
+                            .map(|text| text.to_string())
+                            .unwrap_or_default(),
+                    },
+                    Err(fault) => Outcome {
+                        id: call.id.clone(),
+                        status: Status::Failed,
+                        content: format!("{fault:?}"),
+                    },
+                }
+            })
+        }
+    }
+
+    fn bundled(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(owner, source)| (owner.to_string(), source.to_string()))
+            .collect()
+    }
+
+    fn req(
+        loaded: &Loaded,
+        owner: &str,
+        export: &str,
+        kind: CallbackKind,
+        args: Vec<JsonValue>,
+    ) -> InvokeRequest {
+        InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            owner,
+            export,
+            kind,
+            args,
+        )
+    }
+
+    async fn call_ok(
+        loaded: &Loaded,
+        owner: &str,
+        export: &str,
+        kind: CallbackKind,
+        args: Vec<JsonValue>,
+    ) -> JsonValue {
+        loaded
+            .host
+            .invoke(req(loaded, owner, export, kind, args))
+            .await
+            .unwrap_or_else(|err| panic!("invoke {owner}.{export} failed: {err:?}"))
+    }
+
+    fn write_file(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    const COUNTER: &str = r#"
+local count = 0
+return {
+    setup = function(opts)
+        count += 1
+        local current = opts.start or 0
+        mote.provide("counter", {
+            setup_count = function() return count end,
+            bump = function()
+                current += 1
+                return current
+            end,
+        })
+    end,
+}
+"#;
+
+    #[tokio::test]
+    async fn options_disabled_and_unlisted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // An unlisted file sitting next to init must never load.
+        write_file(
+            dir.path(),
+            "unlisted.luau",
+            r#"return { setup = function() mote.provide("x", { v = function() return 1 end }) end }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"return {
+                { "counter", opts = { start = 40 } },
+                { "off-plugin", enabled = false },
+            }"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[
+                ("counter", COUNTER),
+                (
+                    "off-plugin",
+                    r#"return { setup = function() mote.provide("x", { v = function() return 2 end }) end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        // Options reach setup; bump works from the supplied start.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "counter.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(41)
+        );
+        // setup ran exactly once for this load.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "counter.setup_count",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+        // Disabled owner never ran.
+        assert!(
+            loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    "off-plugin",
+                    "x.v",
+                    CallbackKind::Export,
+                    vec![]
+                ))
+                .await
+                .is_err()
+        );
+        // Unlisted file never loaded.
+        assert!(
+            loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    "unlisted.luau",
+                    "x.v",
+                    CallbackKind::Export,
+                    vec![]
+                ))
+                .await
+                .is_err()
+        );
+        assert!(!loaded.owners().contains(&"off-plugin".to_string()));
+    }
+
+    #[tokio::test]
+    async fn inline_import_and_ordinary_require() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "fmt.luau",
+            r#"return { shout = function(s) return s .. "!" end }"#,
+        );
+        write_file(
+            dir.path(),
+            "helper.luau",
+            r#"
+local fmt = require("./fmt.luau")
+return {
+    setup = function(opts)
+        mote.provide("helper", {
+            get = function() return fmt.shout(opts.msg) end,
+        })
+    end,
+}
+"#,
+        );
+        write_file(
+            dir.path(),
+            "specs.luau",
+            r#"return { { "./helper.luau", opts = { msg = "hi" } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"
+mote.provide("inline-top", { v = function() return "top" end })
+return {
+    { import = "specs.luau" },
+    {
+        name = "inline-entry-owner",
+        setup = function(_opts)
+            mote.provide("inline-entry", { v = function() return "entry" end })
+        end,
+    },
+}
+"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(
+            call_ok(
+                &loaded,
+                INIT_OWNER,
+                "inline-top.v",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!("top")
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "inline-entry-owner",
+                "inline-entry.v",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!("entry")
+        );
+        // Explicit import + ordinary require of a plain module works, and
+        // the required module did not become a plugin itself.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "./helper.luau",
+                "helper.get",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!("hi!")
+        );
+        assert!(
+            loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    "./fmt.luau",
+                    "shout",
+                    CallbackKind::Export,
+                    vec![json!("x")]
+                ))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_setup_is_transactional() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "bad",
+                    r#"
+return {
+    setup = function()
+        mote.provide("x", { v = function() return "partial" end })
+        mote.on("evt", function() end)
+        error("boom")
+    end,
+}
+"#,
+                ),
+                (
+                    "good",
+                    r#"return { setup = function() mote.provide("y", { v = function() return "ok" end }) end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.owner.as_deref() == Some("bad") && d.message.contains("boom"))
+        );
+        // Partial registrations from the failed owner are gone.
+        assert!(loaded.exports_of("bad").is_empty());
+        assert!(
+            loaded
+                .host
+                .invoke(req(&loaded, "bad", "x.v", CallbackKind::Export, vec![]))
+                .await
+                .is_err()
+        );
+        // Other owners continue loading.
+        assert_eq!(
+            call_ok(&loaded, "good", "y.v", CallbackKind::Export, vec![]).await,
+            json!("ok")
+        );
+    }
+
+    const CONTEXT_PLUGIN: &str = r#"
+return {
+    setup = function()
+        mote.register_context({
+            select = function()
+                return { { kind = "new", message = { kind = "instruction", text = "SELTAG" } } }
+            end,
+            compact = function() return nil end,
+        })
+    end,
+}
+"#;
+
+    #[tokio::test]
+    async fn explicit_selection_wins_in_both_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"
+mote.use("context.manager", "b-plugin")
+return {}
+"#,
+        );
+        let a = CONTEXT_PLUGIN.replace("SELTAG", "from-a");
+        let b = CONTEXT_PLUGIN.replace("SELTAG", "from-b");
+        for order in [
+            vec![("a-plugin", a.as_str()), ("b-plugin", b.as_str())],
+            vec![("b-plugin", b.as_str()), ("a-plugin", a.as_str())],
+        ] {
+            let loaded = load(Some(&init), bundled(&order)).await.unwrap();
+            assert_eq!(loaded.selected("context.manager"), Some("b-plugin"));
+            let picked = loaded.selected("context.manager").unwrap().to_string();
+            let value = call_ok(
+                &loaded,
+                &picked,
+                "context.select",
+                CallbackKind::ContextSelect,
+                vec![json!({})],
+            )
+            .await;
+            assert_eq!(value[0]["message"]["text"], json!("from-b"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_missing_and_sole_roles() {
+        // Bundled defaults are the baseline, not competitors: a sole
+        // user candidate wins over the bundled default automatically,
+        // in either declaration order.
+        let bundled_ctx = CONTEXT_PLUGIN.replace("SELTAG", "from-bundled");
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "userctx.luau",
+            &CONTEXT_PLUGIN.replace("SELTAG", "from-user"),
+        );
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"return { { "./userctx.luau" } }"#,
+        );
+        for bundled_first in [true, false] {
+            let pair: Vec<(String, String)> = if bundled_first {
+                vec![
+                    ("bundled.ctx".to_string(), bundled_ctx.clone()),
+                    ("extra-tool".to_string(), COUNTER.to_string()),
+                ]
+            } else {
+                vec![
+                    ("extra-tool".to_string(), COUNTER.to_string()),
+                    ("bundled.ctx".to_string(), bundled_ctx.clone()),
+                ]
+            };
+            let loaded = load(Some(&init), pair).await.unwrap();
+            assert_eq!(
+                loaded.selected("context.manager"),
+                Some("./userctx.luau"),
+                "sole user candidate must win over bundled default"
+            );
+        }
+        // Bundled default alone is selected.
+        let loaded = load(None, bundled(&[("bundled.ctx", &bundled_ctx)]))
+            .await
+            .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        // Sole user candidate with no bundled default is automatic too.
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("./userctx.luau"));
+        // Two unselected user candidates: warn and retain the bundled
+        // default (order-independent).
+        write_file(
+            dir.path(),
+            "userctx2.luau",
+            &CONTEXT_PLUGIN.replace("SELTAG", "from-user-2"),
+        );
+        let init_two = write_file(
+            dir.path(),
+            "init-two.luau",
+            r#"return { { "./userctx.luau" }, { "./userctx2.luau" } }"#,
+        );
+        let loaded = load(Some(&init_two), bundled(&[("bundled.ctx", &bundled_ctx)]))
+            .await
+            .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        assert!(loaded.diagnostics.iter().any(|d| {
+            d.message.contains("context.manager")
+                && d.message.contains("./userctx.luau")
+                && d.message.contains("./userctx2.luau")
+        }));
+        // Missing explicit selection is reported even when nothing at
+        // all registered for the role.
+        let init_ghost = write_file(
+            dir.path(),
+            "init-ghost.luau",
+            r#"mote.use("context.manager", "ghost") return {}"#,
+        );
+        let loaded = load(Some(&init_ghost), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("context.manager"), None);
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| { d.message.contains("ghost") && d.message.contains("context.manager") })
+        );
+        // Missing explicit with a bundled default: reported, built-in
+        // retained (never a quietly substituted competitor).
+        let loaded = load(Some(&init_ghost), bundled(&[("bundled.ctx", &bundled_ctx)]))
+            .await
+            .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        // Missing explicit for a tool role with no candidate is also
+        // reported (explicit names join the resolved role set).
+        let init_ghost_tool = write_file(
+            dir.path(),
+            "init-ghost-tool.luau",
+            r#"mote.use("tool.read", "ghost-tool") return {}"#,
+        );
+        let loaded = load(Some(&init_ghost_tool), bundled(&[])).await.unwrap();
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("ghost-tool") && d.message.contains("tool.read"))
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_roles_retain_native_builtin_when_competing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool_plugin = |tag: &str| {
+            format!(
+                r#"return {{ setup = function() mote.register_tool("read", function() return "{tag}" end) end }}"#
+            )
+        };
+        write_file(dir.path(), "reader-a.luau", &tool_plugin("a"));
+        write_file(dir.path(), "reader-b.luau", &tool_plugin("b"));
+        // Two user candidates for a native tool: warn, retain native
+        // (no Luau owner selected).
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"return { { "./reader-a.luau" }, { "./reader-b.luau" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.read"), None);
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("tool.read")
+                    && d.message.contains("./reader-a.luau")
+                    && d.message.contains("./reader-b.luau"))
+        );
+        // A sole user candidate for a native tool wins automatically.
+        let init_one = write_file(
+            dir.path(),
+            "init-one.luau",
+            r#"return { { "./reader-a.luau" } }"#,
+        );
+        let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.read"), Some("./reader-a.luau"));
+    }
+
+    #[tokio::test]
+    async fn tool_checks_and_definitions_accessible() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "guard",
+                r#"
+return {
+    setup = function()
+        mote.register_tool("read", function(_call) return "bytes" end, { type = "object" })
+        mote.register_tool({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
+        mote.check_tool("read", function(call)
+            if call.args.path == "secret.txt" then
+                return "blocked: secret.txt"
+            end
+            return nil
+        end)
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        // Definitions recorded for the session/tool system.
+        let defs = loaded.tool_definitions();
+        assert_eq!(defs.len(), 2);
+        let read_def = defs.iter().find(|def| def.name == "read").unwrap();
+        assert_eq!(read_def.owner, "guard");
+        assert!(read_def.schema.contains("\"type\":\"object\""));
+        let edit_def = defs.iter().find(|def| def.name == "edit").unwrap();
+        assert_eq!(edit_def.schema, "{\"type\":\"object\"}");
+        // Pre-dispatch checks are independently invocable by 2E.
+        let checks = loaded.tool_checks_for("read");
+        assert_eq!(checks.len(), 1);
+        let check = &checks[0];
+        assert_eq!(check.owner, "guard");
+        let denied = call_ok(
+            &loaded,
+            &check.owner,
+            &check.export,
+            CallbackKind::Tool,
+            vec![json!({"id": "c1", "name": "read", "args": {"path": "secret.txt"}})],
+        )
+        .await;
+        assert_eq!(denied, json!("blocked: secret.txt"));
+        let allowed = call_ok(
+            &loaded,
+            &check.owner,
+            &check.export,
+            CallbackKind::Tool,
+            vec![json!({"id": "c2", "name": "read", "args": {"path": "README.md"}})],
+        )
+        .await;
+        assert_eq!(allowed, JsonValue::Null);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_event_dispatch_for_session() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "counter",
+                r#"
+local accepted = 0
+return {
+    setup = function()
+        mote.on("tool_result_accepted", function(result)
+            if result.status == "succeeded" then
+                accepted += 1
+            end
+            return result.name
+        end)
+        mote.provide("state", { accepted = function() return accepted end })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.listeners().len(), 1);
+        assert_eq!(loaded.listeners()[0].event, "tool_result_accepted");
+        // Awaited dispatch (the session's accepted-result lifecycle).
+        let results = loaded
+            .dispatch_event(
+                "tool_result_accepted",
+                json!({"name": "read", "status": "succeeded"}),
+                None,
+            )
+            .await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].as_ref().unwrap(), &json!("read"));
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "state.accepted",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+        // Queued publish also reaches the same listener.
+        loaded.publish(
+            "tool_result_accepted",
+            json!({"name": "edit", "status": "succeeded"}),
+        );
+        for _ in 0..100 {
+            let seen = call_ok(
+                &loaded,
+                "counter",
+                "state.accepted",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await;
+            if seen == json!(2) {
+                break;
+            }
+        }
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "state.accepted",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn no_event_delivery_before_yield() {
+        let (appender, entries) = FakeAppender::new();
+        let (signal_tx, signal_rx) = oneshot::channel();
+        *appender.signal.lock().unwrap() = Some(signal_tx);
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "listener",
+                    r#"
+local seen = 0
+return {
+    setup = function()
+        mote.on("ping", function(_payload)
+            seen += 1
+            mote.record_extension("pinged", {})
+        end)
+        mote.provide("state", { seen = function() return seen end })
+    end,
+}
+"#,
+                ),
+                (
+                    "publisher",
+                    r#"
+return {
+    setup = function()
+        mote.provide("pub", {
+            fire_and_peek = function()
+                mote.emit("ping", {})
+                local state = mote.get("listener", "state.seen")
+                return state()
+            end,
+        })
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.appender = Some(appender.clone());
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "publisher",
+            "pub.fire_and_peek",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        // No yield between emit and peek: the listener has not run yet.
+        assert_eq!(loaded.host.invoke(invoke).await.unwrap(), json!(0));
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal_rx)
+            .await
+            .expect("listener should run after publisher returns")
+            .unwrap();
+        assert_eq!(entries.lock().unwrap().len(), 1);
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_events_keep_emitted_generation() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "listener",
+                r#"
+local seen = 0
+return {
+    setup = function()
+        mote.on("evt", function(_payload)
+            seen += 1
+        end)
+        mote.provide("state", { seen = function() return seen end })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        // Queue an event and retire its generation before the drainer
+        // can run (same-task publish+bump, no await in between). The
+        // stale event must be discarded, not re-stamped into gen 2.
+        loaded.publish("evt", json!({}));
+        loaded.host.bump_generation();
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(0)
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(0)
+        );
+        // A fresh publish in the current generation delivers normally.
+        loaded.publish("evt", json!({}));
+        for _ in 0..100 {
+            let seen = call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await;
+            if seen == json!(1) {
+                break;
+            }
+        }
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn private_globals_and_fresh_vm_per_load() {
+        let source = r#"
+return {
+    setup = function()
+        mote.provide("state", {
+            bump = function()
+                globals_counter = (globals_counter or 0) + 1
+                return globals_counter
+            end,
+            peek = function() return globals_counter end,
+        })
+    end,
+}
+"#;
+        let other = r#"
+return {
+    setup = function()
+        mote.provide("state", {
+            peek = function() return globals_counter end,
+        })
+    end,
+}
+"#;
+        let loaded = load(None, bundled(&[("one", source), ("two", other)]))
+            .await
+            .unwrap();
+        assert_eq!(
+            call_ok(&loaded, "one", "state.bump", CallbackKind::Export, vec![]).await,
+            json!(1)
+        );
+        assert_eq!(
+            call_ok(&loaded, "one", "state.bump", CallbackKind::Export, vec![]).await,
+            json!(2)
+        );
+        // The other plugin's private globals never saw the counter.
+        assert_eq!(
+            call_ok(&loaded, "two", "state.peek", CallbackKind::Export, vec![]).await,
+            JsonValue::Null
+        );
+        drop(loaded);
+        // A fresh load is a fresh VM: the counter resets.
+        let loaded = load(None, bundled(&[("one", source)])).await.unwrap();
+        assert_eq!(
+            call_ok(&loaded, "one", "state.bump", CallbackKind::Export, vec![]).await,
+            json!(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn exports_discovery_and_cross_plugin_call() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "stats",
+                    r#"return { setup = function() mote.provide("stats", { current = function() return 7 end }) end }"#,
+                ),
+                (
+                    "consumer",
+                    r#"
+return {
+    setup = function()
+        mote.provide("consumer", {
+            read = function()
+                local stats = mote.get("stats", "stats.current")
+                return stats()
+            end,
+        })
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            loaded.exports_of("stats"),
+            vec!["stats".to_string(), "stats.current".to_string()]
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "consumer",
+                "consumer.read",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(7)
+        );
+    }
+
+    #[tokio::test]
+    async fn events_delivered_after_return() {
+        let (appender, entries) = FakeAppender::new();
+        let (signal_tx, signal_rx) = oneshot::channel();
+        *appender.signal.lock().unwrap() = Some(signal_tx);
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "listener",
+                    r#"
+return {
+    setup = function()
+        mote.on("ping", function(payload)
+            mote.record_extension("pinged", payload)
+        end)
+    end,
+}
+"#,
+                ),
+                (
+                    "publisher",
+                    r#"
+return {
+    setup = function()
+        mote.provide("pub", {
+            fire = function()
+                mote.emit("ping", { n = 5 })
+                return "fired"
+            end,
+        })
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        let services = {
+            let mut services = HostServices::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.appender = Some(appender.clone());
+            services
+        };
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "publisher",
+            "pub.fire",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        assert_eq!(loaded.host.invoke(invoke).await.unwrap(), json!("fired"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal_rx)
+            .await
+            .expect("listener should run after publisher returns")
+            .unwrap();
+        let recorded = entries.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        match &recorded[0] {
+            Entry::Extension(ext) => {
+                assert_eq!(ext.owner, "listener");
+                assert_eq!(ext.kind, "pinged");
+                assert_eq!(ext.payload, json!({"n": 5}));
+            }
+            other => panic!("unexpected entry {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn events_delivered_after_yield() {
+        let (appender, entries) = FakeAppender::new();
+        let (signal_tx, signal_rx) = oneshot::channel();
+        *appender.signal.lock().unwrap() = Some(signal_tx);
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release = Arc::new(Mutex::new(Some(release_rx)));
+        let view: Arc<dyn HistoryView> =
+            FakeView::blocked_view(Arc::new(Mutex::new(None)), release.clone());
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "listener",
+                    r#"
+return {
+    setup = function()
+        mote.on("ping", function(payload)
+            mote.record_extension("pinged", payload)
+        end)
+    end,
+}
+"#,
+                ),
+                (
+                    "publisher",
+                    r#"
+return {
+    setup = function()
+        mote.provide("pub", {
+            fire_then_wait = function()
+                mote.emit("ping", { n = 9 })
+                local records = mote.history.read(1, 1)
+                return records[1].entry.text
+            end,
+        })
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.appender = Some(appender.clone());
+        services.history = Some(view.clone());
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "publisher",
+            "pub.fire_then_wait",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        let host = loaded.host.clone();
+        let publisher = tokio::spawn(async move { host.invoke(invoke).await });
+        // The listener runs while the publisher is still suspended in
+        // its history read — delivery happens after the yield, not only
+        // after the return.
+        tokio::time::timeout(std::time::Duration::from_secs(10), signal_rx)
+            .await
+            .expect("listener should run while publisher is suspended")
+            .unwrap();
+        assert!(!publisher.is_finished());
+        let _ = release_tx.send(());
+        let result = publisher.await.unwrap().unwrap();
+        assert_eq!(result, json!("late"));
+        assert_eq!(entries.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn per_coroutine_services_survive_yields() {
+        let barrier = Arc::new(Barrier::new(2));
+        let view_a: Arc<dyn HistoryView> = FakeView::barrier_view("view-a", barrier.clone());
+        let view_b: Arc<dyn HistoryView> = FakeView::barrier_view("view-b", barrier.clone());
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            read = function()
+                local records = mote.history.read(1, 1)
+                return records[1].entry.text
+            end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let make_req = |view: Arc<dyn HistoryView>| {
+            let mut services = HostServices::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.history = Some(view);
+            InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                "probe",
+                "probe.read",
+                CallbackKind::Export,
+                vec![],
+            )
+            .with_services(services)
+        };
+        let host = loaded.host.clone();
+        let req_a = make_req(view_a);
+        let req_b = make_req(view_b);
+        let (result_a, result_b) = tokio::join!(host.invoke(req_a), host.invoke(req_b));
+        let mut texts = vec![
+            result_a.unwrap().as_str().unwrap().to_string(),
+            result_b.unwrap().as_str().unwrap().to_string(),
+        ];
+        texts.sort();
+        // Each coroutine kept its own view across the barrier yield.
+        assert_eq!(texts, vec!["view-a".to_string(), "view-b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn nested_reviewer_reader_via_tools() {
+        let tools = Arc::new(NestedTools {
+            host: Arc::new(Mutex::new(None)),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "reader",
+                    r#"
+return {
+    setup = function()
+        mote.register_tool("read", function(call)
+            return "reader-bytes:" .. (call.args.path or "?")
+        end)
+    end,
+}
+"#,
+                ),
+                (
+                    "reviewer",
+                    r#"
+return {
+    setup = function()
+        mote.check("cite", function(_proposal)
+            local out = mote.tools.call("read", { path = "README.md" })
+            return out.content
+        end)
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        *tools.host.lock().unwrap() = Some(loaded.host.clone());
+        let check = loaded
+            .checks()
+            .iter()
+            .find(|check| check.owner == "reviewer")
+            .expect("reviewer check registered")
+            .clone();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.tools = Some(tools.clone());
+        services.tool_context = Some(ToolContext {
+            call_id: "outer-1".to_string(),
+            generation: loaded.host.generation(),
+            cancel: loaded.host.cancel_token(),
+            parent: Some("turn-1".to_string()),
+        });
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            &check.owner,
+            &check.export,
+            CallbackKind::CompletionCheck,
+            vec![json!({"text": "done"})],
+        )
+        .with_services(services);
+        let result = loaded.host.invoke(invoke).await.unwrap();
+        assert_eq!(result, json!("reader-bytes:README.md"));
+        let seen = tools.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, "read");
+        assert_eq!(seen[0].2.as_deref(), Some("outer-1"));
+        assert_eq!(seen[0].3, loaded.host.generation());
+    }
+
+    #[tokio::test]
+    async fn completion_checks_collect_independently() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "checker-a",
+                    r#"return { setup = function() mote.check("tests", function() return "add tests" end) end }"#,
+                ),
+                (
+                    "checker-b",
+                    r#"return { setup = function() mote.check("lint", function() error("linter down") end) end }"#,
+                ),
+                (
+                    "checker-c",
+                    r#"return { setup = function() mote.check("silent", function() return nil end) end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.checks().len(), 3);
+        let mut outcomes = Vec::new();
+        for check in loaded.checks() {
+            let result = loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    &check.owner,
+                    &check.export,
+                    CallbackKind::CompletionCheck,
+                    vec![json!({"text": "proposal"})],
+                ))
+                .await;
+            outcomes.push(CallbackOutcome {
+                owner: check.owner.clone(),
+                source: check.source.clone(),
+                result: match result {
+                    Ok(value) => Ok(value.as_str().map(str::to_string)),
+                    Err(fault) => Err(format!("{fault:?}")),
+                },
+            });
+        }
+        let batch = collect_feedback(outcomes);
+        assert_eq!(batch.feedback.len(), 1);
+        assert_eq!(batch.feedback[0].owner, "checker-a");
+        assert_eq!(batch.feedback[0].text, "add tests");
+        assert_eq!(batch.failures.len(), 1);
+        assert_eq!(batch.failures[0].owner, "checker-b");
+        assert!(batch.failures[0].message.contains("linter down"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_discards_stale_callbacks() {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let view: Arc<dyn HistoryView> = FakeView::blocked_view(
+            Arc::new(Mutex::new(Some(entered_tx))),
+            Arc::new(Mutex::new(Some(release_rx))),
+        );
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(
+            None,
+            bundled(&[(
+                "worker",
+                r#"
+local counter = 0
+return {
+    setup = function()
+        mote.provide("worker", {
+            bump = function()
+                counter += 1
+                return counter
+            end,
+            block = function()
+                local _records = mote.history.read(1, 1)
+                mote.record_extension("after", {})
+                return "done"
+            end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "worker",
+                "worker.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+        let generation_1 = loaded.host.generation();
+        let mut services = HostServices::new(
+            generation_1,
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.history = Some(view);
+        services.appender = Some(appender.clone());
+        let blocked_req = InvokeRequest::new(
+            generation_1,
+            loaded.host.cancel_token(),
+            "worker",
+            "worker.block",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        let host = loaded.host.clone();
+        let blocked = tokio::spawn(async move { host.invoke(blocked_req).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .expect("blocked callback should reach its history read")
+            .unwrap();
+        // Retire the generation while the callback is suspended.
+        let generation_2 = loaded.host.bump_generation();
+        assert_eq!(generation_2, generation_1 + 1);
+        let _ = release_tx.send(());
+        let stale_result = blocked.await.unwrap();
+        assert!(
+            matches!(stale_result, Err(Fault::Cancelled)),
+            "stale invoke should be cancelled, got {stale_result:?}"
+        );
+        // The stale callback never recorded, and a fresh-generation
+        // invoke on the same VM still works with its counter intact.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "worker",
+                "worker.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(2)
+        );
+        assert!(entries.lock().unwrap().is_empty());
+        // Stale-generation requests are rejected before reaching the VM.
+        let stale_req = InvokeRequest::new(
+            generation_1,
+            CancelToken::new(),
+            "worker",
+            "worker.bump",
+            CallbackKind::Export,
+            vec![],
+        );
+        assert!(matches!(
+            loaded.host.invoke(stale_req).await,
+            Err(Fault::Cancelled)
+        ));
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "worker",
+                "worker.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn history_record_model_and_json_services() {
+        let view: Arc<dyn HistoryView> = FakeView::new(vec![
+            ext_record(1, "x", "note", json!({"covered_through": 3, "v": 1})),
+            user_record(2, "hello"),
+        ]);
+        let (appender, entries) = FakeAppender::new();
+        let direct_seen = Arc::new(Mutex::new(Vec::new()));
+        let direct: Arc<dyn DirectModel> = Arc::new(FakeDirect {
+            seen: direct_seen.clone(),
+        });
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            run = function()
+                local latest = mote.history.latest("x", "covered_through")
+                local records = mote.history.read(1, 2)
+                local pos = mote.record_extension("note", { covered_through = 2 })
+                local est = mote.estimate("abcd")
+                local rep = mote.model.request({ input = { { kind = "instruction", text = "hi" } } })
+                local dec = mote.json.decode('{\"c\":[]}');
+                return {
+                    latest_pos = latest.pos,
+                    latest_v = latest.entry.payload.v,
+                    count = #records,
+                    second = records[2].entry.text,
+                    pos = pos,
+                    est = est,
+                    model = rep.text,
+                    enc_empty_list = mote.json.encode({ a = mote.array() }),
+                    enc_decoded = mote.json.encode(dec.c),
+                    enc_object = mote.json.encode({}),
+                }
+            end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.history = Some(view);
+        services.appender = Some(appender.clone());
+        services.direct_model = Some(direct);
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "probe",
+            "probe.run",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        let result = loaded.host.invoke(invoke).await.unwrap();
+        assert_eq!(result["latest_pos"], json!(1));
+        assert_eq!(result["latest_v"], json!(1));
+        assert_eq!(result["count"], json!(2));
+        assert_eq!(result["second"], json!("hello"));
+        assert_eq!(result["pos"], json!(1));
+        assert_eq!(result["est"], json!(1));
+        assert_eq!(result["model"], json!("model:default:1"));
+        assert_eq!(result["enc_empty_list"], json!("{\"a\":[]}"));
+        assert_eq!(result["enc_decoded"], json!("[]"));
+        assert_eq!(result["enc_object"], json!("{}"));
+        assert_eq!(direct_seen.lock().unwrap().clone(), vec![(None, 1)]);
+        let recorded = entries.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        match &recorded[0] {
+            Entry::Extension(ext) => {
+                assert_eq!(ext.owner, "probe");
+                assert_eq!(ext.kind, "note");
+                assert_eq!(ext.payload, json!({"covered_through": 2}));
+            }
+            other => panic!("unexpected entry {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn store_io_round_trips_raw_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let store: Arc<dyn ByteStore> =
+            Arc::new(crate::store::FileByteStore::new(dir.path()).unwrap());
+        let loaded = load(
+            None,
+            bundled(&[(
+                "store-probe",
+                r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            run = function(dir)
+                local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
+                mote.store.io.append(handle, "a\0b\n")
+                local confirmed = mote.store.io.sync(handle)
+                local bytes = mote.store.io.read_at(handle, 0, 4)
+                local listed = mote.store.io.list(dir .. "/sub")
+                return {
+                    confirmed = confirmed,
+                    len = #bytes,
+                    second_byte = string.byte(bytes, 2),
+                    listed_name = listed[1].name,
+                    listed_len = listed[1].len,
+                }
+            end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.store_io = Some(store);
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "store-probe",
+            "probe.run",
+            CallbackKind::Export,
+            vec![json!(
+                std::fs::canonicalize(dir.path()).unwrap().to_str().unwrap()
+            )],
+        )
+        .with_services(services);
+        let result = loaded.host.invoke(invoke).await.unwrap();
+        assert_eq!(result["confirmed"], json!(4));
+        assert_eq!(result["len"], json!(4));
+        assert_eq!(result["second_byte"], json!(0));
+        assert_eq!(result["listed_name"], json!("data.bin"));
+        assert_eq!(result["listed_len"], json!(4));
+        assert_eq!(
+            std::fs::read(dir.path().join("sub/data.bin")).unwrap(),
+            b"a\0b\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn role_registrations_invoke_through_exports() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "everything",
+                r#"
+return {
+    setup = function()
+        mote.register_context({
+            select = function() return mote.array() end,
+            compact = function() return nil end,
+        })
+        mote.register_store({
+            list = function() return mote.array() end,
+            create = function() return nil end,
+            open = function() return nil end,
+            read = function() return nil end,
+            fork = function() return nil end,
+            append = function() return nil end,
+        })
+        mote.register_prompt(function(_ctx) return "built" end)
+        mote.contribute(function(_ctx) return "extra guidance" end)
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("everything"));
+        assert_eq!(loaded.selected("session.store"), Some("everything"));
+        assert_eq!(loaded.selected("prompt.builder"), Some("everything"));
+        assert_eq!(loaded.contribution_owners, vec!["everything".to_string()]);
+        assert_eq!(
+            loaded.contribution_exports(),
+            &[("everything".to_string(), "prompt.contribute".to_string())]
+        );
+        // Empty Luau arrays read back as JSON arrays through the host.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "everything",
+                "context.select",
+                CallbackKind::ContextSelect,
+                vec![json!({})]
+            )
+            .await,
+            JsonValue::Array(vec![])
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "everything",
+                "store.list",
+                CallbackKind::StoreList,
+                vec![]
+            )
+            .await,
+            JsonValue::Array(vec![])
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "everything",
+                "prompt.build",
+                CallbackKind::Export,
+                vec![json!({})]
+            )
+            .await,
+            json!("built")
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "everything",
+                "prompt.contribute",
+                CallbackKind::PromptContribution,
+                vec![json!({})]
+            )
+            .await,
+            json!("extra guidance")
+        );
+        assert!(
+            loaded
+                .exports_of("everything")
+                .contains(&"store.append".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn use_is_configuration_only_and_transactional() {
+        let bundled_ctx = CONTEXT_PLUGIN.replace("SELTAG", "from-bundled");
+        // A plugin setup calling mote.use fails (configuration-only)
+        // and leaks no explicit selection.
+        let loaded = load(
+            None,
+            bundled(&[
+                ("bundled.ctx", &bundled_ctx),
+                (
+                    "bad-use",
+                    r#"
+return {
+    setup = function()
+        mote.use("context.manager", "bad-use")
+        mote.provide("x", { v = function() return 1 end })
+    end,
+}
+"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        assert!(
+            loaded.diagnostics.iter().any(|d| {
+                d.owner.as_deref() == Some("bad-use") && d.message.contains("mote.use")
+            })
+        );
+        assert!(
+            !loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("explicitly selected 'bad-use'"))
+        );
+        assert!(loaded.exports_of("bad-use").is_empty());
+        // A successful init evaluation commits its selections; a failed
+        // init evaluation discards them (no missing-explicit ghost).
+        let dir = tempfile::tempdir().unwrap();
+        let init_bad = write_file(
+            dir.path(),
+            "init-bad.luau",
+            r#"mote.use("context.manager", "ghost") error("init boom")"#,
+        );
+        let loaded = load(Some(&init_bad), bundled(&[("bundled.ctx", &bundled_ctx)]))
+            .await
+            .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.owner.as_deref() == Some(INIT_OWNER) && d.message.contains("init boom"))
+        );
+        assert!(
+            !loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("explicitly selected 'ghost'"))
+        );
+        // Inline setup calling mote.use inside a failing setup also
+        // discards only its own pending selection.
+        let init_inline = write_file(
+            dir.path(),
+            "init-inline.luau",
+            r#"
+return {
+    {
+        name = "inline-bad",
+        setup = function()
+            mote.use("context.manager", "inline-bad")
+            error("inline boom")
+        end,
+    },
+}
+"#,
+        );
+        let loaded = load(
+            Some(&init_inline),
+            bundled(&[("bundled.ctx", &bundled_ctx)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
+        assert!(
+            !loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("explicitly selected 'inline-bad'"))
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_setup_leaks_no_events() {
+        let listener = r#"
+local seen = 0
+return {
+    setup = function()
+        mote.on("evt", function(_payload)
+            seen += 1
+        end)
+        mote.provide("state", { seen = function() return seen end })
+    end,
+}
+"#;
+        // Emitter registers its own listener, emits, then fails setup:
+        // neither its registrations nor the queued event may leak —
+        // not even to the already-committed listener plugin.
+        let bad_emitter = r#"
+return {
+    setup = function()
+        mote.on("evt", function(_payload) end)
+        mote.provide("pub", { fire = function() return "x" end })
+        mote.emit("evt", {})
+        error("emitter boom")
+    end,
+}
+"#;
+        let loaded = load(
+            None,
+            bundled(&[("listener", listener), ("bad-emitter", bad_emitter)]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.exports_of("bad-emitter").is_empty());
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(0)
+        );
+        for _ in 0..20 {
+            let seen = call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await;
+            assert_eq!(seen, json!(0));
+        }
+        // Positive control: a successful setup's emit is delivered.
+        let good_emitter = r#"
+return {
+    setup = function()
+        mote.emit("evt", {})
+    end,
+}
+"#;
+        let loaded = load(
+            None,
+            bundled(&[("listener", listener), ("good-emitter", good_emitter)]),
+        )
+        .await
+        .unwrap();
+        for _ in 0..100 {
+            let seen = call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await;
+            if seen == json!(1) {
+                break;
+            }
+        }
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "listener",
+                "state.seen",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn json_null_sentinel_roundtrips() {
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            run = function()
+                local dec = mote.json.decode('{"a":null,"arr":[1,null,3],"o":{"b":null}}')
+                mote.record_extension("maybe", dec)
+                mote.record_extension("nothing", mote.null)
+                mote.record_extension("nothing2", lua.null)
+                mote.record_extension("nothing3", lua.null())
+                return {
+                    a_is_null = dec.a == mote.null,
+                    arr_is_null = dec.arr[2] == lua.null,
+                    arr_len = #dec.arr,
+                    o_is_null = dec.o.b == mote.null,
+                    enc = mote.json.encode(dec),
+                }
+            end,
+            is_null = function(v) return v == mote.null end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.appender = Some(appender.clone());
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "probe",
+            "probe.run",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        let result = loaded.host.invoke(invoke).await.unwrap();
+        assert_eq!(result["a_is_null"], json!(true));
+        assert_eq!(result["arr_is_null"], json!(true));
+        assert_eq!(result["arr_len"], json!(3));
+        assert_eq!(result["o_is_null"], json!(true));
+        let encoded: JsonValue = serde_json::from_str(result["enc"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"a": null, "arr": [1, null, 3], "o": {"b": null}})
+        );
+        let recorded = entries.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 4);
+        match &recorded[0] {
+            Entry::Extension(ext) => {
+                assert_eq!(ext.kind, "maybe");
+                assert_eq!(
+                    ext.payload,
+                    json!({"a": null, "arr": [1, null, 3], "o": {"b": null}})
+                );
+            }
+            other => panic!("unexpected entry {other:?}"),
+        }
+        for entry in &recorded[1..] {
+            match entry {
+                Entry::Extension(ext) => assert_eq!(ext.payload, JsonValue::Null),
+                other => panic!("unexpected entry {other:?}"),
+            }
+        }
+        // Top-level JSON null arguments also arrive as the sentinel.
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "probe",
+                "probe.is_null",
+                CallbackKind::Export,
+                vec![JsonValue::Null],
+            )
+            .await,
+            json!(true)
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "probe",
+                "probe.is_null",
+                CallbackKind::Export,
+                vec![json!("x")],
+            )
+            .await,
+            json!(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn non_native_tool_conflict_activates_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool_plugin = |tag: &str| {
+            format!(
+                r#"return {{ setup = function() mote.register_tool("write", function() return "{tag}" end) end }}"#
+            )
+        };
+        write_file(dir.path(), "writer-a.luau", &tool_plugin("a"));
+        write_file(dir.path(), "writer-b.luau", &tool_plugin("b"));
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"return { { "./writer-a.luau" }, { "./writer-b.luau" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.write"), None);
+        let diagnostic = loaded
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("tool.write"))
+            .expect("conflict diagnostic");
+        assert!(diagnostic.message.contains("activating none of them"));
+        assert!(!diagnostic.message.contains("native"));
+    }
+
+    #[tokio::test]
+    async fn load_with_home_uses_fixture_home() {
+        let home = tempfile::tempdir().unwrap();
+        write_file(home.path(), "AGENTS.md", "fixture-home-guidance\n");
+        let project = tempfile::tempdir().unwrap();
+        let source = r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            discover = function(dir)
+                local found = mote.context.discover(dir)
+                if #found.agents == 0 then
+                    return "none"
+                end
+                return found.agents[1].text
+            end,
+        })
+    end,
+}
+"#;
+        let loaded = load_with_home(
+            None,
+            bundled(&[("probe", source)]),
+            Some(home.path().to_path_buf()),
+        )
+        .await
+        .unwrap();
+        let text = call_ok(
+            &loaded,
+            "probe",
+            "probe.discover",
+            CallbackKind::Export,
+            vec![json!(project.path().to_str().unwrap())],
+        )
+        .await;
+        assert!(text.as_str().unwrap().contains("fixture-home-guidance"));
+        // Explicit no-home load must not see the fixture home.
+        let loaded = load_with_home(None, bundled(&[("probe", source)]), None)
+            .await
+            .unwrap();
+        let text = call_ok(
+            &loaded,
+            "probe",
+            "probe.discover",
+            CallbackKind::Export,
+            vec![json!(project.path().to_str().unwrap())],
+        )
+        .await;
+        assert!(!text.as_str().unwrap().contains("fixture-home-guidance"));
+    }
+
+    #[tokio::test]
+    async fn empty_missing_and_side_effect_only_init_are_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nonexistent init path: quiet bundled defaults.
+        let loaded = load(
+            Some(&dir.path().join("does-not-exist.luau")),
+            bundled(&[("counter", COUNTER)]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "counter.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(1)
+        );
+        drop(loaded);
+        // Empty init file: quiet.
+        let empty = write_file(dir.path(), "init.luau", "");
+        let loaded = load(Some(&empty), bundled(&[("counter", COUNTER)]))
+            .await
+            .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        drop(loaded);
+        // Side-effect-only init (registers directly, returns nil): quiet,
+        // and its inline registrations are live.
+        let side_effect = write_file(
+            dir.path(),
+            "init-side.luau",
+            r#"mote.provide("top", { v = function() return "top" end })"#,
+        );
+        let loaded = load(Some(&side_effect), bundled(&[("counter", COUNTER)]))
+            .await
+            .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(
+            call_ok(&loaded, INIT_OWNER, "top.v", CallbackKind::Export, vec![]).await,
+            json!("top")
+        );
+    }
+
+    #[tokio::test]
+    async fn import_bare_name_falls_back_to_luau_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "plugins.luau",
+            r#"return { { "counter", opts = { start = 41 } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"return { { import = "plugins" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[("counter", COUNTER)]))
+            .await
+            .unwrap();
+        assert!(
+            !loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("import"))
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "counter",
+                "counter.bump",
+                CallbackKind::Export,
+                vec![]
+            )
+            .await,
+            json!(42)
+        );
+    }
+
+    #[tokio::test]
+    async fn inline_owners_have_private_envs_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"
+mote.provide("top", {
+    go = function() return mote.record_extension("top-kind", {}) end,
+})
+return {
+    {
+        name = "inline-one",
+        setup = function()
+            mote.provide("rec", {
+                go = function() return mote.record_extension("one-kind", {}) end,
+            })
+        end,
+    },
+    {
+        setup = function()
+            mote.provide("rec", {
+                go = function() return mote.record_extension("two-kind", {}) end,
+            })
+        end,
+    },
+    {
+        setup = function()
+            mote.provide("rec", {
+                go = function() return mote.record_extension("three-kind", {}) end,
+            })
+        end,
+    },
+    {
+        name = "inline-bad",
+        setup = function()
+            mote.provide("rec", {
+                go = function() return mote.record_extension("bad-kind", {}) end,
+            })
+            error("inline bad boom")
+        end,
+    },
+}
+"#,
+        );
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        // Both unnamed inline owners survive (no replacement), and the
+        // failing inline owner rolled back completely.
+        let unnamed: Vec<String> = loaded
+            .owners()
+            .iter()
+            .filter(|owner| owner.starts_with("init:inline:"))
+            .cloned()
+            .collect();
+        assert_eq!(unnamed.len(), 2, "owners: {:?}", loaded.owners());
+        assert_eq!(loaded.exports_of("inline-bad"), Vec::<String>::new());
+        assert!(loaded.diagnostics.iter().any(|d| {
+            d.owner.as_deref() == Some("inline-bad") && d.message.contains("inline bad boom")
+        }));
+        assert!(
+            loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    "inline-bad",
+                    "rec.go",
+                    CallbackKind::Export,
+                    vec![],
+                ))
+                .await
+                .is_err()
+        );
+        async fn record_as(
+            loaded: &Loaded,
+            appender: Arc<FakeAppender>,
+            owner: &str,
+            export: &str,
+        ) {
+            let mut services = HostServices::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.appender = Some(appender);
+            let invoke = InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                owner,
+                export,
+                CallbackKind::Export,
+                vec![],
+            )
+            .with_services(services);
+            loaded.host.invoke(invoke).await.unwrap();
+        }
+        let last_ext = |entries: &[Entry]| -> (String, String) {
+            match entries.last() {
+                Some(Entry::Extension(ext)) => (ext.owner.clone(), ext.kind.clone()),
+                other => panic!("unexpected last entry {other:?}"),
+            }
+        };
+        // Init's own callback still records as `init`, not as the last
+        // inline setup that ran against the shared init env.
+        record_as(&loaded, appender.clone(), INIT_OWNER, "top.go").await;
+        assert_eq!(
+            last_ext(&entries.lock().unwrap()),
+            ("init".to_string(), "top-kind".to_string())
+        );
+        record_as(&loaded, appender.clone(), "inline-one", "rec.go").await;
+        assert_eq!(
+            last_ext(&entries.lock().unwrap()),
+            ("inline-one".to_string(), "one-kind".to_string())
+        );
+        // Each unnamed inline callback records under its own owner.
+        let mut kinds = Vec::new();
+        for owner in &unnamed {
+            record_as(&loaded, appender.clone(), owner, "rec.go").await;
+            let (recorded_owner, kind) = last_ext(&entries.lock().unwrap());
+            assert_eq!(&recorded_owner, owner);
+            kinds.push(kind);
+        }
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            vec!["three-kind".to_string(), "two-kind".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn entry_data_shapes_round_trip() {
+        // Sanity anchor for the DTO shapes the host converts: an
+        // extension record produced by a fake view keeps its tagged
+        // entry shape when it crosses into Luau.
+        let view: Arc<dyn HistoryView> = FakeView::new(vec![ext_record(
+            7,
+            "someone",
+            "summary",
+            json!({"covered_through": 6}),
+        )]);
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+return {
+    setup = function()
+        mote.provide("probe", {
+            run = function()
+                local records = mote.history.read(1, 100)
+                local entry = records[1].entry
+                return { kind = entry.kind, owner = entry.owner, entry_kind = entry.entry_kind }
+            end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let mut services = HostServices::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.history = Some(view);
+        let invoke = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "probe",
+            "probe.run",
+            CallbackKind::Export,
+            vec![],
+        )
+        .with_services(services);
+        let result = loaded.host.invoke(invoke).await.unwrap();
+        assert_eq!(result["kind"], json!("extension"));
+        assert_eq!(result["owner"], json!("someone"));
+        assert_eq!(result["entry_kind"], json!("summary"));
+        let _ = EntryData::User {
+            text: String::new(),
+        };
+        let _ = AtomicUsize::new(0);
+        let _ = Pos::default();
+    }
+}

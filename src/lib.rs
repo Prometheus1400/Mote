@@ -1,6 +1,10 @@
 pub mod agent_loop;
+pub mod context;
 pub mod contracts;
+pub mod extensions;
 pub mod headless;
 pub mod prepare;
+pub mod runtime;
 pub mod session;
+pub mod store;
 pub mod tools;

@@ -1,9 +1,61 @@
 use std::sync::Arc;
 
 use crate::contracts::{
-    ActiveTurn, Entry, Fault, Model, Next, Pos, Prepare, Preview, Reply, Request, ResultOf,
-    StepEnd, Stop, Tools,
+    ActiveTurn, Call, Entry, Fault, Feedback, Model, Next, Outcome, Pending, Pos, Prepare, Preview,
+    Reply, Request, ResultOf, StepEnd, Stop, Tools,
 };
+
+/// Awaited after each tool outcome has been recorded in the session.
+/// Listeners observe accepted outcomes only; an error fails the turn
+/// before any further dispatch. The call carries the tool name for
+/// listener payloads.
+pub type OutcomeHook =
+    Arc<dyn Fn(Call, Outcome, Pos) -> Pending<'static, ResultOf<()>> + Send + Sync>;
+
+/// Awaited after each assistant reply has been accepted in the
+/// session, before any of its calls dispatch or a completion check
+/// runs. The host refreshes the bounded history view exposed to
+/// tool checks there, so they never see a view frozen before the
+/// accepted reply; an error fails the turn before dispatch.
+pub type AssistantHook = Arc<dyn Fn(Pos) -> Pending<'static, ResultOf<()>> + Send + Sync>;
+
+/// Verdict of an independent completion check on a proposed answer.
+pub enum CompletionCheck {
+    /// Accept the answer and close the turn.
+    Done,
+    /// Record the feedback as workflow entries and continue the turn.
+    Feedback(Vec<Feedback>),
+}
+
+/// Awaited when the model proposes a text-only answer. The closure
+/// records nothing itself; returning `Feedback` makes the loop record
+/// one workflow entry per item through `end_step(StepEnd::Workflow)`.
+pub type CompletionHook = Arc<
+    dyn Fn(Arc<dyn ActiveTurn>, Pos, String) -> Pending<'static, ResultOf<CompletionCheck>>
+        + Send
+        + Sync,
+>;
+
+/// Optional integration points wired by the headless host. The plain
+/// [`run`] entry point uses a hook-free value.
+#[derive(Clone)]
+pub struct LoopHooks {
+    pub prepare: Arc<dyn Prepare>,
+    pub after_assistant: Option<AssistantHook>,
+    pub after_outcome: Option<OutcomeHook>,
+    pub completion_check: Option<CompletionHook>,
+}
+
+impl LoopHooks {
+    pub fn new(prepare: Arc<dyn Prepare>) -> LoopHooks {
+        LoopHooks {
+            prepare,
+            after_assistant: None,
+            after_outcome: None,
+            completion_check: None,
+        }
+    }
+}
 
 pub async fn run(
     turn: Arc<dyn ActiveTurn>,
@@ -12,6 +64,19 @@ pub async fn run(
     tools: Arc<dyn Tools>,
     prepare: Arc<dyn Prepare>,
 ) -> ResultOf<()> {
+    run_with(turn, through, model, tools, LoopHooks::new(prepare)).await
+}
+
+/// [`run`] with host hooks: accepted-outcome listeners and independent
+/// completion checks. Without hooks this behaves exactly like [`run`].
+pub async fn run_with(
+    turn: Arc<dyn ActiveTurn>,
+    through: Pos,
+    model: Arc<dyn Model>,
+    tools: Arc<dyn Tools>,
+    hooks: LoopHooks,
+) -> ResultOf<()> {
+    let prepare = &hooks.prepare;
     let mut through = through;
 
     loop {
@@ -29,8 +94,15 @@ pub async fn run(
         };
 
         let calls = reply.calls.clone();
-        if let Err(fault) = turn.record(Entry::Assistant(reply)).await {
-            return fail(&turn, fault).await;
+        let proposal = reply.text.clone();
+        let assistant_pos = match turn.record(Entry::Assistant(reply)).await {
+            Ok(pos) => pos,
+            Err(fault) => return fail(&turn, fault).await,
+        };
+        if let Some(hook) = &hooks.after_assistant {
+            if let Err(fault) = hook(assistant_pos).await {
+                return fail(&turn, fault).await;
+            }
         }
 
         for call in &calls {
@@ -38,8 +110,35 @@ pub async fn run(
                 return fail(&turn, fault).await;
             }
             let outcome = tools.run(call.clone()).await;
-            if let Err(fault) = turn.record(Entry::Tool(outcome)).await {
-                return fail(&turn, fault).await;
+            let recorded = match turn.record(Entry::Tool(outcome.clone())).await {
+                Ok(pos) => pos,
+                Err(fault) => return fail(&turn, fault).await,
+            };
+            if let Some(hook) = &hooks.after_outcome {
+                if let Err(fault) = hook(call.clone(), outcome, recorded).await {
+                    return fail(&turn, fault).await;
+                }
+            }
+        }
+
+        if calls.is_empty() {
+            // No cap on completion-requested continuations (ADR 0054):
+            // each check decides when to stop asking for another step.
+            if let Some(check) = &hooks.completion_check {
+                match check(Arc::clone(&turn), assistant_pos, proposal).await {
+                    Ok(CompletionCheck::Feedback(items)) if !items.is_empty() => {
+                        match turn.end_step(StepEnd::Workflow(items)).await {
+                            Ok(Next::Continue(next)) => {
+                                through = next;
+                                continue;
+                            }
+                            Ok(Next::Closed) => return Ok(()),
+                            Err(fault) => return Err(fault),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(fault) => return fail(&turn, fault).await,
+                }
             }
         }
 
@@ -165,6 +264,7 @@ mod tests {
                 StepEnd::Tools => Ok(Next::Continue(self.last_pos())),
                 StepEnd::Answer => Ok(Next::Closed),
                 StepEnd::Failed(_) => Ok(Next::Closed),
+                StepEnd::Workflow(_) => Ok(Next::Continue(self.last_pos())),
             };
             Box::pin(async move { next })
         }
@@ -719,5 +819,51 @@ mod tests {
             vec![StepEnd::Failed(Fault::StaleTurn)]
         );
         assert_eq!(turn.check_active_calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn completion_check_and_assistant_hook_see_accepted_reply_position() {
+        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
+            previews: Vec::new(),
+            reply: reply("done", Vec::new()),
+        }]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        let assistant_positions = Arc::new(Mutex::new(Vec::new()));
+        let check_positions = Arc::new(Mutex::new(Vec::new()));
+        let mut hooks = LoopHooks::new(prepare.clone());
+        hooks.after_assistant = Some({
+            let assistant_positions = Arc::clone(&assistant_positions);
+            Arc::new(move |pos| {
+                let assistant_positions = Arc::clone(&assistant_positions);
+                Box::pin(async move {
+                    assistant_positions.lock().unwrap().push(pos);
+                    Ok(())
+                })
+            })
+        });
+        hooks.completion_check = Some({
+            let check_positions = Arc::clone(&check_positions);
+            Arc::new(move |turn, through, proposal| {
+                let check_positions = Arc::clone(&check_positions);
+                Box::pin(async move {
+                    assert_eq!(proposal, "done");
+                    let _view = turn.view(through);
+                    check_positions.lock().unwrap().push(through);
+                    Ok(CompletionCheck::Done)
+                })
+            })
+        });
+
+        let result = run_with(turn.clone(), 1, model, tools, hooks).await;
+
+        assert_eq!(result, Ok(()));
+        // The user record is pos 1, so the accepted assistant reply
+        // is pos 2: both hooks observe it, never the pre-reply
+        // `through` the request was prepared at.
+        assert_eq!(*assistant_positions.lock().unwrap(), vec![2]);
+        assert_eq!(*check_positions.lock().unwrap(), vec![2]);
+        assert_eq!(*turn.views.lock().unwrap(), vec![1, 2]);
     }
 }
