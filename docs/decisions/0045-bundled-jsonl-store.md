@@ -12,6 +12,8 @@ A long-running session appends results and reads recent history repeatedly. A sa
 
 Keep one append-only JSONL file per session. On cold resume, scan the selected file once to build an in-memory lookup table. Update the table as entries arrive and discard it on close. On fork, copy the selected history through the fork position into a new file with its own identity and lineage.
 
+Only the selected backend lists and opens sessions. There is no cross-store discovery or automatic migration ([Decision 0074](0074-session-storage.md)).
+
 ## Consequences
 
 Repeated reads can use the table while the session is open. Cold resume costs grow with file size, and a fork duplicates the inherited history. The child can reopen independently of the parent file.

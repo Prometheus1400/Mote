@@ -12,6 +12,8 @@ Kaleb usually keeps agents running in Rex. Recovering a waiting follow-up after 
 
 Keep follow-ups in memory while they wait. If the agent process exits with a follow-up still queued, reopening the session starts without that request. Reconnecting to the same running process leaves the queue alone.
 
+After cancellation, queued follow-ups remain held until the user explicitly resumes or removes them. See [Decision 0075](0075-turn-boundaries.md).
+
 ## Consequences
 
 A user may need to retype a pending follow-up after a crash or exit. Once a message enters conversation history, the usual history and persistence rules apply. Recovery of an active turn and handling of pending input during a live fork remain open.

@@ -2,9 +2,9 @@
 
 Status: Draft component proposal · Updated: 2026-12-20
 
-The session runtime owns the conversation. The agent loop runs one step at a time. Rust coordinates execution and Luau extensions supply replaceable behavior. The [brief](../brief.md) explains why these boundaries matter for Mote.
+Mote runs [one active session per process](../decisions/0072-session-extension-lifetime.md). The session runtime owns the conversation. The agent loop runs one step at a time. Rust coordinates execution and Luau extensions supply replaceable behavior. The [brief](../brief.md) explains why these boundaries matter for Mote.
 
-For a single walkthrough, start with the [engineering specification](../engineering-spec.md). This document connects each contract to its decisions and research. The [current review](../research/spec-review.md) covers model access, command handling and recovery after cancellation, with a follow-up [cross-component gap review](../research/specification-gap-review.md). This is a draft synthesis of the [accepted decisions](../decisions/README.md). Open choices are called out separately.
+For a single walkthrough, start with the [engineering specification](../engineering-spec.md). This document connects each contract to its decisions and research. The [gap checklist](../research/specification-gap-checklist.md) tracks follow-up decisions. The [implementation plan](../implementation-plan.md) sequences work across these components. This is a draft synthesis of the [accepted decisions](../decisions/README.md). Open choices are called out separately.
 
 ## Proposed components
 
@@ -33,7 +33,7 @@ A [turn](../decisions/0007-session-turn-ownership.md) covers one user request. A
 
 1. The frontend submits user input to the session runtime.
 2. The runtime updates the logical session and starts the agent loop.
-3. The session supplies instructions from a configurable Luau prompt builder to the selected context manager. The loop combines the manager’s input with available definitions from the tool system and sends both to the model layer.
+3. The session [collects contributions once per step](../decisions/0079-prompt-timing.md) and supplies guidance from the Luau prompt builder. Rust [calculates the input budget](../decisions/0078-request-budget.md) using the selected model, connection, callable tools and output reserve. The context manager chooses what fits. The loop sends that input with the same tool definitions to the model layer.
 4. The model layer streams output to the loop. The runtime makes progress available to the frontend, which renders it independently.
 5. After the whole response succeeds and the session accepts the assistant message, the loop dispatches requested tools and reports the results to the session. Once accepted, those results are available to the context manager for the next step.
 6. The loop proposes an outcome. The session checks for pending input. When there is no more work, it waits for the store to confirm the final history position before publishing normal completion.
@@ -46,11 +46,11 @@ The [turn diagram](diagrams/README.md#mote-a-turn-with-tool-use-draft) shows a s
 
 ## Running a tool
 
-In the [tool system spec](tool-system.md), Luau extensions supply local tools and the native MCP client contributes server tools. The loop submits the calls from one model response to the tool system, which validates arguments, applies checks and schedules execution. A call can emit live progress. Each call returns one final outcome with its original ID, including a reason if execution was blocked. The loop reports those outcomes to the session.
+In the [tool system spec](tool-system.md), Rust defaults, Luau tools and MCP server tools share a registry. The loop submits the calls from one model response to the tool system, which validates arguments, applies checks and schedules execution. A call can emit live progress. Each call returns one final outcome with its original ID, including a reason if execution was blocked. The loop reports those outcomes to the session.
 
 [Decision 0009](../decisions/0009-code-mode-and-sequential-calls.md) runs direct calls in request order, one at a time. Built-in Code Mode can run independent calls in parallel inside a single outer call.
 
-[Decision 0058](../decisions/0058-bundled-coding-tools.md) selects [five bundled tools](tool-system.md#bundled-coding-tools). For `edit`, Luau selects the text to replace and Rust checks the file before writing. A replacement can change the matching rules while using the same write operation.
+[Decision 0070](../decisions/0070-native-tool-defaults.md) puts the [five default tools](tool-system.md#bundled-coding-tools) in Rust. An extension can replace `edit` and reuse Rust’s checked write, or change how diffs render while retaining the native editor.
 
 For shared logic, prefer a [Luau library or exported function](tool-system.md#reusing-another-plugins-code). [Any running tool can call another permitted tool](../decisions/0010-nested-tool-calls.md). For example, a plugin’s `review_changes` tool and Code Mode can both request `read`. The tool system checks each request, runs the active reader and returns the outcome to the caller. The reader must be able to run while the caller waits.
 
@@ -62,11 +62,13 @@ For shared logic, prefer a [Luau library or exported function](tool-system.md#re
 
 [Decision 0033](../decisions/0033-native-mcp-client.md) places the Model Context Protocol client inside the tool system. Rust owns connections, tool discovery, request and result translation, cancellation and cleanup. The loop dispatches by tool name and call ID regardless of source. Luau extensions can filter available tools, check invocations, customize rendering and build management UI.
 
+[Decision 0073](../decisions/0073-tool-exposure-and-children.md) qualifies server tools by name, such as `github__edit`. Configuration and Luau filters govern both discovery and dispatch for all tool sources.
+
 In the [issue lookup](tool-system.md#3-an-mcp-issue-lookup), a check can stop the call before any request to read the issue reaches the server. Code Mode goes through the same checks. The [SDK proposal](source-map.md#mcp-client) leaves server configuration and exposure presets open.
 
 ### Code Mode
 
-[Decision 0013](../decisions/0013-in-process-code-mode.md) gives each Code Mode call a fresh JavaScript runtime inside Mote, separate from the Luau environment for installed extensions. The script can await several tool calls together. Rust checks and runs each call, propagates cancellation and releases the runtime when the invocation ends. [rquickjs](../research/references/code-mode.md#rust-bindings-for-javascript) is the first candidate to evaluate.
+[Decision 0013](../decisions/0013-in-process-code-mode.md) gives each Code Mode call a fresh JavaScript runtime inside Mote, separate from the Luau environment for installed extensions. The script can await several tool calls together. Its descendants cannot call `codemode`. A return closes admission and waits for outstanding child calls, even if the script omitted `await`. Rust checks and runs each call, propagates cancellation and releases the runtime when the invocation ends. [rquickjs](../research/references/code-mode.md#rust-bindings-for-javascript) is the first candidate to evaluate.
 
 In the [two-read example](tool-system.md#2-code-mode-compares-two-files), the script gets both files. The model gets one comparison with any relevant failures. The frontend receives each read’s progress and outcome linked to the Code Mode call, even if the script omits a failed read from its output. The session saves the parent result and compact child outcomes, omitting intermediate file contents by default. [Decision 0011](../decisions/0011-code-mode-results.md) defines this split.
 
@@ -78,9 +80,9 @@ In the [two-read example](tool-system.md#2-code-mode-compares-two-files), the sc
 
 [Decision 0018](../decisions/0018-rust-owned-cancellation.md) gives Rust responsibility for cancelling the turn. The loop stops dispatching new work. Rust signals every outstanding operation in the turn, including child tools, and releases native resources. The extension host delivers a cancellation error to each suspended Luau callback in the turn. Plugins can clean up their own state but cannot veto cancellation.
 
-[Decision 0032](../decisions/0032-cancellation-grace-period.md) gives outstanding work a short grace period. Once it settles or time runs out, the session closes the turn as interrupted, reports unresolved operations and allows the next turn to start. An old write can still finish.
+[Decision 0032](../decisions/0032-cancellation-grace-period.md) bounds the wait for running work. In the [two-edit example](../research/interrupted-batches.md), the session keeps the successful edit and records whether the second was cancelled before execution or its outcome is unknown. A late write can still finish.
 
-The [interrupted-batch proposal](../research/interrupted-batches.md) uses ordinary history rather than a special recovery projection. Keep the assistant’s requested calls and all real results. A call cancelled before dispatch gets a synthetic result with the same call ID; an unresolved running call reports an unknown outcome instead of claiming no changes. The next model request sees the partial batch, and resume or fork inherits it through the usual history rules.
+[Decision 0075](../decisions/0075-turn-boundaries.md) requires a confirmed save before publishing completion or interruption. Cancellation cannot change an outcome during final saving. Save failure stops dispatch and Mote reports the error and exits. After interruption, queued follow-ups wait for explicit resumption or removal. Steering that arrives during context preparation waits for the next step boundary.
 
 ## State and rendering
 
@@ -102,9 +104,13 @@ Compaction changes model context independently of session history. Session ident
 
 The [context and store draft](context-and-session-store.md) proposes a reader fixed to one session and an accepted position. The session combines saved and pending entries within that boundary. In the [edit example](context-and-session-store.md#follow-one-edit), the manager fetches two new entries while the final save is pending. The [bundled Luau manager](../decisions/0044-bundled-compaction.md) summarizes older conversation near the context limit or on [`/compact`](context-and-session-store.md#bundled-compaction-policy). It keeps recent messages verbatim and [appends summaries](../decisions/0043-bundled-context-summaries.md) without deleting the originals. The selected manager runs directly. A replacement can use external state or skip summarization entirely.
 
+[Decision 0077](../decisions/0077-context-input.md) lets the manager return an ordered mix of references and new messages. Rust resolves references through the same bounded history reader. The model adapter translates the result for the chosen provider. In the [mixed example](context-and-session-store.md#what-the-manager-returns), Luau supplies a summary and reuses the original edit without rebuilding its call or result.
+
 ## Resuming and forking a conversation
 
 [Decision 0003](../decisions/0003-linear-history-and-forks.md) gives each session one linear, append-only history. Resume continues the same session. `/fork` creates a new session and records the parent identity and fork position. The child inherits entries through that position. Later entries belong only to the session that appended them.
+
+[Only the selected store](../decisions/0074-session-storage.md) lists and opens its sessions. Resume restores the working directory and forks inherit it unless overridden. The runtime saves an unknown outcome against each unmatched top-level call before using reopened history. It never replays those calls.
 
 The [bundled Luau store](../decisions/0045-bundled-jsonl-store.md) keeps one JSONL file per session, builds an in-memory lookup table when opening it and copies the selected prefix on fork. Other stores may share inherited entries by reference. The session and context manager use logical positions in either case.
 
@@ -118,7 +124,7 @@ The [fork example](../research/session-history.md#one-edit-two-possible-conversa
 
 Under [Decision 0056](../decisions/0056-bundled-defaults.md), startup and idle reload both begin with bundled Luau entries. A missing or empty `init.luau` keeps the same defaults. The host applies exclusions before setup and selects replacements after registration. [Decision 0057](../decisions/0057-embedded-luau-defaults.md) embeds bundled Luau source in the release executable. Development builds read the same files from the source tree. Both use the same [host contract](extension-host.md#where-the-host-gets-luau-source).
 
-The [user’s `init.luau`](../decisions/0040-luau-configuration.md) selects individual extensions or directories to discover and supplies options. [Inline tools, hooks and UI actions](../decisions/0041-inline-extensions.md) use the same public API as standalone extensions. The [extension host spec](extension-host.md) proposes collecting both sets of registrations before binding live callbacks. In the [loading example](extension-host.md#how-extensions-cooperate), the footer finds an edit counter through a session-local export. An idle reload rebuilds both.
+The [user’s `init.luau`](../decisions/0071-plugin-specs.md) declares plugins with options and imports collections explicitly. The host resolves all options before calling `setup(opts)` once per enabled plugin. [Inline tools, hooks and UI actions](../decisions/0041-inline-extensions.md) use the same public API as standalone extensions. In the [loading example](extension-host.md#how-extensions-cooperate), the footer finds an edit counter through a session-local export.
 
 [Decision 0008](../decisions/0008-extension-roles.md) gives plugins three ways to participate. They can observe an outcome, influence a decision or supply an implementation. The host tracks registrations. The [draft component map](../research/replaceable-services.md#where-each-decision-belongs) shows examples of each role.
 
@@ -128,7 +134,7 @@ Several extensions can [contribute instructions](../decisions/0060-prompt-contri
 
 The [bundled defaults](../decisions/0062-guidance-defaults.md) reuse project instructions and the skill catalog across steps until an idle reload. The model can request a skill’s full instructions with the selected `read` tool.
 
-The host [selects replacements per exclusive role](../decisions/0042-select-replacements.md) after successful registration. A sole replacement takes over automatically. When alternatives compete, the host names the role and owners and uses an explicit selection in `init.luau`. Loading order confers no priority.
+The host [selects replacements per exclusive role](../decisions/0042-select-replacements.md) after successful registration. A sole replacement takes over automatically. Explicit selections win. On unresolved conflicts the host names the role and owners, keeps the built-in if available and activates none of the competing plugins for that role. Loading order confers no priority.
 
 ### Custom events and exported functions
 
@@ -184,7 +190,7 @@ One [OpenAI Responses adapter](../decisions/0066-openai-responses-adapter.md) su
 
 The loop consumes streamed text, tool calls, usage and errors. [Decision 0036](../decisions/0036-whole-response-before-dispatch.md) allows live previews and requires the whole response to finish successfully before any of its tools run. In the [interrupted stream example](model-layer-and-loop.md#if-the-connection-drops), the interrupted attempt leaves both files untouched. The successful retry supplies the calls that proceed to tool checks.
 
-[Decision 0014](../decisions/0014-shared-luau-runtime.md) gives bundled and user extensions one shared Luau VM with private globals per extension. Reload replaces the VM and rebuilds all registrations together. Even an unchanged plugin loses its in-memory variables.
+[Decision 0014](../decisions/0014-shared-luau-runtime.md) gives bundled and user extensions one shared Luau VM with private globals per extension. Reload, switching sessions and entering a fork each replace the VM and rebuild all registrations. Rust cancels outstanding extension work and drops late callbacks. Even an unchanged plugin loses its in-memory variables.
 
 The session accepts [`/reload` only while idle](../decisions/0015-idle-only-reload.md). During a turn it tells the user to retry afterward, leaves the current VM running and queues nothing. The [draft loading contract](../research/rust-luau-boundary.md#proposed-component-contract) proposes collecting registrations before enabling live session actions. If a [plugin fails to load](../decisions/0016-extension-load-failures.md), the host reports its name and error, discards its pending registrations and continues with the remaining plugins.
 
@@ -194,7 +200,7 @@ Native primitives may provide filesystem, process, network, and terminal operati
 
 ## Retrying a model request
 
-The model layer classifies transient failures. The loop [automatically retries the current request](../decisions/0037-bounded-model-retries.md) within a limit and reports progress through the session. Cancellation stops retries. The [read and edit example](model-layer-and-loop.md#if-the-connection-drops) shows how the loop reuses accepted results without repeating earlier work.
+The model layer classifies transient failures. The loop [automatically retries the current request](../decisions/0037-bounded-model-retries.md) within a limit and reports progress through the session. Retries reuse the prepared model input and tool definitions. Cancellation stops retries. The [read and edit example](model-layer-and-loop.md#if-the-connection-drops) shows how the loop reuses accepted results without repeating earlier work.
 
 ## Research basis and follow-up
 

@@ -10,7 +10,7 @@ A user who enables one alternative editor expects it to work. With two alternati
 
 ## Decision
 
-Resolve each exclusive role independently after successful registration. Honor an explicit choice in [init.luau](0040-luau-configuration.md). Otherwise use the bundled default when there are no replacements and automatically activate a sole replacement. If several compete, name the role and the competing owners in a warning and require explicit selection to activate one. Load order never breaks the tie.
+Resolve each exclusive role independently after successful registration. Honor an explicit choice in [init.luau](0040-luau-configuration.md). Otherwise use the bundled default when there are no replacements and automatically activate a sole replacement. If several compete, name the role and competing owners in a warning and retain the bundled implementation when present. Load order never breaks the tie. [Decision 0071](0071-plugin-specs.md) specifies how enabled declarations and choices are collected before setup.
 
 [Observers and checks](0008-extension-roles.md) remain independent. [Required session components](0016-extension-load-failures.md) still have to be available. Selecting a new default store cannot silently move an existing session to that store.
 

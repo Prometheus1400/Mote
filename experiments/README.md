@@ -1,8 +1,10 @@
 # Experiment backlog
 
-Status: Pi reference checks and isolated Rust checks completed, Mote integration prototypes pending · Updated 2026-12-18
+Status: Pi reference checks and isolated Rust checks completed, Mote integration prototypes pending · Updated 2026-12-20
 
 Start with [system architecture](../docs/research/system-architecture.md). The candidates below preserve possible validation work; their numbers are identifiers, not an execution order. Select or narrow a prototype when the component design exposes a specific uncertainty. Designing the entire extension API is not a prerequisite for high-level architecture. Create a directory when an experiment starts, with a README covering the hypothesis, exact run commands, environment, results, limitations, and design implications. Keep runnable code and small fixtures beside it; summarize results and link bulky logs rather than committing generated output.
+
+Use [scripts or fixture transports](../docs/decisions/0080-offline-model-tests.md) for every model interaction in unit and integration tests. No test requires or permits real inference.
 
 ## 01 Rust-Luau boundary
 
@@ -24,7 +26,7 @@ Start with [system architecture](../docs/research/system-architecture.md). The c
 
 **Code Mode feasibility (proposed).** Test [decision 0013](../docs/decisions/0013-in-process-code-mode.md) with [rquickjs](../docs/research/references/code-mode.md#rust-bindings-for-javascript). Run two reads through JavaScript promises and check that they overlap. Verify that the chosen allocator enforces the memory limit. Cancel during a CPU loop and while waiting on tools. After success, failure and cancellation, start a new runtime in the same process and verify that it cannot see prior globals or extension APIs. Record startup cost, responsiveness and resource cleanup.
 
-To test the model familiarity hypothesis, compare JavaScript and Luau on the same models, tasks, tool schemas and retry budget. Record first-attempt correctness, corrections and output tokens.
+Comparing model familiarity with JavaScript and Luau would be a separate research study outside these tests and delivery criteria.
 
 **Evidence to produce:** Reproducible traces showing completion/cancellation and cleanup of old tasks and subscriptions, initialization/reload timing, crossing overhead, and a proposed ownership/error contract. Link conclusions to the [boundary investigation](../docs/research/rust-luau-boundary.md).
 
@@ -130,6 +132,6 @@ Begin with upstream Ratatui/Crossterm inline viewport and history insertion APIs
 
 ## Further implementation candidates
 
-The original implementation sequence continues with one real provider through genai or raw HTTP, followed by read/write/exec/search primitives and selective upstream imports. Test tool-call deltas, cancellation, reasoning replay, model switches, and supported auth before selecting a transport library. Measure subprocess cancellation and memory as capabilities are added; initialize features lazily where first-frame behavior allows it.
+The [delivery plan](../docs/implementation-plan.md) starts with a scripted model and native `read` and `edit`. Use [the dedicated OpenAI adapter](../docs/decisions/0066-openai-responses-adapter.md) for API keys and subscription sign-in. Evaluate a shared crate for other providers. Test tool-call deltas, cancellation, reasoning replay and model switches before selecting a transport library.
 
-This is follow-up scope, not a chosen dependency set. See the [reuse shortlist](../docs/research/reuse-and-dependencies.md).
+The [source map](../docs/design/source-map.md) distinguishes candidate libraries from accepted behavior and links the isolated checks.

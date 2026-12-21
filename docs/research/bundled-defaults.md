@@ -1,6 +1,6 @@
 # What changes when you create your first init.luau?
 
-**[Startup policy accepted](../decisions/0056-bundled-defaults.md) · [Packaging accepted](../decisions/0057-embedded-luau-defaults.md) · [Coding tools accepted](../decisions/0058-bundled-coding-tools.md) · 2026-12-20** · [Source comparison](references/bundled-defaults.md) · [Host contract](../design/extension-host.md#starting-with-bundled-extensions)
+**[Startup policy accepted](../decisions/0056-bundled-defaults.md) · [Packaging accepted](../decisions/0057-embedded-luau-defaults.md) · [Tool defaults amended](../decisions/0070-native-tool-defaults.md) · [Declarative specs accepted](../decisions/0071-plugin-specs.md) · 2026-12-20** · [Source comparison](references/bundled-defaults.md) · [Host contract](../design/extension-host.md#starting-with-bundled-extensions)
 
 You start Mote with no configuration. You have a working indicator, a queue preview, and tools for reading and editing files. Later you add one line to `init.luau` to load your Vim extension. What else changes?
 
@@ -20,7 +20,7 @@ You start Mote with no configuration. You have a working indicator, a queue prev
 | Conversation and history | Replaceable Luau [context manager](../decisions/0044-bundled-compaction.md) and [JSONL store](../decisions/0045-bundled-jsonl-store.md), using public Rust operations. | Existing design |
 | Terminal behavior | Luau [working and queue widgets](../decisions/0025-working-and-queue-widgets.md), [widget ordering](../decisions/0024-widget-ordering.md) and [autocomplete ranking](../decisions/0031-autocomplete-ranking.md). Rust owns the draft, ordinary editing and terminal rendering. | Existing design |
 | [Project guidance](project-guidance.md) | Separate Luau extensions contribute project instructions and the skill catalog. The skills extension also contributes autocomplete suggestions. | [Accepted](../decisions/0061-project-guidance.md) |
-| [Coding tools](coding-tools.md) | Luau defines `read`, `write`, `edit`, `shell` and `codemode` over Rust file, process and [JavaScript operations](../decisions/0013-in-process-code-mode.md). | [Accepted](../decisions/0058-bundled-coding-tools.md) |
+| [Coding tools](coding-tools.md) | Rust supplies the default tool handlers and definitions. Luau extensions can replace them through the shared registry. | [Amended](../decisions/0070-native-tool-defaults.md) |
 | Execution | Rust owns the session, loop, tool dispatch, model transport and [MCP client](../decisions/0033-native-mcp-client.md). | Existing design |
 
 The inventory describes extension loading. Model selection, credentials and which MCP servers to connect to are separate concerns.
@@ -30,12 +30,14 @@ The inventory describes extension loading. Model selection, credentials and whic
 Suppose you want a custom editor tool and prefer to hide the queue. The names below are illustrative.
 
 ```lua
-mote.extensions.disable("bundled.queue-preview")
-mote.extensions.load("./rust-editor.luau")
+return {
+    { "bundled.queue-preview", enabled = false },
+    { "./rust-editor.luau", opts = { mode = "safe" } },
+}
 ```
 
 - **Disable** removes an entry before setup. The queue preview registers nothing. The session still delivers queued input and the working indicator remains visible.
-- **Replace** selects a different implementation after setup. The sole replacement for `edit` wins under [Decision 0042](../decisions/0042-select-replacements.md). Other tools, checks and listeners stay active. A replacement for a required role still has to satisfy the [session requirements](../decisions/0016-extension-load-failures.md).
+- **Replace** selects a different implementation after setup. The sole replacement for `edit` wins. If replacements compete, [Mote warns and keeps the built-in](../decisions/0042-select-replacements.md) until the user selects one. Other tools, checks and listeners stay active. A replacement for a required role still has to satisfy the [session requirements](../decisions/0016-extension-load-failures.md).
 
 This is why I’d give independently removable features separate entry points. They can share an ordinary library.
 

@@ -10,7 +10,7 @@ Bundled and user extensions work together on the same requests. A reviewer can w
 
 ## Decision
 
-The extension host runs the loaded set of bundled and user extensions in one Luau VM. Each extension has private globals and owns its registrations. Rust coordinates asynchronous work. Reload replaces the entire VM and rebuilds the registrations for all enabled extensions.
+The extension host runs the loaded set of bundled and user extensions in one Luau VM. Each extension has private globals and owns its registrations. Rust coordinates asynchronous work. Reload replaces the entire VM and rebuilds the registrations for all enabled extensions. [Decision 0072](0072-session-extension-lifetime.md) clarifies that switching sessions also rebuilds this session-scoped VM.
 
 ## Consequences
 

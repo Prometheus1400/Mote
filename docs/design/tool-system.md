@@ -24,7 +24,7 @@ Request a child tool when the operation itself should use the selected implement
 
 A tool registration pairs a name, description and argument schema with an implementation and optional availability restriction. The selected definition travels with its implementation. Replacing `edit` changes the schema the model sees and the code that runs. Independent checks and observers stay registered.
 
-[One implementation serves each name](../decisions/0008-extension-roles.md). Two extensions claiming the same name trigger a warning identifying the name and both owners. A sole replacement activates automatically. [Explicit selection](extension-host.md#selecting-a-replacement) resolves competing replacements. Multiple checks can coexist. Any one can block a call.
+[An explicit choice wins](../decisions/0071-plugin-specs.md). A sole replacement activates automatically. Competing replacements without a selection trigger a warning and leave the built-in active when available. Multiple checks can coexist. Any one can block a call.
 
 ## Tool access
 
@@ -34,9 +34,9 @@ A plugin can reject an edit or ask for confirmation before returning its decisio
 
 ## Bundled coding tools
 
-Mote [bundles five tools](../decisions/0058-bundled-coding-tools.md). It ships `read`, `write`, `edit`, `shell` and `codemode` as replaceable Luau extensions. Each defines what the model can ask for and how to present the result. Rust supplies the [file, process and JavaScript operations](../engineering-spec.md#what-ships-with-mote).
+Mote bundles native Rust definitions and handlers for `read`, `write`, `edit`, `shell` and `codemode` ([Decision 0070](../decisions/0070-native-tool-defaults.md)). Luau can replace any one of them. Native calls need no Luau wrapper. Rust provides file, process and JavaScript operations. The checked write remains public for alternative editors. Renderers can independently change presentation.
 
-Suppose `timeout = 5` appears under both `[client]` and `[server]`. A plain text editor could ask for more context. A TOML editor could use the section name. In either case Luau picks the target and builds the new text. Rust checks the file against the original text before writing and reports a conflict if it changed. The read and write belong to one `edit` call. The [matching policy](../research/coding-tools.md) remains open.
+Suppose `timeout = 5` appears under both `[client]` and `[server]`. A plain text editor could ask for more context. A TOML editor could use the section name. A Luau replacement can pick the target and build the new text itself. Rust checks the file against the original text before writing and reports a conflict if it changed. The read and write belong to one `edit` call. The [matching policy](../research/coding-tools.md) remains open.
 
 ## What crosses the boundary
 
@@ -72,7 +72,7 @@ enum Status { Succeeded, Rejected, Failed, Cancelled, Unresolved }
 
 The loop supplies the model’s original call ID for a top-level call. For a child, the proposed host interface accepts a name and arguments from the running parent. Rust assigns the child ID and attaches the parent, turn and cancellation scope. A listener observing an event gets no authority to start work.
 
-The caller can request definitions available in its current setting. The host checks availability again on execution, even for a caller that already knows a tool’s name. [Everywhere is the default](../decisions/0012-tool-availability.md). An outside-only editor is absent from script discovery. A script-only helper is absent from the model’s direct definitions. [Code Mode availability follows the entire call chain](../decisions/0039-inherit-code-mode-availability.md), including calls made through Luau tools.
+Configuration and dynamic Luau filters apply to native, Luau and MCP tools. Use the same rules for direct model definitions, JavaScript bindings and dispatch. The host checks availability again on execution, even for a caller that already knows a tool’s name. [Everywhere is the default](../decisions/0012-tool-availability.md). An outside-only editor is absent from script discovery. A script-only helper is absent from the model’s direct definitions. [Decision 0073](../decisions/0073-tool-exposure-and-children.md) makes Code Mode unavailable inside its own call chain, including indirect calls through other tools.
 
 ## Follow three calls
 
@@ -89,11 +89,13 @@ The next direct call waits for this outcome. [Steering](../decisions/0006-steeri
 
 Code Mode call `c1` runs a fresh in-process JavaScript runtime. The script requests reads `r1` and `r2` together. The tool system checks each independently and invokes the selected reader. Either read may finish first. A later top-level edit waits for `c1`.
 
+[Code Mode](../decisions/0073-tool-exposure-and-children.md) is outside-only. A script cannot call it again through a child tool. When JavaScript returns, Mote stops accepting new calls from the script and waits for every admitted child, even an unawaited write. Cancellation still bounds the wait.
+
 A Luau reviewer can use the same facility. Its callback [yields while a child runs](../research/rust-luau-boundary.md#why-a-waiting-tool-must-give-way). Putting the child behind its waiting parent in the top-level queue would prevent either from finishing.
 
 ### 3. An MCP issue lookup
 
-The [native MCP client](../decisions/0033-native-mcp-client.md) contributes a definition from a connected server. When the model asks for issue 42, the tool system applies the same checks as for a local call. A denial stops the request before it reaches the server. On success, Rust translates the server reply into an outcome for the original Mote call ID. A Code Mode script receives the translated outcome as a child result.
+The [native MCP client](../decisions/0033-native-mcp-client.md) registers a server’s `get_issue` as `github__get_issue` and retains the server and original tool name. When the model asks for issue 42, the tool system applies the same checks as for a local call. A denial stops the request before it reaches the server. On success, Rust translates the server reply into an outcome for the original Mote call ID. A Code Mode script receives the translated outcome as a child result.
 
 ## Who sees the result?
 

@@ -2,7 +2,9 @@
 
 **First specification draft available · Updated 2026-12-20**
 
-The final question from the [specification review](research/spec-review.md) now has an [interrupted-batch recommendation](research/interrupted-batches.md): preserve real results and record ordinary cancellation results for calls that did not finish. [Decisions 0068](decisions/0068-shared-command-registry.md) and [0069](decisions/0069-command-replacements.md) settle shared session commands and replacement rules across frontends. The first scripted turn can proceed independently.
+This is the research roadmap. For delivery order and worker assignments, use the [implementation plan](implementation-plan.md). The [readiness review](research/implementation-readiness.md) recommends testing the [scripted README turn](implementation/first-turn.md) first.
+
+The [extension review](research/extension-simplification.md) settles plugin setup and one active session per process. [Decision 0075](decisions/0075-turn-boundaries.md) settles the [interrupted batch](research/interrupted-batches.md) from the earlier review.
 
 The [model access investigation](research/model-access.md) covers [direct Luau requests](decisions/0064-direct-model-requests.md), [Rust-managed authentication](decisions/0065-provider-authentication.md), and the [dedicated OpenAI Responses adapter](decisions/0066-openai-responses-adapter.md). It serves OpenAI API keys and ChatGPT plan access through Sign in with ChatGPT. Mote will use a shared crate for other providers. The [crate choices](design/source-map.md#rust-stack) remain open.
 
@@ -38,7 +40,7 @@ The [context and store draft](design/context-and-session-store.md) traces an edi
 
 [Decision 0056](decisions/0056-bundled-defaults.md) applies user configuration on top of bundled defaults. [Decision 0057](decisions/0057-embedded-luau-defaults.md) embeds Luau source in the release executable and reads it from disk during development.
 
-[Decision 0058](decisions/0058-bundled-coding-tools.md) selects five replaceable Luau tools. The [timeout example](research/coding-tools.md) shows how Luau picks an edit and Rust checks the file before writing. [Isolated checks](../experiments/04-rust-reuse/edit-matching.md) compare Pi’s edit tool with Codex’s line matcher.
+[Decision 0070](decisions/0070-native-tool-defaults.md) selects five replaceable Rust tools. The [timeout example](research/coding-tools.md) shows how a Luau editor can reuse the checked write. [Isolated checks](../experiments/04-rust-reuse/edit-matching.md) compare Pi’s edit tool with Codex’s line matcher.
 
 [Decision 0059](decisions/0059-independent-prompt-builder.md) makes the [Luau prompt builder](research/instructions.md) independently configurable. [Decision 0060](decisions/0060-prompt-contributions.md) lets extensions contribute guidance. The builder combines contributions and the context manager chooses what reaches the model.
 
@@ -120,7 +122,7 @@ The [communication investigation](research/extension-communication.md) follows W
 
 ## Sixteenth investigation — cancellation and turn closure
 
-The [cancellation comparison](research/cancellation.md) follows a README write across an interrupt. [Offline Pi checks](../experiments/02-replaceable-services/cancellation.md) show how the same error can accompany different file contents. [Decision 0032](decisions/0032-cancellation-grace-period.md) gives outstanding work a short grace period before the session allows another turn.
+The [cancellation comparison](research/cancellation.md) follows a README write across an interrupt. [Offline Pi checks](../experiments/02-replaceable-services/cancellation.md) show how the same error can accompany different file contents. [Decision 0032](decisions/0032-cancellation-grace-period.md) gives outstanding work a short grace period. [Interruption waits for a confirmed history save](decisions/0075-turn-boundaries.md).
 
 ## Seventeenth investigation — MCP client
 
@@ -128,7 +130,7 @@ The [cancellation comparison](research/cancellation.md) follows a README write a
 
 ## Proposed sequence
 
-Use these phases as a coverage checklist. The [research queue](research/README.md) separates proposed spec work from validation and detailed design.
+These phases describe research coverage. They do not prescribe the build order. The [research queue](research/README.md) separates proposed spec work from validation and detailed design.
 
 | Phase | What a reader should understand afterward |
 | --- | --- |

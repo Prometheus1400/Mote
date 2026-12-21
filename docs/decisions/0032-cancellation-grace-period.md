@@ -10,7 +10,9 @@ Closing immediately can let the next turn read a file while a cancelled edit is 
 
 ## Decision
 
-After [Rust signals cancellation](0018-rust-owned-cancellation.md), the session waits briefly for tracked work to settle. It closes the turn as interrupted as soon as that work settles or the grace period expires, whichever comes first. It reports any unresolved operations and allows a new turn to start. Rust remains responsible for cleanup.
+After [Rust signals cancellation](0018-rust-owned-cancellation.md), wait for tracked work to settle or the grace period to expire, whichever comes first. Report unresolved operations with the interrupted outcome. Rust remains responsible for cleanup.
+
+Preserve completed results, record skipped calls as cancelled before execution, and record unresolved calls as outcome unknown after the grace period. Confirm the history save before publishing interruption or beginning another turn. See [Decision 0075](0075-turn-boundaries.md).
 
 ## Consequences
 

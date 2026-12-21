@@ -1,6 +1,6 @@
 # Model layer and agent loop
 
-**Dispatch timing, loop retries and direct requests accepted · 2026-12-20** · [Engineering overview](../engineering-spec.md) · [Source comparison](../research/references/model-streams.md)
+**Dispatch timing, loop retries and direct requests accepted · 2026-12-20** · [Implementation defaults](../decisions/0076-implementation-defaults.md) · [Engineering overview](../engineering-spec.md) · [Source comparison](../research/references/model-streams.md)
 
 > The model asks to edit README and CHANGELOG in one response. Mote receives the entire README call. The connection drops halfway through the CHANGELOG arguments. Has README changed?
 
@@ -28,6 +28,16 @@ Mote applies this rule to ordinary tools, MCP and Code Mode. Once a Code Mode sc
 | Session | Live progress, then the completed assistant message | Makes the message and ordered call IDs readable in history. [Saving can proceed concurrently](../decisions/0035-confirm-save-before-completion.md). |
 | Tool system | One call at a time from the accepted message | Validates arguments, runs extension checks and returns an outcome for the original call ID. |
 
+Before asking for context, the loop identifies the model, connection and callable definitions for the request. [Rust supplies the manager’s budget](../decisions/0078-request-budget.md) using the applicable limits, output reserve and estimated fixed input costs. Reuse the same definitions for submission.
+
+[Pi and provider APIs](../research/references/request-budget.md) illustrate why measured usage and estimates are separate. A previous count may describe different tools or history. The connection may support a separate token count, and reserving output locally works even when the connection cannot enforce an output cap.
+
+The [context manager’s output](../decisions/0077-context-input.md) can combine new messages and references to history. Rust resolves those references within the session’s supplied history view before provider translation. The adapter preserves call relationships and uses original provider metadata only when compatible with the selected target.
+
+### Offline tests
+
+[Decision 0080](../decisions/0080-offline-model-tests.md) covers both request paths. For loop and extension tests inject a scripted model. For adapter tests keep the encoder and stream parser and [replace the transport](../implementation/providers-and-shell.md). Missing replies fail locally. No test may call a live model or use a developer’s credentials.
+
 ### Provider authentication
 
 [Decision 0065](../decisions/0065-provider-authentication.md) requires API keys and subscription sign-in. The Rust model layer resolves credentials for the selected provider. The loop and Luau callers use the same account setup. Neither needs to implement a login flow.
@@ -42,11 +52,11 @@ For example, the model proposes an edit and the [ChatGPT plan reaches a limit](.
 
 [Decision 0064](../decisions/0064-direct-model-requests.md) gives extensions a second way to reach the model layer. A Luau caller supplies its own instructions and input. Rust handles provider access and authentication, tracks usage separately from the conversation reply and ties cancellation to the calling operation. The response goes back to Luau. The session records no assistant message for that request.
 
-The active conversation model is the default. An extension can name another configured model for one call. If that model is unavailable, Rust returns an error and the extension decides whether to try another model.
+The active conversation model is the default. An extension can name another configured model for one call. Each alias resolves to a model ID and connection ID. Rust exposes the connection type, capabilities and known limits. It never changes connections implicitly. If unavailable, Rust returns an error and the extension decides whether to try another configured reference.
 
 For example, the context manager can summarize older entries with a cheaper model while the loop waits. The next edit still uses the conversation model. The summary request bypasses the usual prompt builder, context preparation, tool dispatch and completion checks. The manager saves a summary only after success. A failure, cancellation or truncated reply leaves the previous context intact.
 
-The [bounded retry policy](../decisions/0037-bounded-model-retries.md) belongs to the loop. [Retry behavior for direct requests](../research/model-access.md#model-selection-and-authentication) remains open.
+The [bounded retry policy](../decisions/0037-bounded-model-retries.md) belongs to the loop. A truncation or context overflow returns a specific error, dispatches no tools, and does not retry the same oversized request.
 
 ### What the loop sees
 
@@ -59,7 +69,7 @@ enum ModelEvent {
     Stopped(ModelStop),              // no calls from this attempt may run
 }
 
-enum ModelStop { Transient(ModelError), Truncated, Cancelled, Failed(ModelError) }
+enum ModelStop { Transient(ModelError), Truncated, ContextOverflow, Cancelled, Failed(ModelError) }
 ```
 
 Only `Finished` supplies an ordered list of requested calls. The loop records the message once through the [active turn handle](session-runtime-and-agent-loop.md#loop-to-session). Once the session accepts it, the loop checks cancellation and sends each call through normal tool checks. A complete response can still contain invalid arguments. The tool system returns a validation error for that call.
@@ -73,7 +83,7 @@ The model layer needs affirmative evidence that the response finished successful
 | Moment | What Mote does |
 | --- | --- |
 | The model previews an edit, then disconnects | The model layer identifies a transient failure. No edit runs. The preview never becomes an executable message. |
-| Another attempt is available | The loop reports the retry through the session. It requests a fresh response for step 2 using the accepted read result from step 1. |
+| Another attempt is available | The loop reports the retry through the session. It [reuses step 2’s input and tools](../decisions/0079-prompt-timing.md), including the accepted read result. Prompt contributors and the context manager do not run again. |
 | The new response succeeds | The session accepts one assistant message. The loop submits its calls through the usual checks. |
 | The user cancels during the wait | Stop waiting and start no further requests. |
 | The failure is permanent or the limit is reached | Report the failure through the session. Keep earlier results intact. |

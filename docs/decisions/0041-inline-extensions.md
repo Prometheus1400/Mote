@@ -10,7 +10,7 @@ A personal shortcut may take only a few lines. Requiring a separate extension fi
 
 ## Decision
 
-The [user configuration entry point](0040-luau-configuration.md) can directly register anything available through the public extension API, including tools, hooks, actions, shortcuts and UI components. Users can move those registrations into a standalone extension when they want to reuse them.
+The [user configuration entry point](0040-luau-configuration.md) can register anything available through the public extension API directly, including tools, hooks, actions, shortcuts and UI components. Users can move those registrations into a standalone extension when they want to reuse them. [Decision 0071](0071-plugin-specs.md) keeps these registrations alongside configured plugins.
 
 ## Consequences
 

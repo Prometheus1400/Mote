@@ -10,7 +10,7 @@ An extension author may want to expose an operation only to scripts or keep it o
 
 ## Decision
 
-Each tool can restrict where it runs. Bundled tools and plugin tools share the same default.
+Each tool can restrict where it runs. Bundled and plugin tools share the same default. [Decision 0073](0073-tool-exposure-and-children.md) further makes Code Mode unavailable inside Code Mode, including indirectly through another tool.
 
 | Tool availability | Outside Code Mode | Inside Code Mode |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Each tool can restrict where it runs. Bundled tools and plugin tools share the s
 | Code Mode only | No | Yes |
 | Outside Code Mode only | Yes | No |
 
-The tool system uses this choice when listing callable tools and again when dispatching a call. A script-only tool is absent from the model’s direct tool list. Requesting it directly by name still fails before its implementation runs. The reverse applies to tools excluded from scripts.
+The tool system applies configured exposure filters consistently to every source, including MCP, for both direct definitions and Code Mode bindings, then rechecks at dispatch ([Decision 0073](0073-tool-exposure-and-children.md)). A script-only tool is absent from the model’s direct tool list. Requesting it directly by name still fails before its implementation runs. The reverse applies to tools excluded from scripts.
 
 ## Consequences
 

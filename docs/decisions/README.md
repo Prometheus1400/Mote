@@ -61,7 +61,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0055. Report completion check errors and keep other feedback](0055-completion-check-errors.md) | Accepted |
 | [0056. Apply user configuration on top of bundled defaults](0056-bundled-defaults.md) | Accepted |
 | [0057. Embed bundled Luau source in release binaries](0057-embedded-luau-defaults.md) | Accepted |
-| [0058. Bundle five replaceable coding tools](0058-bundled-coding-tools.md) | Accepted |
+| [0058. Bundle five replaceable coding tools](0058-bundled-coding-tools.md) | Superseded by [0070](0070-native-tool-defaults.md) |
 | [0059. Configure the prompt builder independently of the context manager](0059-independent-prompt-builder.md) | Accepted |
 | [0060. Let extensions contribute instructions to the prompt builder](0060-prompt-contributions.md) | Accepted |
 | [0061. Discover project instructions and skills in separate Luau extensions](0061-project-guidance.md) | Accepted |
@@ -73,6 +73,17 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0067. Require an explicit switch to API billing](0067-explicit-billing-switch.md) | Accepted |
 | [0068. Share one command registry across frontends](0068-shared-command-registry.md) | Accepted |
 | [0069. Apply existing replacement rules to command names](0069-command-replacements.md) | Accepted |
+| [0070. Implement the five default tools in Rust](0070-native-tool-defaults.md) | Accepted |
+| [0071. Resolve plugin specifications before setup](0071-plugin-specs.md) | Accepted |
+| [0072. Run one active session per process](0072-session-extension-lifetime.md) | Accepted |
+| [0073. Filter all tool sources and finish Code Mode children](0073-tool-exposure-and-children.md) | Accepted |
+| [0074. Let the selected store own discovery and recovery](0074-session-storage.md) | Accepted |
+| [0075. Confirm terminal history and pause cancelled work](0075-turn-boundaries.md) | Accepted |
+| [0076. Set defaults for implementation](0076-implementation-defaults.md) | Delegated defaults |
+| [0077. Mix history references and new messages in model input](0077-context-input.md) | Accepted |
+| [0078. Rust calculates the request budget](0078-request-budget.md) | Accepted |
+| [0079. Collect prompt contributions once per agent step](0079-prompt-timing.md) | Accepted |
+| [0080. Keep unit and integration tests independent of live models](0080-offline-model-tests.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

@@ -1,6 +1,6 @@
 # How should a Luau extension call a model?
 
-**Direct Luau model requests accepted · 2026-12-20** · [Decision 0064](../decisions/0064-direct-model-requests.md) · [Pi, Codex and Rust sources](references/model-access.md) · [Architecture review](spec-review.md#1-how-does-a-luau-extension-use-a-model)
+**Direct Luau model requests accepted · 2026-12-20** · [Implementation defaults](../decisions/0076-implementation-defaults.md) · [Decision 0064](../decisions/0064-direct-model-requests.md) · [Pi, Codex and Rust sources](references/model-access.md) · [Architecture review](spec-review.md#1-how-does-a-luau-extension-use-a-model)
 
 The model is about to edit README. While preparing that request, the [bundled context manager](../decisions/0044-bundled-compaction.md) needs a summary of older messages. Sending “summarize these messages” through the ordinary agent loop would ask the same manager to prepare another turn while it is still busy.
 
@@ -26,18 +26,15 @@ A replacement manager can retrieve passages from its own index and skip this cal
 
 ## Model selection and authentication
 
-[Decision 0064](../decisions/0064-direct-model-requests.md) settles model selection for direct requests. Luau can use the active conversation model by default or name a configured model for one call. If the model is unavailable, Rust returns an error and the caller decides whether to fall back.
+[Decision 0064](../decisions/0064-direct-model-requests.md) settles model selection for direct requests. Luau can use the active conversation model by default or name a configured model for one call. Each model choice identifies a configured connection. Rust exposes catalog metadata, including known limits, and does not change connections implicitly. If unavailable, Rust returns an error and the caller decides whether to select another configured reference.
 
-[Decision 0065](../decisions/0065-provider-authentication.md) puts API keys and subscription sign-in in the Rust model layer. The first subscription target is [ChatGPT](chatgpt-plan.md). The following responsibilities are still proposals.
+[Decision 0065](../decisions/0065-provider-authentication.md) puts API keys and subscription sign-in in the Rust model layer. The first subscription target is [ChatGPT](chatgpt-plan.md). The proposed configuration selects a default conversation model. The session tracks the active selection.
 
-| Responsibility | Proposed owner |
-| --- | --- |
-| Conversation model | User configuration selects a default. The session tracks the active model. |
-| Context budget | Rust reports model limits and estimates request size, including tool definitions and instructions. The manager decides what to retain after reserving space for output. A summary request must fit its own model’s limits. |
+For agent steps, [Rust supplies an input budget](../decisions/0078-request-budget.md) and estimator to the manager. The [Pi and provider comparison](references/request-budget.md) separates model limits, optional token counting and reported usage. On truncation or context overflow, [report the specific error](../decisions/0076-implementation-defaults.md), dispatch no tools and never automatically retry the same oversized request.
 
 The [OpenAI adapter](../decisions/0066-openai-responses-adapter.md) handles both API keys and Sign in with ChatGPT. If the plan reaches a usage limit, the extension receives an error. [Switching to API billing](../decisions/0067-explicit-billing-switch.md) requires an explicit user choice, even if both connections offer the same model.
 
-Crate selection, additional providers, credential storage, model limits and retries for extension calls remain open. [Decision 0037](../decisions/0037-bounded-model-retries.md) covers the agent loop’s retries.
+Crate selection, additional providers, credential storage and the estimation method remain open. [Decision 0077](../decisions/0077-context-input.md) covers input prepared by the context manager. [Decision 0037](../decisions/0037-bounded-model-retries.md) covers the agent loop’s retries.
 
 ## What would prove this works?
 

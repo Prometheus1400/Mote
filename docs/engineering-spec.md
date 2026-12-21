@@ -1,10 +1,10 @@
 # Mote engineering specification
 
-**First draft for review · 2026-12-20** · [Three architecture diagrams](design/diagrams.md) · [Code reuse and Rust crates](design/source-map.md) · [Decision records](decisions/README.md)
+**Engineering draft · 2026-12-21** · [Implementation plan](implementation-plan.md) · [Three architecture diagrams](design/diagrams.md) · [Code reuse and Rust crates](design/source-map.md) · [Decision records](decisions/README.md)
 
 Mote is a terminal coding agent you can change through Luau extensions. A user can replace editing behavior, the tools the model calls, or the way Mote remembers a long conversation without rebuilding Rust. Bundled behavior uses the same public contracts as user extensions.
 
-The proposed starting point is one local executable. Rust coordinates execution, owns native resources and draws the terminal. The component boundaries below describe who can make a decision. Several components can share one crate.
+Mote runs [one active session per process](decisions/0072-session-extension-lifetime.md). Start a second process to run another agent concurrently. Rust coordinates execution, owns native resources and draws the terminal. The component boundaries below describe who can make a decision. Several components can share one crate.
 
 Start with the [eight components](design/diagrams/README.md#mote-core-components-draft) to see who calls whom. Switch to [replaceable behavior](design/diagrams/README.md#mote-replaceable-behavior-draft) to see where Luau extensions supply implementations, checks and views.
 
@@ -14,8 +14,8 @@ Start with the [eight components](design/diagrams/README.md#mote-core-components
 
 This request is one **turn**. Each model response and the tools it requests form one **step**. Here the model needs three steps.
 
-1. **Read.** The frontend submits the prompt. The session runtime accepts it into history and starts the agent loop. The loop asks the context manager for model input and the tool system for available definitions. The model requests `read`. The tool system checks and runs it. The loop reports the result to the session.
-2. **Edit.** The next context request can read the accepted result. The model requests `edit`. A check can block the write and explain why. Otherwise the selected editor runs. The frontend can show progress immediately. The session records the outcome against the call that produced it.
+1. **Read.** The frontend submits the prompt. The session runtime accepts it into history and starts the agent loop. The loop gets the available tool definitions. The context manager prepares model input using the step’s guidance and budget. The model requests `read`. The tool system checks and runs it. The loop reports the result to the session.
+2. **Edit.** As soon as the session accepts a result, the next step can read it even if the store is still saving it. The model requests `edit`. A check can block the write and explain why. Otherwise the selected editor runs. The frontend can show progress immediately. The session records the outcome against the call that produced it.
 3. **Explain.** The model streams an explanation. The loop proposes completion. The session checks for pending input. Before publishing normal completion, it [waits for the store to confirm history through the explanation](decisions/0035-confirm-save-before-completion.md). A headless client follows the same flow without constructing terminal widgets.
 
 The [turn diagram](design/diagrams/README.md#mote-a-turn-with-tool-use-draft) zooms in on the edit and the final reply. Replacing `edit` changes how the file is modified. The tool system still runs any registered extension checks, and the session still owns history and turn closure.
@@ -41,15 +41,17 @@ The [turn diagram](design/diagrams/README.md#mote-a-turn-with-tool-use-draft) zo
 
 The terminal and headless clients share [one Rust registry](decisions/0068-shared-command-registry.md) of built-in and Luau commands. The terminal uses it for autocomplete and routes the chosen command to its owner. A script can invoke a session command by name and arguments.
 
-[Command names follow the usual replacement rules](decisions/0069-command-replacements.md). If one plugin replaces `/fork` to create a Git worktree, the terminal and scripts invoking `fork` by name both get that behavior. If two plugins compete, Mote names both in a warning and requires an explicit choice in `init.luau` to activate one.
+[Command names follow the usual replacement rules](decisions/0069-command-replacements.md). If one plugin replaces `/fork` to create a Git worktree, the terminal and scripts invoking `fork` by name both get that behavior. If two plugins compete, Mote names both in a warning and keeps the built-in until `init.luau` selects an owner.
 
 An extension command such as `/stash pop` needs the composer and stays in the frontend. Invoking a command adds no automatic chat message. A handler can [explicitly request a turn](research/command-routing.md#follow-a-command-under-b).
 
 ### Change a running agent
 
-A **steer** changes the active turn after the current batch of tool calls. In the [two-edit example](research/turn-control.md#when-should-steering-take-effect), both edits finish before the model sees the correction. A **follow-up** waits in memory for a later turn. **Cancel** stops new dispatch and signals outstanding work. The session closes as interrupted when tracked work settles or a [short grace period](decisions/0032-cancellation-grace-period.md) expires. It reports unresolved operations. Rust continues cleanup.
+A **steer** changes the active turn at a step boundary. In the [two-edit example](research/turn-control.md#when-should-steering-take-effect), both edits finish before the model sees the correction. Once preparation starts, new corrections wait for the next boundary. A **follow-up** waits in memory for a new turn.
 
-The [interrupted-batch proposal](research/interrupted-batches.md) keeps the completed assistant message and every real result. If README succeeds and cancellation stops CHANGELOG before dispatch, Mote appends an ordinary result for CHANGELOG’s call ID saying it was cancelled before execution. The next request contains both calls, both results and the new prompt. Resume and fork inherit those entries normally. A running call whose outcome is unresolved says so rather than claiming no changes; cancellation does not roll back writes.
+**Cancel** stops dispatch and gives outstanding work a [short grace period](decisions/0032-cancellation-grace-period.md). If README succeeded and CHANGELOG never started, [record both outcomes](research/interrupted-batches.md) against the original calls. If a write may have started and no result arrives before the deadline, report its outcome as unknown. Cancellation cannot undo it.
+
+The session [confirms the final history save](decisions/0075-turn-boundaries.md) before reporting completion or interruption. Cancellation during that save cannot change the outcome. Normal completion can start the next follow-up. After cancellation, follow-ups stay paused until resumed or removed. A failed history save stops dispatch and Mote reports the error and exits.
 
 The agent says “Done” while a test is failing and a checklist item is open. [Each extension can give its own reason to continue](decisions/0053-independent-completion-checks.md). The loop combines both reasons into [one request for another step](research/continuation.md#two-extensions-one-more-step) in the same turn. The session decides whether to continue. [Each extension decides when to stop asking](decisions/0054-extension-stopping-rules.md). Mote sets no cap on these extra steps.
 
@@ -57,23 +59,19 @@ If a completion check throws, [Mote shows the extension’s name and error](deci
 
 ### Retry an interrupted model request
 
-In the [interrupted stream example](design/model-layer-and-loop.md#if-the-connection-drops), the connection drops while the model generates a second edit. Neither preview runs. The model layer identifies the transient failure and the loop [retries the same request within a limit](decisions/0037-bounded-model-retries.md). The user sees the retry. Earlier tool results remain available. Cancellation stops further attempts.
+In the [interrupted stream example](design/model-layer-and-loop.md#if-the-connection-drops), the connection drops while the model generates a second edit. Neither preview runs. The model layer identifies the transient failure and the loop [retries the same request within a limit](decisions/0037-bounded-model-retries.md). The user sees the retry. The loop resends the prepared input and tool definitions without rerunning tools or rebuilding context. Cancellation stops further attempts.
 
 ### What ships with Mote?
 
-Mote starts with [five replaceable tools](decisions/0058-bundled-coding-tools.md). [Full access is the default](decisions/0063-full-tool-access.md) for all available tools, including MCP tools and calls from Code Mode. Mote runs them without approval prompts in terminal and headless sessions. Extensions can add their own checks and handle any confirmation they require.
+Rust supplies [five replaceable tools](decisions/0070-native-tool-defaults.md) directly. They are `read`, `write`, `edit`, `shell` and `codemode`. A Luau plugin can replace just `edit` and reuse Rust’s checked file write. A plugin that only wants a different diff view can leave the editor in place.
 
-| Tool | Luau decides | Rust provides |
-| --- | --- | --- |
-| `read` | Which range to request and how to present it | File reads |
-| `write` | When to create or overwrite a file | Directory creation and file writes |
-| `edit` | Which text to replace and what to put there | A read and a write that checks for intervening changes |
-| `shell` | How to configure the command and present output | Process execution, streaming and cancellation |
-| `codemode` | How to expose JavaScript execution to the model | A fresh runtime and dispatch of permitted child calls |
+[Full access is the default](decisions/0063-full-tool-access.md) in terminal and headless sessions, including MCP and Code Mode calls. Extensions can add their own checks and handle any confirmation they require.
 
 ### Run tools directly or through Code Mode
 
 The UI can preview calls as they arrive. Mote [waits for the whole response to succeed](decisions/0036-whole-response-before-dispatch.md) before running any of them. Top-level calls then run sequentially in request order. To compare two files in parallel, the model can submit one Code Mode call. Each invocation gets a fresh in-process JavaScript runtime. Code Mode and other running tools can call permitted tools through the same checks. Tools default to availability inside and outside Code Mode and can opt out of either.
+
+[Code Mode cannot call itself](decisions/0073-tool-exposure-and-children.md), even through another tool. When the script returns, Mote waits for all child calls it already accepted, including calls the script forgot to await.
 
 For [two parallel reads](design/tool-system.md#2-code-mode-compares-two-files), the script gets the file contents. The model gets one comparison result. The frontend sees both reads and their outcomes. History retains the comparison and compact child records, omitting full intermediate output by default.
 
@@ -81,7 +79,7 @@ The [tool system spec](design/tool-system.md) applies [the same visibility rules
 
 ### Connect external tools
 
-The tool system includes a [native Rust MCP client](decisions/0033-native-mcp-client.md). It discovers tools on connected servers and routes calls through the same checks as local tools. In the [issue lookup](design/tool-system.md#3-an-mcp-issue-lookup), a Luau extension can block the request or customize the result view. The call also works headlessly with no MCP plugin installed.
+The tool system includes a [native Rust MCP client](decisions/0033-native-mcp-client.md). It qualifies names by server, so `github__edit` can coexist with `edit`. Configuration and dynamic Luau filters apply to all tool sources, both when advertising tools and when running them. In the [issue lookup](design/tool-system.md#3-an-mcp-issue-lookup), a Luau extension can block the request or customize the result view. The call also works headlessly with no MCP plugin installed.
 
 ### Prepare the next model request
 
@@ -92,11 +90,13 @@ The session calls a [configurable Luau prompt builder](decisions/0059-independen
 
 For example, a team can replace skill discovery to include a shared directory. The project’s `cargo test` instruction and the selected editor’s guidance remain available.
 
-A planning extension can [contribute an instruction](decisions/0060-prompt-contributions.md) such as “Update the plan when a step finishes.” The builder decides how to combine it with the project and tool guidance. An extension that needs control over the whole prompt can replace the builder.
+The session [collects plugin guidance once per agent step](decisions/0079-prompt-timing.md), before the context manager chooses input. For example, after a test fails, a review plugin can [ask the model](decisions/0060-prompt-contributions.md) to explain the failure on the next step of the same turn. The builder combines contributions with project and tool guidance. A network retry reuses the prepared input.
 
-The selected manager can keep, rewrite or omit those instructions. The loop combines the resulting model input with callable definitions from the tool system.
+[Rust calculates the budget](decisions/0078-request-budget.md) for the chosen model and connection. It accounts for the tool definitions, provider overhead and space for a reply. The manager gets the remaining capacity and a token estimator. It decides how much to spend on guidance, conversation and retrieved content.
 
-The [context manager and session store draft](design/context-and-session-store.md) follows one conversation across compaction, resume and fork. The proposed reader lets the manager request just the [two entries added since the read](design/context-and-session-store.md#follow-one-edit). The session includes the accepted edit result even while its save is pending.
+The manager receives the assembled guidance and can keep, rewrite or omit it. It returns [an ordered mix of history references and new messages](decisions/0077-context-input.md). The loop pairs that input with the same definitions used for budgeting. The tool system checks availability again at dispatch.
+
+In the [README example](design/context-and-session-store.md#what-the-manager-returns), a plugin writes a short summary and points to the original edit and result. Rust resolves those references even while the save is pending, preserves the call ID and handles provider formatting. A retrieval plugin can also construct the entire request from its own index.
 
 Any Luau extension can [request a model response directly](decisions/0064-direct-model-requests.md) with its own input. The request uses the active conversation model unless the extension names another configured model for that call alone. If the model is unavailable, the extension receives an error and decides whether to fall back.
 
@@ -112,7 +112,9 @@ The [bundled Luau context manager](decisions/0044-bundled-compaction.md) compact
 
 The session keeps one append-only history. Extensions can add namespaced entries. The context manager decides what reaches the model and can request only the entries it needs. [The bundled manager saves summaries in its own namespace](decisions/0043-bundled-context-summaries.md) and leaves original entries intact. A replacement runs directly and can ignore those summaries, use an external index or choose another strategy entirely. One plugin can supply both context and storage.
 
-The [bundled store](decisions/0045-bundled-jsonl-store.md) scans one JSONL file on resume and keeps record locations in memory for subsequent reads. Resume continues the same session. A [fork before the edit](research/session-history.md#one-edit-two-possible-conversations) inherits the read and earlier entries under a new identity. It excludes the later edit, including any summary that already contains it. The file on disk stays changed.
+[Only the selected store](decisions/0074-session-storage.md) lists and opens its sessions. Resume restores the working directory. If a saved tool call has no result, the session saves an unknown outcome under the original ID before the next request. It never reruns the tool.
+
+The [bundled store](decisions/0045-bundled-jsonl-store.md) scans one JSONL file on resume and keeps record locations in memory for subsequent reads. Resume continues the same session. A [fork before the edit](research/session-history.md#one-edit-two-possible-conversations) inherits the read and earlier entries under a new identity. It excludes the later edit, including any summary that already contains it. The file on disk stays changed. Forks inherit the working directory unless overridden. Initially, offer [confirmed boundaries](decisions/0076-implementation-defaults.md) after complete call groups or turns.
 
 ### Extend behavior
 
@@ -120,9 +122,11 @@ The [bundled store](decisions/0045-bundled-jsonl-store.md) scans one JSONL file 
 
 [Mote starts with bundled defaults](decisions/0056-bundled-defaults.md). A missing or empty `init.luau` keeps the same set. Adding a shortcut leaves other defaults in place. The [first configuration example](design/extension-host.md#starting-with-bundled-extensions) distinguishes disabling a widget from replacing a tool.
 
-Users can [configure Mote in `init.luau`](decisions/0040-luau-configuration.md), load individual extensions and enable discovery in selected directories. They can also [register tools, hooks, shortcuts and widgets inline](design/extension-host.md#personal-customizations). The [extension host spec](design/extension-host.md) follows a small Luau extension that counts successful edits. A [footer reads the count](design/extension-host.md#how-extensions-cooperate) through an exported function. Reloading rebuilds both extensions.
+In [`init.luau`](decisions/0071-plugin-specs.md), declare each plugin alongside its options or import a collection explicitly. Mote resolves the complete configuration, then calls `setup(opts)` once per enabled plugin. Small [inline customizations](design/extension-host.md#personal-customizations) need no plugin directory.
 
-Installed extensions share one Luau VM with private globals. A callback can yield while Rust works, allowing [a Luau tool to call another tool](research/rust-luau-boundary.md#why-a-waiting-tool-must-give-way). Reload replaces the VM only while idle. A failed extension loses its registrations. A session missing a required component cannot open. A sole replacement activates automatically. When replacements compete, Mote names the role and both extensions so the user can [choose an owner in `init.luau`](design/extension-host.md#selecting-a-replacement).
+An explicit selection wins. A sole replacement takes over automatically. If several compete, Mote warns with the role and owners and keeps the built-in when available. Missing required services prevent opening the session.
+
+Extensions share one Luau VM with private globals. In the [edit counter example](design/extension-host.md#how-extensions-cooperate), a footer reads the count through an exported function. Switching sessions, entering a fork or reloading rebuilds both plugins. Reload during a turn is rejected. On idle reload, Rust cancels outstanding extension work and discards late callbacks.
 
 A [Work Dock](research/extension-communication.md#open-work-dock-halfway-through-a-turn) can discover activity providers through the host, call exported functions for current rows and subscribe to changes. These interactions stay within the session. Custom notifications wait until the publisher yields or returns. A headless consumer can query the same providers.
 
@@ -144,17 +148,16 @@ The frontend [routes each key](design/frontend.md#input-precedence) through loca
 
 ## What to build and verify first
 
-The [architecture review](research/spec-review.md) covers direct model requests, command routing and recovery after cancellation. Command ownership is settled. The [interrupted-batch contract](research/interrupted-batches.md) remains a recommendation pending agreement.
-
-The follow-up [specification gap review](research/specification-gap-review.md) identifies cross-component contracts to settle before implementation, especially extension-host scope, session catalog metadata, terminal failure states and model-input identity.
+The [readiness review](research/implementation-readiness.md) recommends starting with the [headless README edit](implementation/first-turn.md). The [implementation plan](implementation-plan.md) adds Luau replacements, the terminal and real providers in stages. The checks below still need to run against Mote.
 
 The [Rust stack](design/source-map.md#rust-stack) uses Tokio for session tasks. The proposed bindings are mlua for Luau and Ratatui with Crossterm for the terminal. Try rquickjs for Code Mode and genai for providers beyond OpenAI. [Isolated checks](../experiments/04-rust-reuse/README.md) show that these crates compile together on one Mac. The [OpenAI adapter candidates](research/references/chatgpt-plan.md#rust-candidates) still need evaluation.
 
 Start with [Codex’s bounded output buffer and UTF-8 handling](design/source-map.md#codex-code-to-reuse). Use [Pi’s extension loader, tool checks and Code Mode](design/source-map.md#pi-behavior-to-carry-over) as examples for the equivalent Rust and Luau behavior.
 
-Use a scripted model to run the README turn above. Verify the following before relying on the design.
+[Unit and integration tests never call a real LLM](decisions/0080-offline-model-tests.md). Inject a scripted model for the [README turn](implementation/first-turn.md) and direct extension requests. Exercise [provider adapters](implementation/providers-and-shell.md) with synthetic streams and a transport that cannot send a network request.
 
 - Run the same request headlessly and in the terminal. Replace the reader, context manager and store independently through public extension contracts. Check that each replacement works without rebuilding Rust.
+- Drop the connection after a tool result. Verify the next step picks up fresh plugin guidance once and its retry reuses that input.
 - Resume and fork a long session. Measure how much history each context strategy reads. Verify that the child cannot see the later edit.
 - Measure startup against the [under 50 ms target](brief.md#goals-and-constraints). Check that spinner updates visit zero committed rows as history grows. The [Mote experiments](../experiments/README.md) still need to establish these results.
 

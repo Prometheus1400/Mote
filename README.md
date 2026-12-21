@@ -8,7 +8,7 @@ Mote is in research and architecture design. There is no runnable agent yet.
 
 Read the [engineering specification](docs/engineering-spec.md) for the main turn and component contracts. The [three architecture diagrams](docs/design/diagrams.md) show the components, where extensions fit and how one edit finishes.
 
-The [architecture review](docs/research/spec-review.md) covers what still needs design. The [implementation guide](docs/design/source-map.md) maps the components to specific Codex and Pi files, proposed Rust crates and [compatibility checks](experiments/04-rust-reuse/README.md).
+The [implementation plan](docs/implementation-plan.md#detailed-implementation-plans) links all six worker plans. Start with the [first-turn assignments](docs/implementation/first-turn.md) and [Rust interfaces](docs/implementation/first-turn-contracts.md). The [readiness review](docs/research/implementation-readiness.md) explains what the experiments have established and what still needs proof. The [source map](docs/design/source-map.md) links to Codex and Pi code, proposed Rust crates and [compatibility checks](experiments/04-rust-reuse/README.md).
 
 - [Session runtime and agent loop](docs/design/session-runtime-and-agent-loop.md) — first detailed component draft, with a [Rust experiment](experiments/05-session-loop/README.md).
 - [Model layer and agent loop](docs/design/model-layer-and-loop.md) — when a streamed tool call can run and what happens on disconnect.

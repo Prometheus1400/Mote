@@ -10,10 +10,10 @@ A user with one personal extension may want to name it directly. Someone maintai
 
 ## Decision
 
-Use `init.luau` as the central user configuration entry point. It can select individual extensions, opt into discovery for a directory, import shared configuration modules and supply extension options. The two loading styles can coexist in one configuration.
+Use `init.luau` as the central user configuration entry point. It returns declarative extension specifications, can explicitly import spec modules, and can supply options and enabled state beside each specification. See [Decision 0071](0071-plugin-specs.md) for the setup order. Mote never scans for plugins automatically.
 
 ## Consequences
 
-A user can enable a whole directory once and add extensions there without editing the configuration again. Other extensions can be loaded conditionally. Ordinary imports alone do not register extensions.
+A user can explicitly import a module that returns specifications. Other extensions can be included conditionally through `enabled`. Ordinary imports alone do not register extensions.
 
-The [host example](../design/extension-host.md#how-extensions-enter-the-loaded-set) illustrates the API. [Decision 0056](0056-bundled-defaults.md) keeps the bundled defaults with or without a user file. Exact paths, function names and project-local loading remain open.
+The [host example](../design/extension-host.md#how-extensions-enter-the-loaded-set) illustrates the API. [Decision 0056](0056-bundled-defaults.md) keeps bundled defaults with or without a user file. Project-local loading remains open.

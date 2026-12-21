@@ -12,6 +12,8 @@ Kaleb uses `/fork` to explore alternatives. A [tree within a session](../researc
 
 Each session has a stable identity and one ordered history. New entries append to that history. Accepted entries stay unchanged.
 
+Reopening preserves the session identity and [restores the working directory](0074-session-storage.md). A fork inherits that directory unless explicitly overridden. [Switching sessions](0072-session-extension-lifetime.md) rebuilds the VM.
+
 `/fork` creates a new session with its own identity. It records the parent session and the position where it forked. The child inherits the parent’s history through that position, inclusive. Each session then accepts new entries independently.
 
 ## Consequences

@@ -28,9 +28,13 @@ If the session accepted 103 **before** handling the connection, the reader inste
 
 A history position alone cannot tell the frontend which progress it missed. Several text fragments can arrive while history stays at 103. The [session task](../decisions/0034-session-task.md) starts the subscription as it captures state, before any slow reads. The receiver holds subsequent changes. No progress log on disk is required.
 
+[Coalesce progress updates](../decisions/0076-implementation-defaults.md) when the frontend falls behind. On overflow, reacquire a snapshot and subscription together. Resume after the last printed entry ID. Keep tool previews provisional until response acceptance and dispatch. Drop failed attempts’ previews.
+
 ## From a draft to a command
 
 The composer uses the [selected command registration](../decisions/0069-command-replacements.md) for the description, argument completions and handler. [Input routing](../decisions/0052-input-precedence.md) still runs first. If Enter accepts a suggestion or a Vim action consumes it, the draft stays in the editor.
+
+The terminal gathers missing arguments before invoking the command. Headless callers supply required arguments explicitly.
 
 On submission the terminal separates the command name and arguments. In the [Luau examples](../research/command-routing.md#follow-a-command-under-b), `/stash pop` restores a draft locally. A headless caller can invoke `goal` with the argument `fix tests` or send the literal text `/goal fix tests` as a prompt. Only the first path invokes the goal handler.
 
@@ -39,6 +43,8 @@ On submission the terminal separates the command name and arguments. In the [Lua
 - **Reopen tomorrow.** The [bundled store](../decisions/0045-bundled-jsonl-store.md) scans the chosen file once. A saved request with no outcome has an unknown result. Do not show it as running or rerun it. The old queue expired with the process.
 - **Join a running session.** Use the handoff above. An active Code Mode call can already have a completed read and another still running. The UI can show both, then match them to the [parent’s compact records](../decisions/0038-nested-tool-visibility.md).
 - **Open the transcript viewer.** Keep the existing subscription. The viewer requests recorded entries while the frontend continues tracking inline updates. On return, emit only new stable output in order. [Committed scrollback stays untouched](../decisions/0019-immutable-scrollback-and-transcript-viewer.md).
+
+Scope pages to the active viewer, session and requested boundary. Discard stale replies. Keep the current page on read failure and offer retry. Print a boundary on session switches and track the last printed entry per session. If a resize obscures the live region’s position, start below existing output.
 
 The frontend owns its draft, focus, live groups and record of what it already printed. An extension can change the grouping without changing which calls the session reports.
 
@@ -112,7 +118,7 @@ Before                         After
 › Run tests    running
 ```
 
-The [dock keeps the selection](../research/references/extension-views.md#work-dock-keeps-selection-across-updates) by provider and job ID. Rust keeps focus on the dock. Here is one possible Luau return value after the move. The helper names illustrate the contract.
+The [dock keeps the selection](../research/references/extension-views.md#work-dock-keeps-selection-across-updates) by provider and job ID. Rust keeps the target ID of the displayed selection and validates it again on invocation. If the selected job has disappeared, refresh without acting on another job. Keep focus on the dock while it exists. If the focused component disappears, restore focus to a surviving parent or the composer. Default typing and submission require composer focus. Here is one possible Luau return value after the move. The helper names illustrate the contract.
 
 ```lua
 return ui.column({
@@ -180,4 +186,4 @@ Open suggestions on `@src/ma` during a tool call. Have Vim handle Escape and ver
 
 Try the three `Ctrl+F` cases above and verify exactly one action runs each time. Add a second local Filter binding in Work Dock. Verify a warning and no action, including no direct input or global search.
 
-These checks are unrun. The amount of history shown inline at startup, buffering limits and how a slow frontend catches up remain open.
+These checks are unrun. Initial inline history size and buffer limits remain open. [Overflow recovery](../decisions/0076-implementation-defaults.md) uses a fresh snapshot and subscription.

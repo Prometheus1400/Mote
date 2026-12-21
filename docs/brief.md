@@ -19,7 +19,7 @@ Mote combines those foundations with a Rust core and Luau extensions, extending 
 ## Goals and constraints
 
 - **Rust core:** Keep the agent loop and performance-critical infrastructure native. Separate execution mechanism from customizable behavior, with lifecycle events and interception/control points for context, tools, steering, follow-ups, continuation, cancellation, and completion.
-- **Extension-first behavior:** Bundle replaceable policies and components as Luau extensions using the same public APIs as third parties. Defaults must be replaceable without Rust changes or a fork.
+- **Extension-first behavior.** Bundled Luau extensions use the public APIs available to third parties. The [five native tools](decisions/0070-native-tool-defaults.md) are individually replaceable through those same contracts. Users can replace defaults without rebuilding Rust.
 - **Extension communication.** Extensions in the [same session](decisions/0028-session-local-communication.md) can [publish and subscribe to custom events and export named functions](decisions/0027-extension-communication.md). A status widget can receive a [queued notification](decisions/0029-queued-custom-events.md) about a mode change once the Vim extension yields or returns. Work Dock can [discover activity providers](decisions/0030-host-managed-provider-discovery.md) through the host and ask each for current rows.
 - **Composer extensibility.** Extensions can implement [Vim motions over a shared draft](decisions/0026-composer-editing-behavior.md) and independently [hook into autocomplete](research/composer.md#autocomplete-hooks). One [replaceable extension](decisions/0031-autocomplete-ranking.md) orders the suggestions.
 - **Extension conflicts.** Detect when multiple extensions compete for the same exclusive role and warn the user. Name the role and the extensions involved.
@@ -44,9 +44,11 @@ These are reported pain points with Pi, not measurements collected in this repo.
 
 ## Current design priority
 
-The [specification review](research/spec-review.md) identifies the contracts that need clarification before implementing the full agent. The [research queue](research/README.md) separates those questions from validation work.
+The [readiness review](research/implementation-readiness.md) recommends validating the contracts together in a [scripted README turn](implementation/first-turn.md). The [implementation plan](implementation-plan.md) shows how the orchestrator can divide work among coding workers.
 
 ## Follow-up validation
+
+[Unit and integration tests never call a real LLM](decisions/0080-offline-model-tests.md). Use scripted models and offline provider fixtures throughout.
 
 1. A Rust–Luau prototype demonstrates async calls, streaming, cancellation, and resource cleanup during reload.
 2. A fake-model loop swaps context policy, tools, and storage using public extension contracts without rebuilding Rust; the same behavior runs headlessly and through a terminal client.

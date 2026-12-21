@@ -16,4 +16,4 @@ Both builds use the same extension identities, [configuration rules](0056-bundle
 
 ## Consequences
 
-The release executable carries its matching defaults without an installed runtime directory. Updating that embedded copy requires a new build. Users can still disable or replace individual defaults through configuration. [Decision 0058](0058-bundled-coding-tools.md) selects the initial coding tools. A source export command remains open.
+The release executable carries its matching defaults without an installed runtime directory. Updating that embedded copy requires a new build. Users can still disable or replace individual defaults through configuration. [Decision 0070](0070-native-tool-defaults.md) supplies the default tools in Rust. A source export command remains open.

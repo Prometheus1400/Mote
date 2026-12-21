@@ -6,6 +6,8 @@
 
 The [session store](../decisions/0002-separate-context-and-storage.md) preserves the ordered record. The context manager chooses what the next model request needs. A summary can shorten the next request while the original read, edit and explanation remain available for inspection and forks.
 
+[Only the selected store](../decisions/0074-session-storage.md) lists and opens sessions. Mote restores the original working directory on open. A fork inherits it unless explicitly overridden.
+
 **[Decision 0043](../decisions/0043-bundled-context-summaries.md) applies the summary storage rule only to the bundled manager.** Replacements control their own strategy and state. The entry fields, read operations, compaction thresholds and precise crash recovery guarantee remain open.
 
 ## Follow one edit
@@ -32,7 +34,7 @@ Session A already contains 96 entries. This example uses the [bundled manager](#
 | --- | --- | --- |
 | Session runtime | User input, accepted assistant messages, tool outcomes and extension entries | Assigns order, tracks accepted and confirmed positions, and supplies instructions from the [Luau prompt builder](../decisions/0059-independent-prompt-builder.md) alongside a bounded history reader. |
 | Session store | Ordered appends, range reads, open and fork requests | Confirms the saved position, returns requested records and preserves lineage. Reports failed or uncertain writes. |
-| Context manager | A reader, current model and available input budget, [current instructions](../research/instructions.md) and optional prior state | Returns ordered model input and any reusable state it owns. Chooses what to fetch, summarize or omit. |
+| Context manager | A reader, current model, [input budget and token estimator](#how-much-fits), [current instructions](../research/instructions.md) and optional prior state | Returns [ordered references and new messages](#what-the-manager-returns) and any reusable state it owns. Chooses what to fetch, summarize or omit. |
 | Agent loop and model layer | Prepared input and available tool definitions | The loop combines them. The model layer translates provider formats and preserves required metadata. |
 | Frontend | Live activity and access to recorded entries | Renders or inspects history without asking the context manager to reconstruct model input. |
 
@@ -56,6 +58,26 @@ A page contains entries and a continuation cursor. The reader can fetch a recent
 
 This lets a simple extension request the whole conversation, an incremental extension fetch two new entries, and a retrieval extension fetch selected original passages. One plugin can supply both storage and context while exposing the same contracts.
 
+### How much fits?
+
+Suppose the selected model has a shared 128,000-token window. If tools and request formatting cost about 8,000 tokens and Rust reserves 16,000 for output, the manager has about 104,000 for its input. If it retains 4,000 tokens of instructions, about 100,000 remain for conversation and retrieved content.
+
+[Rust calculates that allowance](../decisions/0078-request-budget.md) and supplies a token estimator. The manager can shorten instructions, summarize history or change retrieval. Adding tools can reduce the allowance even when the conversation is unchanged. These numbers illustrate the calculation. Mote has no fixed reserve yet.
+
+### What the manager returns
+
+[Decision 0077](../decisions/0077-context-input.md) lets a manager mix new messages with original entries in any order. Suppose it wants to summarize the earlier debugging, retain the edit and include the assistant’s explanation. In this illustrative Luau sketch, `summary` constructs a new message.
+
+```lua
+return {
+    summary("The user asked to fix the README typo after a read found ‘recieve’."),
+    history.range(102, 103),
+    history.entry(105),
+}
+```
+
+Rust resolves the range to the edit request and result, both carrying `e1`. It includes the explanation and leaves out the private checklist update at 104. The new message belongs to this request alone. A reader for the fork at 101 cannot resolve the later entries.
+
 ## Replacing the context manager
 
 Mote calls the selected manager with the current instructions, history access and the request constraints. The manager can use, adapt or omit those instructions. Replacing the manager leaves the configured prompt builder in place. The host does not first build a full conversation, run bundled compaction or require a particular summary schema. [The reference comparison](../research/references/context-reuse.md) illustrates why that ordering matters.
@@ -70,13 +92,15 @@ The bundled manager appends summaries as [namespaced extension entries](../decis
 
 In the example, entry 97 summarizes entries through 96. A fork at 96 inherits the original entries but no summary. A fork at 101 inherits both. The proposed payload identifies the covered history and strategy version so the manager can reject stale or incompatible summaries.
 
+[One context operation runs at a time](../decisions/0076-implementation-defaults.md) in a session. If a user requests manual compaction during preparation or compaction, report that the manager is busy.
+
 ### Bundled compaction policy
 
 [Decision 0044](../decisions/0044-bundled-compaction.md) gives the bundled Luau manager two triggers. It compacts automatically as input approaches the model’s limit. Users can also run `/compact` earlier. Both paths summarize older conversation and keep recent messages verbatim. The manager can [request the summary directly](model-layer-and-loop.md#direct-requests-from-luau) using just the entries it selects, without starting another turn.
 
 For example, after the explanation at 105, the user could run `/compact`. If the manager summarizes through 101, entry 106 can hold that summary. The model can use it alongside the original edit request, result and explanation. The reader can still retrieve the full text of entry 101. A fork at 101 excludes summary 106 because the summary was recorded later.
 
-For implementation, budget for instructions, tool definitions and output space. Choose a cutoff that keeps each assistant tool request with its results. The precise trigger and retention window remain open.
+Use the supplied budget to choose a cutoff that keeps each assistant tool request with its results. The precise trigger and retention window remain open.
 
 If preparation started with a reader through 96, saving the summary at 97 leaves that reader unchanged. The manager can use the summary it just computed for the current request. Future readers can find the saved version.
 
@@ -86,12 +110,14 @@ If preparation started with a reader through 96, saving the summary at 97 leaves
 
 | Operation | Caller can rely on |
 | --- | --- |
-| Open a session | Return identity, lineage and confirmed position. Let the caller request history in pages. |
+| Open a session | Return identity, working directory, lineage and confirmed position. Let the caller request history in pages. |
 | Append a batch | Preserve session order and acknowledge the highest contiguous saved position. |
 | Read through a position | Return only entries visible at that boundary, including inherited entries. |
 | Fork at a position | Create a distinct session with the selected inclusive prefix and its own future writes. |
 
-The session owns visibility while saves are outstanding. The store can batch writes and must state what its acknowledgement promises on restart. [Normal completion waits for confirmation](../decisions/0035-confirm-save-before-completion.md). If a crash leaves the request for `e1` but no outcome, the workspace may already have changed. Surface uncertainty and inspect the file before retrying.
+The session owns visibility while saves are outstanding. The store can batch writes and must state what its acknowledgement promises on restart. [Completion and interruption wait for confirmation](../decisions/0075-turn-boundaries.md). The session offers forks at [confirmed turn or complete call group boundaries](../decisions/0076-implementation-defaults.md).
+
+If a crash leaves the request for `e1` but no result, the workspace may already have changed. Before using the reopened history, the session runtime appends and saves an unknown outcome under `e1`. It never reruns the edit. The store handles this like any other append.
 
 An existing session may depend on its original backend. [A missing required store blocks that session](../decisions/0016-extension-load-failures.md). A store can copy a fork’s inherited entries or keep a reference and retain the data the child depends on.
 

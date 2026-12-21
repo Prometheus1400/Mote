@@ -1,8 +1,8 @@
 # How should Rust and Luau share execution?
 
-**Shared VM, loading rules, cooperative execution and cancellation ownership accepted · Updated 2026-12-17** · [Pi and mlua evidence](references/extension-runtime.md)
+**Shared VM and cooperative execution accepted · Lifetime clarified by Decision 0072 · Updated 2026-12-20** · [Pi and mlua evidence](references/extension-runtime.md)
 
-[Decision 0014](../decisions/0014-shared-luau-runtime.md) gives each extension private globals within one shared Luau VM. [Decision 0015](../decisions/0015-idle-only-reload.md) allows the host to replace that VM and reload all enabled extensions only while idle.
+[Decision 0014](../decisions/0014-shared-luau-runtime.md) gives each extension private globals within one shared Luau VM. [Decision 0072](../decisions/0072-session-extension-lifetime.md) sets one active session per process and rebuilds the VM when switching sessions. [Decision 0015](../decisions/0015-idle-only-reload.md), as clarified by 0072, allows reload only while idle and cancels outstanding extension work.
 
 ## What changes for an extension author?
 
@@ -32,11 +32,11 @@ One choice remains even with private globals. If two plugins each ship a module 
 
 ## Proposed component contract
 
-The [extension host spec](../design/extension-host.md) shows a Luau setup function, how per-extension options reach it and when a second extension can use its exports.
+The [extension host spec](../design/extension-host.md) shows declarative specs and per-extension options under [Decision 0071](../decisions/0071-plugin-specs.md). The host resolves the complete set before setup; ordinary imports do not imply extension registration.
 
 | When | Rust host | Luau extension |
 | --- | --- | --- |
-| Load | Discover bundled and user extensions. Collect each extension’s registrations, then check for [competing claims](../decisions/0008-extension-roles.md). | Register listeners, checks or implementations. Live session actions become available after loading. |
+| Load | Resolve bundled defaults and explicitly declared user specs, then call setup for enabled entries. Collect registrations and check for [competing claims](../decisions/0008-extension-roles.md). | Register listeners, checks or implementations. Live session actions become available after loading. |
 | Run | Invoke the selected callback with the operations its role permits. Track pending work and route cancellation. | Keep private state, request host operations and return a result to the calling component. |
 | Reload | Stop old subscriptions, invalidate old handles and load the set again. | Rebuild live state from configuration and any saved entries it needs. |
 

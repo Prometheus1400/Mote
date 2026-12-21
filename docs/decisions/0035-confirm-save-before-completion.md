@@ -18,6 +18,6 @@ This gives completion a clear meaning under the selected backend’s recovery gu
 
 The store can batch writes. If it has already confirmed the final position, the session can finish immediately. Otherwise a slow store delays the next turn. The session task can still handle commands while it waits.
 
-A failed save cannot produce normal completion. It does not undo the editor’s work. The backend defines its recovery guarantees. This decision leaves physical flush policy, save error handling and [cancellation timing](0032-cancellation-grace-period.md) separate.
+A failed save cannot undo the editor’s work. Backends define recovery and physical flush guarantees. [Decision 0075](0075-turn-boundaries.md) extends confirmation to interruptions and requires a clean exit on save failure. Cancellation during the final save cannot change the outcome.
 
 [Experiment 05](../../experiments/05-session-loop/README.md) checks ordering with delayed acknowledgements. Reopening a completed turn against a persistent backend remains an [integration check](../../experiments/README.md#02-replaceable-services).

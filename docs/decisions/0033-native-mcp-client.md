@@ -17,3 +17,6 @@ Luau extensions can filter exposure, check calls, render results and provide man
 ## Consequences
 
 Replacing the protocol client itself requires a Rust change. The [source guide](../design/source-map.md#mcp-client) identifies the SDK to evaluate and the relevant Pi code. Server configuration, connection timing and exposure presets remain open. [Experiment 02](../../experiments/README.md#02-replaceable-services) will check the shared dispatch path.
+
+
+Tool namespacing and shared exposure filters are settled by [Decision 0073](0073-tool-exposure-and-children.md).

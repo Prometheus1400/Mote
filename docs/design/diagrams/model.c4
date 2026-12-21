@@ -99,15 +99,15 @@ model {
     }
     session = library 'Session runtime' {
       summary 'Native library module: active session state and execution lifecycle'
-      technology 'Rust; one Tokio task per open session'
+      technology 'Rust, one Tokio task for the active session'
       description """
         **Form:** In-process Rust orchestration library module behind the frontend-facing command/event interface. A separate crate is not decided.
 
-        **Owns:** Session identity and active state. Coordinates submit, steer, follow-up, cancel, resume, and fork across turns. Refuses to open a session missing a required component (decision 0016). Queued follow-ups live in memory until delivery and expire on process exit (decision 0005). Orders accepted input and results, checks pending input, decides when a turn closes and publishes the outcome (decision 0007). After cancellation, the session closes the interrupted turn when tracked work settles or a short grace period expires. It reports unresolved operations and permits a new turn (decision 0032).
+        **Owns:** One active session per process (0072). The runtime orders accepted input and results, stops new dispatch on cancellation and records unresolved work after a short grace period. Follow-ups remain in memory and pause after cancellation until explicitly resumed or removed.
 
-        **Completion (decision 0035):** Context can read accepted results immediately. Normal completion and the next queued turn wait for the store to confirm history through the final entry.
+        **Completion (0035, 0075)** Both normal completion and interruption wait for confirmed history. Final saving cannot be cancelled. On save failure Mote stops dispatch, reports the error and exits cleanly.
 
-        **Scheduling (decision 0034):** One Tokio task per open session orders frontend commands and loop reports through a shared inbox. The loop can wait for a tool while the session handles input.
+        **Scheduling (0034, 0075)** The session task orders commands and loop reports. Steering received during preparation waits for the following step boundary.
 
         **Technology:** Rust with Tokio. The task spans turns and shares runtime threads with other work.
 
@@ -116,7 +116,7 @@ model {
       metadata {
         placement 'In-process Rust library layer'
         candidates ['tokio-util']
-        open 'Late input and results, queued input after cancellation or fork, and save error handling'
+        open 'Queue handling on session switch and precise grace duration'
       }
     }
     loop = library 'Agent loop' {
@@ -135,7 +135,6 @@ model {
       """
       metadata {
         placement 'In-process Rust library layer'
-        open 'Cancellation mechanics and handling late tool results'
       }
     }
     models = library 'Model layer' {
@@ -144,7 +143,7 @@ model {
       description """
         **Form:** Native provider access for the agent loop and direct Luau requests.
 
-        **Owns:** Provider communication, streaming, model settings, usage accounting, and preservation of provider-specific metadata such as reasoning signatures and cache controls.
+        **Owns:** Provider communication, streaming, connection settings, usage accounting, and preservation of provider-specific metadata such as reasoning signatures and cache controls. Translate resolved input for the selected provider, preserving call IDs and compatible metadata (decision 0077).
 
         **Direct requests (decision 0064):** Luau supplies explicit input and receives the response and available usage. Rust handles provider access and cancellation. The request creates no agent turn, tool calls or automatic history entries.
 
@@ -159,12 +158,12 @@ model {
       metadata {
         placement 'In-process Rust library layer'
         candidates ['genai', 'siwc', 'async-openai']
-        open 'Additional providers, credential storage and crate selection'
+        open 'Additional providers, credential storage, crate selection and token estimation method'
       }
     }
     tools = library 'Tool system' {
       summary 'Native library module: registry and executor with replaceable tools'
-      technology 'Rust host, Luau tools and embedded JavaScript for Code Mode'
+      technology 'Rust defaults, Luau extensions and embedded JavaScript'
       description """
         **Form:** Native tool registry/dispatcher and execution infrastructure, with a public tool interface and interchangeable implementations.
 
@@ -176,18 +175,18 @@ model {
 
         **Nested visibility (decision 0038):** Link every child call to its parent. Expose progress and outcomes to the frontend, retain compact child records in history and return one top-level result to the model.
 
-        **MCP (decision 0033):** The native Rust client discovers tools on connected servers and owns transport, calls and cleanup. Luau extensions can filter exposure, check calls and customize presentation. Direct and Code Mode calls use the same checks.
+        **Exposure (0073)** Namespace every MCP tool by server. Apply configuration and dynamic Luau filters to all tool sources at discovery and dispatch, including calls from Code Mode.
 
-        **Bundled tools (decision 0058):** Luau defines read, write, edit, shell and Code Mode over Rust file, process and JavaScript operations. For an edit, Luau chooses the match and constructs updated text. Rust reads the file and checks the original text before writing. The operation produces one tool outcome.
+        **Bundled tools (0070)** Rust implements read, write, edit, shell and codemode. Luau can replace each tool or customize its presentation independently.
 
-        **Technology:** Rust primitives for filesystem, processes and network operations. Bundled tools use the same Luau facilities as user tools. Each Code Mode invocation gets a fresh JavaScript runtime inside Mote (decision 0013).
+        **Code Mode (0073)** Each script gets a fresh JavaScript runtime. The parent waits for admitted children before success. A script cannot call Code Mode again, even through another tool.
 
         **Customization:** Top-level calls run sequentially. Built-in Code Mode allows explicit parallel calls within one invocation (decision 0009). Any running tool can call another permitted tool through the same public contract (decision 0010). The host checks each child call and returns its outcome to the parent.
       """
       metadata {
         placement 'Native infrastructure with in-process extensions'
         candidates ['Tokio process APIs', 'portable-pty', 'ignore', 'nucleo', 'rquickjs', 'rmcp']
-        open 'Edit matching policy, late results and JavaScript engine'
+        open 'Edit matching policy and JavaScript engine'
       }
     }
     context = interface 'Context manager' {
@@ -198,9 +197,11 @@ model {
 
         **Owns:** Choosing which history to read and transforming it into model input, including compaction and external context projections. A single extension may also implement the separate session store contract.
 
-        **Instructions (decision 0059):** The session supplies guidance from an independently configurable Luau prompt builder. The selected manager can use, adapt or omit it. The tool system supplies callable definitions separately.
+        **Instructions (decision 0059):** The session collects contributions and runs the selected Luau prompt builder once per step. Retries reuse the prepared input and tools (decision 0079). The selected manager can use, adapt or omit it. The tool system supplies callable definitions separately.
 
-        **Proposed input:** A history reader bounded by session and accepted position, current instructions and an input budget. Ask for a page, changes since an earlier position or a previous summary. Return ordered model input. Reuse only state compatible with this history.
+        **Budget (decision 0078)** Rust accounts for tool definitions, provider overhead and output space. The manager gets the remaining budget and a token estimator. It chooses how to allocate space among instructions, conversation and retrieved content.
+
+        **Input (decision 0077)** The manager returns an ordered mix of new provider-neutral messages and references to entries or ranges. Rust resolves references through the same bounded history reader.
 
         **Technology:** Mote-defined Rust host contract with Luau policy; no external context-management library is selected. Native primitives can support expensive or incremental operations.
 
@@ -213,9 +214,9 @@ model {
     }
     store = interface 'Session store' {
       summary 'Replaceable interface: durable history, metadata, and retrieval'
-      technology 'Rust contract + Luau backend; format TBD'
+      technology 'Rust contract, bundled Luau JSONL backend'
       description """
-        **Form:** Independently replaceable storage contract (decision 0002). The contract leaves cross-backend portability unspecified.
+        **Storage (0074)** Only the selected store lists and opens its sessions. Restore the original working directory. Forks inherit it unless overridden. On reopen the session runtime saves an unknown outcome for every unmatched top-level call.
 
         **Owns:** One linear, append-only history per session, metadata and retrieval. Forks record the parent session and fork position (decision 0003). Namespaced extension entries follow the same ordering and fork rules as messages and tool results (decision 0004). The session runtime owns active state.
 
@@ -241,11 +242,11 @@ model {
 
         **Commands (decisions 0068 and 0069)** Rust combines built-ins and successful Luau registrations in one registry. Each command name uses the same replacement rules as other exclusive roles. Discovery and dispatch use the selected handler and its completion hints.
 
-        **Owns:** Extension discovery and loading, registration, conflict detection, native bindings, and resource lifecycle. An explicit selection wins for an exclusive role. Otherwise a sole replacement activates automatically and competing owners trigger a warning (decision 0042). Reports failed loads, discards the affected registrations and continues loading other extensions (decision 0016). Delivers cancellation errors to suspended callbacks in the cancelled turn. Rust owns native cleanup (decision 0018).
+        **Owns:** Extension discovery and loading, registration, conflict detection, native bindings, and resource lifecycle. An explicit selection wins for an exclusive role. Otherwise a sole replacement activates automatically. If several compete, warn and keep the built-in when available (0071). Reports failed loads, discards the affected registrations and continues loading other extensions (decision 0016). Delivers cancellation errors to suspended callbacks in the cancelled turn. Rust owns native cleanup (decision 0018).
 
-        **Configuration (decisions 0040 and 0041):** The user’s init.luau selects extensions, directories and options. It can also use the full public extension API directly. Inline and standalone registrations share conflict and reload rules.
+        **Configuration (0071)** Resolve inline plugin specifications and explicit imports from init.luau before running each enabled plugin’s setup(opts) once. Unresolved competition keeps an available built-in and identifies the competing owners.
 
-        **Startup and reload (decision 0056):** Begin with bundled defaults. A missing or empty init.luau keeps the same set. Apply user additions and exclusions before setup. Collect registrations under each enabled owner and select replacements before binding live session actions. Library imports alone do not register extensions.
+        **Lifetime (0072)** Reject reload during a turn. Idle reload cancels pending extension work. Switching sessions rebuilds the VM with fresh extension state.
 
         **Packaging (decision 0057):** Release builds embed bundled Luau source in the executable. Development builds read it from the source tree. Both read user configuration and extensions from disk and use the same registration rules.
 
@@ -261,7 +262,7 @@ model {
       """
       metadata {
         placement 'Embedded VM inside the local process'
-        open 'Additional bundled extensions, directory layout, fallback for unresolved selections, changes to provider membership, listener ordering and failures, module sharing, executor choice, cleanup timing and host bindings'
+        open 'Additional bundled extensions, directory layout, changes to provider membership, listener ordering and failures, module sharing, executor choice, cleanup timing and host bindings'
       }
     }
 

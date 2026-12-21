@@ -44,4 +44,4 @@ A workflow extension could block a tool **before dispatch** or request another s
 
 [Decision 0053](../decisions/0053-independent-completion-checks.md) combines independent reasons to continue. The [proposed handoff](../design/session-runtime-and-agent-loop.md#completion-checks) delivers them alongside a pending user correction. The session authorizes one continuation. Cancellation takes priority over both. What to do with queued follow-ups after cancellation remains open.
 
-[Decision 0032](../decisions/0032-cancellation-grace-period.md) gives outstanding work a short grace period. The session closes the turn as interrupted when work settles or time runs out, reports unresolved operations and permits a new turn. See the [comparison and Pi checks](cancellation.md).
+[Decision 0032](../decisions/0032-cancellation-grace-period.md) gives outstanding work a short grace period. The session records unresolved outcomes and [confirms the history save](../decisions/0075-turn-boundaries.md) before publishing interruption. Queued follow-ups stay paused. See the [comparison and Pi checks](cancellation.md).

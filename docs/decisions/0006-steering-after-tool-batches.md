@@ -12,6 +12,8 @@ One model response can request several tools. If the user steers during the firs
 
 When steering arrives during a batch, finish handling the calls requested by that model response. Deliver the correction with the results to the next model request in the same turn. This timing is built into Mote. Extensions cannot change it.
 
+Steering received during preparation waits for the [next step boundary](0075-turn-boundaries.md) without restarting preparation.
+
 Steering alone never skips or cancels a tool. Cancellation and ordinary tool checks still apply.
 
 ## Consequences

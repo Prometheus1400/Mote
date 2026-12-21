@@ -16,4 +16,4 @@ An extension that needs control over assembly can [replace the builder](0042-sel
 
 ## Consequences
 
-Several contributors can coexist without competing for the builder role. A contribution is guidance, with no guarantee of inclusion. Exact registration syntax and ordering remain open.
+Several contributors can coexist without competing for the builder role. A contribution is guidance, with no guarantee of inclusion. The session [collects contributions once per agent step](0079-prompt-timing.md). Exact registration syntax and ordering remain open.

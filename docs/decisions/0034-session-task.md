@@ -18,4 +18,4 @@ Direct methods with a short lock could protect the same transitions with fewer m
 
 The task lasts across turns and needs no dedicated OS thread. Keep model calls, tool execution, rendering and slow storage operations outside its command handler so it can keep receiving input. The implementation must manage replies and handle a full inbox.
 
-[Experiment 05](../../experiments/05-session-loop/README.md) exercised steering during a held batch and on either side of closure. It established ordering for those schedules. It did not measure performance. The exact late-input policy and when completion requires a confirmed save remain open.
+[Experiment 05](../../experiments/05-session-loop/README.md) exercised steering during a held batch and on either side of closure. It established ordering for those schedules. It did not measure performance. [Decision 0035](0035-confirm-save-before-completion.md) requires confirmed history before normal completion, and [Decision 0075](0075-turn-boundaries.md) defines late input and save-failure behavior.

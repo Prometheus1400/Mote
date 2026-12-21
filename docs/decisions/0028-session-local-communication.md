@@ -10,7 +10,7 @@ Work Dock might receive a delayed list of running agents just after the user swi
 
 ## Decision
 
-The extension host scopes [custom events and exported functions](0027-extension-communication.md) to the session that owns them. An event reaches only subscribers in that session. A caller can discover and invoke only that session’s exports. Mote provides no process-wide option for either mechanism.
+The extension host scopes [custom events and exported functions](0027-extension-communication.md) to the session that owns them. An event reaches only subscribers in that session. A caller can discover and invoke only that session’s exports. Mote provides no process-wide option for either mechanism. [Decision 0072](0072-session-extension-lifetime.md) clarifies that one session is active per process and session switching rebuilds the extension state, preventing cross-session callback retention.
 
 ## Consequences
 

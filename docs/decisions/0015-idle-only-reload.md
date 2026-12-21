@@ -10,7 +10,7 @@ Decision maker: Kaleb
 
 ## Decision
 
-Accept `/reload` only while the session is idle. During an active turn, reject the request immediately and tell the user to retry once the turn finishes. Leave the turn and its extensions running. Do not queue a reload.
+Accept `/reload` only while the session is idle. During an active turn, reject the request immediately and tell the user to retry once the turn finishes. Leave the turn and its extensions running. Do not queue a reload. [Decision 0072](0072-session-extension-lifetime.md) further requires idle reload to cancel outstanding extension work and drop stale callbacks before activating the rebuilt set.
 
 ## Consequences
 

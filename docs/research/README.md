@@ -2,12 +2,17 @@
 
 **Active research · Updated 2026-12-20**
 
+The [gap checklist](specification-gap-checklist.md) covers all 33 findings from the [DeepSeek review](specification-gap-review.md). The [readiness review](implementation-readiness.md) identifies what to prove in the [first implementation milestone](../implementation/first-turn.md).
+
+The [extension design review](extension-simplification.md) led to native Rust tools, explicit plugin specs and one active session per process.
+
 The [specification review](spec-review.md) identified three contracts for the full agent.
 
 1. [Model access](model-access.md) — the [OpenAI adapter](../decisions/0066-openai-responses-adapter.md) reports ChatGPT limits and [leaves billing changes to the user](../decisions/0067-explicit-billing-switch.md).
 2. [Commands](command-routing.md) — [Decision 0068](../decisions/0068-shared-command-registry.md) shares Rust’s built-in and extension command registry across frontends. [Decision 0069](../decisions/0069-command-replacements.md) applies existing replacement rules to built-in names in terminal and headless clients.
-3. [Interrupted batches](interrupted-batches.md) — the recommendation preserves real results and adds ordinary cancellation results for calls that did not finish. No separate interruption marker or recovery projection is proposed.
-4. [Specification gap review](specification-gap-review.md) and [numbered checklist](specification-gap-checklist.md) — four DeepSeek Flash reviewers identified cross-component ownership, identity and failure-contract gaps. The eight-component split remains intact; findings await design choices.
+3. [Interrupted batches](interrupted-batches.md) — [Decision 0075](../decisions/0075-turn-boundaries.md) keeps real results, records what happened to unfinished calls and confirms the save before reporting interruption.
+
+The session [collects prompt contributions](../decisions/0079-prompt-timing.md) once per agent step. The context manager [chooses messages and history references](../decisions/0077-context-input.md) within the [budget Rust provides](../decisions/0078-request-budget.md).
 
 The [first engineering draft](../engineering-spec.md) follows one edit through all eight components. The [session and loop draft](../design/session-runtime-and-agent-loop.md) uses [one Tokio task per open session](../decisions/0034-session-task.md). [Normal completion waits for a confirmed save](../decisions/0035-confirm-save-before-completion.md).
 
@@ -27,7 +32,7 @@ The [first engineering draft](../engineering-spec.md) follows one edit through a
 
 [Independent checks](../decisions/0053-independent-completion-checks.md) can request another step together. [Each extension decides when to stop asking](../decisions/0054-extension-stopping-rules.md).
 
-[Decision 0058](../decisions/0058-bundled-coding-tools.md) selects [five replaceable coding tools](../engineering-spec.md#what-ships-with-mote). Luau defines their behavior and Rust provides the underlying operations.
+[Decision 0070](../decisions/0070-native-tool-defaults.md) implements the [five default tools](../engineering-spec.md#what-ships-with-mote) in Rust. Luau plugins can replace each one independently.
 
 ## Investigation index
 
@@ -35,8 +40,8 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 
 | Stage | Question | Decision informed | Next investigation | Status |
 | --- | --- | --- | --- | --- |
-| Review | [Specification gaps](specification-gap-review.md) | Cross-component ownership, identity and failure behavior | Choose minimal contracts in the suggested order | Four DeepSeek Flash reviews consolidated; no accepted decisions or code runs |
-| Review | [Interrupted batches](interrupted-batches.md) | What history and the next model request contain after cancellation | Capture the request after a skipped call and an unresolved write; reopen and fork the result | Simple cancellation-result contract recommended; no accepted decision or Mote run yet |
+| Review | [Specification gaps](specification-gap-review.md) | Cross-component contracts | Validate the settled contracts in implementation | [All 33 addressed](specification-gap-checklist.md) |
+| Review | [Interrupted batches](interrupted-batches.md) | What history and the next model request contain after cancellation | Capture the request after a skipped call and an unresolved write; reopen and fork the result | [Contract recorded](../decisions/0075-turn-boundaries.md), integration check pending |
 | Validate | [Command routing](command-routing.md) | How slash commands reach their owners | Check that terminal and headless clients choose the same handler for `fork` in either plugin load order | [Decision 0068](../decisions/0068-shared-command-registry.md) shares the registry across frontends. [Decision 0069](../decisions/0069-command-replacements.md) applies replacement rules to built-in names |
 | Review | [Model access](model-access.md) | Luau access to model requests and results | Clarify provider coverage, login flows and credential storage | [Decision 0066](../decisions/0066-openai-responses-adapter.md) selects one OpenAI Responses adapter. [Decision 0067](../decisions/0067-explicit-billing-switch.md) requires an explicit switch to API billing after a reported plan limit. Other providers and individual crates remain open |
 | Draft | [System architecture](system-architecture.md) | Components, state ownership, and coordination | Check cancellation during retry when integrating a provider | [Explicit contracts accepted](../decisions/0007-session-turn-ownership.md) |
@@ -45,7 +50,7 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 | Draft | [Session and context](session-and-context.md) | History, model input, and persistence responsibilities | Measure cold resume and fork costs before [optimizing storage](session-storage.md#when-to-revisit-storage) | [Separate contracts](../decisions/0002-separate-context-and-storage.md) and [bundled JSONL](../decisions/0045-bundled-jsonl-store.md) accepted |
 | Validate | [Tool approvals](tool-approvals.md) | Full access and optional extension checks | [Check direct and nested calls with and without a blocking plugin](../design/tool-system.md#checks-for-implementation) | [Full access by default accepted](../decisions/0063-full-tool-access.md) |
 | Draft | [Tool system](tool-system.md) | Tool definition, execution, progress and outcomes | Verify the [tool contract](../design/tool-system.md#checks-for-implementation) during implementation | [Sequential direct calls and Code Mode](../decisions/0009-code-mode-and-sequential-calls.md) and [nested calls](../decisions/0010-nested-tool-calls.md) accepted |
-| Detail | [Bundled coding tools](coding-tools.md) | File operations, shell and search | Check implementations against the [five-tool contract](../decisions/0058-bundled-coding-tools.md) | [Pi and Codex comparison](references/coding-tools.md) and [isolated edit checks](../../experiments/04-rust-reuse/edit-matching.md) complete |
+| Detail | [Bundled coding tools](coding-tools.md) | File operations, shell and search | Check implementations against the [five-tool contract](../decisions/0070-native-tool-defaults.md) | [Pi and Codex comparison](references/coding-tools.md) and [isolated edit checks](../../experiments/04-rust-reuse/edit-matching.md) complete |
 | Draft | [Extension host](../design/extension-host.md) | Entry points, options, setup and live session bindings | [Check startup and reload](../design/extension-host.md#checks-for-implementation) | [Programmable configuration](../decisions/0040-luau-configuration.md), [startup defaults](../decisions/0056-bundled-defaults.md) and [packaging](../decisions/0057-embedded-luau-defaults.md) accepted |
 | Draft | [Extension roles and replaceable services](replaceable-services.md) | Observation, influence and replacement | Verify selection across different load orders during implementation | [Roles](../decisions/0008-extension-roles.md) and [replacement selection](../decisions/0042-select-replacements.md) accepted |
 | Validate | [MCP client](tool-system.md#mcp-as-a-tool-source) | External tools and extension checks | Verify direct and Code Mode calls with a test server | [Native client accepted](../decisions/0033-native-mcp-client.md), [rmcp proposed](../design/source-map.md#mcp-client) |

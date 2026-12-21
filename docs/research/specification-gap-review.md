@@ -2,7 +2,7 @@
 
 **Design review · Updated 2026-12-20** · Four DeepSeek Flash reviewers inspected the [engineering specification](../engineering-spec.md), component drafts and decisions through 0069. This was a static review; no Mote or upstream code was run.
 
-Use the [numbered checklist](specification-gap-checklist.md) to settle each finding and link its resulting decision.
+This review preserves the original findings and recommendations. The [checklist](specification-gap-checklist.md) links all 33 findings to their resolutions. Implementation checks are still pending.
 
 ## Assessment
 

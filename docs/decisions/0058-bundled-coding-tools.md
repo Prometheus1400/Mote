@@ -1,6 +1,6 @@
 # 0058. Bundle five replaceable coding tools
 
-Status: Accepted
+Status: Superseded by [Decision 0070](0070-native-tool-defaults.md)
 Date: 2026-12-20
 Decision maker: Kaleb
 
@@ -8,7 +8,11 @@ Decision maker: Kaleb
 
 A fresh installation should be able to inspect a project, change it and run checks. The [Pi and Codex comparison](../research/coding-tools.md) shows why editing behavior belongs in an extension. Given the same repeated line, one editor might ask for more context while another can use the surrounding section to pick a target.
 
-## Decision
+## Historical decision
+
+This records the original Luau-first rationale. Decision 0070 makes the five bundled tools native Rust defaults while keeping each replaceable by Luau.
+
+## Decision (superseded)
 
 Ship `read`, `write`, `edit`, `shell` and `codemode` as [bundled Luau tools](../design/tool-system.md#bundled-coding-tools). Luau defines each tool’s behavior and model-facing interface. Rust checks and dispatches calls. It provides file operations, process execution and the JavaScript runtime.
 

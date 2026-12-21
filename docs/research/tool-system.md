@@ -50,7 +50,7 @@ Like [Pi’s Code Mode](references/tool-execution.md#pi--code-mode), Mote return
 
 ## MCP as a tool source
 
-[Decision 0033](../decisions/0033-native-mcp-client.md) lets a native client register server tools. An extension can block an issue lookup using the same check it uses for a local reader. The [MCP walkthrough](../design/tool-system.md#3-an-mcp-issue-lookup) shows the allowed path. Server discovery and connection timing remain open.
+[Decision 0033](../decisions/0033-native-mcp-client.md) lets a native client register server tools. [Decision 0073](../decisions/0073-tool-exposure-and-children.md) requires namespaced MCP names and consistent exposure filters across direct and Code Mode use. An extension can block an issue lookup using the same check it uses for a local reader. The [MCP walkthrough](../design/tool-system.md#3-an-mcp-issue-lookup) shows the allowed path. Server discovery and connection timing remain open.
 
 ## How to check the contract
 

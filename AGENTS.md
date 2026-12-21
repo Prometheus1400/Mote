@@ -22,6 +22,12 @@ Existing upstream notes were migrated from an unpinned 2026-12-16 snapshot. Reve
 
 Record benchmark environment, versions, workload, method, and reproducible commands. Planned experiments must stay marked as unrun until measurements exist. Update the research queue and architecture when findings change the proposal.
 
+## Implementation and tests
+
+Use the [implementation plan](docs/implementation-plan.md) to find the current phase, file owners and acceptance checks. For implementation, Astra 6.3 is the orchestrator. It settles shared contracts and verifies the integrated changes. DeepSeek V4.1 Flash 1214 high worker subagents write the implementation, integration code, tests and fixes.
+
+[Unit and integration tests must never call a real LLM](docs/decisions/0080-offline-model-tests.md), even when a developer has credentials or a local inference server. Inject scripted responses or a fixture transport. Missing fixtures must fail the test without falling back to a provider.
+
 ## Scope and checks
 
 Preserve the project's stated Rust/Luau, extensibility, and native-scrollback direction. Surface conflicts with those goals explicitly. Keep the core execution mechanism separate from replaceable behavior; bundled defaults should use the same public extension contracts as user replacements.

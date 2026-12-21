@@ -23,4 +23,4 @@ Under B, changing providers leaves the loop and Luau contracts intact. [Existing
 
 **[Billing choice](../decisions/0067-explicit-billing-switch.md).** Mote reports a ChatGPT usage limit and keeps the current connection. Only the user can switch to API billing.
 
-**What to verify later.** With one eligible account, complete a tool-free summary and a local tool call followed by its result. Replay a ChatGPT usage limit after a proposed edit and check that no tool runs and no API key retry occurs. These checks have not run.
+**What to verify later.** [Use fixtures](../implementation/providers-and-shell.md) for a tool-free summary, a local tool call followed by its result and a ChatGPT limit after an edit preview. Verify that the limit causes neither tool execution nor API-key retry. These checks have not run. [No unit or integration test calls a live model](../decisions/0080-offline-model-tests.md).

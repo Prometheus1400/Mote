@@ -1,10 +1,10 @@
 # What still needs design before we build Mote?
 
-**Architecture review · 2026-12-20 · Recommendations and follow-up**
+**Architecture review · 2026-12-20 · Research and follow-up**
 
-**Keep the eight components.** The [engineering spec](../engineering-spec.md#follow-one-request) explains enough to build a first turn with a scripted model. Direct Luau requests and command replacement rules are settled. Recovery after cancellation now has a [simple recommendation](interrupted-batches.md), not an accepted decision.
+**Keep the eight components.** The [engineering spec](../engineering-spec.md#follow-one-request) explains enough to build a first turn with a scripted model. Direct Luau requests and command replacement rules are settled. [Decision 0075](../decisions/0075-turn-boundaries.md) settles [interrupted batches](interrupted-batches.md).
 
-I checked the [brief](../brief.md), [decisions 0001–0063](../decisions/README.md) and component drafts against a working session. The [earlier review](architecture-review.md) asked when a streamed tool can run and when a turn can finish. [Whole-response dispatch](../decisions/0036-whole-response-before-dispatch.md) and [save confirmation](../decisions/0035-confirm-save-before-completion.md) now answer those questions. This review adds no decisions.
+I checked the [brief](../brief.md), [decisions 0001–0063](../decisions/README.md) and component drafts against a working session. The [earlier review](architecture-review.md) asked when a streamed tool can run and when a turn can finish. [Whole-response dispatch](../decisions/0036-whole-response-before-dispatch.md) and [save confirmation](../decisions/0035-confirm-save-before-completion.md) now answer those questions.
 
 A later [DeepSeek Flash specification review](specification-gap-review.md) examines the combined contracts rather than these three questions alone. It preserves the eight components and identifies remaining ownership, identity and failure-handling gaps.
 
@@ -38,14 +38,14 @@ The model requests edits to README and CHANGELOG in one response. The session re
 
 The [Pi and Codex comparison](interrupted-batches.md) finds the same essential pattern in both: preserve real results and pair cancelled calls with ordinary cancellation results.
 
-**Recommendation.** Keep the assistant message and README’s successful result. Add a synthetic result saying CHANGELOG was cancelled before execution. The next request contains both calls, both outcomes and the new prompt; ordinary history propagation covers resume and fork. Distinguish that from a running write whose outcome is unknown. Do not add a separate interruption marker or special recovery projection for this path. Exercise both cancellation positions with the same follow-up and keep [failed saves](../decisions/0035-confirm-save-before-completion.md) visible in the recovery check.
+[Decision 0075](../decisions/0075-turn-boundaries.md) settles interruption and follow-up boundaries. [Decision 0074](../decisions/0074-session-storage.md) defines persisted history and recovery. The reference comparison and synthetic-result rationale remain in [interrupted-batches](interrupted-batches.md). Late results are cleanup-only under [Decision 0076](../decisions/0076-implementation-defaults.md).
 
 ## What can wait?
 
 | Area | What to verify during implementation |
 | --- | --- |
 | Extension workflows | Build a test-and-fix workflow using [independent completion checks](../decisions/0053-independent-completion-checks.md). Identify a concrete workflow they cannot express before expanding control over the loop. |
-| Slow clients | Hold a terminal update while a tool finishes. Check that [the subscriber](../design/frontend.md#what-crosses-the-boundary) can catch up without losing the accepted result or blocking cancellation. Buffer limits and the catch-up policy remain open. |
+| Slow clients | Hold a terminal update while a tool finishes. Check that [the subscriber](../design/frontend.md#what-crosses-the-boundary) can catch up without losing the accepted result or blocking cancellation. The [default recovery path](../decisions/0076-implementation-defaults.md) reacquires a snapshot and subscription. Buffer limits remain open. |
 | Startup and long sessions | Measure first frame, first model request and warm updates separately. [Pi’s rendering results](../../experiments/03-inline-terminal-rendering/README.md) and the [isolated Rust checks](../../experiments/04-rust-reuse/README.md) establish no Mote performance figures. |
 
-The [five scripted session tests](../../experiments/05-session-loop/README.md) exercised ordering with simulated reports. The next useful integration check is the [same README turn in terminal and headless modes](../engineering-spec.md#what-to-build-and-verify-first), with a replacement reader, manager and store tested one at a time.
+The [five scripted session tests](../../experiments/05-session-loop/README.md) exercised ordering with simulated reports. They do not validate the contracts settled later in Decisions 0072–0076. The next integration check remains the [same README turn in terminal and headless modes](../engineering-spec.md#what-to-build-and-verify-first), with replacement components tested one at a time.

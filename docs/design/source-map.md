@@ -1,6 +1,6 @@
 # Where to start implementing Mote
 
-**Proposed source and crate choices · Reviewed 2026-12-20** · [Engineering spec](../engineering-spec.md) · [Reproduce the checks](../../experiments/04-rust-reuse/README.md)
+**Proposed source and crate choices · Reviewed 2026-12-20** · [Implementation plan](../implementation-plan.md) · [Engineering spec](../engineering-spec.md) · [Reproduce the checks](../../experiments/04-rust-reuse/README.md)
 
 Build Mote’s session, loop and extension contracts in Rust. Start reuse with two small Codex utilities. For the terminal, try published Rust crates first and bring over specific Codex fixes when a test shows a gap. Use Pi’s TypeScript to identify extension behaviors and write equivalent Mote tests.
 
@@ -23,7 +23,7 @@ The [genai source review](../research/references/model-streams.md#what-genai-exp
 | File search | `ignore` 0.4.35 for walking repositories and `nucleo` 0.5.0 for fuzzy paths. | Compare indexed search with a simple scan. Test ignored paths and Unicode matches. |
 | Shared diagnostics | `thiserror` 2.0.21 and `tracing` 0.1.45. | Keep errors and progress associated with their turn and tool call across async work. |
 
-The [exact feature list](../../experiments/04-rust-reuse/stack.toml) is a test input. The model provider and JavaScript binding remain open. Defer SQLite, a PTY library, custom HTTP transports and syntax highlighting until a concrete capability needs them.
+The [exact feature list](../../experiments/04-rust-reuse/stack.toml) is a test input. The shared provider crate and JavaScript binding remain open. Defer SQLite, a PTY library, custom HTTP transports and syntax highlighting until a concrete capability needs them.
 
 ## Context and storage
 
@@ -39,7 +39,7 @@ Use [Pi’s factory and discovery code](../research/references/extension-runtime
 
 Use [Pi’s tool definition and result types](../research/references/tool-execution.md#inputs-results-and-blocked-calls) to design the Luau callback boundary. Study the Codex registry’s blocked-call path for reporting a denial before execution. The [tool system spec](tool-system.md) separates the proposed Rust data types from the accepted execution rules.
 
-[Decision 0058](../decisions/0058-bundled-coding-tools.md) puts tool behavior in Luau and native operations in Rust. Rust file I/O and Tokio process pipes are the proposed starting point. Study [Pi’s edit and write coordination](../research/references/coding-tools.md#reading-and-writing) and use the [Codex output utilities](#codex-code-to-reuse) for bounded streaming. Keep interactive shell sessions and a full patch parser out of the initial dependency set.
+[Decision 0070](../decisions/0070-native-tool-defaults.md) assigns native Rust defaults for all five bundled tools, each individually replaceable by Luau. Rust file I/O and Tokio process pipes are proposed starting points. The public checked write remains available to alternate editors. Study [Pi’s edit and write coordination](../research/references/coding-tools.md#reading-and-writing) and use the [Codex output utilities](#codex-code-to-reuse) for bounded streaming. Keep interactive shell sessions and a full patch parser out of the initial dependency set.
 
 The [isolated Codex line matcher](../../experiments/04-rust-reuse/edit-matching.md) compiled with `rustc` alone. Study its whitespace handling, but its first-match rule cannot detect ambiguous text by itself. For autocomplete, `ignore` and `nucleo` remain candidates for [path search](../research/references/coding-tools.md#search-and-navigation).
 
@@ -47,7 +47,7 @@ The [isolated Codex line matcher](../../experiments/04-rust-reuse/edit-matching.
 
 [Decision 0033](../decisions/0033-native-mcp-client.md) assigns the client to the Rust tool system. Evaluate [rmcp 3.16.0](https://docs.rs/rmcp/3.16.0/rmcp/) for child-process stdio and Streamable HTTP. This candidate is separate from the 16 crates in the [compatibility check](../../experiments/04-rust-reuse/README.md).
 
-[Pi’s bundled MCP extension](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/extensions/mcp/index.ts#L1-L28) routes server tools through ordinary checks and supports several exposure modes. Keep that common dispatch path in Mote. Rust handles [tool discovery and invocation](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) directly so extensions can use the existing tool hooks. Pi’s Code Mode-only default is a reference. Mote’s general default remains [available in both settings](../decisions/0012-tool-availability.md).
+[Pi’s bundled MCP extension](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/extensions/mcp/index.ts#L1-L28) routes server tools through ordinary checks and supports several exposure modes. Keep that common dispatch path in Mote. Rust handles [tool discovery and invocation](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) directly so extensions can use the existing tool hooks. Pi’s Code Mode-only default is a reference. Mote’s general default remains [available in both settings](../decisions/0012-tool-availability.md), subject to the configured source filters and Code Mode exclusion in [Decision 0073](../decisions/0073-tool-exposure-and-children.md).
 
 Reviewed the pinned Pi source and SDK and protocol documentation on 2026-12-18. The proposed Mote integration remains untested.
 

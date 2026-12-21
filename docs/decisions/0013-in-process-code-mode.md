@@ -12,7 +12,7 @@ Code Mode needs to coordinate concurrent tool calls through Rust. JavaScript giv
 
 Create a JavaScript runtime inside Mote for each Code Mode invocation. Release it when the call ends, including after failure or cancellation. Installed extensions keep their separate Luau environment.
 
-The script can start several [permitted tool calls](0012-tool-availability.md) and await their promises together. Rust runs the tools and returns their outcomes. Independent reads can overlap while one JavaScript runtime waits.
+The script can start several [permitted tool calls](0012-tool-availability.md) and await their promises together. Rust runs the tools and returns their outcomes. On normal JavaScript return, the host waits for every admitted child before completing the parent ([Decision 0073](0073-tool-exposure-and-children.md)); existing cancellation grace behavior is unchanged.
 
 ## Consequences
 

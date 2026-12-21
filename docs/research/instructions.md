@@ -27,3 +27,9 @@ In the example, the bundled function supplies the test command and the patch edi
 **B · Also allow prompt rewrites.** A plugin could inspect and change the assembled text, as [Pi permits](references/instructions.md#pi). Each rewrite would need to preserve earlier changes. Mote already lets users replace the builder for that level of control.
 
 [Decision 0060](../decisions/0060-prompt-contributions.md) keeps assembly with the builder. [Two Luau extensions](../decisions/0061-project-guidance.md) discover project instructions and skills. The [bundled defaults](project-guidance.md#what-loads-when) cover discovery and refresh. Prompt wording and provider formatting remain open.
+
+## When should a contribution change?
+
+Suppose a review plugin asks the model to run tests after an edit. When a test fails, it can replace that advice with “Explain the failing assertion before editing again.” Waiting for a new user turn would miss the chance to influence the fix. Running the plugin again after a connection drop could change an otherwise identical request.
+
+[Decision 0079](../decisions/0079-prompt-timing.md) collects contributions once per agent step. The [Pi and Codex comparison](references/instructions.md#when-instructions-change) shows which parts can stay stable across those steps.
