@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["head-tail-buffer", "stream-parser"]
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+[workspace.lints.rust]
+[workspace.dependencies]
+pretty_assertions = "1.4.1"

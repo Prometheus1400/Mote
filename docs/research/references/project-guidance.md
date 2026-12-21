@@ -1,0 +1,27 @@
+# Project instructions and local skills in Pi and Codex
+
+**Source walkthrough · 2026-12-20** · [Mote options](../project-guidance.md)
+
+I traced the standard Pi coding agent at `01ff087` and Codex Rust at `16dc7ef` from local file discovery to model input. The links pin the revisions. This covers local files and excludes remote skill providers. I did not measure startup or run either agent.
+
+## Which project instructions reach the prompt?
+
+**Pi.** During [resource loading](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/resource-loader.ts#L692-L701), Pi checks the [agent directory and ancestors of the working directory](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/resource-loader.ts#L262-L309). Its walk reaches the filesystem root. It places global guidance first and orders the rest from broadest to most local. In each directory it [tries override, AGENTS and CLAUDE filenames](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/resource-loader.ts#L214-L226) and takes the first readable match. The prompt builder [includes the file contents as project context](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/system-prompt.ts#L190-L199).
+
+**Codex.** Its [project search](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/agents_md.rs#L9-L18) stops at a configured project marker, normally `.git`. With no marker it uses the working directory alone. It [checks directories from root to working directory](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/agents_md.rs#L256-L296), preferring [the override to the regular file](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/agents_md.rs#L391-L395). The loader [skips untrusted projects](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/agents_md.rs#L68-L80) and [limits the total project text](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/agents_md.rs#L163-L190).
+
+Both walks depend on the working directory. Starting at the repo root does not make every child directory’s instructions part of this initial input.
+
+## What does skill discovery read?
+
+**Pi.** The package manager checks [user and project locations](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/package-manager.ts#L2688-L2704). For trusted projects its [`.agents/skills` walk](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/package-manager.ts#L538-L554) stops at the Git root when present. That differs from its instruction walk. The loader [reads the file as text and parses its header](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/skills.ts#L282-L304), then [keeps metadata](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/skills.ts#L330-L345).
+
+**Codex.** The host checks [user roots](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/host_roots.rs#L151-L166) and [project ancestors](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/host_roots.rs#L233-L248) for [`.agents/skills`](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/host_roots.rs#L28-L29). Its [directory walk](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/loader/discovery.rs#L58-L77) limits depth and entries. For [selected discovery candidates](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/loader/host.rs#L278-L297), the loader [reads text before extracting metadata](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/loader/host.rs#L356-L366).
+
+## When does the model see the instructions?
+
+Pi’s [skill listing](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/skills.ts#L364-L388) gives the model names, descriptions and paths for visible skills. The model can request a file when relevant. An explicit [`/skill:name` command](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/agent-session.ts#L2415-L2434) reads the file and expands the body into the request.
+
+Codex supports [catalog entries with names and paths or a skill reader](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/catalog_prompt.rs#L78-L100). Its [selected host skill path](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/ext/skills/src/host_prompt.rs#L70-L101) reads skill text and creates instruction fragments.
+
+A catalog saves prompt space. Either implementation can still read entire local files while discovering skills. Measure filesystem work separately from the bytes sent to the model.

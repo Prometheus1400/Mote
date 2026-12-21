@@ -1,0 +1,101 @@
+# Architecture decisions
+
+The [brief](../brief.md) preserves the existing project direction; the [architecture](../design/architecture.md) remains a draft proposal.
+
+| Record | Status |
+| --- | --- |
+| [0001. Maintain architecture diagrams with LikeC4](0001-use-likec4.md) | Accepted |
+| [0002. Separate context management from session storage](0002-separate-context-and-storage.md) | Accepted |
+| [0003. Use linear, append-only session history with explicit forks](0003-linear-history-and-forks.md) | Accepted |
+| [0004. Allow extensions to append namespaced session entries](0004-extension-history-entries.md) | Accepted |
+| [0005. Keep queued follow-ups in memory](0005-queued-follow-ups.md) | Accepted |
+| [0006. Deliver steering after the current tool batch](0006-steering-after-tool-batches.md) | Accepted |
+| [0007. Separate step execution from turn completion](0007-session-turn-ownership.md) | Accepted |
+| [0008. Let extensions observe, influence and implement](0008-extension-roles.md) | Accepted |
+| [0009. Run direct tool calls sequentially and bundle Code Mode](0009-code-mode-and-sequential-calls.md) | Accepted |
+| [0010. Let running tools call other tools](0010-nested-tool-calls.md) | Accepted |
+| [0011. Give Code Mode one result and keep child calls inspectable](0011-code-mode-results.md) | Accepted |
+| [0012. Make tools available inside and outside Code Mode by default](0012-tool-availability.md) | Accepted |
+| [0013. Run each Code Mode call in a fresh JavaScript runtime inside Mote](0013-in-process-code-mode.md) | Accepted |
+| [0014. Share one Luau VM and reload all extensions together](0014-shared-luau-runtime.md) | Accepted |
+| [0015. Reload extensions only while idle](0015-idle-only-reload.md) | Accepted |
+| [0016. Continue loading extensions and block sessions missing a required component](0016-extension-load-failures.md) | Accepted |
+| [0017. Let Luau callbacks yield while waiting for Rust](0017-cooperative-luau-callbacks.md) | Accepted |
+| [0018. Give Rust responsibility for turn cancellation](0018-rust-owned-cancellation.md) | Accepted |
+| [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Accepted |
+| [0020. Keep tool groups live across model responses](0020-live-tool-groups.md) | Accepted |
+| [0021. Combine built-in components with custom styled lines](0021-components-and-styled-lines.md) | Accepted |
+| [0022. Scope UI actions to the focused component by default](0022-scoped-ui-actions.md) | Accepted |
+| [0023. Prefer local shortcuts and disable ties](0023-shortcut-precedence.md) | Accepted |
+| [0024. Let a Luau extension order a widget area](0024-widget-ordering.md) | Accepted |
+| [0025. Show working status and queued input as ordinary widgets](0025-working-and-queue-widgets.md) | Accepted |
+| [0026. Replace editing behavior over a shared Rust draft](0026-composer-editing-behavior.md) | Accepted |
+| [0027. Support custom events and exported functions](0027-extension-communication.md) | Accepted |
+| [0028. Keep extension communication local to one session](0028-session-local-communication.md) | Accepted |
+| [0029. Queue custom events until the publisher yields or returns](0029-queued-custom-events.md) | Accepted |
+| [0030. Let the extension host discover providers by capability](0030-host-managed-provider-discovery.md) | Accepted |
+| [0031. Let one extension order autocomplete suggestions](0031-autocomplete-ranking.md) | Accepted |
+| [0032. Give outstanding work a short grace period on cancellation](0032-cancellation-grace-period.md) | Accepted |
+| [0033. Make the MCP client a native tool source](0033-native-mcp-client.md) | Accepted |
+| [0034. Run one Tokio task per open session](0034-session-task.md) | Accepted |
+| [0035. Confirm the save before normal turn completion](0035-confirm-save-before-completion.md) | Accepted |
+| [0036. Wait for the whole model response before dispatching tools](0036-whole-response-before-dispatch.md) | Accepted |
+| [0037. Retry transient model failures automatically](0037-bounded-model-retries.md) | Accepted |
+| [0038. Keep every nested tool call inspectable](0038-nested-tool-visibility.md) | Accepted |
+| [0039. Keep Code Mode availability throughout a script’s calls](0039-inherit-code-mode-availability.md) | Accepted |
+| [0040. Use init.luau for user configuration](0040-luau-configuration.md) | Accepted |
+| [0041. Give init.luau the full public extension API](0041-inline-extensions.md) | Accepted |
+| [0042. Select one replacement automatically and resolve conflicts explicitly](0042-select-replacements.md) | Accepted |
+| [0043. Store bundled summaries in history and keep context strategies independent](0043-bundled-context-summaries.md) | Accepted |
+| [0044. Bundle automatic and manual compaction in Luau](0044-bundled-compaction.md) | Accepted |
+| [0045. Use plain JSONL for the bundled session store](0045-bundled-jsonl-store.md) | Accepted |
+| [0046. Capture session state and subscribe to updates together](0046-frontend-snapshot-and-subscription.md) | Accepted |
+| [0047. Print stable Markdown blocks as the reply streams](0047-streaming-markdown.md) | Accepted |
+| [0048. Reuse unchanged live views](0048-reuse-live-views.md) | Accepted |
+| [0049. Keep widget state in Luau and return declarative views](0049-declarative-extension-views.md) | Accepted |
+| [0050. Let the selected editor handle autocomplete keys](0050-composer-menu-input.md) | Accepted |
+| [0051. Treat Interrupt as an ordinary global action](0051-interrupt-shortcut.md) | Accepted |
+| [0052. Route direct input between local and global shortcuts](0052-input-precedence.md) | Accepted |
+| [0053. Combine independent completion checks into one continuation request](0053-independent-completion-checks.md) | Accepted |
+| [0054. Let extensions decide when to stop requesting work](0054-extension-stopping-rules.md) | Accepted |
+| [0055. Report completion check errors and keep other feedback](0055-completion-check-errors.md) | Accepted |
+| [0056. Apply user configuration on top of bundled defaults](0056-bundled-defaults.md) | Accepted |
+| [0057. Embed bundled Luau source in release binaries](0057-embedded-luau-defaults.md) | Accepted |
+| [0058. Bundle five replaceable coding tools](0058-bundled-coding-tools.md) | Accepted |
+| [0059. Configure the prompt builder independently of the context manager](0059-independent-prompt-builder.md) | Accepted |
+| [0060. Let extensions contribute instructions to the prompt builder](0060-prompt-contributions.md) | Accepted |
+| [0061. Discover project instructions and skills in separate Luau extensions](0061-project-guidance.md) | Accepted |
+| [0062. Discover guidance once per session and read skills on demand](0062-guidance-defaults.md) | Accepted |
+| [0063. Run tools with full access by default](0063-full-tool-access.md) | Accepted |
+| [0064. Let Luau extensions request a model response directly](0064-direct-model-requests.md) | Accepted |
+| [0065. Support API keys and subscription sign-in in Rust](0065-provider-authentication.md) | Accepted |
+| [0066. Use a dedicated OpenAI Responses adapter](0066-openai-responses-adapter.md) | Accepted |
+| [0067. Require an explicit switch to API billing](0067-explicit-billing-switch.md) | Accepted |
+| [0068. Share one command registry across frontends](0068-shared-command-registry.md) | Accepted |
+| [0069. Apply existing replacement rules to command names](0069-command-replacements.md) | Accepted |
+
+Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
+
+Use this compact structure:
+
+```markdown
+# NNNN. Decision title
+
+Status: Accepted
+Date: YYYY-MM-DD
+Decision maker(s): ...
+
+## Context
+
+The problem and evidence, with links to the investigation and proposal.
+
+## Decision
+
+The chosen approach and why it won over the alternatives.
+
+## Consequences
+
+Benefits, costs, limitations, and how the decision will be checked.
+```
+
+Keep alternatives under discussion in the design documents. When a settled choice changes, add a new record and mark the old one superseded with a link to its replacement. Add accepted records to an index here and update the architecture to match.

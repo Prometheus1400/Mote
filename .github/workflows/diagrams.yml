@@ -1,0 +1,32 @@
+name: Architecture diagrams
+
+on:
+  push:
+    paths:
+      - 'docs/design/diagrams/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/diagrams.yml'
+  pull_request:
+    paths:
+      - 'docs/design/diagrams/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/diagrams.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run diagrams:check
+      - run: npm run diagrams:export
+      - run: git diff --exit-code -- docs/design/diagrams/README.md

@@ -1,0 +1,37 @@
+# How Pi and Codex execute tools
+
+**Source walkthrough · 2026-12-16** · [Mote tool contract](../tool-system.md)
+
+We traced tool definitions, dispatch and scheduling at [earendil-works/pi 01ff087](https://github.com/earendil-works/pi/commit/01ff087bc6b839e10ddb984d2d59cb1ded8a0245) and [openai/codex 16dc7ef](https://github.com/openai/codex/commit/16dc7ef1e1e334790a685683969d64c4190d66e7). We read selected tests without running them. These traces establish ordering and responsibilities. They provide no timing measurements.
+
+## Pi — the extension defines the tool
+
+Pi’s [definition](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/types.ts#L623-L642) carries the name, display label, description and parameter schema. [Execution](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/types.ts#L695-L717) receives a call ID, parameters, cancellation signal, update callback and extension context. Custom rendering is optional. The [loader](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/loader.ts#L310-L322) registers the tool by name. The [wrapper](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/wrapper.ts#L1-L21) supplies context while interception stays outside the implementation.
+
+The [result type](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/types.ts#L431-L453) separates model content from details for logs and UI. A tool can signal failure explicitly. The [message builder](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L933-L947) associates the outcome with the original call ID. [Partial updates](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/types.ts#L464-L470) expire when execution settles.
+
+## Pi — one scheduling choice per batch
+
+[Batch selection](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L518-L533) switches the entire response to sequential execution if configured globally or requested by any called tool. A [mixed batch test](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/test/agent-loop.test.ts#L1072-L1156) expects the fast tool to wait for the slow sequential one.
+
+On the [parallel path](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L600-L654), Pi prepares calls in order, runs eligible calls concurrently and emits final result messages in request order. A completion event can arrive earlier. [Preparation](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L708-L778) can produce an error before execution. A [cancellation test](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/test/agent-loop.test.ts#L1003-L1031) interrupts the first of three calls and expects three results even though only one tool ran.
+
+## Pi — Code Mode
+
+Pi [bundles Code Mode as a replaceable extension](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/extensions/index.ts#L7-L14). The [guide](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/docs/codemode.md#L1-L18), accessed 2026-12-16, describes scripts that call tools and return selected output. Its [execution path](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/extensions/codemode/execute.ts#L574-L584) calls back into the host. A [test](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/test/suite/agent-session-codemode.test.ts#L444-L484) requests three nested calls concurrently and expects one transcript result with child IDs in the details.
+
+There is a subtle difference from Mote’s goal. Pi [passes the session’s sequential setting](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/agent-session.ts#L846-L855) to the [nested runner](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/nested-tool-calls.ts#L202-L234). With that setting enabled, direct children of the script queue behind one another. Mote needs to apply its sequential rule to the outer calls only.
+
+## Codex — separate scheduling decisions
+
+The [router](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/router.rs#L292-L296) checks the [registered tool’s capability](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/registry.rs#L792-L795) and defaults to false on a missing lookup. The [executor](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/parallel.rs#L337-L363) uses a shared lock for parallel calls and an exclusive lock for others. An exclusive call waits for active shared calls to release their slots.
+
+A [test](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/parallel.rs#L1098-L1118) holds a parallel tool in its finish callback and [checks that the exclusive call waits](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/parallel.rs#L1164-L1182). This illustrates mutual exclusion. It does not establish that calls always start in model order.
+
+## Inputs, results and blocked calls
+
+**Source review · 2026-12-18** · Read the pinned TypeScript and Rust files below for the [component spec](../../design/tool-system.md). No upstream code was imported or executed.
+
+- **Pi.** The [tool definition](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/types.ts#L623-L635) includes the argument schema. The [callback](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/extensions/types.ts#L704-L713) receives the call ID, cancellation signal and update function. The [result type](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/types.ts#L431-L447) distinguishes model content, data for programmatic callers and UI details. That distinction informs Mote’s proposed result fields.
+- **Pi MCP.** The [integration notes](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/extensions/mcp/index.ts#L10-L23) describe script-only exposure by default and shared tool hooks. Mote keeps the shared checks and applies its own general availability default.
+- **Codex.** The [registry](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/core/src/tools/registry.rs#L950-L975) reports a blocked outcome and returns a reason before invoking the tool. This is a useful Rust example for a denial that both the caller and the UI can observe.

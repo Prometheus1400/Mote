@@ -1,0 +1,19 @@
+# 0057. Embed bundled Luau source in release binaries
+
+Status: Accepted
+Date: 2026-12-20
+Decision maker: Kaleb
+
+## Context
+
+Users should be able to install one executable. Developers working on a bundled widget should be able to edit Luau and see the change without recompiling Rust. [Yazi’s preset loader](../research/references/bundled-defaults.md#yazi) illustrates how one set of source files can serve both needs.
+
+## Decision
+
+Keep the bundled extensions and their Luau helpers as readable `.luau` files in the Mote repository. Release builds embed their source in the executable. Development builds read the same files from the source tree at startup and on [idle reload](0015-idle-only-reload.md).
+
+Both builds use the same extension identities, [configuration rules](0056-bundled-defaults.md) and public registration contracts. User extensions and `init.luau` still load from disk.
+
+## Consequences
+
+The release executable carries its matching defaults without an installed runtime directory. Updating that embedded copy requires a new build. Users can still disable or replace individual defaults through configuration. [Decision 0058](0058-bundled-coding-tools.md) selects the initial coding tools. A source export command remains open.

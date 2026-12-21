@@ -1,0 +1,12 @@
+[package]
+name = "mote-session-loop-experiment"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "handoff.rs"
+doctest = false
+
+[dev-dependencies]
+tokio = { version = "=1.54.2", features = ["rt", "macros", "sync", "time"] }

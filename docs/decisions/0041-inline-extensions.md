@@ -1,0 +1,19 @@
+# 0041. Give init.luau the full public extension API
+
+Status: Accepted
+Date: 2026-12-18
+Decision maker: Kaleb
+
+## Context
+
+A personal shortcut may take only a few lines. Requiring a separate extension file for it adds setup work before the user has any reason to share the code.
+
+## Decision
+
+The [user configuration entry point](0040-luau-configuration.md) can directly register anything available through the public extension API, including tools, hooks, actions, shortcuts and UI components. Users can move those registrations into a standalone extension when they want to reuse them.
+
+## Consequences
+
+Inline registrations follow the same ownership, conflict and [reload](0015-idle-only-reload.md) rules as extension files. A shortcut declared inline follows [ordinary shortcut precedence](0023-shortcut-precedence.md). Configuration code can register callbacks during setup. Operations that need a live session still run in the appropriate callback.
+
+The [shortcut example](../design/extension-host.md#personal-customizations) illustrates the transition. Exact Luau names remain open.

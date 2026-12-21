@@ -1,0 +1,27 @@
+# 0012. Make tools available inside and outside Code Mode by default
+
+Status: Accepted
+Date: 2026-12-17
+Decision maker: Kaleb
+
+## Context
+
+An extension author may want to expose an operation only to scripts or keep it out of scripts entirely. A one-way opt-out covers only the second case. Requiring explicit registration for each setting adds work for every ordinary tool.
+
+## Decision
+
+Each tool can restrict where it runs. Bundled tools and plugin tools share the same default.
+
+| Tool availability | Outside Code Mode | Inside Code Mode |
+| --- | --- | --- |
+| Everywhere (default) | Yes | Yes |
+| Code Mode only | No | Yes |
+| Outside Code Mode only | Yes | No |
+
+The tool system uses this choice when listing callable tools and again when dispatching a call. A script-only tool is absent from the model’s direct tool list. Requesting it directly by name still fails before its implementation runs. The reverse applies to tools excluded from scripts.
+
+## Consequences
+
+An ordinary plugin can [call other tools](0010-nested-tool-calls.md) outside Code Mode. Nesting alone does not make a call a Code Mode call. Every available tool still goes through the [usual checks](0008-extension-roles.md).
+
+[Pi’s self-exclusion](../research/references/code-mode.md#pi--a-tool-calling-other-tools) illustrates one use for excluding a tool from scripts. [Experiment 02](../../experiments/README.md#02-replaceable-services) will check both directions.

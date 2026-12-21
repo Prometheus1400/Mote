@@ -1,6 +1,10 @@
 # Reuse and dependency shortlist
 
-Research snapshot: 2026-12-16. See [architecture references](ARCHITECTURE_REFERENCES.md) and [design principles](NOTES.md). These are candidates, not installed dependencies or verified standalone builds.
+**Historical inventory.** Use the [current source map and crate proposal](../design/source-map.md) for the first implementation. It pins the source revisions and links the [isolated Rust checks](../../experiments/04-rust-reuse/README.md). The original leads below include unverified alternatives.
+
+Research snapshot: 2026-12-16. See the [Codex](references/codex.md) and [Pi](references/pi.md) references and the [project brief](../brief.md). These are candidates, not installed dependencies or verified standalone builds.
+
+Status: Candidate shortlist. Migrated without new upstream verification; inspected commit hashes were not recorded. Pin revisions and verify APIs, licenses, and extraction boundaries before adopting code.
 
 ## Reuse upstream Codex code where it reduces work
 
@@ -43,7 +47,8 @@ Start minimal. Add optional capabilities as their owning extensions require them
 
 | Area | Candidate crates | Priority |
 | --- | --- | --- |
-| Embedded Luau | [mlua](https://docs.rs/mlua/latest/mlua/) with luau, async, serde features; evaluate vendored build and send only as needed | Essential |
+| Embedded Luau | [mlua](https://docs.rs/mlua/latest/mlua/) for installed extensions with luau, async and serde features | Essential |
+| Code Mode scripts | [rquickjs](references/code-mode.md#rust-bindings-for-javascript) for model-written JavaScript, reviewed 2026-12-17 | Prototype |
 | Async and streams | [tokio](https://docs.rs/tokio/latest/tokio/), tokio-util (CancellationToken), futures-util | Essential |
 | TUI | [ratatui](https://docs.rs/ratatui/latest/ratatui/), crossterm, unicode-width, unicode-segmentation; textwrap if needed | Essential |
 | Serialization / schemas | serde, serde_json, schemars, uuid | Essential (schemas as needed) |
@@ -54,7 +59,7 @@ Start minimal. Add optional capabilities as their owning extensions require them
 | Execution / search | tokio::process, [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/), [ignore](https://docs.rs/ignore/latest/ignore/), [nucleo](https://docs.rs/nucleo/latest/nucleo/), rg subprocess or grep crates | Early |
 | Files and diffs | similar / diffy, tempfile, globset, git CLI or [gix](https://docs.rs/gix/latest/gix/) | Early / optional |
 | Session backend | native atomic/append file I/O for JSONL; [rusqlite](https://docs.rs/rusqlite/latest/rusqlite/) or sqlx for optional SQLite backend; isolate blocking rusqlite work | Early / optional |
-| MCP | [rmcp](https://github.com/modelcontextprotocol/rust-sdk), official Rust SDK | Optional extension |
+| MCP | [rmcp](https://github.com/modelcontextprotocol/rust-sdk), official Rust SDK | [Native tool source](../decisions/0033-native-mcp-client.md) · SDK under evaluation |
 | Credentials / configuration | keyring, toml, notify (watch/debounce), arboard (clipboard) | As needed |
 | Testing & measurement | insta, proptest, wiremock, tempfile, assert_cmd, criterion or divan; hyperfine for whole-process startup | Dev only |
 
@@ -67,16 +72,8 @@ Start minimal. Add optional capabilities as their owning extensions require them
 
 ### Model providers
 
-- rust-genai supports multiple model APIs and streaming responses; its adapter dispatcher is statically implemented. It is a useful first candidate for provider transport, but **not** the public Mote provider registry.
-- Keep Mote's own normalized stream events and provider-specific metadata (reasoning signatures, usage, tool call IDs, cache controls). Let Luau register new providers using native HTTP/stream primitives without rebuilding Rust.
+- Prefer a single Rust crate with broad provider coverage. Evaluate rust-genai as a candidate. Check which providers support the features Mote needs.
+- Keep the loop’s request and stream contract small while preserving provider-specific metadata (reasoning signatures, usage, tool call IDs, cache controls). Revisit Luau provider registration if a concrete integration needs it.
 - Prototype actual tool-call deltas, cancellation, reasoning replay, model switches and auth with OpenAI and Anthropic before selecting the library. A lightweight raw HTTP adapter may be preferable for features missing from genai. Do not use a complete agent framework just to get provider adapters.
 
-## First practical implementation
-
-1. Build the minimal native executable with mlua, Tokio, Ratatui/Crossterm, Serde and basic logging.
-2. Prototype inline viewport plus stable history insertion using upstream Ratatui; run compatibility tests in Rex, tmux, SSH and common terminals. Import Codex's low-level fixes as needed.
-3. Implement a Rust-native agent loop with a fake streaming model. Expose lifecycle and interception hooks; demonstrate replacing context policy, tools and session storage without rebuilding Rust.
-4. Add one real provider through genai or raw HTTP, then read/write/exec/search primitives; only import additional Codex modules at this point.
-5. Benchmark cold startup, extension initialization/reload, long-session rendering, subprocess cancellation and memory; features not required for an initial interactive frame should be lazily initialized.
-
-No benchmark or standalone build has been run during this research. Selection, versions and exact extraction boundary are subject to prototypes.
+The original inventory predates the [isolated builds](../../experiments/04-rust-reuse/README.md). The broader candidates remain unverified.

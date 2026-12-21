@@ -1,0 +1,19 @@
+# Pi interrupted tool batches
+
+**Source review · 2026-12-20** · Inspected implementation and tests in Pi commit `01ff087bc6b839e10ddb984d2d59cb1ded8a0245`; no upstream code was run. This follows sequential agent-loop execution and session persistence. See the [Mote interrupted-batches question](../interrupted-batches.md).
+
+## Observed behavior
+
+The loop takes tool calls from a completed assistant message and executes them as a batch. Sequential mode awaits each call and emits its result before moving to the next call [agent-loop.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L540-L589). If cancellation is observed before a call is prepared, Pi returns an immediate error result with text `Operation aborted`; this ensures that call is not left without a result [agent-loop.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L708-L725). Call results are emitted individually, and session persistence appends messages on `message_end` [agent-loop.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L579-L584) [agent-session.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/agent-session.ts#L1266-L1290).
+
+The batch can then re-enter streaming with the aborted signal, producing a trailing aborted assistant message [agent-loop.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/agent/src/agent-loop.ts#L267-L307). Regression tests cover the resulting tool result and trailing assistant entries [9124-runtime-dispose-tool-settlement.test.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/test/suite/regressions/9124-runtime-dispose-tool-settlement.test.ts#L67-L77).
+
+For the next request, conversion retains the original tool-call assistant and both real or synthetic tool results. It skips the trailing aborted assistant. A genuinely orphaned call receives a prompt-only `No result provided` result, but that fallback is unnecessary here because CHANGELOG already has `Operation aborted` [transform-messages.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/ai/src/api/transform-messages.ts#L179-L256).
+
+Ordinary cancellation creates no context edits. Pi’s separate recovery path can persistently omit a failed assistant attempt and matching results for retryable errors or context-length recovery; that is not the ordinary user-cancel path [agent-session.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/agent-session.ts#L3316-L3321) [agent-session.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/agent-session.ts#L4069-L4070).
+
+## Limits of this trace
+
+Resume projects the same raw entries. Fork copies the selected root-to-leaf path, so a fork after the cancelled turn retains both calls and outcomes [session-manager.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/session-manager.ts#L1682-L1718).
+
+An error result does not prove that no write occurred. The built-in editor checks cancellation again after writing, and its regression test expects an aborted edit’s change to remain in the file [edit.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/src/core/tools/edit.ts#L158-L223) [file-mutation-queue.test.ts](https://github.com/earendil-works/pi/blob/01ff087bc6b839e10ddb984d2d59cb1ded8a0245/packages/coding-agent/test/file-mutation-queue.test.ts#L251-L303). The next model must inspect the workspace when the physical result matters.
