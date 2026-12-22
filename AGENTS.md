@@ -24,7 +24,7 @@ Record benchmark environment, versions, workload, method, and reproducible comma
 
 ## Implementation and tests
 
-Use the [implementation plan](docs/implementation-plan.md) to find the current phase, file owners and acceptance checks. For implementation, Astra 6.3 is the orchestrator. It settles shared contracts and verifies the integrated changes. DeepSeek V4.1 Flash 1214 high worker subagents write the implementation, integration code, tests and fixes.
+Use the [implementation plan](docs/implementation-plan.md) to find the current phase, file owners and acceptance checks. For implementation, Astra 6.3 is the orchestrator. It settles shared contracts and verifies the integrated changes. Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker, including implementation, integration, tests and fixes.
 
 [Unit and integration tests must never call a real LLM](docs/decisions/0080-offline-model-tests.md), even when a developer has credentials or a local inference server. Inject scripted responses or a fixture transport. Missing fixtures must fail the test without falling back to a provider.
 

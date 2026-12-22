@@ -2,7 +2,9 @@
 
 **Implemented · 2026-12-21 · Offline fixtures** · [Delivery plan](../implementation-plan.md) · [Tool system](../design/tool-system.md) · [Decision 0073](../decisions/0073-tool-exposure-and-children.md)
 
-Astra 6.3 directs DeepSeek V4.1 Flash 1214 high workers 5A–5D. Keep the [offline model rule](../decisions/0080-offline-model-tests.md) for all tests. Use the scripted model and a local fake MCP server.
+Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
+
+Astra 6.3 directs workers 5A–5D. Keep the [offline model rule](../decisions/0080-offline-model-tests.md) for all tests. Use the scripted model and a local fake MCP server.
 
 ## Using the tools
 

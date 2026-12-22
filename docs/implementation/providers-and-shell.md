@@ -2,7 +2,9 @@
 
 **Implemented · 2026-12-21 · Offline fixtures** · [Plan](../implementation-plan.md) · [Model contract](../design/model-layer-and-loop.md) · [Source and crate candidates](../design/source-map.md)
 
-Astra 6.3 reviews the shared interface after 4A. DeepSeek V4.1 Flash 1214 high workers can then implement 4B, 4C and 4D independently. A final worker combines their patches in 4E. Production code supports the [two OpenAI connections](../decisions/0066-openai-responses-adapter.md). Tests exercise both entirely in memory.
+Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
+
+Astra 6.3 reviews the shared interface after 4A. Workers can then implement 4B, 4C and 4D independently. A final worker combines their patches in 4E. Production code supports the [two OpenAI connections](../decisions/0066-openai-responses-adapter.md). Tests exercise both entirely in memory.
 
 ## Running Mote
 

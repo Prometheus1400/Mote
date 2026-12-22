@@ -29,7 +29,7 @@ use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::transport::ReqwestTransport;
 use mote::providers::{ANTHROPIC_CONNECTION_ID, CredentialSource, ProviderDecoder, Transport};
-use mote::terminal::{LoopConfig, run_real};
+use mote::terminal::{LoopConfig, run_real_with_startup_lines};
 use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
 use mote::tools::{McpServerEntry, ToolOptions};
 
@@ -553,13 +553,14 @@ async fn run_login(account: Option<&str>) -> Result<String, String> {
     Ok(record.account_id)
 }
 
-type BuiltRoute = (
-    Arc<dyn Model>,
-    Arc<dyn ModelResolver>,
-    Option<String>,
-    Limits,
-    String,
-);
+struct BuiltRoute {
+    model: Arc<dyn Model>,
+    resolver: Arc<dyn ModelResolver>,
+    model_alias: Option<String>,
+    limits: Limits,
+    provider_label: String,
+    launcher_task: Option<launcher::LauncherTask>,
+}
 
 /// Build the model/resolver/limits for the selected route.
 /// `login_account` is the account just signed in via `--login` in
@@ -575,32 +576,34 @@ async fn build_route(cli: &Cli, login_account: Option<String>) -> Result<BuiltRo
     };
     let model_id = cli.model.clone().unwrap_or_default();
     match select_route(cli, env_key)? {
-        Route::Offline => Ok((
-            Arc::new(ScriptedModel) as Arc<dyn Model>,
-            Arc::new(ScriptedResolver) as Arc<dyn ModelResolver>,
-            None,
-            Limits {
+        Route::Offline => Ok(BuiltRoute {
+            model: Arc::new(ScriptedModel) as Arc<dyn Model>,
+            resolver: Arc::new(ScriptedResolver) as Arc<dyn ModelResolver>,
+            model_alias: None,
+            limits: Limits {
                 window: 100_000,
                 reserve: 1_000,
                 framing: 100,
             },
-            "offline scripted model - replies are labeled (scripted) echoes; \
+            provider_label: "offline scripted model - replies are labeled (scripted) echoes; \
              no provider is configured"
                 .to_string(),
-        )),
+            launcher_task: None,
+        }),
         Route::ApiKey { key } => {
             let label = format!(
                 "provider {} model {model_id}",
                 ConnectionArg::ApiKey.connection_id()
             );
             let built = launcher::build_api_key_launcher(&model_id, key, production_deps()?)?;
-            Ok((
-                built.model,
-                built.resolver,
-                Some(built.alias),
-                built.limits,
-                label,
-            ))
+            Ok(BuiltRoute {
+                model: built.model,
+                resolver: built.resolver,
+                model_alias: Some(built.alias),
+                limits: built.limits,
+                provider_label: label,
+                launcher_task: None,
+            })
         }
         Route::Anthropic { key } => {
             let label = format!(
@@ -609,49 +612,97 @@ async fn build_route(cli: &Cli, login_account: Option<String>) -> Result<BuiltRo
             );
             let built =
                 launcher::build_anthropic_launcher(&model_id, key, anthropic_http_client()?)?;
-            Ok((
-                built.model,
-                built.resolver,
-                Some(built.alias),
-                built.limits,
-                label,
-            ))
+            Ok(BuiltRoute {
+                model: built.model,
+                resolver: built.resolver,
+                model_alias: Some(built.alias),
+                limits: built.limits,
+                provider_label: label,
+                launcher_task: None,
+            })
         }
         Route::ChatGpt { account } => {
-            let label = format!(
-                "provider {} model {model_id}",
-                ConnectionArg::ChatGpt.connection_id()
-            );
             let backend = siwc_backend()?;
             let accounts: Arc<dyn AccountSource> = backend.clone();
             let discovery: Arc<dyn ModelDiscovery> = backend.clone();
             let factory_backend = backend.clone();
             let pinned = account.or(login_account);
-            let built = launcher::build_chatgpt_launcher(
+            build_chatgpt_route(
                 &model_id,
                 pinned.as_deref(),
-                &*accounts,
-                &*discovery,
+                cli.headless,
+                accounts,
+                discovery,
                 move |account_id| {
                     let source = SiwcCredentialSource::new(factory_backend, CHATGPT_CONNECTION_ID)
                         .with_account(account_id);
                     Arc::new(source) as Arc<dyn CredentialSource>
                 },
                 production_deps()?,
-                CancelToken::new(),
             )
-            .await?;
-            Ok((
-                built.model,
-                built.resolver,
-                Some(built.alias),
-                built.limits,
-                label,
-            ))
+            .await
         }
     }
 }
 
+/// Build the ChatGPT route for one model and optional pinned account.
+/// Headless builds await selection/validation/discovery before the
+/// session opens; interactive builds return a local exact route at
+/// once and run that work once in a cancellable background task.
+async fn build_chatgpt_route<F>(
+    model_id: &str,
+    pinned: Option<&str>,
+    headless: bool,
+    accounts: Arc<dyn AccountSource>,
+    discovery: Arc<dyn ModelDiscovery>,
+    make_credentials: F,
+    deps: launcher::ClientDeps,
+) -> Result<BuiltRoute, String>
+where
+    F: FnOnce(String) -> Arc<dyn CredentialSource> + Send + 'static,
+{
+    let label = format!(
+        "provider {} model {model_id}",
+        ConnectionArg::ChatGpt.connection_id()
+    );
+    if headless {
+        let built = launcher::build_chatgpt_launcher(
+            model_id,
+            pinned,
+            &*accounts,
+            &*discovery,
+            make_credentials,
+            deps,
+            CancelToken::new(),
+        )
+        .await?;
+        Ok(BuiltRoute {
+            model: built.model,
+            resolver: built.resolver,
+            model_alias: Some(built.alias),
+            limits: built.limits,
+            provider_label: label,
+            launcher_task: None,
+        })
+    } else {
+        let pending = launcher::build_pending_chatgpt_launcher(
+            model_id,
+            pinned,
+            accounts,
+            discovery,
+            make_credentials,
+            deps,
+        )?;
+        Ok(BuiltRoute {
+            model: pending.route.model,
+            resolver: pending.route.resolver,
+            model_alias: Some(pending.route.alias),
+            limits: pending.route.limits,
+            provider_label: label,
+            launcher_task: Some(pending.task),
+        })
+    }
+}
 // ---------------------------------------------------------------------------
 // Entry points.
 // ---------------------------------------------------------------------------
@@ -804,8 +855,14 @@ async fn run() -> Result<(), String> {
     } else {
         Arc::new(|_, _| {})
     };
-    let (model, resolver, model_alias, limits, provider_label) =
-        build_route(&cli, login_account).await?;
+    let BuiltRoute {
+        model,
+        resolver,
+        model_alias,
+        limits,
+        provider_label,
+        launcher_task,
+    } = build_route(&cli, login_account).await?;
     let mut options = ToolOptions::default();
     options.hidden = cli.hide_tools.iter().cloned().collect();
     options.mcp_servers = discover_mcp_servers(&cli.mcp_servers).await?;
@@ -832,6 +889,9 @@ async fn run() -> Result<(), String> {
     // on work the user already left.
     let outcome = open_and_run(&headless, &cli, &provider_label).await;
     headless.shutdown().await;
+    if let Some(task) = launcher_task {
+        task.shutdown().await;
+    }
     outcome
 }
 
@@ -849,33 +909,44 @@ async fn open_and_run(
             .await
             .map_err(format)?,
     };
-    eprintln!("mote: {provider_label}");
+    // Startup lines (provider/session info, diagnostics). In
+    // headless mode they are printed directly. Interactively they
+    // are handed to the terminal instead: startup clears only the
+    // visible screen and homes the cursor, which would erase
+    // anything printed beforehand, so the terminal commits these
+    // lines to scrollback above the live prompt right after its
+    // anchor — visible rather than lost.
+    let mut startup_lines: Vec<String> = vec![format!("mote: {provider_label}")];
     if let Some(id) = headless.session_id() {
-        eprintln!("mote: session {id} (resume with --session {id})");
+        startup_lines.push(format!("mote: session {id} (resume with --session {id})"));
     }
     let command_diagnostics = headless.command_diagnostics();
     for diagnostic in &command_diagnostics {
-        eprintln!("mote: command diagnostic: {diagnostic}");
+        startup_lines.push(format!("mote: command diagnostic: {diagnostic}"));
     }
     // Plugin setup/load warnings collected at VM open are not part
-    // of the registry diagnostics above; surface them here, before
-    // the terminal takes over, so interactive startup shows them
-    // too. Registry messages routed into diagnostics() at VM open
-    // were already printed above and are not repeated.
+    // of the registry diagnostics above; surface them here too.
+    // Registry messages routed into diagnostics() at VM open were
+    // already included above and are not repeated.
     for diagnostic in headless.diagnostics() {
         if command_diagnostics.contains(&diagnostic.message) {
             continue;
         }
         match &diagnostic.owner {
-            Some(owner) => eprintln!("mote: diagnostic: {owner}: {}", diagnostic.message),
-            None => eprintln!("mote: diagnostic: {}", diagnostic.message),
+            Some(owner) => {
+                startup_lines.push(format!("mote: diagnostic: {owner}: {}", diagnostic.message))
+            }
+            None => startup_lines.push(format!("mote: diagnostic: {}", diagnostic.message)),
         }
     }
     if cli.headless {
+        for line in &startup_lines {
+            eprintln!("{line}");
+        }
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
         run_headless(headless, cli.prompt.clone(), invoke).await?;
     } else {
-        run_real(Arc::clone(headless), LoopConfig::default())
+        run_real_with_startup_lines(Arc::clone(headless), LoopConfig::default(), startup_lines)
             .await
             .map_err(format)?;
     }
@@ -1196,5 +1267,592 @@ mod tests {
             assert_eq!(mode, 0o700, "store directory must be owner-only");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+    mod interactive_chatgpt {
+        use super::super::*;
+        use std::future::Future;
+        use std::sync::Mutex as StdMutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use mote::contracts::{LiveEvent, Stop};
+        use mote::providers::auth::{
+            AccountRecord, AuthFailure, ChatGptCredentialSource, FakeAccountSource,
+            FakeTokenRefresher, ModelDiscovery,
+        };
+        use mote::providers::{
+            ByteStream, Transport, TransportError, TransportRequest, TransportResponse,
+        };
+        use mote::terminal::{
+            Attached, CaptureSink, InputEvent, LoopConfig, ManualClock, SessionPort,
+            SharedQueueInput, TraceEntry, WriteKind, run_terminal,
+        };
+
+        type Trace = Arc<StdMutex<Vec<TraceEntry>>>;
+
+        async fn within<F: Future>(future: F) -> F::Output {
+            tokio::time::timeout(Duration::from_secs(20), future)
+                .await
+                .expect("timed out waiting for terminal progress")
+        }
+
+        async fn until<F: FnMut() -> bool>(mut condition: F) {
+            within(async {
+                while !condition() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+
+        struct Dropped<'a>(&'a AtomicBool);
+
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        /// Holds account model discovery until the test releases it. The fake
+        /// ignores cancellation so tests prove the launcher's own task drops
+        /// the future rather than relying on discovery cooperation.
+        struct HeldDiscovery {
+            result: StdMutex<Option<Result<Vec<String>, AuthFailure>>>,
+            started: tokio::sync::watch::Sender<bool>,
+            release: tokio::sync::Notify,
+            calls: AtomicUsize,
+            dropped: AtomicBool,
+        }
+
+        impl HeldDiscovery {
+            fn new(result: Result<Vec<String>, AuthFailure>) -> Arc<Self> {
+                let (started, _) = tokio::sync::watch::channel(false);
+                Arc::new(Self {
+                    result: StdMutex::new(Some(result)),
+                    started,
+                    release: tokio::sync::Notify::new(),
+                    calls: AtomicUsize::new(0),
+                    dropped: AtomicBool::new(false),
+                })
+            }
+
+            fn success(models: &[&str]) -> Arc<Self> {
+                Self::new(Ok(models.iter().map(|model| model.to_string()).collect()))
+            }
+
+            fn failure(failure: AuthFailure) -> Arc<Self> {
+                Self::new(Err(failure))
+            }
+
+            async fn wait_started(&self) {
+                until(|| *self.started.borrow()).await;
+            }
+
+            fn release(&self) {
+                self.release.notify_one();
+            }
+
+            fn calls(&self) -> usize {
+                self.calls.load(Ordering::SeqCst)
+            }
+
+            fn dropped(&self) -> bool {
+                self.dropped.load(Ordering::SeqCst)
+            }
+        }
+
+        impl ModelDiscovery for HeldDiscovery {
+            fn models<'a>(
+                &'a self,
+                _account_id: &'a str,
+                _cancel: CancelToken,
+            ) -> Pending<'a, Result<Vec<String>, AuthFailure>> {
+                Box::pin(async move {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    self.started.send_replace(true);
+                    let _dropped = Dropped(&self.dropped);
+                    self.release.notified().await;
+                    self.result
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("held discovery result is available once")
+                })
+            }
+        }
+
+        struct CountingTransport {
+            requests: AtomicUsize,
+        }
+
+        impl CountingTransport {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    requests: AtomicUsize::new(0),
+                })
+            }
+
+            fn requests(&self) -> usize {
+                self.requests.load(Ordering::SeqCst)
+            }
+        }
+
+        impl Transport for CountingTransport {
+            fn send(
+                &self,
+                _req: TransportRequest,
+            ) -> Pending<'_, Result<TransportResponse, TransportError>> {
+                Box::pin(async move {
+                    self.requests.fetch_add(1, Ordering::SeqCst);
+                    let sse = concat!(
+                        "event: response.output_text.delta\n",
+                        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"validated reply\"}\n\n",
+                        "event: response.completed\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-a\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"validated reply\"}]}]}}\n\n",
+                    );
+                    let body: ByteStream = Box::pin(futures_util::stream::iter(vec![Ok::<
+                        Vec<u8>,
+                        TransportError,
+                    >(
+                        sse.as_bytes().to_vec(),
+                    )]));
+                    Ok(TransportResponse {
+                        status: 200,
+                        headers: vec![(
+                            "content-type".to_string(),
+                            "text/event-stream".to_string(),
+                        )],
+                        body,
+                    })
+                })
+            }
+        }
+
+        struct Harness {
+            _tmp: tempfile::TempDir,
+            headless: Arc<PersistentHeadless>,
+            discovery: Arc<HeldDiscovery>,
+            transport: Arc<CountingTransport>,
+            refresher: Arc<FakeTokenRefresher>,
+            resolver: Arc<dyn ModelResolver>,
+            task: launcher::LauncherTask,
+        }
+
+        impl Harness {
+            async fn shutdown(self) {
+                let Harness {
+                    _tmp,
+                    headless,
+                    discovery: _,
+                    transport: _,
+                    refresher: _,
+                    resolver: _,
+                    task,
+                } = self;
+                within(headless.shutdown()).await;
+                within(task.shutdown()).await;
+            }
+        }
+
+        async fn build_harness(discovery: Arc<HeldDiscovery>, pinned: Option<&str>) -> Harness {
+            let accounts = Arc::new(FakeAccountSource::new(vec![AccountRecord::signed_in(
+                "acct-1",
+            )]));
+            let account_source: Arc<dyn AccountSource> = accounts.clone();
+            let accounts_for_credentials: Arc<dyn AccountSource> = accounts.clone();
+            let refresher = Arc::new(FakeTokenRefresher::new().with_token("acct-1", "token"));
+            let refresher_for_credentials = refresher.clone();
+            let transport = CountingTransport::new();
+            let deps = launcher::ClientDeps {
+                transport: transport.clone(),
+                decoder: Arc::new(OpenAiDecoder::new()),
+            };
+            let route = build_chatgpt_route(
+                "gpt-a",
+                pinned,
+                false,
+                account_source,
+                discovery.clone(),
+                move |account_id| {
+                    Arc::new(
+                        ChatGptCredentialSource::new(
+                            CHATGPT_CONNECTION_ID,
+                            accounts_for_credentials,
+                            refresher_for_credentials,
+                        )
+                        .with_account(account_id),
+                    ) as Arc<dyn CredentialSource>
+                },
+                deps,
+            )
+            .await
+            .expect("interactive ChatGPT route builds locally");
+            let BuiltRoute {
+                model,
+                resolver,
+                model_alias,
+                limits,
+                provider_label,
+                launcher_task,
+            } = route;
+            assert_eq!(model_alias.as_deref(), Some("gpt-a"));
+            assert_eq!(provider_label, "provider chatgpt model gpt-a");
+            assert_eq!(limits, launcher::PRODUCTION_LIMITS);
+            let expected = ModelAddress {
+                model: "gpt-a".to_string(),
+                connection: CHATGPT_CONNECTION_ID.to_string(),
+            };
+            assert_eq!(
+                ModelResolver::resolve(&*resolver, None).unwrap(),
+                expected,
+                "the chosen exact model resolves before validation finishes"
+            );
+            assert_eq!(
+                ModelResolver::resolve(&*resolver, Some("gpt-a")).unwrap(),
+                expected
+            );
+            assert!(
+                ModelResolver::resolve(&*resolver, Some("gpt-b")).is_err(),
+                "undiscovered aliases stay unknown"
+            );
+            let task = launcher_task.expect("interactive ChatGPT route owns a background task");
+            let tmp = tempfile::tempdir().unwrap();
+            let store_root = tmp.path().join("store");
+            let directory = tmp.path().join("work");
+            let home = tmp.path().join("home");
+            for path in [&store_root, &directory, &home] {
+                std::fs::create_dir_all(path).unwrap();
+            }
+            let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+                init: None,
+                home: Some(home),
+                store_root,
+                directory,
+                model,
+                resolver: resolver.clone(),
+                model_alias: model_alias.clone(),
+                limits,
+                observe: Arc::new(|_, _| {}),
+            }));
+            within(headless.create("s1")).await.unwrap();
+            Harness {
+                _tmp: tmp,
+                headless,
+                discovery,
+                transport,
+                refresher,
+                resolver,
+                task,
+            }
+        }
+
+        struct Running {
+            input: SharedQueueInput,
+            trace: Trace,
+            handle: tokio::task::JoinHandle<ResultOf<()>>,
+        }
+
+        fn spawn_terminal(headless: Arc<PersistentHeadless>) -> Running {
+            let clock = Arc::new(ManualClock::new());
+            let sink = CaptureSink::new(clock.clone());
+            let trace = sink.trace_handle();
+            let input = SharedQueueInput::new();
+            let loop_input = input.clone();
+            let handle = tokio::spawn(async move {
+                run_terminal(
+                    headless,
+                    loop_input,
+                    sink,
+                    clock,
+                    LoopConfig {
+                        width: 80,
+                        height: 24,
+                        tick_interval: Duration::from_secs(3600),
+                    },
+                )
+                .await
+            });
+            Running {
+                input,
+                trace,
+                handle,
+            }
+        }
+
+        fn type_text(input: &SharedQueueInput, text: &str) {
+            for ch in text.chars() {
+                input.push(InputEvent::Char(ch));
+            }
+        }
+
+        fn trace_has(trace: &Trace, kind: WriteKind, text: &str) -> bool {
+            trace.lock().unwrap().iter().any(|entry| {
+                entry.kind == kind && entry.lines.iter().any(|line| line.contains(text))
+            })
+        }
+
+        fn has_idle_status(trace: &Trace, status: &str) -> bool {
+            trace.lock().unwrap().iter().any(|entry| {
+                entry.kind == WriteKind::Live
+                    && entry.lines.iter().any(|line| line.trim() == status)
+                    && entry.lines.iter().any(|line| line.trim() == "> ▌")
+            })
+        }
+
+        async fn wait_trace(trace: &Trace, check: impl Fn(&Trace) -> bool) {
+            until(|| check(trace)).await;
+        }
+
+        async fn wait_live(
+            attached: &mut Attached,
+            mut accept: impl FnMut(&LiveEvent) -> bool,
+        ) -> LiveEvent {
+            within(async {
+                loop {
+                    let event = attached
+                        .source
+                        .recv()
+                        .await
+                        .expect("live stream stays open");
+                    if accept(&event) {
+                        return event;
+                    }
+                }
+            })
+            .await
+        }
+
+        async fn wait_accepted(attached: &mut Attached) {
+            let event = wait_live(attached, |event| {
+                matches!(event, LiveEvent::Accepted { .. })
+            })
+            .await;
+            assert!(matches!(event, LiveEvent::Accepted { .. }));
+        }
+
+        async fn finish_terminal(running: Running) {
+            within(running.handle)
+                .await
+                .expect("terminal task did not panic")
+                .expect("terminal exited cleanly");
+        }
+
+        #[tokio::test]
+        async fn chatgpt_draft_echoes_and_submits_once_then_dispatches_after_held_validation() {
+            let discovery = HeldDiscovery::success(&["gpt-a", "gpt-b"]);
+            let h = build_harness(discovery.clone(), None).await;
+            let running = spawn_terminal(h.headless.clone());
+            h.discovery.wait_started().await;
+            assert_eq!(h.discovery.calls(), 1);
+            assert_eq!(h.transport.requests(), 0);
+            assert_eq!(h.refresher.calls(), 0);
+            assert!(
+                ModelResolver::resolve(&*h.resolver, Some("gpt-b")).is_err(),
+                "discovery has not released its model list yet"
+            );
+            let mut attached = h.headless.attach().await.unwrap();
+
+            type_text(&running.input, "held draft");
+            wait_trace(&running.trace, |trace| {
+                trace_has(trace, WriteKind::Live, "held draft")
+            })
+            .await;
+            assert_eq!(
+                h.transport.requests(),
+                0,
+                "typing must not dispatch a request"
+            );
+
+            running.input.push(InputEvent::Enter);
+            wait_accepted(&mut attached).await;
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                h.headless.is_busy(),
+                "the accepted turn waits for readiness"
+            );
+            assert_eq!(
+                h.transport.requests(),
+                0,
+                "no provider dispatch is authorized while validation is held"
+            );
+            assert_eq!(h.refresher.calls(), 0);
+            assert_eq!(h.discovery.calls(), 1);
+
+            h.discovery.release();
+            let event = wait_live(&mut attached, |event| {
+                matches!(
+                    event,
+                    LiveEvent::Completed { .. } | LiveEvent::Failed { .. }
+                )
+            })
+            .await;
+            assert!(
+                matches!(event, LiveEvent::Completed { .. }),
+                "validated turn completed, got {event:?}"
+            );
+            wait_trace(&running.trace, |trace| {
+                trace_has(trace, WriteKind::Committed, "validated reply")
+                    && has_idle_status(trace, "done")
+            })
+            .await;
+            assert_eq!(h.transport.requests(), 1);
+            assert_eq!(h.refresher.calls(), 1);
+            assert_eq!(h.discovery.calls(), 1);
+            assert_eq!(
+                ModelResolver::resolve(&*h.resolver, Some("gpt-b")).unwrap(),
+                ModelAddress {
+                    model: "gpt-b".to_string(),
+                    connection: CHATGPT_CONNECTION_ID.to_string(),
+                }
+            );
+
+            running.input.push(InputEvent::InterruptKey);
+            finish_terminal(running).await;
+            let transport = h.transport.clone();
+            h.shutdown().await;
+            assert_eq!(transport.requests(), 1);
+        }
+
+        #[tokio::test]
+        async fn chatgpt_held_discovery_failure_surfaces_typed_error_without_dispatch() {
+            let discovery =
+                HeldDiscovery::failure(AuthFailure::denied("discovery_denied", "plan denied"));
+            let h = build_harness(discovery, Some("acct-1")).await;
+            let running = spawn_terminal(h.headless.clone());
+            h.discovery.wait_started().await;
+            let mut attached = h.headless.attach().await.unwrap();
+
+            type_text(&running.input, "will fail");
+            running.input.push(InputEvent::Enter);
+            wait_accepted(&mut attached).await;
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(h.transport.requests(), 0);
+            assert_eq!(h.refresher.calls(), 0);
+
+            h.discovery.release();
+            let event = wait_live(&mut attached, |event| {
+                matches!(
+                    event,
+                    LiveEvent::Completed { .. } | LiveEvent::Failed { .. }
+                )
+            })
+            .await;
+            let LiveEvent::Failed { fault, .. } = event else {
+                panic!("expected typed failure, got {event:?}");
+            };
+            let Fault::Model(error) = fault else {
+                panic!("expected model fault, got {fault:?}");
+            };
+            assert_eq!(error.stop, Stop::AuthDenied);
+            assert_eq!(error.code.as_deref(), Some("discovery_denied"));
+            assert_eq!(error.provider.as_deref(), Some("openai"));
+            assert_eq!(error.connection.as_deref(), Some("chatgpt"));
+            assert!(
+                error
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("plan denied")),
+                "failure keeps the sanitized message: {error:?}"
+            );
+            wait_trace(&running.trace, |trace| {
+                has_idle_status(trace, "model: credential denied (discovery_denied)")
+            })
+            .await;
+            assert_eq!(
+                h.transport.requests(),
+                0,
+                "failed validation never falls back"
+            );
+            assert_eq!(h.refresher.calls(), 0);
+            assert_eq!(h.discovery.calls(), 1);
+
+            running.input.push(InputEvent::InterruptKey);
+            finish_terminal(running).await;
+            let transport = h.transport.clone();
+            h.shutdown().await;
+            assert_eq!(transport.requests(), 0);
+        }
+
+        #[tokio::test]
+        async fn chatgpt_turn_cancel_and_idle_quit_while_discovery_held_cancel_background() {
+            let discovery = HeldDiscovery::success(&["gpt-a"]);
+            let h = build_harness(discovery, Some("acct-1")).await;
+            let running = spawn_terminal(h.headless.clone());
+            h.discovery.wait_started().await;
+            let mut attached = h.headless.attach().await.unwrap();
+
+            type_text(&running.input, "cancel me");
+            running.input.push(InputEvent::Enter);
+            wait_accepted(&mut attached).await;
+            assert_eq!(h.transport.requests(), 0);
+            assert_eq!(h.refresher.calls(), 0);
+
+            running.input.push(InputEvent::InterruptKey);
+            let event = wait_live(&mut attached, |event| {
+                matches!(
+                    event,
+                    LiveEvent::Interrupted { .. } | LiveEvent::Failed { .. }
+                )
+            })
+            .await;
+            assert!(
+                matches!(event, LiveEvent::Interrupted { .. }),
+                "cancelling the pending turn interrupts promptly, got {event:?}"
+            );
+            assert_eq!(h.transport.requests(), 0);
+            assert_eq!(h.refresher.calls(), 0);
+            assert_eq!(h.discovery.calls(), 1);
+            assert!(
+                !h.discovery.dropped(),
+                "the launcher's background validation is independent of one turn"
+            );
+            wait_trace(&running.trace, |trace| {
+                has_idle_status(trace, "interrupted")
+            })
+            .await;
+
+            running.input.push(InputEvent::InterruptKey);
+            finish_terminal(running).await;
+            assert!(!h.discovery.dropped());
+            let transport = h.transport.clone();
+            let refresher = h.refresher.clone();
+            let discovery = h.discovery.clone();
+            h.shutdown().await;
+            assert!(discovery.dropped());
+            assert_eq!(transport.requests(), 0);
+            assert_eq!(refresher.calls(), 0);
+            assert_eq!(discovery.calls(), 1);
+        }
+
+        #[tokio::test]
+        async fn chatgpt_idle_quit_while_discovery_held_exits_then_cancels_background() {
+            let discovery = HeldDiscovery::success(&["gpt-a"]);
+            let h = build_harness(discovery, None).await;
+            let running = spawn_terminal(h.headless.clone());
+            h.discovery.wait_started().await;
+            wait_trace(&running.trace, |trace| {
+                trace.lock().unwrap().iter().any(|entry| {
+                    entry.kind == WriteKind::Live
+                        && entry.lines.iter().any(|line| line.trim() == "> ▌")
+                })
+            })
+            .await;
+
+            running.input.push(InputEvent::InterruptKey);
+            finish_terminal(running).await;
+            assert!(!h.discovery.dropped());
+            assert_eq!(h.transport.requests(), 0);
+            assert_eq!(h.refresher.calls(), 0);
+            let transport = h.transport.clone();
+            let discovery = h.discovery.clone();
+            h.shutdown().await;
+            assert!(discovery.dropped());
+            assert_eq!(transport.requests(), 0);
+            assert_eq!(discovery.calls(), 1);
+        }
     }
 }

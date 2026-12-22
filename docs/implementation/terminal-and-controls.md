@@ -4,7 +4,9 @@
 
 Connect the tested session to a terminal while keeping headless and interactive clients on the same commands and history. Tests use an injected scripted model, fixture store and captured terminal I/O. No automated test uses real credentials or makes a real model request.
 
-Astra 6.3 reviews 3A after the [phase 2](extensions-and-storage.md) tests pass. DeepSeek V4.1 Flash 1214 high workers can implement 3B and 3C in parallel against that baseline. A DeepSeek V4.1 Flash 1214 high integration worker connects both clients in 3D.
+Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
+
+Astra 6.3 reviews 3A after the [phase 2](extensions-and-storage.md) tests pass. Workers can implement 3B and 3C in parallel against that baseline. An integration worker connects both clients in 3D.
 
 ## 3A · Capture state and subscribe in one operation
 

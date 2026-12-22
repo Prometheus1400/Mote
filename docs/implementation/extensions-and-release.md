@@ -4,7 +4,9 @@
 
 Exercise public Luau contracts, add a second provider through the shared Rust crate and package a release that runs outside the source tree. Tests use scripted providers and fixture transports only, with no real model calls, live authentication or external services.
 
-Astra 6.3 gives 6A to a DeepSeek V4.1 Flash 1214 high setup worker. After its interfaces compile, dispatch 6B and 6C to separate DeepSeek V4.1 Flash 1214 high workers. Assign final wiring and packaging to 6D after both patches pass review.
+Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
+
+Astra 6.3 gives 6A to a setup worker. After its interfaces compile, dispatch 6B and 6C to separate workers. Assign final wiring and packaging to 6D after both patches pass review.
 
 ## 6A · Host and release interfaces
 

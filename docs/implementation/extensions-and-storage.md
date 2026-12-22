@@ -6,6 +6,8 @@
 
 Phase 1 leaves a Rust core in `src/{contracts,session,agent_loop,tools,prepare,headless}.rs` and fixtures in `tests/support/`. Keep it passing. Every model response comes from a deterministic script. Tests never contact a real LLM, including for plugin requests or compaction.
 
+Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
+
 ## 2A · Extend the shared contract
 
 Astra 6.3 gives one DeepSeek V4.1 Flash 1214 high worker the manifests, `src/contracts.rs`, module declarations and host wiring. Keep the [phase 1 types](first-turn-contracts.md) and add the following operations. Keep mutable VM state on its owner and exchange owned values across the Rust boundary.

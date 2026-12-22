@@ -1,10 +1,10 @@
 # Mote implementation plan
 
-**2026-12-22 · Phases 1–6 complete · Live provider compatibility unverified**
+**2026-12-22 · Phases 1–6 complete · Phase 7 in progress · 7A complete · Live provider compatibility unverified**
 
 [Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Release checks and measurements](implementation/extensions-and-release.md#exit-evidence)
 
-**Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
+**Astra 6.3 orchestrates.** All workers use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort. This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
 ## Detailed implementation plans
 
@@ -16,14 +16,15 @@
 | 4 · [Providers and shell](implementation/providers-and-shell.md) | OpenAI adapter, both connection types, write and shell | `provider_tools` |
 | 5 · [Code Mode and MCP](implementation/code-mode-and-mcp.md) | JavaScript, child calls and a native MCP client | `nested_tools` |
 | 6 · [Extensions and release](implementation/extensions-and-release.md) | Composer, widgets, second provider and packaging | `release_contracts` |
+| 7 · [Provider management](implementation/provider-management.md) | Persistent connections, model picker, OpenCode Go and nonblocking startup | `provider_management` |
 
-The six plans contain 29 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
+The seven plans contain 34 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
 
 ## Who does what
 
 **Astra 6.3** owns architecture, task boundaries, shared interfaces and acceptance criteria. It reviews patches and independently runs the combined checks. Bring changes to accepted product behavior back to Kaleb.
 
-**DeepSeek V4.1 Flash 1214 high** workers handle scaffolding, feature code, tests, integration and fixes. Use the 1214 revision with reasoning effort set to `high`. Give each worker one bounded task with its file list, dependencies, example and test command.
+**Workers** handle scaffolding, feature code, tests, integration and fixes. Set the model to `opencode-go/deepseek-v4.1-flash` and reasoning effort to `high`. Give each worker one bounded task with its file list, dependencies, example and test command.
 
 ## Test boundary
 
@@ -74,6 +75,12 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 The [composer and extension views](design/frontend.md) support Luau editors, suggestions, actions and cached widgets. The release embeds bundled Luau and loads user plugins from disk. Anthropic uses `genai` alongside the native OpenAI adapter.
 
 **Regression checks** · Run `release_contracts` in debug and release. The same plugin ran across both adapters and both frontends. Resize preserved committed output. See the [outside-tree smoke test and performance measurements](implementation/extensions-and-release.md#exit-evidence) for startup misses and the unverified live transport.
+
+### 7. Configure providers once and start without waiting for the network
+
+**7A complete.** The ChatGPT composer accepts input while discovery runs. Next, [provider management and model selection](implementation/provider-management.md) adds persistent settings, `/login`, `/logout`, `/models` and OpenCode Go. Keep CLI overrides for scripts and one-off sessions.
+
+**Advance when** a saved default survives restart, a model switch changes the next turn without losing the draft, and a held discovery request blocks dispatch but not typing or quitting. Measure first keystroke echo on configured routes separately from provider readiness.
 
 ## How the orchestrator runs a batch
 

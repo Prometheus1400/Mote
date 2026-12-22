@@ -33,7 +33,24 @@ pub async fn run_real<P>(port: Arc<P>, config: LoopConfig) -> crate::contracts::
 where
     P: SessionPort + 'static,
 {
-    run_real_with_writer(port, io::stdout(), config).await
+    run_real_with_startup_lines(port, config, Vec::new()).await
+}
+
+/// [`run_real`] with lines already printed before the terminal
+/// took over (provider/session info, diagnostics). Startup clears
+/// only the visible screen and homes the cursor, so the caller
+/// hands those lines over instead of printing them first: they
+/// are committed to scrollback above the live prompt, visible
+/// rather than erased.
+pub async fn run_real_with_startup_lines<P>(
+    port: Arc<P>,
+    config: LoopConfig,
+    startup_lines: Vec<String>,
+) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+{
+    run_real_with_writer_and_startup_lines(port, io::stdout(), config, &startup_lines).await
 }
 
 /// [`run_real`] over an explicit writer, kept separate so tests can
@@ -47,6 +64,19 @@ where
     P: SessionPort + 'static,
     W: Write + Send + 'static,
 {
+    run_real_with_writer_and_startup_lines(port, writer, config, &[]).await
+}
+
+pub async fn run_real_with_writer_and_startup_lines<P, W>(
+    port: Arc<P>,
+    writer: W,
+    config: LoopConfig,
+    startup_lines: &[String],
+) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+    W: Write + Send + 'static,
+{
     let (width, height) = crossterm::terminal::size().unwrap_or((config.width, config.height));
     crossterm::terminal::enable_raw_mode()
         .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
@@ -54,7 +84,7 @@ where
     config.width = width;
     config.height = limit_height(height, config.height);
     let result = async {
-        let sink = RatatuiSink::new(writer, config.height)
+        let sink = RatatuiSink::new_with_startup_lines(writer, config.height, startup_lines)
             .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
         let input = CrosstermInput::new();
         run_terminal(port, input, sink, Arc::new(SystemClock), config).await
