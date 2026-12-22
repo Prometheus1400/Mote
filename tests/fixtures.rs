@@ -3,7 +3,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use mote::contracts::{
-    Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop, Store,
+    CancelToken, Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop,
+    Store,
 };
 use support::{ControlledStore, ExpectedAttempt, ScriptedModel, call, gate};
 
@@ -24,6 +25,8 @@ fn request(tag: &str) -> Request {
 
 fn reply(text: &str) -> Reply {
     Reply {
+        usage: None,
+        metadata: None,
         text: text.to_owned(),
         calls: Vec::new(),
     }
@@ -51,6 +54,8 @@ async fn matching_attempt_emits_previews_and_captures_request() {
         serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"})
     );
     let expected_reply = Reply {
+        usage: None,
+        metadata: None,
         text: "checking".to_owned(),
         calls: vec![edit_call],
     };
@@ -67,7 +72,9 @@ async fn matching_attempt_emits_previews_and_captures_request() {
     let emit: Arc<dyn Fn(Preview) + Send + Sync> =
         Arc::new(move |preview| sink.lock().unwrap().push(preview));
 
-    let result = model.attempt(Arc::new(req.clone()), emit).await;
+    let result = model
+        .attempt(Arc::new(req.clone()), CancelToken::new(), emit)
+        .await;
     assert_eq!(result, Ok(expected_reply));
     assert_eq!(*seen.lock().unwrap(), previews);
     assert_eq!(model.requests(), vec![req]);
@@ -83,11 +90,15 @@ async fn scripted_stop_is_returned_and_consumed() {
     ]);
 
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
-        Err(Stop::Transient)
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
+        Err(Stop::Transient.into())
     );
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
         Ok(reply("second"))
     );
     assert_eq!(model.requests(), vec![req.clone(), req]);
@@ -103,8 +114,10 @@ async fn deliberately_wrong_request_fails_without_fallback() {
         ExpectedAttempt::reply(expected, reply("fallback")),
     ]);
 
-    let result = model.attempt(Arc::new(actual.clone()), noop_emit()).await;
-    assert_eq!(result, Err(Stop::Failed));
+    let result = model
+        .attempt(Arc::new(actual.clone()), CancelToken::new(), noop_emit())
+        .await;
+    assert_eq!(result, Err(Stop::Failed.into()));
     assert_eq!(model.requests(), vec![actual]);
     let err = model.check().unwrap_err();
     assert!(err.contains("mismatch"), "{err}");
@@ -117,12 +130,16 @@ async fn extra_attempt_fails() {
     let model = ScriptedModel::new(vec![ExpectedAttempt::reply(req.clone(), reply("once"))]);
 
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
         Ok(reply("once"))
     );
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
-        Err(Stop::Failed)
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
+        Err(Stop::Failed.into())
     );
     assert_eq!(model.requests(), vec![req.clone(), req]);
     let err = model.check().unwrap_err();
@@ -139,7 +156,9 @@ async fn unused_model_response_fails_check() {
     ]);
 
     assert_eq!(
-        model.attempt(Arc::new(first), noop_emit()).await,
+        model
+            .attempt(Arc::new(first), CancelToken::new(), noop_emit())
+            .await,
         Ok(reply("one"))
     );
     let err = model.check().unwrap_err();
@@ -167,7 +186,7 @@ async fn dropped_model_attempt_still_fails_check() {
             .hold_until(held),
     ]);
 
-    let mut attempt = model.attempt(Arc::new(req.clone()), noop_emit());
+    let mut attempt = model.attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit());
     tokio::select! {
         biased;
         outcome = &mut attempt => panic!("held attempt finished unexpectedly: {outcome:?}"),
@@ -193,7 +212,7 @@ async fn retry_after_dropped_attempt_is_rejected() {
             .hold_until(held),
     ]);
 
-    let mut attempt = model.attempt(Arc::new(req.clone()), noop_emit());
+    let mut attempt = model.attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit());
     tokio::select! {
         biased;
         outcome = &mut attempt => panic!("held attempt finished unexpectedly: {outcome:?}"),
@@ -202,8 +221,10 @@ async fn retry_after_dropped_attempt_is_rejected() {
     drop(attempt);
 
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
-        Err(Stop::Failed)
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
+        Err(Stop::Failed.into())
     );
     let err = model.check().unwrap_err();
     assert!(err.contains("extra"), "{err}");
@@ -221,7 +242,7 @@ async fn concurrent_attempt_rejected_while_expectation_pending() {
             .hold_until(held),
     ]);
 
-    let mut first = model.attempt(Arc::new(req.clone()), noop_emit());
+    let mut first = model.attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit());
     tokio::select! {
         biased;
         outcome = &mut first => panic!("held attempt finished unexpectedly: {outcome:?}"),
@@ -229,8 +250,10 @@ async fn concurrent_attempt_rejected_while_expectation_pending() {
     }
 
     assert_eq!(
-        model.attempt(Arc::new(req.clone()), noop_emit()).await,
-        Err(Stop::Failed)
+        model
+            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
+            .await,
+        Err(Stop::Failed.into())
     );
     let err = model.check().unwrap_err();
     assert!(err.contains("extra"), "{err}");
@@ -260,12 +283,15 @@ async fn model_hold_gate_pauses_until_opened() {
     let emit: Arc<dyn Fn(Preview) + Send + Sync> =
         Arc::new(move |preview| sink.lock().unwrap().push(preview));
 
-    let (result, ()) = tokio::join!(model.attempt(Arc::new(req.clone()), emit), async {
-        started.wait().await;
-        assert!(seen.lock().unwrap().is_empty());
-        assert_eq!(model.requests(), vec![req]);
-        held_opener.open();
-    });
+    let (result, ()) = tokio::join!(
+        model.attempt(Arc::new(req.clone()), CancelToken::new(), emit),
+        async {
+            started.wait().await;
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(model.requests(), vec![req]);
+            held_opener.open();
+        }
+    );
 
     assert_eq!(result, Ok(reply("after gate")));
     assert_eq!(*seen.lock().unwrap(), previews);

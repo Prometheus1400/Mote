@@ -685,6 +685,8 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls: calls
                     .iter()
@@ -1153,6 +1155,8 @@ mod tests {
         ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
             Box::pin(async {
                 Ok(crate::contracts::Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: Vec::new(),
                 })

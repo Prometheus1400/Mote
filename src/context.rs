@@ -662,7 +662,7 @@ mod tests {
             _req: DirectRequest,
             _cancel: CancelToken,
         ) -> Pending<'_, ResultOf<Reply>> {
-            Box::pin(async move { Err(Fault::Model(crate::contracts::Stop::Failed)) })
+            Box::pin(async move { Err(Fault::Model(crate::contracts::Stop::Failed.into())) })
         }
     }
 
@@ -1181,6 +1181,8 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: vec![Call {
                         id: "r1".into(),
@@ -1209,6 +1211,8 @@ mod tests {
             record(
                 6,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: "editing".into(),
                     calls: vec![Call {
                         id: "e1".into(),
@@ -1306,6 +1310,8 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: vec![Call {
                         id: "r1".into(),
@@ -1325,6 +1331,8 @@ mod tests {
             record(
                 4,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: "done".into(),
                     calls: Vec::new(),
                 }),

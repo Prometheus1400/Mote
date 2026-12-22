@@ -1,0 +1,1314 @@
+//! Shared provider client (Phase 4A): alias resolution, credential
+//! application, byte-stream transport, and framed decoding behind the
+//! core [`Model`] / [`DirectModel`] contracts.
+//!
+//! The client is the one place where a step's immutable address is
+//! honoured: a turn step resolves its connection once at preparation
+//! time (the alias registry behind [`AliasResolver::by_address`]),
+//! and every attempt of that step — including the loop's single
+//! transient retry — reuses the same model + connection. Credentials
+//! are fetched for that connection only; failure never falls back to
+//! another connection. Direct requests resolve their alias once inside
+//! the client and bypass turn history, tools dispatch and completion
+//! checks (only the caller's instructed input is sent).
+//!
+//! Provider-specific wire formats are intentionally absent here. Phase
+//! 4B supplies an OpenAI [`ProviderDecoder`] (one adapter serving both
+//! the API-key and ChatGPT-subscription connections); Phase 4C supplies
+//! the production [`CredentialSource`] (siwc-based device/browser auth:
+//! registration, refresh, PKCE, private-file storage); Phase 4E supplies
+//! the production reqwest/rustls [`Transport`]. Everything in this
+//! module is offline-testable against [`transport::FixtureTransport`].
+
+pub mod auth;
+pub mod catalog;
+pub mod openai;
+pub mod transport;
+
+pub use transport::{
+    ByteStream, ExpectedRequest, FixtureResponse, FixtureTransport, SeenRequest, Transport,
+    TransportError, TransportRequest, TransportResponse,
+};
+
+use std::sync::{Arc, Mutex};
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+
+use crate::contracts::{
+    CancelToken, DirectModel, DirectRequest, Fault, Limits, Model, ModelError, Pending, Preview,
+    ProviderMetadata, Reply, Request, ResultOf, Stop,
+};
+
+// ---------------------------------------------------------------------------
+// Alias resolution.
+// ---------------------------------------------------------------------------
+
+/// How a connection authenticates. The OpenAI adapter serves both kinds;
+/// the kind changes credential handling, never request framing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionKind {
+    ApiKey,
+    ChatGptSubscription,
+}
+
+/// One alias resolved to everything an attempt needs. `limits` come from
+/// the selected model/connection and drive Rust-side budgeting (the
+/// provider limit is never trusted to fit the step; ADR 0078).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedModel {
+    pub alias: String,
+    pub model_id: String,
+    pub connection_id: String,
+    pub kind: ConnectionKind,
+    pub provider: String,
+    pub limits: Limits,
+}
+
+/// Strict alias registry behind the shared client.
+///
+/// Resolution is exact: an unknown alias or connection is an error
+/// carrying a stable raw code, never a silent substitution. Turn steps
+/// address the registry by address ([`AliasResolver::by_address`]:
+/// connection *and* model, since one account may serve several models)
+/// so retries cannot re-resolve to a different model; direct requests
+/// address it by alias ([`AliasResolver::resolve`]) exactly once.
+pub trait AliasResolver: Send + Sync {
+    fn resolve(&self, alias: &str) -> Result<ResolvedModel, ModelError>;
+    fn by_address(&self, connection_id: &str, model_id: &str) -> Result<ResolvedModel, ModelError>;
+}
+
+/// In-memory catalog for embedded hosts and tests. Counts resolutions so
+/// tests can prove a step resolves once and never per attempt.
+pub struct StaticCatalog {
+    models: Vec<ResolvedModel>,
+    alias_resolves: Mutex<usize>,
+    address_lookups: Mutex<usize>,
+}
+
+impl StaticCatalog {
+    pub fn new(models: Vec<ResolvedModel>) -> StaticCatalog {
+        StaticCatalog {
+            models,
+            alias_resolves: Mutex::new(0),
+            address_lookups: Mutex::new(0),
+        }
+    }
+
+    pub fn alias_resolves(&self) -> usize {
+        *self.alias_resolves.lock().unwrap()
+    }
+
+    pub fn address_lookups(&self) -> usize {
+        *self.address_lookups.lock().unwrap()
+    }
+}
+
+impl AliasResolver for StaticCatalog {
+    fn resolve(&self, alias: &str) -> Result<ResolvedModel, ModelError> {
+        *self.alias_resolves.lock().unwrap() += 1;
+        self.models
+            .iter()
+            .find(|m| m.alias == alias)
+            .cloned()
+            .ok_or_else(|| {
+                ModelError::with_code(
+                    Stop::Failed,
+                    "unknown_alias",
+                    format!("no model alias `{alias}` in the catalog"),
+                )
+            })
+    }
+
+    fn by_address(&self, connection_id: &str, model_id: &str) -> Result<ResolvedModel, ModelError> {
+        *self.address_lookups.lock().unwrap() += 1;
+        self.models
+            .iter()
+            .find(|m| m.connection_id == connection_id && m.model_id == model_id)
+            .cloned()
+            .ok_or_else(|| {
+                ModelError::with_code(
+                    Stop::Failed,
+                    "unknown_address",
+                    format!("no model `{model_id}` on connection `{connection_id}` in the catalog"),
+                )
+            })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Credentials.
+// ---------------------------------------------------------------------------
+
+/// A connection credential. The secret is held only in memory: it is
+/// never serialized, never derived into a DTO, and redacted in `Debug`.
+/// Phase 4C constructs these from siwc tokens (API key or a refreshed
+/// ChatGPT subscription token + account id); nothing here reads ambient
+/// environment credentials.
+#[derive(Clone)]
+pub struct Credential {
+    connection_id: String,
+    secret: String,
+    account_id: Option<String>,
+    kind: ConnectionKind,
+}
+
+impl Credential {
+    pub fn api_key(connection_id: &str, secret: impl Into<String>) -> Credential {
+        Credential {
+            connection_id: connection_id.to_string(),
+            secret: secret.into(),
+            account_id: None,
+            kind: ConnectionKind::ApiKey,
+        }
+    }
+
+    pub fn subscription(
+        connection_id: &str,
+        token: impl Into<String>,
+        account_id: impl Into<String>,
+    ) -> Credential {
+        Credential {
+            connection_id: connection_id.to_string(),
+            secret: token.into(),
+            account_id: Some(account_id.into()),
+            kind: ConnectionKind::ChatGptSubscription,
+        }
+    }
+
+    pub(crate) fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    pub(crate) fn account_id(&self) -> Option<&str> {
+        self.account_id.as_deref()
+    }
+
+    pub(crate) fn connection_id(&self) -> &str {
+        &self.connection_id
+    }
+
+    pub(crate) fn kind(&self) -> &ConnectionKind {
+        &self.kind
+    }
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("connection_id", &self.connection_id)
+            .field("kind", &self.kind)
+            .field("secret", &"<redacted>")
+            .field("account_id", &self.account_id)
+            .finish()
+    }
+}
+
+impl PartialEq for Credential {
+    fn eq(&self, other: &Credential) -> bool {
+        self.connection_id == other.connection_id
+            && self.secret == other.secret
+            && self.account_id == other.account_id
+            && self.kind == other.kind
+    }
+}
+
+/// Credential acquisition failure, classified for [`ModelError`]. Codes
+/// are the provider/registry raw codes (sanitized when mapped).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AuthError {
+    /// No credential stored for this connection.
+    Unavailable {
+        connection_id: String,
+    },
+    /// The stored credential was rejected or cannot be refreshed.
+    Denied {
+        connection_id: String,
+        code: String,
+        message: String,
+    },
+    /// Transient registry/network failure while refreshing.
+    Transient {
+        connection_id: String,
+        code: String,
+        message: String,
+    },
+    Cancelled,
+}
+
+impl AuthError {
+    pub fn into_model_error(self, resolved: &ResolvedModel) -> ModelError {
+        let base = match self {
+            AuthError::Unavailable { .. } => ModelError::with_code(
+                Stop::AuthDenied,
+                "credential_unavailable",
+                "no credential is stored for this connection",
+            ),
+            AuthError::Denied { code, message, .. } => {
+                ModelError::with_code(Stop::AuthDenied, code, message)
+            }
+            AuthError::Transient { code, message, .. } => {
+                ModelError::with_code(Stop::Transient, code, message)
+            }
+            AuthError::Cancelled => ModelError::new(Stop::Cancelled),
+        };
+        base.with_provider(resolved.provider.clone())
+            .with_connection(resolved.connection_id.clone())
+    }
+}
+
+/// Fetches (and, in production, refreshes) the credential for exactly
+/// one connection. Async because refresh and storage touch disk/network
+/// (Phase 4C). Implementations must honour `cancel` promptly and must
+/// never substitute a credential from another connection.
+pub trait CredentialSource: Send + Sync {
+    fn credential<'a>(
+        &'a self,
+        connection_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Credential, AuthError>>;
+}
+
+/// Fixed credentials for embedded hosts and tests: one credential per
+/// connection id, no lookup elsewhere, no ambient fallback.
+pub struct StaticCredentialSource {
+    entries: Vec<(String, Credential)>,
+    denied: Vec<(String, AuthError)>,
+}
+
+impl StaticCredentialSource {
+    pub fn new() -> StaticCredentialSource {
+        StaticCredentialSource {
+            entries: Vec::new(),
+            denied: Vec::new(),
+        }
+    }
+
+    pub fn with_credential(
+        mut self,
+        connection_id: impl Into<String>,
+        credential: Credential,
+    ) -> StaticCredentialSource {
+        self.entries.push((connection_id.into(), credential));
+        self
+    }
+
+    pub fn with_denial(
+        mut self,
+        connection_id: impl Into<String>,
+        error: AuthError,
+    ) -> StaticCredentialSource {
+        self.denied.push((connection_id.into(), error));
+        self
+    }
+}
+
+impl Default for StaticCredentialSource {
+    fn default() -> StaticCredentialSource {
+        StaticCredentialSource::new()
+    }
+}
+
+impl CredentialSource for StaticCredentialSource {
+    fn credential<'a>(
+        &'a self,
+        connection_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Credential, AuthError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AuthError::Cancelled);
+            }
+            if let Some((_, error)) = self.denied.iter().find(|(id, _)| id == connection_id) {
+                return Err(error.clone());
+            }
+            self.entries
+                .iter()
+                .find(|(id, _)| id == connection_id)
+                .map(|(_, credential)| credential.clone())
+                .ok_or_else(|| AuthError::Unavailable {
+                    connection_id: connection_id.to_string(),
+                })
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Framed decoding (implemented per provider in Phase 4B).
+// ---------------------------------------------------------------------------
+
+/// An encoded provider request: the route to post to, extra headers
+/// (never including the authorization value — the client adds it), and
+/// the exact body bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncodedRequest {
+    pub route: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionUpdate {
+    /// Frame incomplete; more bytes are needed.
+    Pending,
+    Completed(Reply),
+    Stopped(ModelError),
+}
+
+/// Incremental decoder for one attempt. Bytes arrive in arbitrary chunk
+/// splits; the session buffers partial frames itself and emits
+/// [`Preview`]s as text/tool fragments become whole.
+pub trait DecodeSession: Send {
+    fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate;
+
+    /// The transport ended. `Pending` here means the provider closed
+    /// the stream mid-frame: the default maps that to a transient
+    /// `early_eof` failure (retryable against the same address).
+    fn finish(&mut self) -> SessionUpdate {
+        SessionUpdate::Stopped(ModelError::with_code(
+            Stop::Transient,
+            "early_eof",
+            "provider stream ended before a complete response",
+        ))
+    }
+
+    /// A non-2xx HTTP response: map status + bounded body to a typed
+    /// error. The default mapping preserves limit codes (so plan limits
+    /// classify as [`Stop::Limit`] and are never retried or rerouted)
+    /// and keeps the raw provider code whenever it is in the known
+    /// safe set. The raw body text itself is never exposed.
+    fn http_error(&mut self, status: u16, body: &[u8]) -> ModelError {
+        default_http_error(status, body)
+    }
+}
+
+/// Per-provider codec: encodes a core [`Request`] for one resolved
+/// model and opens a fresh [`DecodeSession`] per attempt. Encoding is
+/// fallible: a schema or input the provider cannot represent must fail
+/// the attempt *before* anything is sent — silently dropping or
+/// rewriting tool definitions would change what the model sees.
+pub trait ProviderDecoder: Send + Sync {
+    fn encode(&self, resolved: &ResolvedModel, req: &Request)
+    -> Result<EncodedRequest, ModelError>;
+    fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession>;
+}
+
+/// Default HTTP-status mapping shared by decoders that do not parse a
+/// provider error body (Phase 4B's OpenAI decoder refines the code from
+/// the structured payload and delegates the classification here).
+pub fn default_http_error(status: u16, body: &[u8]) -> ModelError {
+    let text = String::from_utf8_lossy(body);
+    let limit_codes = [
+        "insufficient_quota",
+        "usage_limit",
+        "plan_limit",
+        "limit_reached",
+        "credit_balance_exhausted",
+    ];
+    let limit_code = limit_codes.iter().find(|code| text.contains(**code));
+    let stop = if status == 401 || status == 403 {
+        Stop::AuthDenied
+    } else if status == 429 {
+        if limit_code.is_some() {
+            Stop::Limit
+        } else {
+            Stop::Transient
+        }
+    } else if status == 408 || status == 425 || (500..600).contains(&status) {
+        Stop::Transient
+    } else {
+        Stop::Failed
+    };
+    let code = limit_code
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| format!("http_{status}"));
+    // The body is inspected only to classify known limit codes. Its raw
+    // text is never copied into the error: a provider error body can
+    // echo request data, and diagnostics must not leak it (or anything
+    // resembling a credential) into faults, DTOs or logs.
+    ModelError::with_code(
+        stop,
+        code,
+        format!("provider request failed with HTTP {status}"),
+    )
+    .with_http_status(status)
+}
+
+// ---------------------------------------------------------------------------
+// The shared client.
+// ---------------------------------------------------------------------------
+
+/// Bounds the non-2xx body prefix retained for error mapping: provider
+/// error bodies are small, and a hostile/looping stream must not grow
+/// memory without limit.
+const MAX_ERROR_BODY: usize = 64 * 1024;
+
+fn stamp(mut error: ModelError, resolved: &ResolvedModel) -> ModelError {
+    if error.provider.is_none() {
+        error.provider = Some(resolved.provider.clone());
+    }
+    if error.connection.is_none() {
+        error.connection = Some(resolved.connection_id.clone());
+    }
+    error
+}
+
+/// Shared injected provider client: one implementation behind both core
+/// traits, parameterized by alias catalog, credential source, transport
+/// and provider decoder. Fully offline-testable; production wiring is
+/// assembled in Phase 4E (reqwest transport) and 4C (siwc credentials).
+pub struct ProviderClient {
+    catalog: Arc<dyn AliasResolver>,
+    credentials: Arc<dyn CredentialSource>,
+    transport: Arc<dyn Transport>,
+    decoder: Arc<dyn ProviderDecoder>,
+    preview: Arc<dyn Fn(Preview) + Send + Sync>,
+}
+
+impl ProviderClient {
+    pub fn new(
+        catalog: Arc<dyn AliasResolver>,
+        credentials: Arc<dyn CredentialSource>,
+        transport: Arc<dyn Transport>,
+        decoder: Arc<dyn ProviderDecoder>,
+    ) -> ProviderClient {
+        ProviderClient {
+            catalog,
+            credentials,
+            transport,
+            decoder,
+            preview: Arc::new(|_| {}),
+        }
+    }
+
+    /// Preview sink for direct requests (turn steps receive previews
+    /// through [`Model::attempt`]). Builder-style; call before sharing.
+    pub fn with_preview_sink(
+        mut self,
+        preview: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> ProviderClient {
+        self.preview = preview;
+        self
+    }
+
+    /// Resolve a turn step's immutable address: the exact
+    /// (connection, model) pair in the catalog. One account may serve
+    /// several models, so the model is part of the lookup; an unknown
+    /// pair is a hard failure — never a neighbouring model or a
+    /// different connection.
+    fn resolve_step(&self, req: &Request) -> Result<ResolvedModel, ModelError> {
+        self.catalog.by_address(&req.connection, &req.model)
+    }
+
+    async fn run(
+        &self,
+        resolved: &ResolvedModel,
+        req: &Request,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> Result<Reply, ModelError> {
+        if cancel.is_cancelled() {
+            return Err(ModelError::new(Stop::Cancelled));
+        }
+        let credential = {
+            let fetch = self
+                .credentials
+                .credential(&resolved.connection_id, cancel.clone());
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+                result = fetch => result.map_err(|e| e.into_model_error(resolved))?,
+            }
+        };
+        // The credential must belong to this connection and match the
+        // account kind the connection resolves to. A source returning
+        // another connection's credential (or an API key where a
+        // subscription token is required, or vice versa) must never
+        // reach the transport: the wrong credential could bill the
+        // wrong account.
+        if credential.connection_id() != resolved.connection_id {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::AuthDenied,
+                    "credential_connection_mismatch",
+                    "credential source returned a credential for a different connection",
+                ),
+                resolved,
+            ));
+        }
+        let kind_matches = credential.kind() == &resolved.kind
+            && (resolved.kind != ConnectionKind::ChatGptSubscription
+                || credential.account_id().is_some());
+        if !kind_matches {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::AuthDenied,
+                    "credential_kind_mismatch",
+                    "credential kind does not match the resolved connection kind",
+                ),
+                resolved,
+            ));
+        }
+        let encoded = self
+            .decoder
+            .encode(resolved, req)
+            .map_err(|e| stamp(e, resolved))?;
+        let mut headers = encoded.headers;
+        headers.push((
+            "authorization".to_string(),
+            format!("Bearer {}", credential.secret()),
+        ));
+        // Subscription credentials authenticate with the bearer token
+        // only. The siwc `AccountId` bound to a stored credential is a
+        // *local random* identifier for the installed account — it is
+        // never sent to the public API as an account header (or any
+        // other header).
+        let send = self.transport.send(TransportRequest {
+            connection_id: resolved.connection_id.clone(),
+            route: encoded.route,
+            headers,
+            body: encoded.body,
+            cancel: cancel.clone(),
+        });
+        let mut response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+            result = send => result.map_err(|e| stamp(e.into_model_error(), resolved))?,
+        };
+        let mut session = self.decoder.session(resolved);
+
+        if !(200..300).contains(&response.status) {
+            let status = response.status;
+            let mut body: Vec<u8> = Vec::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        return Err(ModelError::new(Stop::Cancelled));
+                    }
+                    chunk = response.body.next() => match chunk {
+                        Some(Ok(bytes)) => {
+                            if body.len() < MAX_ERROR_BODY {
+                                let take = (MAX_ERROR_BODY - body.len()).min(bytes.len());
+                                body.extend_from_slice(&bytes[..take]);
+                            }
+                        }
+                        Some(Err(error)) => {
+                            return Err(stamp(error.into_model_error(), resolved));
+                        }
+                        None => break,
+                    },
+                }
+            }
+            return Err(stamp(session.http_error(status, &body), resolved));
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    // Dropping `response` drops the body stream, which
+                    // is what actually aborts an in-flight download.
+                    return Err(ModelError::new(Stop::Cancelled));
+                }
+                chunk = response.body.next() => match chunk {
+                    Some(Ok(bytes)) => match session.push(&bytes, &*emit) {
+                        SessionUpdate::Pending => {}
+                        SessionUpdate::Completed(mut reply) => {
+                            if reply.metadata.is_none() {
+                                reply.metadata = Some(ProviderMetadata {
+                                    provider: resolved.provider.clone(),
+                                    model: resolved.model_id.clone(),
+                                    connection: resolved.connection_id.clone(),
+                                    response_id: None,
+                                });
+                            }
+                            return Ok(reply);
+                        }
+                        SessionUpdate::Stopped(error) => {
+                            return Err(stamp(error, resolved));
+                        }
+                    },
+                    Some(Err(error)) => {
+                        return Err(stamp(error.into_model_error(), resolved));
+                    }
+                    None => match session.finish() {
+                        SessionUpdate::Completed(mut reply) => {
+                            if reply.metadata.is_none() {
+                                reply.metadata = Some(ProviderMetadata {
+                                    provider: resolved.provider.clone(),
+                                    model: resolved.model_id.clone(),
+                                    connection: resolved.connection_id.clone(),
+                                    response_id: None,
+                                });
+                            }
+                            return Ok(reply);
+                        }
+                        SessionUpdate::Stopped(error) => {
+                            return Err(stamp(error, resolved));
+                        }
+                        SessionUpdate::Pending => {
+                            return Err(stamp(
+                                ModelError::with_code(
+                                    Stop::Transient,
+                                    "early_eof",
+                                    "provider stream ended before a complete response",
+                                ),
+                                resolved,
+                            ));
+                        }
+                    },
+                },
+            }
+        }
+    }
+}
+
+impl Model for ProviderClient {
+    fn attempt(
+        &self,
+        req: Arc<Request>,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> Pending<'_, Result<Reply, ModelError>> {
+        Box::pin(async move {
+            let resolved = self.resolve_step(&req)?;
+            self.run(&resolved, &req, cancel, emit).await
+        })
+    }
+}
+
+impl DirectModel for ProviderClient {
+    fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
+        Box::pin(async move {
+            // Direct requests resolve their alias exactly once, then run
+            // the same address-bound attempt with no history/tools added.
+            let alias = req.model.as_deref().unwrap_or("");
+            let resolved = self
+                .catalog
+                .resolve(alias)
+                .map_err(|error| Fault::Model(error))?;
+            let request = Request {
+                model: resolved.model_id.clone(),
+                connection: resolved.connection_id.clone(),
+                input: req.input,
+                tools: req.tools,
+            };
+            match self
+                .run(&resolved, &request, cancel, Arc::clone(&self.preview))
+                .await
+            {
+                Ok(reply) => Ok(reply),
+                Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
+                Err(error) => Err(Fault::Model(error)),
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Offline tests.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{Message, Model, Usage};
+
+    /// Newline-framed fake codec: one frame per line, buffered across
+    /// arbitrary chunk splits. `ERR:<code>` frames stop with a failed
+    /// error carrying that code.
+    struct FakeSession {
+        buf: Vec<u8>,
+    }
+
+    impl DecodeSession for FakeSession {
+        fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate {
+            self.buf.extend_from_slice(chunk);
+            let Some(at) = self.buf.iter().position(|b| *b == b'\n') else {
+                return SessionUpdate::Pending;
+            };
+            let frame: Vec<u8> = self.buf.drain(..=at).collect();
+            let frame = String::from_utf8_lossy(&frame);
+            let frame = frame.trim_end_matches('\n').to_string();
+            emit(Preview::Text(frame.clone()));
+            if let Some(code) = frame.strip_prefix("ERR:") {
+                SessionUpdate::Stopped(ModelError::with_code(
+                    Stop::Failed,
+                    code.to_string(),
+                    "fake decoder stop",
+                ))
+            } else {
+                SessionUpdate::Completed(Reply {
+                    text: frame,
+                    calls: vec![],
+                    usage: Some(Usage {
+                        input_tokens: Some(11),
+                        output_tokens: Some(7),
+                        total_tokens: Some(18),
+                        reasoning_tokens: None,
+                        cached_tokens: Some(3),
+                    }),
+                    metadata: None,
+                })
+            }
+        }
+        // finish() keeps the trait default: a pending buffer at EOF is
+        // an early EOF.
+    }
+
+    struct FakeDecoder;
+
+    impl ProviderDecoder for FakeDecoder {
+        fn encode(
+            &self,
+            _resolved: &ResolvedModel,
+            _req: &Request,
+        ) -> Result<EncodedRequest, ModelError> {
+            Ok(EncodedRequest {
+                route: "/v1/responses".to_string(),
+                headers: vec![("content-type".to_string(), "application/json".to_string())],
+                body: b"fake-request".to_vec(),
+            })
+        }
+
+        fn session(&self, _resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+            Box::new(FakeSession { buf: Vec::new() })
+        }
+    }
+
+    fn resolved() -> ResolvedModel {
+        ResolvedModel {
+            alias: "fast".to_string(),
+            model_id: "gpt-fake".to_string(),
+            connection_id: "conn-1".to_string(),
+            kind: ConnectionKind::ApiKey,
+            provider: "fake".to_string(),
+            limits: Limits {
+                window: 1000,
+                reserve: 100,
+                framing: 10,
+            },
+        }
+    }
+
+    fn step_request() -> Request {
+        Request {
+            model: "gpt-fake".to_string(),
+            connection: "conn-1".to_string(),
+            input: vec![Message::Instruction("hi".to_string())],
+            tools: vec![],
+        }
+    }
+
+    fn make_client(
+        transport: Arc<FixtureTransport>,
+        credentials: StaticCredentialSource,
+    ) -> (ProviderClient, Arc<StaticCatalog>) {
+        let catalog = Arc::new(StaticCatalog::new(vec![resolved()]));
+        let client = ProviderClient::new(
+            catalog.clone(),
+            Arc::new(credentials),
+            transport,
+            Arc::new(FakeDecoder),
+        );
+        (client, catalog)
+    }
+
+    fn key_credentials() -> StaticCredentialSource {
+        StaticCredentialSource::new()
+            .with_credential("conn-1", Credential::api_key("conn-1", "sk-test-secret"))
+    }
+
+    fn collect() -> (Arc<Mutex<Vec<Preview>>>, Arc<dyn Fn(Preview) + Send + Sync>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |preview| seen.lock().unwrap().push(preview))
+                as Arc<dyn Fn(Preview) + Send + Sync>
+        };
+        (seen, sink)
+    }
+
+    #[tokio::test]
+    async fn split_chunks_complete_and_stamp_metadata_without_leaking_secret() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"hel", b"lo\n"],
+        ));
+        let (client, catalog) = make_client(transport.clone(), key_credentials());
+        let (previews, emit) = collect();
+
+        let reply = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect("split frame completes");
+        assert_eq!(reply.text, "hello");
+        assert_eq!(reply.usage.as_ref().unwrap().total_tokens, Some(18));
+        let metadata = reply.metadata.expect("client stamps metadata");
+        assert_eq!(metadata.provider, "fake");
+        assert_eq!(metadata.model, "gpt-fake");
+        assert_eq!(metadata.connection, "conn-1");
+        assert_eq!(metadata.response_id, None);
+        assert_eq!(
+            *previews.lock().unwrap(),
+            vec![Preview::Text("hello".to_string())]
+        );
+
+        let seen = transport.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].header_names.iter().any(|n| n == "authorization"));
+        assert!(
+            !format!("{:?}", seen).contains("sk-test-secret"),
+            "fixture records must never retain credential values"
+        );
+        // The step address was bound once, by connection.
+        assert_eq!(catalog.alias_resolves(), 0);
+        assert_eq!(catalog.address_lookups(), 1);
+        transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn early_eof_is_transient_and_retryable() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"partial"],
+        ));
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("mid-frame EOF must fail");
+        assert!(error.is_transient(), "early EOF retries: {error:?}");
+        assert_eq!(error.code.as_deref(), Some("early_eof"));
+        assert_eq!(error.connection.as_deref(), Some("conn-1"));
+        transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn held_stream_ends_only_when_cancel_fires() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::held(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+        ));
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+        let cancel = CancelToken::new();
+
+        let client = Arc::new(client);
+        let task_cancel = cancel.clone();
+        let handle = tokio::spawn(async move {
+            client
+                .attempt(Arc::new(step_request()), task_cancel, emit)
+                .await
+        });
+        // Wait until the request is actually in flight, then prove the
+        // attempt alone does not finish it.
+        for _ in 0..200 {
+            if !transport.seen().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert_eq!(transport.seen().len(), 1);
+        assert!(!handle.is_finished(), "held stream must stay pending");
+
+        cancel.cancel();
+        let error = handle
+            .await
+            .expect("task joins")
+            .expect_err("cancelled attempt");
+        assert!(error.is_cancelled(), "{error:?}");
+        // The dropped stream released its outstanding slot.
+        transport
+            .check()
+            .expect("held stream accounted after cancel");
+    }
+
+    #[tokio::test]
+    async fn credential_denial_never_touches_transport_and_never_falls_back() {
+        let transport = Arc::new(FixtureTransport::new());
+        let credentials = StaticCredentialSource::new().with_denial(
+            "conn-1",
+            AuthError::Denied {
+                connection_id: "conn-1".to_string(),
+                code: "invalid_api_key".to_string(),
+                message: "rejected".to_string(),
+            },
+        );
+        let (client, _) = make_client(transport.clone(), credentials);
+        let (_, emit) = collect();
+
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("denied credential fails the attempt");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(error.code.as_deref(), Some("invalid_api_key"));
+        assert!(!error.is_transient());
+        assert!(transport.seen().is_empty(), "no request may be sent");
+        transport
+            .check()
+            .expect("no transport expectation was queued");
+    }
+
+    #[tokio::test]
+    async fn http_429_limit_code_classifies_as_limit_not_transient() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            429,
+            &[b"usage_limit exceeded sk-secret-xyz"],
+        ));
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("429 limit fails the attempt");
+        assert_eq!(error.stop, Stop::Limit);
+        assert_eq!(error.code.as_deref(), Some("usage_limit"));
+        assert_eq!(error.http_status, Some(429));
+        assert!(!error.is_transient(), "limits are never retried");
+        assert!(
+            !format!("{error:?}").contains("sk-secret-xyz"),
+            "raw HTTP body text must never reach the error: {error:?}"
+        );
+        transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn unknown_address_fails_without_sending() {
+        let transport = Arc::new(FixtureTransport::new());
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+
+        let mut wrong_connection = step_request();
+        wrong_connection.connection = "conn-9".to_string();
+        let error = client
+            .attempt(Arc::new(wrong_connection), CancelToken::new(), emit.clone())
+            .await
+            .expect_err("unknown connection fails");
+        assert_eq!(error.code.as_deref(), Some("unknown_address"));
+
+        let mut wrong_model = step_request();
+        wrong_model.model = "gpt-other".to_string();
+        let error = client
+            .attempt(Arc::new(wrong_model), CancelToken::new(), emit)
+            .await
+            .expect_err("address mismatch fails");
+        assert_eq!(error.code.as_deref(), Some("unknown_address"));
+
+        assert!(transport.seen().is_empty());
+        transport.check().expect("nothing was sent");
+    }
+
+    #[tokio::test]
+    async fn direct_request_resolves_alias_once_and_unknown_alias_is_strict() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"direct\n"],
+        ));
+        let (client, catalog) = make_client(transport.clone(), key_credentials());
+
+        let reply = client
+            .request(
+                DirectRequest {
+                    model: Some("fast".to_string()),
+                    input: vec![Message::Instruction("q".to_string())],
+                    tools: vec![],
+                },
+                CancelToken::new(),
+            )
+            .await
+            .expect("direct request completes");
+        assert_eq!(reply.text, "direct");
+        assert_eq!(catalog.alias_resolves(), 1);
+        assert_eq!(reply.metadata.expect("stamped").connection, "conn-1");
+
+        let error = client
+            .request(
+                DirectRequest {
+                    model: Some("nope".to_string()),
+                    input: vec![],
+                    tools: vec![],
+                },
+                CancelToken::new(),
+            )
+            .await
+            .expect_err("unknown alias fails");
+        match error {
+            Fault::Model(model) => {
+                assert_eq!(model.code.as_deref(), Some("unknown_alias"));
+            }
+            other => panic!("expected Fault::Model, got {other:?}"),
+        }
+        assert_eq!(transport.seen().len(), 1, "unknown alias sent nothing");
+        transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn subscription_credential_sends_bearer_only_never_local_account_id() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"ok\n"],
+        ));
+        let credentials = StaticCredentialSource::new().with_credential(
+            "conn-1",
+            Credential::subscription("conn-1", "sub-token", "acct-42"),
+        );
+        // The connection resolves to subscription kind, matching the
+        // credential kind (the mismatch case is tested separately).
+        let mut subscription_model = resolved();
+        subscription_model.kind = ConnectionKind::ChatGptSubscription;
+        let client = ProviderClient::new(
+            Arc::new(StaticCatalog::new(vec![subscription_model])),
+            Arc::new(credentials),
+            transport.clone(),
+            Arc::new(FakeDecoder),
+        );
+        let (_, emit) = collect();
+
+        client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect("subscription attempt completes");
+        let seen = transport.seen();
+        assert!(
+            seen[0].header_names.iter().any(|n| n == "authorization"),
+            "subscription sends the bearer credential: {:?}",
+            seen[0].header_names
+        );
+        assert!(
+            !seen[0]
+                .header_names
+                .iter()
+                .any(|n| n == "chatgpt-account-id"),
+            "the local siwc AccountId must never be sent as a header: {:?}",
+            seen[0].header_names
+        );
+        assert!(!format!("{:?}", seen).contains("acct-42"));
+        assert!(!format!("{:?}", seen).contains("sub-token"));
+        transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn fixture_transport_is_strict_in_both_directions() {
+        // Unexpected request: fails the attempt and check().
+        let transport = Arc::new(FixtureTransport::new());
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("unexpected request must fail");
+        assert_eq!(error.code.as_deref(), Some("fixture_unexpected"));
+        assert!(transport.check().unwrap_err().contains("unexpected"));
+
+        // Missing fixture: queued expectation never sent fails check().
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::held(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+        ));
+        assert!(transport.check().unwrap_err().contains("never sent"));
+
+        // Mismatched body: fails the attempt and check().
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::held(
+            "conn-1",
+            "/v1/responses",
+            b"other-body",
+        ));
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("mismatched request must fail");
+        assert_eq!(error.code.as_deref(), Some("fixture_mismatch"));
+        assert!(transport.check().unwrap_err().contains("mismatch"));
+    }
+
+    #[tokio::test]
+    async fn multiple_models_on_one_connection_resolve_by_address() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"second\n"],
+        ));
+        let second = ResolvedModel {
+            alias: "second".to_string(),
+            model_id: "gpt-second".to_string(),
+            ..resolved()
+        };
+        let catalog = Arc::new(StaticCatalog::new(vec![resolved(), second]));
+        assert_eq!(
+            catalog.by_address("conn-1", "gpt-second").unwrap().alias,
+            "second"
+        );
+        assert_eq!(
+            catalog.by_address("conn-1", "gpt-fake").unwrap().alias,
+            "fast"
+        );
+        let client = ProviderClient::new(
+            catalog,
+            Arc::new(key_credentials()),
+            transport.clone(),
+            Arc::new(FakeDecoder),
+        );
+        let (_, emit) = collect();
+        let mut req = step_request();
+        req.model = "gpt-second".to_string();
+        let reply = client
+            .attempt(Arc::new(req), CancelToken::new(), emit)
+            .await
+            .expect("second model on the same connection completes");
+        assert_eq!(reply.text, "second");
+        assert_eq!(reply.metadata.expect("stamped").model, "gpt-second");
+        transport.check().expect("fixture satisfied");
+    }
+
+    /// Credential source double returning a fixed credential regardless
+    /// of the connection asked for — the misbehaving source the client
+    /// must refuse.
+    struct FixedSource(Credential);
+
+    impl CredentialSource for FixedSource {
+        fn credential<'a>(
+            &'a self,
+            _connection_id: &'a str,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<Credential, AuthError>> {
+            let credential = self.0.clone();
+            Box::pin(async move { Ok(credential) })
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_for_another_connection_never_reaches_transport() {
+        let transport = Arc::new(FixtureTransport::new());
+        let client = ProviderClient::new(
+            Arc::new(StaticCatalog::new(vec![resolved()])),
+            Arc::new(FixedSource(Credential::api_key("conn-9", "sk-other"))),
+            transport.clone(),
+            Arc::new(FakeDecoder),
+        );
+        let (_, emit) = collect();
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("wrong-connection credential must fail");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(
+            error.code.as_deref(),
+            Some("credential_connection_mismatch")
+        );
+        assert!(!error.is_transient());
+        assert!(transport.seen().is_empty(), "nothing may be sent or billed");
+        transport.check().expect("nothing was sent");
+    }
+
+    #[tokio::test]
+    async fn credential_of_wrong_kind_never_reaches_transport() {
+        let transport = Arc::new(FixtureTransport::new());
+        // Resolved connection is API-key kind; a subscription credential
+        // for the same connection is still the wrong account kind.
+        let client = ProviderClient::new(
+            Arc::new(StaticCatalog::new(vec![resolved()])),
+            Arc::new(FixedSource(Credential::subscription(
+                "conn-1",
+                "sub-token",
+                "acct-1",
+            ))),
+            transport.clone(),
+            Arc::new(FakeDecoder),
+        );
+        let (_, emit) = collect();
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("wrong-kind credential must fail");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(error.code.as_deref(), Some("credential_kind_mismatch"));
+        assert!(transport.seen().is_empty(), "nothing may be sent or billed");
+        transport.check().expect("nothing was sent");
+    }
+
+    /// Decoder double whose encoding always fails, as a malformed tool
+    /// schema would in a real adapter.
+    struct BadEncodeDecoder;
+
+    impl ProviderDecoder for BadEncodeDecoder {
+        fn encode(
+            &self,
+            _resolved: &ResolvedModel,
+            _req: &Request,
+        ) -> Result<EncodedRequest, ModelError> {
+            Err(ModelError::with_code(
+                Stop::Failed,
+                "unsupported_schema",
+                "tool schema is not representable for this provider",
+            ))
+        }
+
+        fn session(&self, _resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+            Box::new(FakeSession { buf: Vec::new() })
+        }
+    }
+
+    #[tokio::test]
+    async fn encode_failure_sends_nothing() {
+        let transport = Arc::new(FixtureTransport::new());
+        let client = ProviderClient::new(
+            Arc::new(StaticCatalog::new(vec![resolved()])),
+            Arc::new(key_credentials()),
+            transport.clone(),
+            Arc::new(BadEncodeDecoder),
+        );
+        let (_, emit) = collect();
+        let error = client
+            .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+            .await
+            .expect_err("unencodable request must fail");
+        assert_eq!(error.code.as_deref(), Some("unsupported_schema"));
+        assert_eq!(error.provider.as_deref(), Some("fake"));
+        assert!(transport.seen().is_empty());
+        transport.check().expect("nothing was sent");
+    }
+
+    #[test]
+    fn credential_debug_never_shows_secret() {
+        let credential = Credential::api_key("conn-1", "sk-do-not-print");
+        assert!(!format!("{credential:?}").contains("sk-do-not-print"));
+        assert_eq!(credential.kind(), &ConnectionKind::ApiKey);
+    }
+}

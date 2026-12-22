@@ -17,8 +17,8 @@ use std::{
 use mote::{
     commands::FrontendInvokeOutcome,
     contracts::{
-        Call, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model, ModelAddress,
-        ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
+        Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
+        ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, TurnId,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -41,7 +41,7 @@ async fn within<F: Future>(future: F) -> F::Output {
 // ---------------------------------------------------------------------------
 
 struct QueueItem {
-    result: Result<Reply, Stop>,
+    result: Result<Reply, ModelError>,
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
@@ -61,6 +61,8 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls,
             }),
@@ -71,6 +73,8 @@ impl QueueModel {
     fn reply_gated(&self, text: &str, gate: tokio::sync::watch::Receiver<bool>) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls: Vec::new(),
             }),
@@ -92,8 +96,9 @@ impl Model for QueueModel {
     fn attempt(
         &self,
         req: Arc<Request>,
+        _cancel: CancelToken,
         _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, Stop>> {
+    ) -> Pending<'_, Result<Reply, ModelError>> {
         let item = self
             .queue
             .lock()

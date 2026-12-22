@@ -3,7 +3,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mote::contracts::{Call, Model, Pending, Preview, Reply, Request, Stop};
+use mote::contracts::{
+    Call, CancelToken, Model, ModelError, Pending, Preview, Reply, Request, Stop,
+};
 
 use super::gate::{Gate, GateOpener};
 
@@ -20,7 +22,7 @@ pub fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
 pub struct ExpectedAttempt {
     request: Request,
     previews: Vec<Preview>,
-    result: Result<Reply, Stop>,
+    result: Result<Reply, ModelError>,
     started: Option<GateOpener>,
     hold: Option<Gate>,
 }
@@ -42,7 +44,7 @@ impl ExpectedAttempt {
         Self {
             request,
             previews: Vec::new(),
-            result: Err(stop),
+            result: Err(stop.into()),
             started: None,
             hold: None,
         }
@@ -134,8 +136,9 @@ impl Model for ScriptedModel {
     fn attempt(
         &self,
         req: Arc<Request>,
+        _cancel: CancelToken,
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, Stop>> {
+    ) -> Pending<'_, Result<Reply, ModelError>> {
         Box::pin(async move {
             let (previews, hold, result) = {
                 let mut state = self.state.lock().unwrap();
@@ -145,7 +148,7 @@ impl Model for ScriptedModel {
                         &mut state.violation,
                         format!("extra model attempt with request {req:?}"),
                     );
-                    return Err(Stop::Failed);
+                    return Err(Stop::Failed.into());
                 };
                 if expected.request != *req {
                     record_violation(
@@ -155,7 +158,7 @@ impl Model for ScriptedModel {
                             expected.request, req
                         ),
                     );
-                    return Err(Stop::Failed);
+                    return Err(Stop::Failed.into());
                 }
                 if let Some(started) = &expected.started {
                     started.open();
@@ -176,7 +179,7 @@ impl Model for ScriptedModel {
             }
 
             self.state.lock().unwrap().outstanding -= 1;
-            result
+            result.map_err(ModelError::from)
         })
     }
 }

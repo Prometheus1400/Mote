@@ -889,6 +889,8 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: vec![call.clone()],
                 }),
@@ -1020,7 +1022,7 @@ mod tests {
             _req: DirectRequest,
             _cancel: CancelToken,
         ) -> Pending<'_, ResultOf<Reply>> {
-            Box::pin(async move { Err(Fault::Model(Stop::Failed)) })
+            Box::pin(async move { Err(Fault::Model(Stop::Failed.into())) })
         }
     }
 
@@ -1456,6 +1458,8 @@ return {
         .await
         .unwrap();
         let direct = ScriptedDirect::new(vec![Reply {
+            usage: None,
+            metadata: None,
             text: "model guidance".into(),
             calls: Vec::new(),
         }]);
@@ -1512,6 +1516,8 @@ return {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: vec![Call {
                         id: "r1".into(),
@@ -1607,6 +1613,8 @@ return {
             vec![
                 Message::Instruction("retrieved note".into()),
                 Message::Conversation(Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: String::new(),
                     calls: vec![Call {
                         id: "r1".into(),

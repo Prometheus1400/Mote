@@ -1733,6 +1733,8 @@ mod tests {
             *self.seen.lock().unwrap() = Some(req.model.clone());
             Box::pin(async {
                 Ok(Reply {
+                    usage: None,
+                    metadata: None,
                     text: "ok".to_string(),
                     calls: Vec::new(),
                 })

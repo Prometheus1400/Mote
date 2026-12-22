@@ -17,8 +17,9 @@ use std::{
 
 use mote::{
     contracts::{
-        Appender, Call, DirectModel, Entry, Event, Fault, Limits, Message, Model, ModelAddress,
-        ModelResolver, Pending, Pos, Preview, Reply, Request, ResultOf, Stop, TurnId,
+        Appender, Call, CancelToken, DirectModel, Entry, Event, Fault, Limits, Message, Model,
+        ModelAddress, ModelError, ModelResolver, Pending, Pos, Preview, Reply, Request, ResultOf,
+        Stop, TurnId,
     },
     headless::{PersistentConfig, PersistentHeadless},
     runtime::{CallbackKind, HostServices, InjectedDirectModel, InvokeRequest},
@@ -43,7 +44,7 @@ async fn within<F: Future>(future: F) -> F::Output {
 // ---------------------------------------------------------------------------
 
 struct QueueItem {
-    result: Result<Reply, Stop>,
+    result: Result<Reply, ModelError>,
     hold: Option<Gate>,
     started: Option<GateOpener>,
     previews: Vec<Preview>,
@@ -69,6 +70,8 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls,
             }),
@@ -80,7 +83,7 @@ impl QueueModel {
 
     fn stop(&self, stop: Stop) {
         self.push(QueueItem {
-            result: Err(stop),
+            result: Err(stop.into()),
             hold: None,
             started: None,
             previews: Vec::new(),
@@ -90,6 +93,8 @@ impl QueueModel {
     fn reply_gated(&self, text: &str, hold: Gate, started: GateOpener, previews: Vec<Preview>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls: Vec::new(),
             }),
@@ -113,8 +118,9 @@ impl Model for QueueModel {
     fn attempt(
         &self,
         req: Arc<Request>,
+        _cancel: CancelToken,
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, Stop>> {
+    ) -> Pending<'_, Result<Reply, ModelError>> {
         let item = self
             .queue
             .lock()

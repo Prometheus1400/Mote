@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_bad_1","object":"response","status":"in_progress","model":"gpt-fake"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_bad_1","object":"response","status":"completed","model":"gpt-fake","output":[{"type":"function_call","id":"fc_1","call_id":"call_read_1","name":"read","arguments":"{oops"}]}}
+

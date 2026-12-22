@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, Entry, Fault, Feedback, Model, Next, Outcome, Pending, Phase,
-    Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd, Stop, Tools,
+    Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd, Tools,
 };
 
 /// Grace a dispatched tool gets to settle after cancellation is
@@ -125,7 +125,12 @@ async fn run_inner(
             }
         };
 
-        let reply = match race_cancel(attempt(turn, model, Arc::clone(&request)), cancel).await {
+        let reply = match race_cancel(
+            attempt(turn, model, Arc::clone(&request), cancel.clone()),
+            cancel,
+        )
+        .await
+        {
             Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
             Raced::Done(Ok(reply)) => reply,
             Raced::Done(Err(fault)) => {
@@ -349,6 +354,7 @@ async fn attempt(
     turn: &Arc<dyn ActiveTurn>,
     model: &Arc<dyn Model>,
     request: Arc<Request>,
+    cancel: CancelToken,
 ) -> ResultOf<Reply> {
     let mut retried = false;
 
@@ -359,13 +365,16 @@ async fn attempt(
         let emit: Arc<dyn Fn(Preview) + Send + Sync> =
             Arc::new(move |preview| progress_turn.progress(preview));
 
-        match model.attempt(Arc::clone(&request), emit).await {
+        match model
+            .attempt(Arc::clone(&request), cancel.clone(), emit)
+            .await
+        {
             Ok(reply) => return Ok(reply),
-            Err(Stop::Transient) if !retried => {
+            Err(error) if error.is_transient() && !retried => {
                 retried = true;
                 turn.retrying();
             }
-            Err(stop) => return Err(Fault::Model(stop)),
+            Err(error) => return Err(Fault::Model(error)),
         }
     }
 }
@@ -385,8 +394,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::contracts::{
-        Call, Definition, HistoryView, Observe, Outcome, Pending, Record, Status, Store,
-        ToolContext,
+        Call, Definition, HistoryView, ModelError, Observe, Outcome, Pending, Record, Status, Stop,
+        Store, ToolContext,
     };
     use crate::session::start as start_session;
 
@@ -524,8 +533,9 @@ mod tests {
         fn attempt(
             &self,
             req: Arc<Request>,
+            _cancel: CancelToken,
             emit: Arc<dyn Fn(Preview) + Send + Sync>,
-        ) -> Pending<'_, Result<Reply, Stop>> {
+        ) -> Pending<'_, Result<Reply, ModelError>> {
             self.requests.lock().unwrap().push(req);
             let step = self
                 .steps
@@ -544,7 +554,7 @@ mod tests {
                     for preview in previews {
                         emit(preview);
                     }
-                    Err(stop)
+                    Err(stop.into())
                 }
             };
             Box::pin(async move { result })
@@ -662,6 +672,8 @@ mod tests {
 
     fn reply(text: &str, calls: Vec<Call>) -> Reply {
         Reply {
+            usage: None,
+            metadata: None,
             text: text.to_owned(),
             calls,
         }
@@ -832,14 +844,14 @@ mod tests {
             )
             .await;
 
-            assert_eq!(result, Err(Fault::Model(stop.clone())));
+            assert_eq!(result, Err(Fault::Model(stop.clone().into())));
             assert_eq!(model.requests.lock().unwrap().len(), 1);
             assert_eq!(turn.retrying.load(Ordering::SeqCst), 0);
             assert!(tools.calls.lock().unwrap().is_empty());
             assert!(turn.entries.lock().unwrap().is_empty());
             assert_eq!(
                 *turn.step_ends.lock().unwrap(),
-                vec![StepEnd::Failed(Fault::Model(stop))]
+                vec![StepEnd::Failed(Fault::Model(stop.into()))]
             );
             assert_eq!(
                 *turn.progress.lock().unwrap(),
@@ -873,7 +885,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(result, Err(Fault::Model(Stop::Transient)));
+        assert_eq!(result, Err(Fault::Model(Stop::Transient.into())));
         assert_eq!(model.requests.lock().unwrap().len(), 2);
         {
             let requests = model.requests.lock().unwrap();
@@ -886,7 +898,7 @@ mod tests {
         assert!(turn.entries.lock().unwrap().is_empty());
         assert_eq!(
             *turn.step_ends.lock().unwrap(),
-            vec![StepEnd::Failed(Fault::Model(Stop::Transient))]
+            vec![StepEnd::Failed(Fault::Model(Stop::Transient.into()))]
         );
         assert_eq!(
             *turn.progress.lock().unwrap(),
@@ -1377,8 +1389,9 @@ mod tests {
         fn attempt(
             &self,
             _req: Arc<Request>,
+            _cancel: CancelToken,
             _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-        ) -> Pending<'_, Result<Reply, Stop>> {
+        ) -> Pending<'_, Result<Reply, ModelError>> {
             if let Some(entered) = self.entered.lock().unwrap().take() {
                 let _ = entered.send(());
             }

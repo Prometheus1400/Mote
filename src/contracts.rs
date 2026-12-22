@@ -29,7 +29,7 @@ pub enum Fault {
     Extension { owner: String, message: String },
     Read(String),
     Save(String),
-    Model(Stop),
+    Model(ModelError),
     Budget,
 }
 
@@ -49,6 +49,121 @@ pub enum Stop {
     Truncated,
     ContextOverflow,
     Cancelled,
+    /// Provider usage/plan limit (`usage_limit`, quota, ...). Never
+    /// retried and never silently rerouted to another connection.
+    Limit,
+    /// Provider rejected the credential. Never retried.
+    AuthDenied,
+}
+
+/// Typed model failure: a [`Stop`] classification plus the provider's
+/// raw error code and diagnostic detail when one was supplied.
+/// Codes/messages are sanitized at construction (safe charset, bounded
+/// length, no control characters) so a provider payload can never smuggle
+/// secrets or terminal escapes into faults, DTOs, or logs. Equality is
+/// structural over every field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelError {
+    pub stop: Stop,
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub http_status: Option<u16>,
+    pub provider: Option<String>,
+    pub connection: Option<String>,
+}
+
+impl ModelError {
+    pub fn new(stop: Stop) -> ModelError {
+        ModelError {
+            stop,
+            code: None,
+            message: None,
+            http_status: None,
+            provider: None,
+            connection: None,
+        }
+    }
+
+    /// Failure with a provider raw code and human message. Both are
+    /// sanitized: an unsafe code is dropped, a message has control
+    /// characters removed and is truncated.
+    pub fn with_code(
+        stop: Stop,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> ModelError {
+        ModelError::new(stop)
+            .with_raw_code(code)
+            .with_message(message)
+    }
+
+    pub fn with_raw_code(mut self, code: impl Into<String>) -> ModelError {
+        self.code = sanitize_code(&code.into());
+        self
+    }
+
+    pub fn with_message(mut self, message: impl Into<String>) -> ModelError {
+        self.message = sanitize_message(&message.into());
+        self
+    }
+
+    pub fn with_http_status(mut self, status: u16) -> ModelError {
+        self.http_status = Some(status);
+        self
+    }
+
+    pub fn with_provider(mut self, provider: impl Into<String>) -> ModelError {
+        self.provider = sanitize_message(&provider.into());
+        self
+    }
+
+    pub fn with_connection(mut self, connection: impl Into<String>) -> ModelError {
+        self.connection = sanitize_message(&connection.into());
+        self
+    }
+
+    /// Only [`Stop::Transient`] is retried by the agent loop, exactly once,
+    /// with the same immutable request.
+    pub fn is_transient(&self) -> bool {
+        self.stop == Stop::Transient
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.stop == Stop::Cancelled
+    }
+}
+
+impl From<Stop> for ModelError {
+    fn from(stop: Stop) -> ModelError {
+        ModelError::new(stop)
+    }
+}
+
+/// Preserve a provider code only when it is short and made of safe
+/// characters; anything else is dropped rather than propagated.
+fn sanitize_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    if code.is_empty() || code.len() > 64 {
+        return None;
+    }
+    if code
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        Some(code.to_string())
+    } else {
+        None
+    }
+}
+
+fn sanitize_message(message: &str) -> Option<String> {
+    let cleaned: String = message.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.chars().take(200).collect())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,10 +179,44 @@ pub struct Call {
     pub args: String,
 }
 
+/// Token accounting reported by the serving provider. Every field is
+/// optional: not every provider (or completion) reports every counter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+}
+
+/// Provider-tagged provenance of a reply: which provider, model and
+/// connection actually served it, plus the provider's response id when
+/// one was supplied. Never carries credentials.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMetadata {
+    pub provider: String,
+    pub model: String,
+    pub connection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
+    /// Absent in rows recorded before provider accounting existed;
+    /// `#[serde(default)]` keeps old JSONL readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ProviderMetadata>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,6 +375,10 @@ pub struct ReplyData {
     pub text: String,
     #[serde(default)]
     pub calls: Vec<CallData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ProviderMetadata>,
 }
 
 impl From<&Reply> for ReplyData {
@@ -233,6 +386,8 @@ impl From<&Reply> for ReplyData {
         ReplyData {
             text: reply.text.clone(),
             calls: reply.calls.iter().map(CallData::from).collect(),
+            usage: reply.usage.clone(),
+            metadata: reply.metadata.clone(),
         }
     }
 }
@@ -242,6 +397,8 @@ impl From<ReplyData> for Reply {
         Reply {
             text: data.text,
             calls: data.calls.into_iter().map(Call::from).collect(),
+            usage: data.usage,
+            metadata: data.metadata,
         }
     }
 }
@@ -544,11 +701,16 @@ impl Default for CancelToken {
 // ---------------------------------------------------------------------------
 
 pub trait Model: Send + Sync {
+    /// One attempt of an immutable step request. `cancel` is the active
+    /// turn's token: implementations must stop promptly when it fires
+    /// (the loop also races the returned future against it). Transient
+    /// classification rides on [`ModelError::is_transient`].
     fn attempt(
         &self,
         req: Arc<Request>,
+        cancel: CancelToken,
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, Stop>>;
+    ) -> Pending<'_, Result<Reply, ModelError>>;
 }
 
 pub trait Store: Send + Sync {
@@ -653,7 +815,11 @@ pub trait Tools: Send + Sync {
     /// Install (or clear, with `None`) the sink for provisional and
     /// settled tool-activity reports, including nested calls dispatched
     /// through this router. The agent loop installs the active turn's
-    /// report channel around a run. Default: reports are dropped.
+    /// report channel around a run. Native tools emit streamed
+    /// progress as provisional reports through this sink; the
+    /// dispatching `run_ctx` captures the call's id/name/parent, so
+    /// each report stays attributed to its own call even when calls
+    /// overlap. Default: reports are dropped.
     fn set_report_sink(&self, _sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {}
 }
 
@@ -1328,6 +1494,8 @@ mod tests {
         let record = Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                usage: None,
+                metadata: None,
                 text: "hi".into(),
                 calls: vec![Call {
                     id: "r1".into(),
@@ -1347,6 +1515,61 @@ mod tests {
         let back: RecordData =
             serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(Record::from(back), ext_record);
+    }
+
+    #[test]
+    fn reply_without_usage_or_metadata_still_deserializes() {
+        // Rows recorded before provider accounting existed.
+        let reply: Reply = serde_json::from_str(r#"{"text":"hi","calls":[]}"#).unwrap();
+        assert_eq!(reply.usage, None);
+        assert_eq!(reply.metadata, None);
+        // And a reply with no accounting serializes without the fields,
+        // keeping stored rows byte-compatible with the old shape.
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(json, serde_json::json!({"text": "hi", "calls": []}));
+    }
+
+    #[test]
+    fn reply_usage_and_metadata_round_trip_through_dto() {
+        let reply = Reply {
+            text: "hi".into(),
+            calls: vec![],
+            usage: Some(Usage {
+                input_tokens: Some(11),
+                output_tokens: Some(7),
+                total_tokens: Some(18),
+                reasoning_tokens: None,
+                cached_tokens: Some(3),
+            }),
+            metadata: Some(ProviderMetadata {
+                provider: "openai".into(),
+                model: "gpt-x".into(),
+                connection: "conn-1".into(),
+                response_id: Some("resp_1".into()),
+            }),
+        };
+        let data: ReplyData = (&reply).into();
+        let back: ReplyData = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert_eq!(Reply::from(back), reply);
+        // The entry wire form (JSONL via the Luau store policy) also
+        // carries the fields when present.
+        let entry: Entry =
+            serde_json::from_value(serde_json::to_value(Entry::Assistant(reply.clone())).unwrap())
+                .unwrap();
+        assert_eq!(entry, Entry::Assistant(reply));
+    }
+
+    #[test]
+    fn model_error_sanitizes_codes_and_classifies_retries() {
+        let error = ModelError::with_code(Stop::Limit, "usage_limit", "quota\u{1b}[31m exhausted");
+        assert_eq!(error.code.as_deref(), Some("usage_limit"));
+        assert_eq!(error.message.as_deref(), Some("quota[31m exhausted"));
+        assert!(!error.is_transient());
+        assert!(ModelError::from(Stop::Transient).is_transient());
+        assert!(ModelError::from(Stop::Cancelled).is_cancelled());
+        // Unsafe codes are dropped, never propagated.
+        let unsafe_code = ModelError::with_code(Stop::Failed, "bad code/with\nnewline", "x");
+        assert_eq!(unsafe_code.code, None);
     }
 
     #[test]

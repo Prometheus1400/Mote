@@ -463,6 +463,8 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            usage: None,
+                            metadata: None,
                             text: "Answer block.\n\ntail end".to_string(),
                             calls: Vec::new(),
                         }),
@@ -686,6 +688,8 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            usage: None,
+                            metadata: None,
                             text: "answer block\n\ntail".to_string(),
                             calls: Vec::new(),
                         }),

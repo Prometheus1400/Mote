@@ -1019,7 +1019,7 @@ fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
 /// Tool roles with a native Rust baseline implementation. Every other
 /// tool name is Luau-only: competing registrations activate none of
 /// them rather than being reported as retaining a native tool.
-const NATIVE_TOOL_NAMES: [&str; 2] = ["read", "edit"];
+const NATIVE_TOOL_NAMES: [&str; 4] = ["read", "edit", "write", "shell"];
 
 fn native_tool_role(role: &str) -> bool {
     role.strip_prefix("tool.")
@@ -2832,9 +2832,11 @@ async fn load_inner(
             // Bundled defaults are the baseline implementation, not
             // competitors: only user candidates compete against each
             // other (and a sole user candidate wins over the bundled
-            // default automatically). The native Rust tools `read`
-            // and `edit` are the baseline for their `tool.*` roles;
-            // other tool names have no native baseline.
+            // default automatically). The native Rust tools `read`,
+            // `edit`, `write` and `shell` are the baseline for their
+            // `tool.*` roles;
+            // `write` and `shell` are baselines likewise; every
+            // other tool name has no native baseline.
             let bundled_candidates: Vec<String> = role_candidates
                 .iter()
                 .filter(|owner| bundled_names.contains(*owner))
@@ -3124,6 +3126,8 @@ mod tests {
             );
             Box::pin(async move {
                 Ok(crate::contracts::Reply {
+                    usage: None,
+                    metadata: None,
                     text,
                     calls: Vec::new(),
                 })
@@ -3667,6 +3671,70 @@ return {}
         );
         let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
         assert_eq!(loaded.selected("tool.read"), Some("./reader-a.luau"));
+    }
+
+    #[tokio::test]
+    async fn write_and_shell_are_native_baselines_independently_replaceable() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool_plugin = |name: &str, tag: &str| {
+            format!(
+                r#"return {{ setup = function() mote.register_tool("{name}", function() return "{tag}" end) end }}"#
+            )
+        };
+        for (file, name) in [
+            ("writer-a.luau", "write"),
+            ("writer-b.luau", "write"),
+            ("shell-a.luau", "shell"),
+            ("shell-b.luau", "shell"),
+        ] {
+            write_file(dir.path(), file, &tool_plugin(name, "x"));
+        }
+        // Two competing candidates each for `write` and `shell`:
+        // the native baseline is retained for both roles, with a
+        // diagnostic naming the native tool (not "activating none").
+        let init = write_file(
+            dir.path(),
+            "init-competing.luau",
+            r#"return { { "./writer-a.luau" }, { "./writer-b.luau" }, { "./shell-a.luau" }, { "./shell-b.luau" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        for role in ["tool.write", "tool.shell"] {
+            assert_eq!(loaded.selected(role), None, "{role}");
+            let diagnostic = loaded
+                .diagnostics
+                .iter()
+                .find(|d| d.message.contains(role))
+                .expect("native retention diagnostic");
+            assert!(
+                diagnostic
+                    .message
+                    .contains("keeping the native built-in tool"),
+                "{role}: {}",
+                diagnostic.message
+            );
+        }
+        // A sole candidate replaces exactly its own native default;
+        // the other native tools stay native (unselected).
+        let init_write = write_file(
+            dir.path(),
+            "init-write.luau",
+            r#"return { { "./writer-a.luau" } }"#,
+        );
+        let loaded = load(Some(&init_write), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.write"), Some("./writer-a.luau"));
+        for role in ["tool.read", "tool.edit", "tool.shell"] {
+            assert_eq!(loaded.selected(role), None, "{role}");
+        }
+        let init_shell = write_file(
+            dir.path(),
+            "init-shell.luau",
+            r#"return { { "./shell-a.luau" } }"#,
+        );
+        let loaded = load(Some(&init_shell), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.shell"), Some("./shell-a.luau"));
+        for role in ["tool.read", "tool.edit", "tool.write"] {
+            assert_eq!(loaded.selected(role), None, "{role}");
+        }
     }
 
     #[tokio::test]
@@ -5040,22 +5108,22 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let tool_plugin = |tag: &str| {
             format!(
-                r#"return {{ setup = function() mote.register_tool("write", function() return "{tag}" end) end }}"#
+                r#"return {{ setup = function() mote.register_tool("fetch", function() return "{tag}" end) end }}"#
             )
         };
-        write_file(dir.path(), "writer-a.luau", &tool_plugin("a"));
-        write_file(dir.path(), "writer-b.luau", &tool_plugin("b"));
+        write_file(dir.path(), "fetcher-a.luau", &tool_plugin("a"));
+        write_file(dir.path(), "fetcher-b.luau", &tool_plugin("b"));
         let init = write_file(
             dir.path(),
             "init.luau",
-            r#"return { { "./writer-a.luau" }, { "./writer-b.luau" } }"#,
+            r#"return { { "./fetcher-a.luau" }, { "./fetcher-b.luau" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.write"), None);
+        assert_eq!(loaded.selected("tool.fetch"), None);
         let diagnostic = loaded
             .diagnostics
             .iter()
-            .find(|d| d.message.contains("tool.write"))
+            .find(|d| d.message.contains("tool.fetch"))
             .expect("conflict diagnostic");
         assert!(diagnostic.message.contains("activating none of them"));
         assert!(!diagnostic.message.contains("native"));

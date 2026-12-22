@@ -25,8 +25,8 @@ use std::{
 };
 
 use mote::contracts::{
-    Call, Entry, Fault, Limits, Message, Model, ModelResolver, Page, Pending, Phase, Record, Reply,
-    Request, ResultOf, Snapshot, Stop,
+    Call, CancelToken, Entry, Fault, Limits, Message, Model, ModelError, ModelResolver, Page,
+    Pending, Phase, Record, Reply, Request, ResultOf, Snapshot,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use serde_json::{Value, json};
@@ -736,6 +736,8 @@ impl GatedModel {
             .lock()
             .unwrap()
             .push_back(GatedScript::Ready(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls,
             }));
@@ -744,6 +746,8 @@ impl GatedModel {
     fn gated_reply(&self, gate: Arc<Gate>, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(GatedScript::Gated(
             Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls,
             },
@@ -760,8 +764,9 @@ impl Model for GatedModel {
     fn attempt(
         &self,
         req: Arc<Request>,
+        _cancel: CancelToken,
         _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, Stop>> {
+    ) -> Pending<'_, Result<Reply, ModelError>> {
         let script = self
             .queue
             .lock()

@@ -409,13 +409,21 @@ pub fn fault_label(fault: &Fault) -> String {
         Fault::Extension { owner, message } => format!("extension {owner}: {message}"),
         Fault::Read(message) => format!("read failed: {message}"),
         Fault::Save(message) => format!("save failed: {message}"),
-        Fault::Model(stop) => match stop {
-            crate::contracts::Stop::Transient => "model: transient failure".to_string(),
-            crate::contracts::Stop::Failed => "model: failed".to_string(),
-            crate::contracts::Stop::Truncated => "model: truncated response".to_string(),
-            crate::contracts::Stop::ContextOverflow => "model: context overflow".to_string(),
-            crate::contracts::Stop::Cancelled => "interrupted".to_string(),
-        },
+        Fault::Model(error) => {
+            let label = match error.stop {
+                crate::contracts::Stop::Transient => "model: transient failure".to_string(),
+                crate::contracts::Stop::Failed => "model: failed".to_string(),
+                crate::contracts::Stop::Truncated => "model: truncated response".to_string(),
+                crate::contracts::Stop::ContextOverflow => "model: context overflow".to_string(),
+                crate::contracts::Stop::Cancelled => "interrupted".to_string(),
+                crate::contracts::Stop::Limit => "model: usage limit reached".to_string(),
+                crate::contracts::Stop::AuthDenied => "model: credential denied".to_string(),
+            };
+            match &error.code {
+                Some(code) => format!("{label} ({code})"),
+                None => label,
+            }
+        }
         Fault::Budget => "budget exhausted".to_string(),
     }
 }

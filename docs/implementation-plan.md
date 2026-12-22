@@ -1,8 +1,8 @@
 # Mote implementation plan
 
-**2026-12-21 · Phases 1–3 complete · Next: Phase 4, providers and native tools**
+**2026-12-21 · Phases 1–4 complete · Next: Phase 5, Code Mode and MCP**
 
-[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 4A](implementation/providers-and-shell.md#4a--separate-provider-logic-from-io)
+[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 5A](implementation/code-mode-and-mcp.md#5a--extend-the-registry)
 
 **Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
@@ -59,9 +59,9 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 ### 4. Connect providers and finish native file and shell tools
 
-Use [synthetic response streams](implementation/providers-and-shell.md) to exercise the OpenAI adapter for API keys and ChatGPT sign-in. Add native `write` and `shell` in parallel. Run available tools with full access by default. Plugins may add checks.
+**Complete.** The [launcher](implementation/providers-and-shell.md#running-mote) supports explicit API-key and ChatGPT connections through one OpenAI Responses adapter. Native `write` and `shell` use the same Luau checks and replacement rules as `read` and `edit`.
 
-**Advance when** both fixture connections drive the same scratch-repo task. The adapter must preserve call IDs and report usage, and a simulated subscription limit must produce zero API-key requests. Verify a direct Luau request through the same adapter. All tests run without credentials.
+**Regression checks** · Run `cargo test --locked --test provider_tools` for [fixture routes and call counts](implementation/providers-and-shell.md#exit-evidence), retry identity, cancellation and direct Luau usage. A simulated plan limit left the file unchanged and made zero API-key requests. Live accounts were not tested.
 
 ### 5. Add parallel and external tools
 

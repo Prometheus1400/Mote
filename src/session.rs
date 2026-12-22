@@ -2173,6 +2173,8 @@ mod tests {
 
     fn assistant_call(id: &str, name: &str) -> Entry {
         Entry::Assistant(Reply {
+            usage: None,
+            metadata: None,
             text: String::new(),
             calls: vec![Call {
                 id: id.to_string(),
@@ -2285,6 +2287,8 @@ mod tests {
         assert!(matches!(narrow.read(1, 4).await, Err(Fault::Read(_))));
 
         let entry6 = Entry::Assistant(Reply {
+            usage: None,
+            metadata: None,
             text: "Changed recieve to receive.".into(),
             calls: Vec::new(),
         });
@@ -2472,7 +2476,7 @@ mod tests {
             }
         );
 
-        let fault = Fault::Model(Stop::Failed);
+        let fault = Fault::Model(Stop::Failed.into());
         let mut end_fut = turn.end_step(StepEnd::Failed(fault.clone()));
         tokio::select! {
             biased;
@@ -2638,6 +2642,8 @@ mod tests {
         );
 
         let answer = Entry::Assistant(Reply {
+            usage: None,
+            metadata: None,
             text: "done".into(),
             calls: Vec::new(),
         });
@@ -3047,6 +3053,8 @@ mod tests {
             Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: "earlier".into(),
                     calls: Vec::new(),
                 }),
@@ -3820,6 +3828,8 @@ mod tests {
 
     fn answer(text: &str) -> Entry {
         Entry::Assistant(Reply {
+            usage: None,
+            metadata: None,
             text: text.to_string(),
             calls: Vec::new(),
         })
@@ -3995,6 +4005,8 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "edit both").await;
         let two_edits = Entry::Assistant(Reply {
+            usage: None,
+            metadata: None,
             text: String::new(),
             calls: vec![
                 Call {

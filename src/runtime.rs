@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::contracts::{
     ByteStore, CancelToken, Definition, DirectModel, DirectRequest, Fault, Generation, HistoryView,
     JsonValue, Message, Model, ModelAddress, ModelResolver, Pending, Preview, Reply, Request,
-    ResultOf, Stop, TokenEstimator, Tools,
+    ResultOf, TokenEstimator, Tools,
 };
 
 /// Which kind of plugin callback an invoke targets. The host maps each
@@ -369,7 +369,7 @@ impl DirectModel for InjectedDirectModel {
             let emit: Arc<dyn Fn(Preview) + Send + Sync> = Arc::new(move |p| preview(p));
             // Race the attempt against cancellation: a cancelled caller
             // stops waiting immediately instead of hanging on the model.
-            let attempt = model.attempt(request, emit);
+            let attempt = model.attempt(request, cancel.clone(), emit);
             tokio::pin!(attempt);
             let outcome = tokio::select! {
                 _ = cancel.cancelled() => return Err(Fault::Cancelled),
@@ -380,8 +380,8 @@ impl DirectModel for InjectedDirectModel {
                     cancel.check()?;
                     Ok(reply)
                 }
-                Err(Stop::Cancelled) => Err(Fault::Cancelled),
-                Err(stop) => Err(Fault::Model(stop)),
+                Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
+                Err(error) => Err(Fault::Model(error)),
             }
         })
     }
@@ -437,7 +437,7 @@ fn _message_shape(_: &Message) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Call, Outcome, Status};
+    use crate::contracts::{Call, ModelError, Outcome, Status, Stop};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -450,8 +450,9 @@ mod tests {
         fn attempt(
             &self,
             req: Arc<Request>,
+            _cancel: CancelToken,
             emit: Arc<dyn Fn(Preview) + Send + Sync>,
-        ) -> Pending<'_, Result<Reply, Stop>> {
+        ) -> Pending<'_, Result<Reply, ModelError>> {
             self.requests.lock().unwrap().push(req.clone());
             emit(Preview::Text("preview".into()));
             let next = self
@@ -460,7 +461,7 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .expect("unexpected model attempt");
-            Box::pin(async move { next })
+            Box::pin(async move { next.map_err(ModelError::from) })
         }
     }
 
@@ -475,6 +476,8 @@ mod tests {
     async fn direct_model_uses_injected_model_and_alias_rules() {
         let model = Arc::new(ScriptedModel {
             replies: Mutex::new(VecDeque::from([Ok(Reply {
+                usage: None,
+                metadata: None,
                 text: "summary".into(),
                 calls: vec![Call {
                     id: "c1".into(),
@@ -834,8 +837,9 @@ mod tests {
         fn attempt(
             &self,
             _req: Arc<Request>,
+            _cancel: CancelToken,
             _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-        ) -> Pending<'_, Result<Reply, Stop>> {
+        ) -> Pending<'_, Result<Reply, ModelError>> {
             if let Some(tx) = self.started_tx.lock().unwrap().take() {
                 let _ = tx.send(());
             }
@@ -845,11 +849,15 @@ mod tests {
                     Some(rx) => {
                         let _ = rx.await;
                         Ok(Reply {
+                            usage: None,
+                            metadata: None,
                             text: "late".into(),
                             calls: Vec::new(),
                         })
                     }
                     None => Ok(Reply {
+                        usage: None,
+                        metadata: None,
                         text: String::new(),
                         calls: Vec::new(),
                     }),

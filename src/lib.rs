@@ -5,6 +5,7 @@ pub mod contracts;
 pub mod extensions;
 pub mod headless;
 pub mod prepare;
+pub mod providers;
 pub mod runtime;
 pub mod session;
 pub mod store;

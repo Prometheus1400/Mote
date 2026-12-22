@@ -1,8 +1,17 @@
 # Phase 4 · Providers, write and shell
 
-**Proposed worker assignments · 2026-12-21 · Unrun** · [Plan](../implementation-plan.md) · [Model contract](../design/model-layer-and-loop.md) · [Source and crate candidates](../design/source-map.md)
+**Implemented · 2026-12-21 · Offline fixtures** · [Plan](../implementation-plan.md) · [Model contract](../design/model-layer-and-loop.md) · [Source and crate candidates](../design/source-map.md)
 
 Astra 6.3 reviews the shared interface after 4A. DeepSeek V4.1 Flash 1214 high workers can then implement 4B, 4C and 4D independently. A final worker combines their patches in 4E. Production code supports the [two OpenAI connections](../decisions/0066-openai-responses-adapter.md). Tests exercise both entirely in memory.
+
+## Running Mote
+
+The [launcher](../../src/main.rs) defaults to the offline echo model. To use a provider, choose one route explicitly:
+
+- `mote --connection api-key --model ID` reads `OPENAI_API_KEY`.
+- `mote --login chatgpt` opens browser sign-in. Then run `mote --connection chatgpt --model ID` with a model available to that account. Add `--account ID` to select among signed-in accounts.
+
+Both modes enable native `read`, `edit`, `write` and `shell` with the user's permissions. Shell commands run in the session directory. Luau extensions can check or replace each tool.
 
 ## Offline test boundary
 
@@ -59,4 +68,8 @@ The integration worker owns final registry and launcher wiring, `tests/support/t
 | Held response, then cancel | No further attempt or late tool execution. |
 | Direct summary request | Returned text and usage, zero implicit turns, tool calls or history entries. |
 
-Run `cargo test --locked --test provider_tools` and `cargo test --locked`. Report the observed routes and call counts. Passing this target verifies fixture behavior. It makes no claim about current account access or service compatibility.
+## Exit evidence
+
+`cargo test --locked --test provider_tools -- --nocapture` reports the [fixture routes](../../tests/provider_tools.rs). Each account made three `/v1/responses` requests: write, shell check and explanation. A disconnect after the write preview raised the API-key count to four with identical retry bytes and one write. The subscription limit stopped after one request, with no edit or API-key access. The direct Luau summary used one request and left history empty.
+
+Run `cargo test --locked` for the full regression suite. These checks do not verify live account access or service compatibility.

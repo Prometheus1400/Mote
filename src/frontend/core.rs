@@ -1760,6 +1760,8 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                usage: None,
+                metadata: None,
                 text: text.to_string(),
                 calls: Vec::new(),
             }),
@@ -1886,6 +1888,8 @@ mod tests {
             record: Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    usage: None,
+                    metadata: None,
                     text: "First block.\n\nSecond block is open".to_string(),
                     calls: vec![Call {
                         id: "c1".into(),

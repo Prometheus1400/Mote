@@ -159,7 +159,7 @@ async fn successful_turn(drop_preview: bool) {
             .iter()
             .map(|definition| definition.name.as_str())
             .collect::<Vec<_>>(),
-        ["read", "edit"]
+        ["read", "edit", "write", "shell"]
     );
 
     let read_call = call("r1", "read", serde_json::json!({"path": "README.md"}));
@@ -169,14 +169,20 @@ async fn successful_turn(drop_preview: bool) {
         serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
     );
     let read_reply = Reply {
+        usage: None,
+        metadata: None,
         text: String::new(),
         calls: vec![read_call],
     };
     let edit_reply = Reply {
+        usage: None,
+        metadata: None,
         text: String::new(),
         calls: vec![edit_call],
     };
     let explanation_reply = Reply {
+        usage: None,
+        metadata: None,
         text: EXPLANATION.to_owned(),
         calls: Vec::new(),
     };
@@ -436,6 +442,8 @@ async fn save_failure_while_response_held() {
     let (started, started_opener) = gate();
     let (held, _held_opener) = gate();
     let reply = Reply {
+        usage: None,
+        metadata: None,
         text: String::new(),
         calls: vec![call("r1", "read", serde_json::json!({"path": "README.md"}))],
     };
