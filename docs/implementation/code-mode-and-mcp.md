@@ -1,8 +1,20 @@
 # Phase 5 · Code Mode and MCP
 
-**Proposed worker assignments · 2026-12-21 · Unstarted** · [Delivery plan](../implementation-plan.md) · [Tool system](../design/tool-system.md) · [Decision 0073](../decisions/0073-tool-exposure-and-children.md)
+**Implemented · 2026-12-21 · Offline fixtures** · [Delivery plan](../implementation-plan.md) · [Tool system](../design/tool-system.md) · [Decision 0073](../decisions/0073-tool-exposure-and-children.md)
 
 Astra 6.3 directs DeepSeek V4.1 Flash 1214 high workers 5A–5D. Keep the [offline model rule](../decisions/0080-offline-model-tests.md) for all tests. Use the scripted model and a local fake MCP server.
+
+## Using the tools
+
+`codemode` accepts a JavaScript async function body in `code`. A denied call resolves with `status: "rejected"`, so check both results before comparing files:
+
+```js
+const [a, b] = await Promise.all([tools.read({path: 'a'}), tools.read({path: 'b'})]);
+if (a.status !== 'succeeded' || b.status !== 'succeeded') return [a.status, b.status];
+return a.content === b.content;
+```
+
+Pass `--mcp 'github=["my-server","--stdio"]'` to launch a local server. Its `edit` tool is `github__edit`; native `edit` stays separate. `--hide-tool github__edit` blocks the server tool both directly and in scripts. Luau plugins can register `mote.tool_filter(function(info) return info.source ~= "mcp" end)` to exclude every MCP tool. Filters run at listing and dispatch; action checks run only at dispatch.
 
 ## 5A · Extend the registry
 
@@ -37,4 +49,11 @@ Connect to a local fake MCP server, discover tools, translate definitions and ar
 
 After 5A–5C the integration worker wires `src/session.rs` and `src/tools.rs` and owns `tests/nested_tools.rs`. Test a successful comparison with a denied child. The model sees one parent result, the frontend sees both outcomes, and history retains compact child records. Check a held write after script return, indirect recursion, filtered calls, cancellation and cleanup of late results. Confirm that direct calls remain sequential.
 
-Run `cargo test --locked --test nested_tools`, `cargo test --locked` and `cargo fmt --check`. Report exact test names and results. These checks are proposed and unrun.
+## Exit evidence
+
+On 2026-12-21 the working tree passed `cargo fmt --check`, `cargo check --locked --all-targets` and `cargo test --locked` (472 passed, none ignored). `cargo test --locked --test nested_tools` passed all nine tests in three consecutive runs. Cargo ran offline and the macOS sandbox denied outbound connections during tests.
+
+- [QuickJS tests](../../src/tools/codemode.rs) started two reads before releasing either. The second finished first; the parent waited for the first.
+- [Integration tests](../../tests/nested_tools.rs) held an unawaited MCP edit. Neither the parent result nor the next direct call appeared before release. A filtered server tool received zero invocations, and indirect recursion through Luau was rejected.
+- The frontend saw a successful read and a denial. Both survived JSONL reopen. The next model request contained one parent result with no child records. A delayed child reported only to its original turn.
+- [MCP tests](../../src/tools/mcp.rs) used a local stdio process and an in-memory server. No hosted service or real model was exercised.

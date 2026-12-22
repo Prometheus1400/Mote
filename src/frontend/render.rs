@@ -6,7 +6,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::contracts::{CallActivity, Entry, Fault, Record, Status};
+use crate::contracts::{CallActivity, ChildCallRecord, Entry, Fault, Record, Status};
 
 /// Width in terminal columns of `text`.
 pub fn display_width(text: &str) -> usize {
@@ -344,7 +344,11 @@ pub fn render_record(record: &Record, width: usize) -> Vec<String> {
             };
             let content = outcome.content.replace('\n', " ");
             let content: String = content.chars().take(160).collect();
-            wrap_prefixed(word, &content, width)
+            let mut lines = wrap_prefixed(word, &content, width);
+            for child in &outcome.children {
+                lines.extend(wrap_line(&child_line(child), width));
+            }
+            lines
         }
         Entry::Extension(ext) => wrap_line(&format!("· {}:{}", ext.owner, ext.kind), width),
     }
@@ -367,6 +371,34 @@ fn wrap_prefixed(prefix: &str, text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Human-readable status word for a compact child record.
+fn status_word(status: &Status) -> &'static str {
+    match status {
+        Status::Succeeded => "succeeded",
+        Status::Rejected => "rejected",
+        Status::Failed => "failed",
+        Status::Cancelled => "cancelled",
+        Status::Unresolved => "unresolved",
+    }
+}
+
+/// Compact summary of one nested call: id, name, parent, and status
+/// only (Decision 0038). Child records carry no args or output, so
+/// rendering them never dumps intermediate content.
+fn child_summary(child: &ChildCallRecord) -> String {
+    format!(
+        "{} · {} · in {} · {}",
+        child.id,
+        child.name,
+        child.parent,
+        status_word(&child.status)
+    )
+}
+
+fn child_line(child: &ChildCallRecord) -> String {
+    format!("  ↳ {}", child_summary(child))
+}
+
 /// One-line rendering of a call for the live area.
 pub fn render_call(call: &CallActivity) -> String {
     let state = match call.state {
@@ -386,7 +418,12 @@ pub fn render_call(call: &CallActivity) -> String {
                 .chars()
                 .take(80)
                 .collect();
-            format!(": {content}")
+            if outcome.children.is_empty() {
+                format!(": {content}")
+            } else {
+                let children: Vec<String> = outcome.children.iter().map(child_summary).collect();
+                format!(": {content} [children: {}]", children.join("; "))
+            }
         }
         None => match &call.preview {
             Some(preview) => {
@@ -500,6 +537,65 @@ mod tests {
         // its column; the table structure survives the resize.
         assert!(lines.iter().any(|line| line.contains("longernam")));
         assert!(lines.iter().all(|line| line.starts_with('|')));
+    }
+
+    fn tool_record_with_children() -> Record {
+        let mut outcome =
+            crate::contracts::Outcome::new("c1", Status::Succeeded, "review complete");
+        outcome.children = vec![
+            ChildCallRecord::new("r1", "read", "c1", Status::Rejected),
+            ChildCallRecord::new("r2", "edit", "c1", Status::Succeeded),
+        ];
+        Record {
+            pos: 1,
+            entry: Entry::Tool(outcome),
+        }
+    }
+
+    #[test]
+    fn tool_record_renders_persisted_children_compactly() {
+        // Decision 0038: each child shows id, name, parent, and
+        // status; records carry no intermediate content to dump.
+        assert_eq!(
+            render_record(&tool_record_with_children(), 120),
+            vec![
+                "✓ review complete",
+                "  ↳ r1 · read · in c1 · rejected",
+                "  ↳ r2 · edit · in c1 · succeeded",
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_record_without_children_is_unchanged() {
+        let record = Record {
+            pos: 1,
+            entry: Entry::Tool(crate::contracts::Outcome::new(
+                "c1",
+                Status::Succeeded,
+                "review complete",
+            )),
+        };
+        assert_eq!(render_record(&record, 120), vec!["✓ review complete"]);
+    }
+
+    #[test]
+    fn live_parent_outcome_renders_child_records_without_contents() {
+        let mut outcome =
+            crate::contracts::Outcome::new("c1", Status::Succeeded, "review complete");
+        outcome.children = vec![ChildCallRecord::new("r1", "read", "c1", Status::Rejected)];
+        let call = CallActivity {
+            id: "c1".to_string(),
+            name: "review".to_string(),
+            parent: None,
+            state: crate::contracts::CallState::Settled,
+            preview: None,
+            outcome: Some(outcome),
+        };
+        assert_eq!(
+            render_call(&call),
+            "✓ review: review complete [children: r1 · read · in c1 · rejected]"
+        );
     }
 
     #[test]

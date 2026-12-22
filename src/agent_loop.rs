@@ -112,8 +112,16 @@ async fn run_inner(
 
     loop {
         turn.set_phase(Phase::Preparing);
+        // Scoped async listing (availability + configured
+        // restrictions + dynamic filters) inside the same
+        // cancellation race as preparation itself.
+        let listing_ctx = tools.context_for("prepare", cancel.clone());
+        let definitions = match race_cancel(tools.definitions_scoped(&listing_ctx), cancel).await {
+            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+            Raced::Done(definitions) => definitions,
+        };
         let request = match race_cancel(
-            prepare.build(turn.view(through), through, tools.definitions()),
+            prepare.build(turn.view(through), through, definitions),
             cancel,
         )
         .await
@@ -304,6 +312,7 @@ fn skipped_outcomes(calls: &[Call]) -> Vec<Outcome> {
     calls
         .iter()
         .map(|call| Outcome {
+            children: Vec::new(),
             id: call.id.clone(),
             status: Status::Cancelled,
             content: "cancelled before dispatch: the tool did not run".to_string(),
@@ -313,6 +322,7 @@ fn skipped_outcomes(calls: &[Call]) -> Vec<Outcome> {
 
 fn unresolved_outcome(call: &Call) -> Outcome {
     Outcome {
+        children: Vec::new(),
         id: call.id.clone(),
         status: Status::Unresolved,
         content: "outcome unknown: cancellation grace expired before the tool settled; the operation may have taken effect".to_string(),
@@ -624,10 +634,12 @@ mod tests {
             Self {
                 definitions: vec![
                     Definition {
+                        availability: crate::contracts::Availability::Everywhere,
                         name: "read".to_owned(),
                         schema: "{}".to_owned(),
                     },
                     Definition {
+                        availability: crate::contracts::Availability::Everywhere,
                         name: "edit".to_owned(),
                         schema: "{}".to_owned(),
                     },
@@ -654,6 +666,7 @@ mod tests {
         fn run(&self, call: Call) -> Pending<'_, Outcome> {
             self.calls.lock().unwrap().push(call.clone());
             let outcome = self.planned.lock().unwrap().pop_front().unwrap_or(Outcome {
+                children: Vec::new(),
                 id: call.id,
                 status: Status::Succeeded,
                 content: format!("ran {}", call.name),
@@ -681,6 +694,7 @@ mod tests {
 
     fn outcome(id: &str, status: Status, content: &str) -> Outcome {
         Outcome {
+            children: Vec::new(),
             id: id.to_owned(),
             status,
             content: content.to_owned(),
@@ -1225,6 +1239,7 @@ mod tests {
             self.run_ctx(
                 call,
                 ToolContext {
+                    scope: crate::contracts::ToolScope::OutsideCodeMode,
                     call_id: String::new(),
                     generation: 0,
                     cancel: CancelToken::new(),
@@ -1241,6 +1256,7 @@ mod tests {
             Box::pin(async move {
                 ctx.cancel.cancelled().await;
                 Outcome {
+                    children: Vec::new(),
                     id: call.id,
                     status: Status::Succeeded,
                     content: "settled after cancel".to_string(),
@@ -1320,6 +1336,7 @@ mod tests {
             self.run_ctx(
                 call,
                 ToolContext {
+                    scope: crate::contracts::ToolScope::OutsideCodeMode,
                     call_id: String::new(),
                     generation: 0,
                     cancel: CancelToken::new(),
@@ -1550,6 +1567,7 @@ mod tests {
             self.run_ctx(
                 call,
                 ToolContext {
+                    scope: crate::contracts::ToolScope::OutsideCodeMode,
                     call_id: String::new(),
                     generation: 0,
                     cancel: CancelToken::new(),
@@ -1567,6 +1585,7 @@ mod tests {
                 Box::pin(async move { std::future::pending::<Outcome>().await })
             } else {
                 let outcome = Outcome {
+                    children: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Succeeded,
                     content: format!("ran {}", call.name),

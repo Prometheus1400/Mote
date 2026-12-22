@@ -187,11 +187,13 @@ async fn successful_turn(drop_preview: bool) {
         calls: Vec::new(),
     };
     let read_outcome = Outcome {
+        children: Vec::new(),
         id: "r1".to_owned(),
         status: Status::Succeeded,
         content: ORIGINAL.to_owned(),
     };
     let edit_outcome = Outcome {
+        children: Vec::new(),
         id: "e1".to_owned(),
         status: Status::Succeeded,
         content: EDIT_OUTCOME.to_owned(),

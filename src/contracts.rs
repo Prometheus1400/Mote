@@ -166,10 +166,82 @@ fn sanitize_message(message: &str) -> Option<String> {
     }
 }
 
+/// Where a tool may be advertised and dispatched (Decision 0012).
+/// Absent means unavailable: definitions omit it and dispatch still
+/// fails if it is named directly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    #[default]
+    Everywhere,
+    CodeModeOnly,
+    OutsideCodeModeOnly,
+}
+
+/// The Code Mode restriction carried explicitly by every dispatch
+/// context. Ordinary nesting outside Code Mode keeps
+/// `OutsideCodeMode`; every descendant of a Code Mode call — direct
+/// or indirect through Luau — inherits `InsideCodeMode` (Decision
+/// 0039). A child context never widens its parent's scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolScope {
+    #[default]
+    OutsideCodeMode,
+    InsideCodeMode,
+}
+
+impl ToolScope {
+    pub fn inside_code_mode(&self) -> bool {
+        matches!(self, ToolScope::InsideCodeMode)
+    }
+}
+
+impl Availability {
+    pub fn allows(&self, scope: ToolScope) -> bool {
+        match self {
+            Availability::Everywhere => true,
+            Availability::CodeModeOnly => scope.inside_code_mode(),
+            Availability::OutsideCodeModeOnly => !scope.inside_code_mode(),
+        }
+    }
+
+    fn is_everywhere(&self) -> bool {
+        matches!(self, Availability::Everywhere)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
     pub schema: String,
+    /// Absent in rows recorded before availability existed;
+    /// `#[serde(default)]` keeps old JSONL readable and omitted on
+    /// the wire when `Everywhere` so existing shapes are unchanged.
+    #[serde(default, skip_serializing_if = "Availability::is_everywhere")]
+    pub availability: Availability,
+}
+
+impl Definition {
+    pub fn new(name: impl Into<String>, schema: impl Into<String>) -> Definition {
+        Definition {
+            name: name.into(),
+            schema: schema.into(),
+            availability: Availability::Everywhere,
+        }
+    }
+
+    pub fn with_availability(
+        name: impl Into<String>,
+        schema: impl Into<String>,
+        availability: Availability,
+    ) -> Definition {
+        Definition {
+            name: name.into(),
+            schema: schema.into(),
+            availability,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,11 +301,66 @@ pub enum Status {
     Unresolved,
 }
 
+/// Compact record of one nested (child) call, attached to its
+/// persisted parent outcome. Carries ids, tool name and status only
+/// — never the child's args or output — so persisted history stays
+/// small and nothing here is sent to the model (the model sees the
+/// single parent result; see Decision 0011/0038).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChildCallRecord {
+    pub id: String,
+    pub name: String,
+    pub parent: String,
+    pub status: Status,
+}
+
+impl ChildCallRecord {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        parent: impl Into<String>,
+        status: Status,
+    ) -> ChildCallRecord {
+        ChildCallRecord {
+            id: id.into(),
+            name: name.into(),
+            parent: parent.into(),
+            status,
+        }
+    }
+
+    pub fn from_outcome(call: &Call, outcome: &Outcome) -> ChildCallRecord {
+        ChildCallRecord {
+            id: outcome.id.clone(),
+            name: call.name.clone(),
+            parent: call.id.clone(),
+            status: outcome.status.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub id: String,
     pub status: Status,
     pub content: String,
+    /// Compact child records for nested calls made while producing
+    /// this outcome. Absent/empty for top-level and pre-existing
+    /// rows (`#[serde(default)]`); skipped when empty so existing
+    /// persisted shapes are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ChildCallRecord>,
+}
+
+impl Outcome {
+    pub fn new(id: impl Into<String>, status: Status, content: impl Into<String>) -> Outcome {
+        Outcome {
+            id: id.into(),
+            status,
+            content: content.into(),
+            children: Vec::new(),
+        }
+    }
 }
 
 /// An immutable, namespaced entry appended by a named owner (a plugin, the
@@ -294,6 +421,20 @@ pub enum Item {
 pub enum Message {
     Instruction(String),
     Conversation(Entry),
+}
+
+impl Message {
+    /// Model-facing copy with compact child-call records removed.
+    /// Child records are history/frontend detail (ADR 0038); the
+    /// parent outcome's id, content and status are unchanged.
+    /// History DTOs (`RecordData`) keep children — only messages
+    /// bound for a model are stripped.
+    pub fn without_children(mut self) -> Message {
+        if let Message::Conversation(Entry::Tool(outcome)) = &mut self {
+            outcome.children.clear();
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +544,35 @@ impl From<ReplyData> for Reply {
     }
 }
 
+/// Compile a JSON Schema document (as supplied by an MCP server
+/// or a Luau-registered tool). `jsonschema` is depended on with
+/// `default-features = false`, so compilation never resolves
+/// `$ref`s over the network — offline by construction.
+pub fn compile_schema(schema: &str) -> Result<jsonschema::Validator, String> {
+    let value: JsonValue =
+        serde_json::from_str(schema).map_err(|err| format!("schema is not JSON: {err}"))?;
+    jsonschema::validator_for(&value).map_err(|err| format!("invalid schema: {err}"))
+}
+
+/// True when `schema` is a compilable JSON Schema — e.g. an MCP
+/// server-supplied input schema at discovery time.
+pub fn schema_is_valid(schema: &str) -> bool {
+    compile_schema(schema).is_ok()
+}
+
+/// Validate an arguments JSON text against a compiled schema.
+/// This is the general validator for MCP/Luau tool arguments;
+/// the hand-rolled `validate_args` in the native file/shell
+/// tools remains only for their known fixed shapes.
+pub fn validate_against_schema(schema: &str, args: &str) -> Result<(), String> {
+    let validator = compile_schema(schema)?;
+    let instance: JsonValue =
+        serde_json::from_str(args).map_err(|err| format!("invalid arguments: {err}"))?;
+    validator
+        .validate(&instance)
+        .map_err(|errors| format!("invalid arguments: {errors}"))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutcomeData {
     pub id: String,
@@ -412,6 +582,9 @@ pub struct OutcomeData {
 
 impl From<&Outcome> for OutcomeData {
     fn from(outcome: &Outcome) -> OutcomeData {
+        // Deliberately drops `children`: the Luau wire DTO (and, by
+        // the same path, anything derived from it) must not leak
+        // compact child records into model-visible data.
         OutcomeData {
             id: outcome.id.clone(),
             status: outcome.status.clone(),
@@ -426,6 +599,7 @@ impl From<OutcomeData> for Outcome {
             id: data.id,
             status: data.status,
             content: data.content,
+            children: Vec::new(),
         }
     }
 }
@@ -441,6 +615,13 @@ pub enum EntryData {
     },
     Tool {
         outcome: OutcomeData,
+        /// Compact child records for a persisted tool outcome.
+        /// Kept as a sibling of `outcome` rather than inside
+        /// `OutcomeData` so the Luau/model DTO never carries them;
+        /// serde-defaulted and omitted when empty, so legacy
+        /// persisted rows deserialize unchanged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<ChildCallRecord>,
     },
     Extension {
         owner: String,
@@ -507,6 +688,7 @@ pub fn entry_data(entry: &Entry) -> EntryData {
         },
         Entry::Tool(outcome) => EntryData::Tool {
             outcome: OutcomeData::from(outcome),
+            children: outcome.children.clone(),
         },
         Entry::Extension(ext) => EntryData::Extension {
             owner: ext.owner.clone(),
@@ -520,7 +702,11 @@ pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
         EntryData::User { text } => Entry::User(text.clone()),
         EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
-        EntryData::Tool { outcome } => Entry::Tool(outcome.clone().into()),
+        EntryData::Tool { outcome, children } => {
+            let mut restored: Outcome = outcome.clone().into();
+            restored.children = children.clone();
+            Entry::Tool(restored)
+        }
         EntryData::Extension {
             owner,
             kind,
@@ -542,10 +728,10 @@ pub enum MessageData {
 
 impl From<&Message> for MessageData {
     fn from(message: &Message) -> MessageData {
-        match message {
-            Message::Instruction(text) => MessageData::Instruction { text: text.clone() },
+        match message.clone().without_children() {
+            Message::Instruction(text) => MessageData::Instruction { text },
             Message::Conversation(entry) => MessageData::Conversation {
-                entry: entry_data(entry),
+                entry: entry_data(&entry),
             },
         }
     }
@@ -553,10 +739,15 @@ impl From<&Message> for MessageData {
 
 impl From<MessageData> for Message {
     fn from(data: MessageData) -> Message {
-        match data {
+        // Luau direct-model input arrives as MessageData whose
+        // tool entries may carry sibling child records (restored
+        // by `entry_from_data` for history fidelity); a model
+        // must never receive them.
+        let message = match data {
             MessageData::Instruction { text } => Message::Instruction(text),
             MessageData::Conversation { entry } => Message::Conversation(entry_from_data(&entry)),
-        }
+        };
+        message.without_children()
     }
 }
 
@@ -786,11 +977,104 @@ pub struct ToolContext {
     pub generation: Generation,
     pub cancel: CancelToken,
     pub parent: Option<String>,
+    /// Inherited Code Mode restriction for this call subtree.
+    /// `OutsideCodeMode` for top-level and ordinary nested calls;
+    /// `InsideCodeMode` for every descendant of a Code Mode call.
+    pub scope: ToolScope,
+}
+
+impl ToolContext {
+    pub fn new(
+        call_id: impl Into<String>,
+        generation: Generation,
+        cancel: CancelToken,
+        parent: Option<String>,
+        scope: ToolScope,
+    ) -> ToolContext {
+        ToolContext {
+            call_id: call_id.into(),
+            generation,
+            cancel,
+            parent,
+            scope,
+        }
+    }
+
+    /// Context for a Rust-assigned child of this call: same
+    /// generation, same (linked) cancellation token, this call as
+    /// parent, and this call's scope inherited unchanged.
+    pub fn child_context(&self, call_id: String) -> ToolContext {
+        ToolContext {
+            call_id,
+            generation: self.generation,
+            cancel: self.cancel.clone(),
+            parent: Some(self.call_id.clone()),
+            scope: self.scope,
+        }
+    }
+}
+
+/// Rust-assigned child call id: `<parent>:<seq>`. The caller (a
+/// router or the default trait implementation) owns the sequence;
+/// script/Luau/JS never supplies a child id.
+pub fn child_call_id(parent: &str, seq: u64) -> String {
+    format!("{parent}:{seq}")
 }
 
 pub trait Tools: Send + Sync {
     fn definitions(&self) -> Vec<Definition>;
     fn run(&self, call: Call) -> Pending<'_, Outcome>;
+
+    /// Scoped, async definition listing for `ctx`'s call context.
+    /// The default filters the synchronous definitions by
+    /// [`Availability`] for `ctx.scope`. Listing is a pure read
+    /// with respect to tools: it must never invoke ordinary
+    /// action checks (they may prompt, edit, or validate
+    /// arguments), so dispatch checks are not consulted here.
+    /// Dynamic tool-exposure filters are the separate read-only
+    /// mechanism evaluated in overrides of this method instead:
+    /// each runs fail-closed per definition with no
+    /// tool-invocation authority, and a denied or failed verdict
+    /// omits the definition. Listing is fail-closed on
+    /// cancellation/retirement (the registry returns no defs).
+    fn definitions_scoped<'a>(&'a self, ctx: &'a ToolContext) -> Pending<'a, Vec<Definition>> {
+        let scope = ctx.scope;
+        Box::pin(async move {
+            self.definitions()
+                .into_iter()
+                .filter(|def| def.availability.allows(scope))
+                .collect()
+        })
+    }
+
+    /// Invoke a child tool on behalf of `parent`: Rust assigns the
+    /// child id (`<parent>:<seq>`), inherits generation, the linked
+    /// cancellation token and `parent.scope` unchanged, and sets
+    /// this call as parent. Dispatch goes through `run_ctx`, so the
+    /// existing provisional/settled `CallReport` path and all
+    /// pre-dispatch checks apply exactly as for a hand-built nested
+    /// call. The default sequence is process-wide; `CheckedTools`
+    /// overrides with its own counter.
+    fn invoke_child(
+        &self,
+        parent: ToolContext,
+        name: String,
+        args: String,
+    ) -> Pending<'_, Outcome> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CHILD_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = CHILD_SEQ.fetch_add(1, Ordering::SeqCst);
+        let call_id = child_call_id(&parent.call_id, seq);
+        let ctx = parent.child_context(call_id.clone());
+        self.run_ctx(
+            Call {
+                id: call_id,
+                name,
+                args,
+            },
+            ctx,
+        )
+    }
 
     /// Routed run used by the agent loop and by nested extension tool
     /// calls. Default preserves the direct-run behaviour.
@@ -809,6 +1093,7 @@ pub trait Tools: Send + Sync {
             generation: 0,
             cancel,
             parent: None,
+            scope: ToolScope::OutsideCodeMode,
         }
     }
 
@@ -1632,6 +1917,153 @@ mod tests {
             None
         );
         assert_eq!(view.latest("nobody", "v").await.unwrap(), None);
+    }
+
+    #[test]
+    fn outcome_children_serde_default_and_luau_dto_drops_children() {
+        // Pre-existing persisted rows have no `children` field.
+        let legacy: Outcome =
+            serde_json::from_str(r#"{"id":"p1","status":"succeeded","content":"done"}"#).unwrap();
+        assert!(legacy.children.is_empty());
+        // Empty children are omitted on the wire (shape unchanged).
+        let wire = serde_json::to_string(&legacy).unwrap();
+        assert!(!wire.contains("children"), "{wire}");
+        // Populated children persist on the parent outcome...
+        let mut parent = legacy.clone();
+        parent.children.push(ChildCallRecord::new(
+            "p1:1",
+            "read",
+            "p1",
+            Status::Succeeded,
+        ));
+        let wire = serde_json::to_string(&parent).unwrap();
+        assert!(wire.contains("p1:1"), "{wire}");
+        let round_trip: Outcome = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_trip.children.len(), 1);
+        // ...but never reach the Luau/model DTO.
+        let data = OutcomeData::from(&parent);
+        let dto = serde_json::to_string(&data).unwrap();
+        assert!(!dto.contains("children") && !dto.contains("p1:1"), "{dto}");
+    }
+
+    #[test]
+    fn record_data_roundtrip_preserves_tool_children_without_leaking_them() {
+        // Actual persistence path: Record -> RecordData (what
+        // store.rs serializes) -> JSON -> RecordData -> Record.
+        let mut parent = Outcome::new("p1", Status::Succeeded, "done");
+        parent.children.push(ChildCallRecord::new(
+            "p1:1",
+            "read",
+            "p1",
+            Status::Succeeded,
+        ));
+        parent.children.push(ChildCallRecord::new(
+            "p1:2",
+            "github__edit",
+            "p1",
+            Status::Rejected,
+        ));
+        let record = Record {
+            pos: 7,
+            entry: Entry::Tool(parent.clone()),
+        };
+        let wire = serde_json::to_string(&RecordData::from(&record)).unwrap();
+        assert!(
+            wire.contains("\"children\""),
+            "children must persist: {wire}"
+        );
+        assert!(
+            wire.contains("p1:1") && wire.contains("github__edit"),
+            "{wire}"
+        );
+        // Child records carry no content/args text — nothing beyond
+        // id/name/parent/status can leak through this path.
+        assert!(!wire.contains("\"args\""), "{wire}");
+        let restored: Record = serde_json::from_str::<RecordData>(&wire).unwrap().into();
+        assert_eq!(restored, record);
+        // ...while the model/Luau-facing DTO still drops them.
+        let dto = serde_json::to_string(&OutcomeData::from(&parent)).unwrap();
+        assert!(!dto.contains("children") && !dto.contains("p1:1"), "{dto}");
+        // Legacy rows without the sibling field deserialize empty.
+        let legacy = r#"{"pos":7,"entry":{"kind":"tool","outcome":{"id":"p1","status":"succeeded","content":"done"}}}"#;
+        let restored: Record = serde_json::from_str::<RecordData>(legacy).unwrap().into();
+        match restored.entry {
+            Entry::Tool(outcome) => assert!(outcome.children.is_empty()),
+            other => panic!("expected tool entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn message_data_conversion_strips_tool_children_for_models() {
+        let mut parent = Outcome::new("p1", Status::Succeeded, "done");
+        parent.children.push(ChildCallRecord::new(
+            "p1:1",
+            "read",
+            "p1",
+            Status::Succeeded,
+        ));
+        let message = Message::Conversation(Entry::Tool(parent.clone()));
+        // Model/Luau DTO direction: no child records on the wire.
+        let wire = serde_json::to_string(&MessageData::from(&message)).unwrap();
+        assert!(
+            !wire.contains("children") && !wire.contains("p1:1"),
+            "{wire}"
+        );
+        // Luau direct-input direction: sibling children in an
+        // incoming tool entry are stripped before a model sees it,
+        // while the parent outcome itself is preserved.
+        let incoming: MessageData = serde_json::from_str(
+            r#"{"kind":"conversation","entry":{"kind":"tool","outcome":{"id":"p1","status":"succeeded","content":"done"},"children":[{"id":"p1:1","name":"read","parent":"p1","status":"succeeded"}]}}"#,
+        )
+        .unwrap();
+        match Message::from(incoming) {
+            Message::Conversation(Entry::Tool(outcome)) => {
+                assert!(outcome.children.is_empty());
+                assert_eq!(outcome.id, "p1");
+                assert_eq!(outcome.content, "done");
+                assert_eq!(outcome.status, Status::Succeeded);
+            }
+            other => panic!("expected tool message, got {other:?}"),
+        }
+        // History fidelity is untouched: the data conversion still
+        // restores child records for records/frontends.
+        match entry_from_data(&entry_data(&Entry::Tool(parent))) {
+            Entry::Tool(outcome) => assert_eq!(outcome.children.len(), 1),
+            other => panic!("expected tool entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn schema_validation_accepts_rejects_and_detects_bad_schemas() {
+        let schema = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#;
+        assert!(schema_is_valid(schema));
+        assert!(validate_against_schema(schema, r#"{"path":"a.rs"}"#).is_ok());
+        // Wrong type, missing required, and unexpected property
+        // are all rejected by the general validator.
+        assert!(validate_against_schema(schema, r#"{"path":1}"#).is_err());
+        assert!(validate_against_schema(schema, "{}").is_err());
+        assert!(validate_against_schema(schema, r#"{"path":"a","extra":1}"#).is_err());
+        // Malformed/schema-invalid documents and args fail closed.
+        assert!(!schema_is_valid("not json"));
+        assert!(!schema_is_valid(r#"{"type":"nonsense"}"#));
+        assert!(validate_against_schema(schema, "not json").is_err());
+    }
+
+    #[test]
+    fn definition_availability_serde_default_and_skip_when_everywhere() {
+        let legacy: Definition = serde_json::from_str(r#"{"name":"read","schema":"{}"}"#).unwrap();
+        assert_eq!(legacy.availability, Availability::Everywhere);
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("availability")
+        );
+        let scoped =
+            Definition::with_availability("codemode", "{}", Availability::OutsideCodeModeOnly);
+        let wire = serde_json::to_string(&scoped).unwrap();
+        assert!(wire.contains("outside_code_mode_only"), "{wire}");
+        let round_trip: Definition = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_trip, scoped);
     }
 
     #[test]

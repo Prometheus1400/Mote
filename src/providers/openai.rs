@@ -1537,12 +1537,14 @@ mod tests {
                 Message::Conversation(Entry::User("read a.txt".to_string())),
                 Message::Conversation(Entry::Assistant(assistant)),
                 Message::Conversation(Entry::Tool(Outcome {
+                    children: Vec::new(),
                     id: "call_prev".to_string(),
                     status: Status::Succeeded,
                     content: "contents".to_string(),
                 })),
             ],
             tools: vec![Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}".to_string(),
             }],
@@ -1675,6 +1677,7 @@ mod tests {
 
         let mut bad = request();
         bad.tools = vec![Definition {
+            availability: crate::contracts::Availability::Everywhere,
             name: "read".to_string(),
             schema: "{nope".to_string(),
         }];
@@ -1684,6 +1687,7 @@ mod tests {
 
         let mut not_object = request();
         not_object.tools = vec![Definition {
+            availability: crate::contracts::Availability::Everywhere,
             name: "read".to_string(),
             schema: "[1,2]".to_string(),
         }];
@@ -1695,10 +1699,12 @@ mod tests {
         let mut dup = request();
         dup.tools = vec![
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),
             },
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),
             },

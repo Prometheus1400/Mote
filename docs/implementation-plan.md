@@ -1,8 +1,8 @@
 # Mote implementation plan
 
-**2026-12-21 · Phases 1–4 complete · Next: Phase 5, Code Mode and MCP**
+**2026-12-21 · Phases 1–5 complete · Next: Phase 6, extensions, providers and release**
 
-[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 5A](implementation/code-mode-and-mcp.md#5a--extend-the-registry)
+[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 6A](implementation/extensions-and-release.md#6a--host-and-release-interfaces)
 
 **Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
@@ -65,9 +65,9 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 ### 5. Add parallel and external tools
 
-Workers implement [Code Mode and the native MCP client](design/tool-system.md) against the same registry. Use a fresh in-process JavaScript runtime per call. Apply filters consistently to discovery and dispatch, namespace server tools and prevent recursive Code Mode calls.
+**Complete.** [Code Mode and MCP](implementation/code-mode-and-mcp.md#using-the-tools) share a registry with native and Luau tools. Each script runs in a fresh QuickJS runtime. The frontend and session history retain child outcomes while the model receives one parent result.
 
-**Advance when** two scripted reads overlap, an unawaited child delays parent success, and cancellation releases pending work. The UI can inspect each child while the model receives one parent result. Verify a filtered MCP tool is unavailable directly and inside Code Mode.
+**Regression checks** · Run `cargo test --locked --test nested_tools` for [child settlement, cancellation and filtering](implementation/code-mode-and-mcp.md#exit-evidence). A gated, unawaited edit blocked the next direct call until release. A filtered MCP tool received zero calls.
 
 ### 6. Exercise the full extension and provider contracts
 

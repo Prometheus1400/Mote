@@ -8,6 +8,9 @@ publish = false
 crossterm = { version = "=0.29.0", features = ["event-stream"] }
 futures-util = "=0.3.34"
 mlua = { version = "=0.12.3", features = ["luau", "async", "serde", "send"] }
+jsonschema = { version = "=0.30.0", default-features = false }
+rmcp = { version = "=3.16.0", default-features = false, features = ["client", "transport-child-process", "transport-io"] }
+rquickjs = { version = "=0.15.0", features = ["futures", "parallel"] }
 ratatui = { version = "=0.30.2", features = ["crossterm"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "json"] }
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -16,7 +19,7 @@ siwc = { version = "=0.1.0", features = ["https"] }
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "io-util"] }
 unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
-libc = "=0.2.185"
+libc = "=0.2.192"
 
 [dev-dependencies]
 tempfile = "=3.20.0"

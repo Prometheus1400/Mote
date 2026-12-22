@@ -704,6 +704,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Tool(Outcome {
+                children: Vec::new(),
                 id: id.to_string(),
                 status: Status::Succeeded,
                 content: content.to_string(),

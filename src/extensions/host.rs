@@ -19,7 +19,7 @@
 //!   `req.services` for each invoke: read-only `mote.history` over
 //!   `services.history`, `mote.record_extension(kind,payload)` over
 //!   `services.appender` stamped with the invoking owner,
-//!   `mote.tools.call(name,args)` routing through `services.tools.run_ctx`
+//!   `mote.tools.call(name,args)` routing through `services.tools.invoke_child`
 //!   with a context derived from `services.tool_context` (preserving the
 //!   parent chain), and `mote.model.request(...)` over
 //!   `services.direct_model` only.
@@ -55,9 +55,9 @@ use crate::commands::{
     normalize_command_name,
 };
 use crate::contracts::{
-    ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest, Entry, ExtensionEntry,
-    Fault, Generation, JsonValue, MessageData, OutcomeData, Pending, RecordData, ReplyData,
-    ResultOf, StoreHandle, TokenEstimator, ToolContext,
+    Availability, ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest, Entry,
+    ExtensionEntry, Fault, Generation, JsonValue, MessageData, OutcomeData, Pending, RecordData,
+    ReplyData, ResultOf, StoreHandle, TokenEstimator, ToolContext,
 };
 use crate::extensions::{RoleChoice, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
@@ -110,13 +110,27 @@ pub struct ToolCheckRef {
     pub export: String,
 }
 
+/// One registered dynamic tool-exposure filter: invoke `export` on
+/// `owner` with an info table carrying `name`, `source`, `scope`,
+/// `server` and `original_name`, and read its boolean result to
+/// decide whether that tool is exposed. Filters are independent of
+/// exclusive tool selection and of each other. Invocation by the
+/// tool registry is not part of this host snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolFilterRef {
+    pub owner: String,
+    pub export: String,
+}
+
 /// Schema recorded for a tool registered through `mote.register_tool`.
 /// `schema` is JSON text (`"{}"` when the plugin supplied none).
+/// `availability` defaults to [`Availability::Everywhere`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolDef {
     pub owner: String,
     pub name: String,
     pub schema: String,
+    pub availability: Availability,
 }
 
 /// One committed `mote.on(event, fn)` listener. Lifecycle events from
@@ -146,6 +160,7 @@ pub struct Loaded {
     export_names: BTreeMap<String, Vec<String>>,
     owners: Vec<String>,
     tool_checks: Vec<ToolCheckRef>,
+    tool_filters: Vec<ToolFilterRef>,
     tool_defs: Vec<ToolDef>,
     shared: Arc<Shared>,
     _handle_guard: Arc<HostHandle>,
@@ -198,6 +213,13 @@ impl Loaded {
             .filter(|check| check.tool == tool || check.tool == "*")
             .cloned()
             .collect()
+    }
+
+    /// Every independently registered dynamic tool-exposure filter,
+    /// in load order. Unlike exclusive tool registrations these are
+    /// not subject to role selection.
+    pub fn tool_filters(&self) -> &[ToolFilterRef] {
+        &self.tool_filters
     }
 
     /// Schemas recorded by `mote.register_tool` at load.
@@ -385,7 +407,8 @@ struct PendingRegs {
     candidates: Vec<String>,
     contributions: Vec<(String, Value)>,
     tool_checks: Vec<(String, Value)>,
-    tool_defs: Vec<(String, String)>,
+    tool_filters: Vec<Value>,
+    tool_defs: Vec<(String, String, Availability)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
 }
@@ -430,6 +453,7 @@ struct Shared {
     contribution_exports: Mutex<Vec<(String, String)>>,
     committed_owners: Mutex<BTreeSet<String>>,
     tool_checks: Mutex<Vec<ToolCheckRef>>,
+    tool_filters: Mutex<Vec<ToolFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
     commands: Mutex<Vec<PluginCommand>>,
     events: Mutex<EventQueue>,
@@ -457,6 +481,7 @@ impl Shared {
             contribution_exports: Mutex::new(Vec::new()),
             committed_owners: Mutex::new(BTreeSet::new()),
             tool_checks: Mutex::new(Vec::new()),
+            tool_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
             events: Mutex::new(EventQueue::default()),
@@ -527,13 +552,22 @@ impl Shared {
                 export,
             });
         }
-        for (name, schema) in pending.tool_defs {
+        for value in pending.tool_filters {
+            let export = format!("tool-filter:{}", self.next_id());
+            self.insert_function(owner, &export, value);
+            self.tool_filters.lock().unwrap().push(ToolFilterRef {
+                owner: owner.to_string(),
+                export,
+            });
+        }
+        for (name, schema, availability) in pending.tool_defs {
             let mut defs = self.tool_defs.lock().unwrap();
             defs.retain(|def| !(def.owner == owner && def.name == name));
             defs.push(ToolDef {
                 owner: owner.to_string(),
                 name,
                 schema,
+                availability,
             });
         }
         for (role, owner) in pending.explicit {
@@ -751,16 +785,33 @@ impl PluginCtx {
         }
     }
 
-    fn add_tool_def(&self, name: String, schema: String) {
+    fn add_tool_filter(&self, value: Value) {
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
-            Some(pending) => pending.tool_defs.push((name, schema)),
+            Some(pending) => pending.tool_filters.push(value),
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        tool_defs: vec![(name, schema)],
+                        tool_filters: vec![value],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_tool_def(&self, name: String, schema: String, availability: Availability) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.tool_defs.push((name, schema, availability)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        tool_defs: vec![(name, schema, availability)],
                         ..PendingRegs::default()
                     },
                 );
@@ -1019,7 +1070,7 @@ fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
 /// Tool roles with a native Rust baseline implementation. Every other
 /// tool name is Luau-only: competing registrations activate none of
 /// them rather than being reported as retaining a native tool.
-const NATIVE_TOOL_NAMES: [&str; 4] = ["read", "edit", "write", "shell"];
+const NATIVE_TOOL_NAMES: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
 
 fn native_tool_role(role: &str) -> bool {
     role.strip_prefix("tool.")
@@ -1226,6 +1277,17 @@ fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
     Ok(call)
 }
 
+fn availability_from_name(value: &str) -> mlua::Result<Availability> {
+    match value {
+        "everywhere" => Ok(Availability::Everywhere),
+        "code_mode_only" => Ok(Availability::CodeModeOnly),
+        "outside_code_mode_only" => Ok(Availability::OutsideCodeModeOnly),
+        other => Err(runtime_err(format!(
+            "register_tool availability must be \"everywhere\", \"code_mode_only\" or \"outside_code_mode_only\", got \"{other}\""
+        ))),
+    }
+}
+
 fn schema_from_value(value: &Value) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_str()?.to_string()),
@@ -1397,17 +1459,31 @@ fn make_mote_table(
     {
         let c = ctx.clone();
         mote.raw_set(
+            "tool_filter",
+            lua.create_function(move |_lua, func: Function| {
+                c.add_tool_filter(Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
             "register_tool",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let (name, func, schema) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => {
-                        (name.to_str()?.to_string(), func.clone(), "{}".to_string())
-                    }
+                let (name, func, schema, availability) = match values.as_slice() {
+                    [Value::String(name), Value::Function(func)] => (
+                        name.to_str()?.to_string(),
+                        func.clone(),
+                        "{}".to_string(),
+                        Availability::Everywhere,
+                    ),
                     [Value::String(name), Value::Function(func), schema_value] => (
                         name.to_str()?.to_string(),
                         func.clone(),
                         schema_from_value(schema_value)?,
+                        Availability::Everywhere,
                     ),
                     [Value::Table(table)] => {
                         let name = table
@@ -1427,7 +1503,17 @@ fn make_mote_table(
                             Ok(Some(value)) => schema_from_value(&value)?,
                             _ => "{}".to_string(),
                         };
-                        (name, func, schema)
+                        let availability = match table.get::<Option<Value>>("availability")? {
+                            Some(Value::String(text)) => availability_from_name(&text.to_str()?)?,
+                            Some(other) => {
+                                return Err(runtime_err(format!(
+                                    "register_tool availability must be a string, got {}",
+                                    other.type_name()
+                                )));
+                            }
+                            None => Availability::Everywhere,
+                        };
+                        (name, func, schema, availability)
                     }
                     _ => {
                         return Err(runtime_err(
@@ -1436,7 +1522,7 @@ fn make_mote_table(
                     }
                 };
                 c.add_export(format!("tool.{name}"), Value::Function(func));
-                c.add_tool_def(name.clone(), schema);
+                c.add_tool_def(name.clone(), schema, availability);
                 c.add_candidate(format!("tool.{name}"));
                 Ok(())
             })?,
@@ -1765,30 +1851,39 @@ fn make_mote_table(
                                     .map_err(runtime_err)?
                             }
                         };
-                        let seq = c.shared.next_id();
-                        let (call_id, parent) = match &services.tool_context {
-                            Some(parent_ctx) => (
-                                format!("{}:{seq}", parent_ctx.call_id),
-                                Some(parent_ctx.call_id.clone()),
-                            ),
-                            None => (format!("{}:{seq}", c.owner), None),
+                        // Rust assigns the child id and inherits
+                        // generation, cancellation, parent and the
+                        // Code Mode scope from the enclosing call;
+                        // dispatch still reports provisional/settled
+                        // activity through the checked router.
+                        let outcome = match &services.tool_context {
+                            Some(parent_ctx) => {
+                                tools
+                                    .invoke_child(parent_ctx.clone(), name, args_text)
+                                    .await
+                            }
+                            None => {
+                                let seq = c.shared.next_id();
+                                let call_id = format!("{}:{seq}", c.owner);
+                                let tool_context = ToolContext {
+                                    scope: crate::contracts::ToolScope::OutsideCodeMode,
+                                    call_id: call_id.clone(),
+                                    generation: services.generation,
+                                    cancel: services.cancel.clone(),
+                                    parent: None,
+                                };
+                                tools
+                                    .run_ctx(
+                                        Call {
+                                            id: call_id,
+                                            name,
+                                            args: args_text,
+                                        },
+                                        tool_context,
+                                    )
+                                    .await
+                            }
                         };
-                        let tool_context = ToolContext {
-                            call_id: call_id.clone(),
-                            generation: services.generation,
-                            cancel: services.cancel.clone(),
-                            parent,
-                        };
-                        let outcome = tools
-                            .run_ctx(
-                                Call {
-                                    id: call_id,
-                                    name,
-                                    args: args_text,
-                                },
-                                tool_context,
-                            )
-                            .await;
                         let data = OutcomeData::from(&outcome);
                         json_to_lua(
                             &lua,
@@ -2937,6 +3032,7 @@ async fn load_inner(
     }
 
     let tool_checks = shared.tool_checks.lock().unwrap().clone();
+    let tool_filters = shared.tool_filters.lock().unwrap().clone();
     let tool_defs = shared.tool_defs.lock().unwrap().clone();
 
     let owner = LuaHostOwner::with_shared(lua, shared.clone());
@@ -2959,6 +3055,7 @@ async fn load_inner(
         export_names,
         owners,
         tool_checks,
+        tool_filters,
         tool_defs,
         shared,
         _handle_guard: handle_guard,
@@ -3143,6 +3240,7 @@ mod tests {
     impl Tools for NestedTools {
         fn definitions(&self) -> Vec<Definition> {
             vec![Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),
             }]
@@ -3150,6 +3248,7 @@ mod tests {
         fn run(&self, _call: Call) -> Pending<'_, Outcome> {
             Box::pin(async move {
                 Outcome {
+                    children: Vec::new(),
                     id: String::new(),
                     status: Status::Failed,
                     content: "direct run unsupported".to_string(),
@@ -3167,6 +3266,7 @@ mod tests {
             Box::pin(async move {
                 let Some(host) = host else {
                     return Outcome {
+                        children: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Failed,
                         content: "no host".to_string(),
@@ -3183,6 +3283,7 @@ mod tests {
                 );
                 match host.invoke(req).await {
                     Ok(value) => Outcome {
+                        children: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Succeeded,
                         content: value
@@ -3191,6 +3292,7 @@ mod tests {
                             .unwrap_or_default(),
                     },
                     Err(fault) => Outcome {
+                        children: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Failed,
                         content: format!("{fault:?}"),
@@ -3735,6 +3837,177 @@ return {}
         for role in ["tool.read", "tool.edit", "tool.write"] {
             assert_eq!(loaded.selected(role), None, "{role}");
         }
+    }
+
+    #[tokio::test]
+    async fn tool_filters_are_independent_owned_callbacks() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "filter-a",
+                    r#"return { setup = function()
+                        mote.tool_filter(function(info) return info.name ~= "read" end)
+                        mote.tool_filter(function(info)
+                            return info.server == "github" and info.original_name == "edit"
+                        end)
+                    end }"#,
+                ),
+                (
+                    "filter-b",
+                    r#"return { setup = function()
+                        mote.tool_filter(function(info)
+                            return info.source == "mcp" and info.scope == "outside_code_mode"
+                        end)
+                    end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        let filters = loaded.tool_filters();
+        assert_eq!(filters.len(), 3);
+        assert_eq!(filters[0].owner, "filter-a");
+        assert_eq!(filters[1].owner, "filter-a");
+        assert_eq!(filters[2].owner, "filter-b");
+        assert_ne!(filters[0].export, filters[1].export);
+        assert!(loaded.exports_of("filter-a").contains(&filters[0].export));
+        let read = call_ok(
+            &loaded,
+            &filters[0].owner,
+            &filters[0].export,
+            CallbackKind::Tool,
+            vec![json!({
+                "name": "read", "source": "native", "scope": "outside_code_mode",
+                "server": null, "original_name": "read"
+            })],
+        )
+        .await;
+        assert_eq!(read, json!(false));
+        let mcp_edit = json!({
+            "name": "github__edit", "source": "mcp", "scope": "outside_code_mode",
+            "server": "github", "original_name": "edit"
+        });
+        assert_eq!(
+            call_ok(
+                &loaded,
+                &filters[1].owner,
+                &filters[1].export,
+                CallbackKind::Tool,
+                vec![mcp_edit.clone()],
+            )
+            .await,
+            json!(true)
+        );
+        assert_eq!(
+            call_ok(
+                &loaded,
+                &filters[2].owner,
+                &filters[2].export,
+                CallbackKind::Tool,
+                vec![mcp_edit],
+            )
+            .await,
+            json!(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn register_tool_table_availability_parsed_and_defaulted() {
+        use crate::contracts::Availability;
+        let loaded = load(
+            None,
+            bundled(&[(
+                "avail",
+                r#"return { setup = function()
+                    mote.register_tool("plain-positional", function() return "x" end)
+                    mote.register_tool({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
+                    mote.register_tool({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
+                    mote.register_tool({ name = "plain", availability = "everywhere", execute = function() return "x" end })
+                    mote.register_tool({ name = "defaulted", execute = function() return "x" end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let availability_of = |name: &str| {
+            loaded
+                .tool_definitions()
+                .iter()
+                .find(|def| def.name == name)
+                .map(|def| def.availability)
+        };
+        assert_eq!(
+            availability_of("plain-positional"),
+            Some(Availability::Everywhere)
+        );
+        assert_eq!(availability_of("helper"), Some(Availability::CodeModeOnly));
+        assert_eq!(
+            availability_of("direct"),
+            Some(Availability::OutsideCodeModeOnly)
+        );
+        assert_eq!(availability_of("plain"), Some(Availability::Everywhere));
+        assert_eq!(availability_of("defaulted"), Some(Availability::Everywhere));
+    }
+
+    #[tokio::test]
+    async fn invalid_availability_fails_setup_and_leaks_nothing() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "bad-avail",
+                r#"return { setup = function()
+                    mote.tool_filter(function(info) return true end)
+                    mote.register_tool({ name = "helper", execute = function() return "x" end })
+                    mote.register_tool({ name = "broken", availability = "sideways", execute = function() return "x" end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.diagnostics.iter().any(|diagnostic| {
+            diagnostic.owner.as_deref() == Some("bad-avail")
+                && diagnostic.message.contains("availability")
+        }));
+        assert!(loaded.tool_filters().is_empty());
+        assert!(loaded.tool_definitions().is_empty());
+        assert!(loaded.exports_of("bad-avail").is_empty());
+        assert!(!loaded.owners().iter().any(|owner| owner == "bad-avail"));
+    }
+
+    #[tokio::test]
+    async fn codemode_is_native_baseline_for_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool_plugin = |tag: &str| {
+            format!(
+                r#"return {{ setup = function() mote.register_tool("codemode", function() return "{tag}" end) end }}"#
+            )
+        };
+        write_file(dir.path(), "mode-a.luau", &tool_plugin("a"));
+        write_file(dir.path(), "mode-b.luau", &tool_plugin("b"));
+        // Two competing candidates: the native codemode baseline is
+        // retained (no Luau owner selected), like the other natives.
+        let init = write_file(
+            dir.path(),
+            "init-mode.luau",
+            r#"return { { "./mode-a.luau" }, { "./mode-b.luau" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.codemode"), None);
+        assert!(loaded.diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("tool.codemode")
+                && diagnostic
+                    .message
+                    .contains("keeping the native built-in tool")
+        }));
+        // A sole candidate replaces the native baseline.
+        let init_one = write_file(
+            dir.path(),
+            "init-mode-one.luau",
+            r#"return { { "./mode-a.luau" } }"#,
+        );
+        let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
+        assert_eq!(loaded.selected("tool.codemode"), Some("./mode-a.luau"));
     }
 
     #[tokio::test]
@@ -4377,6 +4650,7 @@ return {
         );
         services.tools = Some(tools.clone());
         services.tool_context = Some(ToolContext {
+            scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: "outer-1".to_string(),
             generation: loaded.host.generation(),
             cancel: loaded.host.cancel_token(),

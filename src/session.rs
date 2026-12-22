@@ -7,11 +7,11 @@ use tokio::task::{JoinError, JoinHandle};
 
 use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
-    ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, CommandHandler,
-    ControlReply, Entry, Event, ExtensionEntry, Fault, HistoryView, InvokeOutcome, JsonValue,
-    LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe, OpenedSession,
-    Outcome, Page, Pending, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf,
-    SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, TurnId,
+    ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, ChildCallRecord,
+    CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault, HistoryView, InvokeOutcome,
+    JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe,
+    OpenedSession, Outcome, Page, Pending, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record,
+    ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, TurnId,
 };
 use crate::store::BackendWriter;
 
@@ -533,6 +533,7 @@ impl Session {
         let mut appended = Vec::new();
         for call in missing {
             let entry = Entry::Tool(Outcome {
+                children: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Unresolved,
                 content: format!(
@@ -1019,6 +1020,16 @@ struct InboxState {
     partial_text: String,
     provisional_tool: Option<String>,
     calls: Vec<CallActivity>,
+    /// Top-level call ids whose outcome entry was accepted this
+    /// turn, plus their tracked descendant ids at acceptance.
+    /// Reports parented by any of these arrive too late to attach
+    /// (the parent is already saved) and are dropped, so a late
+    /// child cannot leak into a later step or turn — including
+    /// when the report sink is reused. Cleared with the turn,
+    /// except that a fresh accepted top-level call removes its
+    /// own id (ids may be reused across steps; descendant ids
+    /// are Rust-assigned monotonic and stay recorded).
+    recorded_parents: Vec<String>,
     phase: Phase,
     turn_cancel: Option<CancelToken>,
     cancelling: bool,
@@ -1075,6 +1086,7 @@ impl InboxState {
             partial_text: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            recorded_parents: Vec::new(),
             phase: Phase::Idle,
             turn_cancel: None,
             cancelling: false,
@@ -1151,6 +1163,7 @@ impl InboxState {
         self.partial_text.clear();
         self.provisional_tool = None;
         self.calls.clear();
+        self.recorded_parents.clear();
         self.phase = Phase::Preparing;
         self.turn_cancel = Some(CancelToken::new());
         self.cancelling = false;
@@ -1173,6 +1186,7 @@ impl InboxState {
         self.partial_text.clear();
         self.provisional_tool = None;
         self.calls.clear();
+        self.recorded_parents.clear();
         self.phase = Phase::Idle;
         self.turn_cancel = None;
         self.cancelling = false;
@@ -1285,6 +1299,61 @@ impl InboxState {
     fn clear_preview_slots(&mut self) {
         for subscriber in &self.subscribers {
             subscriber.slot.offer(None);
+        }
+    }
+
+    /// Ids of tracked calls descended from `root` (transitively),
+    /// in first-report order. Reports are applied through the same
+    /// FIFO command channel as record commands, so by the time a
+    /// parent outcome is recorded, every child that settled before
+    /// the parent is already tracked here.
+    fn descendant_ids(&self, root: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut frontier: Vec<String> = vec![root.to_string()];
+        while let Some(parent) = frontier.pop() {
+            for call in &self.calls {
+                if call.parent.as_deref() == Some(parent.as_str()) && !found.contains(&call.id) {
+                    found.push(call.id.clone());
+                    frontier.push(call.id.clone());
+                }
+            }
+        }
+        // Preserve first-report order rather than traversal order.
+        self.calls
+            .iter()
+            .filter(|call| found.contains(&call.id))
+            .map(|call| call.id.clone())
+            .collect()
+    }
+
+    /// Attach compact records for tracked descendants to `outcome`
+    /// before it is saved (ADR 0038): the model keeps receiving the
+    /// single parent result, while history and the frontend retain
+    /// every child, denials included. A descendant reported but not
+    /// yet settled (cancellation grace expiry, an abandoned child)
+    /// is recorded `Unresolved` — settled later, it stays late and
+    /// is dropped by the recorded-parent guard instead of mutating
+    /// the saved entry.
+    fn attach_children(&self, outcome: &mut Outcome) {
+        let existing: Vec<String> = outcome.children.iter().map(|c| c.id.clone()).collect();
+        for id in self.descendant_ids(&outcome.id.clone()) {
+            if existing.contains(&id) {
+                continue;
+            }
+            let Some(activity) = self.calls.iter().find(|call| call.id == id) else {
+                continue;
+            };
+            let status = activity
+                .outcome
+                .as_ref()
+                .map(|settled| settled.status.clone())
+                .unwrap_or(Status::Unresolved);
+            outcome.children.push(ChildCallRecord::new(
+                activity.id.clone(),
+                activity.name.clone(),
+                activity.parent.clone().unwrap_or_default(),
+                status,
+            ));
         }
     }
 
@@ -1593,6 +1662,15 @@ async fn inbox_task(
                         }
                     }
                     Command::Record { turn, entry, reply } => {
+                        let mut entry = entry;
+                        // Attach tracked descendants before the
+                        // entry is accepted/saved (and before the
+                        // settled clone below) so history, the
+                        // frontend snapshot, and reopen all see
+                        // the same compact child records.
+                        if let Entry::Tool(outcome) = &mut entry {
+                            state.attach_children(outcome);
+                        }
                         let is_assistant = matches!(entry, Entry::Assistant(_));
                         let accepted_calls: Vec<(String, String)> = match &entry {
                             Entry::Assistant(reply) => reply
@@ -1622,6 +1700,19 @@ async fn inbox_task(
                                 state.clear_preview_slots();
                             }
                             for (id, name) in accepted_calls {
+                                // A fresh top-level call may reuse an
+                                // earlier step's id (no cross-step
+                                // uniqueness is enforced; providers
+                                // dedup only within one reply). Re-arm
+                                // only its own top-level id so its
+                                // children report and attach normally.
+                                // Recorded descendant ids stay in the
+                                // set for the turn: child ids are
+                                // Rust-assigned from a monotonic
+                                // sequence, so fresh children never
+                                // collide with them, and stale reports
+                                // for settled descendants still drop.
+                                state.recorded_parents.retain(|r| r != &id);
                                 merge_call(
                                     &mut state.calls,
                                     CallActivity {
@@ -1635,6 +1726,15 @@ async fn inbox_task(
                                 );
                             }
                             if let Some(outcome) = settled_outcome {
+                                // Close this parent (and its tracked
+                                // descendants) to late reports: anything
+                                // parented by these ids from now on
+                                // settles after the save and must not
+                                // affect later steps or turns.
+                                state.recorded_parents.push(outcome.id.clone());
+                                state
+                                    .recorded_parents
+                                    .extend(state.descendant_ids(&outcome.id.clone()));
                                 let id = outcome.id.clone();
                                 merge_call(
                                     &mut state.calls,
@@ -1826,6 +1926,27 @@ async fn inbox_task(
                         if state.save_fault.is_some()
                             || state.held.is_some()
                             || !state.is_active(turn)
+                        {
+                            continue;
+                        }
+                        // Late cleanup: a report whose parent (or
+                        // whose own id) was already recorded this
+                        // turn settles after the parent's save. Drop
+                        // it instead of merging it into a later
+                        // step's call list, where it could attach
+                        // to a future call reusing the parent id.
+                        let (report_id, report_parent) = match &report {
+                            CallReport::Provisional {
+                                id, parent, ..
+                            } => (id.clone(), parent.clone()),
+                            CallReport::Settled { outcome, parent } => {
+                                (outcome.id.clone(), parent.clone())
+                            }
+                        };
+                        if state.recorded_parents.contains(&report_id)
+                            || report_parent
+                                .as_ref()
+                                .is_some_and(|parent| state.recorded_parents.contains(parent))
                         {
                             continue;
                         }
@@ -2186,6 +2307,7 @@ mod tests {
 
     fn tool_outcome(id: &str) -> Entry {
         Entry::Tool(Outcome {
+            children: Vec::new(),
             id: id.to_string(),
             status: Status::Succeeded,
             content: "ok".to_string(),
@@ -3314,6 +3436,7 @@ mod tests {
         );
         turn.report_call(CallReport::Settled {
             outcome: Outcome {
+                children: Vec::new(),
                 id: "c1".into(),
                 status: Status::Succeeded,
                 content: "child done".into(),
@@ -3333,6 +3456,7 @@ mod tests {
                     state: CallState::Settled,
                     preview: Some("reading".into()),
                     outcome: Some(Outcome {
+                        children: Vec::new(),
                         id: "c1".into(),
                         status: Status::Succeeded,
                         content: "child done".into(),
@@ -3341,12 +3465,21 @@ mod tests {
             }
         );
 
+        // Recording the parent attaches the tracked settled child
+        // (session-side, before save); the expected entry carries
+        // it, and attachment dedupes by child id.
+        let mut e1_with_child = tool_outcome("e1");
+        if let Entry::Tool(outcome) = &mut e1_with_child {
+            outcome
+                .children
+                .push(ChildCallRecord::new("c1", "read", "e1", Status::Succeeded));
+        }
         record_confirmed(
             &turn,
             &mut store_rx,
             &mut event_rx,
             turn_id,
-            tool_outcome("e1"),
+            e1_with_child.clone(),
             3,
         )
         .await;
@@ -3356,7 +3489,7 @@ mod tests {
                 turn: turn_id,
                 record: Record {
                     pos: 3,
-                    entry: tool_outcome("e1"),
+                    entry: e1_with_child,
                 },
             }
         );
@@ -3414,6 +3547,213 @@ mod tests {
         assert_eq!((snapshot.step, snapshot.attempt), (0, 0));
         assert_eq!(snapshot.through, 3);
 
+        drop(attached);
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn late_child_reports_after_parent_save_are_dropped() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, _, turn) = session.submit("fix it".into()).await.unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(1))
+        );
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(1)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(1))
+        );
+        let mut attached = session.attach().await.unwrap();
+
+        // A child is in flight (provisional only) when the parent
+        // outcome is recorded — the cancellation-grace-expiry shape.
+        turn.report_call(CallReport::Provisional {
+            id: "c1:1".into(),
+            name: "read".into(),
+            parent: Some("c1".into()),
+            preview: String::new(),
+        });
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Call {
+                turn: turn_id,
+                step: 1,
+                attempt: 1,
+                call: CallActivity {
+                    id: "c1:1".into(),
+                    name: "read".into(),
+                    parent: Some("c1".into()),
+                    state: CallState::Provisional,
+                    preview: Some(String::new()),
+                    outcome: None,
+                },
+            }
+        );
+        assert_eq!(turn.record(tool_outcome("c1")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        // Attached before save as Unresolved.
+        let mut expected = tool_outcome("c1");
+        if let Entry::Tool(outcome) = &mut expected {
+            outcome.children.push(ChildCallRecord::new(
+                "c1:1",
+                "read",
+                "c1",
+                Status::Unresolved,
+            ));
+        }
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 2,
+                entry: expected
+            }
+        );
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        let _ = next_live(&mut attached.receiver).await;
+        let _ = next_live(&mut attached.receiver).await;
+
+        // The child settles late: dropped, snapshot stays provisional.
+        turn.report_call(CallReport::Settled {
+            outcome: Outcome {
+                children: Vec::new(),
+                id: "c1:1".into(),
+                status: Status::Succeeded,
+                content: "late".into(),
+            },
+            parent: Some("c1".into()),
+        });
+        let snapshot = session.attach().await.unwrap().snapshot;
+        let child = snapshot
+            .calls
+            .iter()
+            .find(|call| call.id == "c1:1")
+            .unwrap();
+        assert_eq!(child.state, CallState::Provisional);
+        assert!(child.outcome.is_none());
+
+        // Next step: calls cleared. A late report for the recorded
+        // descendant still drops; then a fresh top-level call
+        // reusing the id re-arms the parent check so its fresh
+        // child (new Rust-assigned id) reports and attaches.
+        assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(2)));
+        turn.report_call(CallReport::Settled {
+            outcome: Outcome {
+                children: Vec::new(),
+                id: "c1:1".into(),
+                status: Status::Succeeded,
+                content: "late".into(),
+            },
+            parent: Some("c1".into()),
+        });
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert!(!snapshot.calls.iter().any(|call| call.id == "c1:1"));
+
+        // Fresh top-level call reusing the earlier step's id.
+        assert_eq!(turn.record(assistant_call("c1", "codemode")).await, Ok(3));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 3,
+                entry: assistant_call("c1", "codemode")
+            }
+        );
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+
+        // Its fresh child (new monotonic id) reports normally...
+        let _ = next_live(&mut attached.receiver).await;
+        let _ = next_live(&mut attached.receiver).await;
+        turn.report_call(CallReport::Provisional {
+            id: "c1:2".into(),
+            name: "edit".into(),
+            parent: Some("c1".into()),
+            preview: String::new(),
+        });
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Call {
+                turn: turn_id,
+                step: 2,
+                attempt: 1,
+                call: CallActivity {
+                    id: "c1:2".into(),
+                    name: "edit".into(),
+                    parent: Some("c1".into()),
+                    state: CallState::Provisional,
+                    preview: Some(String::new()),
+                    outcome: None,
+                },
+            }
+        );
+        turn.report_call(CallReport::Settled {
+            outcome: Outcome {
+                children: Vec::new(),
+                id: "c1:2".into(),
+                status: Status::Succeeded,
+                content: "edited".into(),
+            },
+            parent: Some("c1".into()),
+        });
+        let _ = next_live(&mut attached.receiver).await;
+
+        // ...and the reused parent saves with the fresh child attached.
+        assert_eq!(turn.record(tool_outcome("c1")).await, Ok(4));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(4))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut expected = tool_outcome("c1");
+        if let Entry::Tool(outcome) = &mut expected {
+            outcome.children.push(ChildCallRecord::new(
+                "c1:2",
+                "edit",
+                "c1",
+                Status::Succeeded,
+            ));
+        }
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 4,
+                entry: expected
+            }
+        );
+        request.reply.send(Ok(4)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(4))
+        );
+
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(4))
+        );
         drop(attached);
         assert_eq!(
             tokio::time::timeout(WAIT, session.shutdown())
@@ -4048,6 +4388,7 @@ mod tests {
         // The undispatched second edit gets its single synthetic
         // outcome, recorded before the interruption is published.
         let skipped = Entry::Tool(Outcome {
+            children: Vec::new(),
             id: "e2".into(),
             status: Status::Cancelled,
             content: "cancelled before dispatch: the tool did not run".into(),

@@ -17,6 +17,7 @@ fn request(tag: &str) -> Request {
             Message::Instruction(tag.to_owned()),
         ],
         tools: vec![Definition {
+            availability: mote::contracts::Availability::Everywhere,
             name: "read".to_owned(),
             schema: r#"{"type":"object"}"#.to_owned(),
         }],

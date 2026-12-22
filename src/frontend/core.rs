@@ -1747,7 +1747,9 @@ fn phase_label(phase: &Phase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Call, Entry, Fault, Reply};
+    use crate::contracts::{
+        Call, CallActivity, CallState, ChildCallRecord, Entry, Fault, Outcome, Reply, Status,
+    };
 
     fn user(pos: Pos, text: &str) -> Record {
         Record {
@@ -1767,6 +1769,23 @@ mod tests {
             }),
         }
     }
+
+    fn tool_record(pos: Pos) -> Record {
+        let mut outcome = Outcome::new("c1", Status::Succeeded, "review complete");
+        outcome.children = vec![
+            ChildCallRecord::new("r1", "read", "c1", Status::Rejected),
+            ChildCallRecord::new("r2", "edit", "c1", Status::Succeeded),
+        ];
+        Record {
+            pos,
+            entry: Entry::Tool(outcome),
+        }
+    }
+
+    const TOOL_CHILD_LINES: [&str; 2] = [
+        "  ↳ r1 · read · in c1 · rejected",
+        "  ↳ r2 · edit · in c1 · succeeded",
+    ];
 
     fn idle_snapshot(through: Pos) -> Snapshot {
         Snapshot {
@@ -2140,6 +2159,109 @@ mod tests {
         let effects = core.on_attached(idle_snapshot(1));
         let requested = pages(&effects);
         assert!(requested.is_empty(), "s1 already printed through bound");
+    }
+
+    #[test]
+    fn resume_catchup_page_renders_persisted_children() {
+        // After resume, history arrives through catch-up paging;
+        // the commit must include the parent outcome's compact
+        // child records (Decision 0038), not just its content.
+        let mut core = TerminalCore::new(120, 12);
+        let _ = core.on_attached(idle_snapshot(1));
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 1,
+            cursor: 1,
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![tool_record(1)],
+                next: None,
+            }),
+        );
+        assert_eq!(
+            commits(&effects),
+            vec![
+                "✓ review complete",
+                TOOL_CHILD_LINES[0],
+                TOOL_CHILD_LINES[1],
+            ]
+        );
+    }
+
+    #[test]
+    fn viewer_page_renders_persisted_children() {
+        let mut core = TerminalCore::new(120, 12);
+        let _ = core.on_attached(idle_snapshot(1));
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 1,
+            cursor: 1,
+        };
+        let _ = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![tool_record(1)],
+                next: None,
+            }),
+        );
+        let effects = core.on_input(InputEvent::OpenViewer);
+        assert!(effects.contains(&Effect::EnterViewer));
+        let viewer_token = pages(&effects).into_iter().next().unwrap();
+        let effects = core.on_page(
+            viewer_token,
+            Ok(Page {
+                records: vec![tool_record(1)],
+                next: None,
+            }),
+        );
+        let lines = effects.iter().find_map(|effect| match effect {
+            Effect::Viewer(lines) => Some(lines.clone()),
+            _ => None,
+        });
+        let lines = lines.expect("viewer page reply renders lines");
+        assert!(
+            lines.iter().any(|line| line == TOOL_CHILD_LINES[0]),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line == TOOL_CHILD_LINES[1]),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn live_parent_outcome_renders_child_records_in_frame() {
+        let mut core = TerminalCore::new(120, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut outcome = Outcome::new("c1", Status::Succeeded, "review complete");
+        outcome.children = vec![
+            ChildCallRecord::new("r1", "read", "c1", Status::Rejected),
+            ChildCallRecord::new("r2", "edit", "c1", Status::Succeeded),
+        ];
+        let effects = core.on_live(LiveEvent::Call {
+            turn: 1,
+            step: 1,
+            attempt: 1,
+            call: CallActivity {
+                id: "c1".to_string(),
+                name: "review".to_string(),
+                parent: None,
+                state: CallState::Settled,
+                preview: None,
+                outcome: Some(outcome),
+            },
+        });
+        assert!(commits(&effects).is_empty(), "live calls never commit");
+        let frame = core.live_frame();
+        assert!(
+            frame.iter().any(|line| line
+                == "✓ review: review complete [children: r1 · read · in c1 · rejected; r2 · edit · in c1 · succeeded]"),
+            "{frame:?}"
+        );
     }
 
     #[test]

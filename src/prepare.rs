@@ -231,6 +231,9 @@ fn push_within_budget_tok(
     budget: usize,
     estimator: &dyn TokenEstimator,
 ) -> ResultOf<()> {
+    // Prepared model input never carries child-call records,
+    // whether the item came from history or a manager's `New`.
+    let message = message.without_children();
     let next = used
         .checked_add(estimator.message(&message))
         .ok_or(Fault::Budget)?;
@@ -249,6 +252,7 @@ fn push_within_budget(
     budget: usize,
     estimator: &Estimator,
 ) -> ResultOf<()> {
+    let message = message.without_children();
     let next = used
         .checked_add(estimator.message(&message))
         .ok_or(Fault::Budget)?;
@@ -732,10 +736,12 @@ mod tests {
     fn fixture_definitions() -> Vec<Definition> {
         vec![
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".into(),
                 schema: padded(r#"{"path":"string"}"#, 160),
             },
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "edit".into(),
                 schema: padded(r#"{"path":"string","old":"string","new":"string"}"#, 152),
             },
@@ -809,6 +815,7 @@ mod tests {
     async fn differing_definitions_change_budget() {
         let mut tools = fixture_definitions();
         tools.push(Definition {
+            availability: crate::contracts::Availability::Everywhere,
             name: "write".into(),
             schema: padded(r#"{"path":"string"}"#, 100),
         });
@@ -858,6 +865,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolved_model_input_strips_tool_children() {
+        let mut parent = Outcome::new("p1", Status::Succeeded, "done");
+        parent.children.push(crate::contracts::ChildCallRecord::new(
+            "p1:1",
+            "read",
+            "p1",
+            Status::Succeeded,
+        ));
+        let view = StaticView::with(vec![record(1, Entry::Tool(parent.clone()))]);
+        let estimator = CharEstimator;
+        let resolved = resolve_items_with(
+            vec![
+                Item::New(Message::Conversation(Entry::Tool(parent.clone()))),
+                Item::History(1, 1),
+            ],
+            &*view,
+            10_000,
+            &estimator,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.len(), 2);
+        for message in &resolved {
+            match message {
+                Message::Conversation(Entry::Tool(outcome)) => {
+                    assert!(
+                        outcome.children.is_empty(),
+                        "child records leaked into model input"
+                    );
+                    assert_eq!(outcome.id, "p1");
+                    assert_eq!(outcome.content, "done");
+                }
+                other => panic!("expected tool message, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn manager_rejects_budget_below_instruction() {
         let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(4, 0, 0));
         let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
@@ -898,6 +943,7 @@ mod tests {
             record(
                 3,
                 Entry::Tool(Outcome {
+                    children: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "I recieve updates.\n".into(),
@@ -1529,6 +1575,7 @@ return {
             record(
                 3,
                 Entry::Tool(Outcome {
+                    children: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "got it".into(),
@@ -1623,6 +1670,7 @@ return {
                     }],
                 })),
                 Message::Conversation(Entry::Tool(Outcome {
+                    children: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "got it".into(),

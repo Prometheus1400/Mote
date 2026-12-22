@@ -52,7 +52,7 @@ use crate::prepare::ContextAdapter;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::store::{FileByteStore, LuauSessionBackend};
-use crate::tools::{CheckedTools, NativeTools};
+use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
     let session = session::start(services.store.clone(), observe);
@@ -173,9 +173,19 @@ pub struct PersistentHeadless {
 
 impl PersistentHeadless {
     pub fn new(cfg: PersistentConfig) -> PersistentHeadless {
+        PersistentHeadless::new_with_tools(cfg, ToolOptions::default())
+    }
+
+    /// [`PersistentHeadless::new`] with embedder [`ToolOptions`]:
+    /// configured availability restrictions/hidden names,
+    /// pre-discovered MCP servers with clients, and an optional
+    /// Code Mode engine. Callers run `McpClient::discover().await`
+    /// themselves before constructing.
+    pub fn new_with_tools(cfg: PersistentConfig, tool_options: ToolOptions) -> PersistentHeadless {
         let directory = cfg.directory.clone();
         let core = Arc::new(HeadlessCore {
             cfg,
+            tool_options,
             state: Mutex::new(State {
                 loaded: None,
                 backend: None,
@@ -235,6 +245,9 @@ tokio::task_local! {
 #[doc(hidden)]
 pub struct HeadlessCore {
     cfg: PersistentConfig,
+    /// Embedder tool configuration (availability/hidden/MCP/
+    /// codemode engine) applied at every `build_tools`.
+    tool_options: ToolOptions,
     state: Mutex<State>,
     op_lock: Arc<tokio::sync::Mutex<()>>,
     session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
@@ -458,6 +471,7 @@ impl HeadlessCore {
     /// only plugin tools the host actually selected for their
     /// `tool.<name>` role.
     fn build_tools(
+        &self,
         loaded: &Loaded,
         directory: PathBuf,
         direct_model: Arc<dyn DirectModel>,
@@ -471,12 +485,14 @@ impl HeadlessCore {
                 }
             }
         }
-        CheckedTools::new(
+        CheckedTools::new_with_options(
             Arc::new(NativeTools::new(directory)) as Arc<dyn Tools>,
             Some(loaded.host.clone()),
             loaded.tool_checks().to_vec(),
+            loaded.tool_filters().to_vec(),
             defs,
             selected,
+            self.tool_options.clone(),
         )
         .with_direct_model(direct_model)
     }
@@ -513,7 +529,7 @@ impl HeadlessCore {
                 .with_store_io(byte_store.clone() as Arc<dyn crate::contracts::ByteStore>)
                 .with_direct_model(Arc::clone(&direct_model)),
         );
-        let tools = Self::build_tools(
+        let tools = self.build_tools(
             &loaded,
             self.cfg.directory.clone(),
             Arc::clone(&direct_model),
@@ -691,7 +707,7 @@ impl HeadlessCore {
                 return Err(fault);
             }
         };
-        let tools = Self::build_tools(&loaded, descriptor.directory.clone(), direct_model);
+        let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
         tools.set_history(Some(session.live_view()));
         let epoch = {
             let mut state = self.state.lock().unwrap();
@@ -1377,11 +1393,18 @@ impl HeadlessCore {
         // Box-pinned for the same reason as in `turn`: the
         // save-fault path must be able to drop the in-flight
         // compaction future (and its session/adapter clones).
-        let mut running = Box::pin(adapter.compact_idle_with_tools(
-            session.view(through),
-            through,
-            tools.definitions(),
-        ));
+        // Scoped listing (dynamic filters included) runs inside
+        // the same race against a save fault as the compaction
+        // itself: dropping `running` abandons both.
+        let listing_ctx = tools.context_for("compact", CancelToken::new());
+        let tools_for_run = tools.clone();
+        let view = session.view(through);
+        let mut running = Box::pin(async move {
+            let definitions = tools_for_run.definitions_scoped(&listing_ctx).await;
+            adapter
+                .compact_idle_with_tools(view, through, definitions)
+                .await
+        });
         let mut save_fault: Option<Fault> = None;
         let result = tokio::select! {
             result = &mut running => result,
@@ -1400,7 +1423,6 @@ impl HeadlessCore {
         if let Some(fault) = save_fault {
             self.begin_retirement();
             drop(running);
-            drop(adapter);
             drop(tools);
             drop(session);
             self.finish_retirement().await;
@@ -1413,7 +1435,6 @@ impl HeadlessCore {
                 Err(fault @ Fault::Save(_)) => {
                     self.begin_retirement();
                     drop(running);
-                    drop(adapter);
                     drop(tools);
                     drop(session);
                     self.finish_retirement().await;

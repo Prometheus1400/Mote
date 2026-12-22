@@ -25,6 +25,7 @@ impl NativeTools {
 
     fn cancelled(id: &str) -> Outcome {
         Outcome {
+            children: Vec::new(),
             id: id.to_string(),
             status: Status::Cancelled,
             content: "cancelled".to_string(),
@@ -56,6 +57,7 @@ impl NativeTools {
         };
         match result {
             Ok(content) => Outcome {
+                children: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Succeeded,
                 content,
@@ -154,18 +156,22 @@ impl Tools for NativeTools {
     fn definitions(&self) -> Vec<Definition> {
         vec![
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: read_schema().to_string(),
             },
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "edit".to_string(),
                 schema: edit_schema().to_string(),
             },
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "write".to_string(),
                 schema: write_schema().to_string(),
             },
             Definition {
+                availability: crate::contracts::Availability::Everywhere,
                 name: "shell".to_string(),
                 schema: shell_schema().to_string(),
             },
@@ -174,6 +180,7 @@ impl Tools for NativeTools {
 
     fn run(&self, call: Call) -> Pending<'_, Outcome> {
         let ctx = ToolContext {
+            scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: call.id.clone(),
             generation: 0,
             cancel: crate::contracts::CancelToken::new(),
@@ -336,6 +343,7 @@ fn locate(haystack: &[u8], needle: &[u8]) -> (Option<usize>, bool) {
 
 fn failed(id: &str, content: String) -> Outcome {
     Outcome {
+        children: Vec::new(),
         id: id.to_string(),
         status: Status::Failed,
         content,
@@ -400,6 +408,7 @@ mod tests {
         assert_eq!(
             created,
             Outcome {
+                children: Vec::new(),
                 id: "w1".to_string(),
                 status: Status::Succeeded,
                 content: "Wrote notes/new.txt.".to_string(),
@@ -456,6 +465,7 @@ mod tests {
         let cancel = crate::contracts::CancelToken::new();
         cancel.cancel();
         let ctx = |id: &str| ToolContext {
+            scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: id.to_string(),
             generation: 0,
             cancel: cancel.clone(),
@@ -494,6 +504,7 @@ mod tests {
         assert_eq!(
             outcome,
             Outcome {
+                children: Vec::new(),
                 id: "r1".to_string(),
                 status: Status::Succeeded,
                 content: "I recieve updates.\n".to_string(),
@@ -517,6 +528,7 @@ mod tests {
         assert_eq!(
             outcome,
             Outcome {
+                children: Vec::new(),
                 id: "e1".to_string(),
                 status: Status::Succeeded,
                 content: "Replaced 1 occurrence in README.md.".to_string(),

@@ -425,6 +425,7 @@ impl ModelResolver for FixedResolver {
 // Re-exported for callers building definition lists for direct requests.
 pub fn definition(name: impl Into<String>, schema: impl Into<String>) -> Definition {
     Definition {
+        availability: crate::contracts::Availability::Everywhere,
         name: name.into(),
         schema: schema.into(),
     }
@@ -912,11 +913,13 @@ mod tests {
     #[test]
     fn tool_context_shape() {
         let outcome = Outcome {
+            children: Vec::new(),
             id: "n1".into(),
             status: Status::Succeeded,
             content: "ok".into(),
         };
         let ctx = crate::contracts::ToolContext {
+            scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: outcome.id.clone(),
             generation: 1,
             cancel: CancelToken::new(),

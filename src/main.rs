@@ -30,6 +30,8 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::transport::ReqwestTransport;
 use mote::providers::{CredentialSource, ProviderDecoder, Transport};
 use mote::terminal::{LoopConfig, run_real};
+use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
+use mote::tools::{McpServerEntry, ToolOptions};
 
 mod launcher;
 
@@ -64,6 +66,14 @@ Options:
                        needed; default: current directory).
   --init PATH          Plugin init file (Luau { \"./plugin.luau\", ... }).
   --home DIR           Plugin home directory.
+  --mcp NAME=[\"program\",\"arg\",...]
+                       Configure an MCP server over stdio;
+                       repeatable. The JSON array is the command
+                       argv (no shell parsing). NAME must be
+                       non-empty, unique, contain no \"__\", and
+                       not end in '_'.
+  --hide-tool NAME     Hide the named tool from the model;
+                       repeatable.
   --connection NAME    Production provider route: api-key or chatgpt.
                        Requires --model ID; there is no fallback to
                        the other route. Without --connection the
@@ -124,6 +134,51 @@ struct Cli {
     prompt: Option<String>,
     invoke: Option<String>,
     invoke_args: Vec<String>,
+    mcp_servers: Vec<McpServerConfig>,
+    hide_tools: Vec<String>,
+}
+
+/// Parse one `--mcp NAME=["program","arg",...]` value. The
+/// array is the stdio command argv exactly as written (no shell
+/// parsing, so arguments may contain spaces). Names are validated
+/// here — before anything is spawned — mirroring the MCP client's
+/// own rules: non-empty, unique, no `__` qualifier, and not ending
+/// in `_`, so a qualified `<server>__<tool>` name always splits
+/// unambiguously.
+fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> Result<McpServerConfig, String> {
+    let (name, argv_json) = value.split_once('=').ok_or_else(|| {
+        format!("--mcp needs NAME=[\"program\",\"arg\",...], got {value:?}\n\n{USAGE}")
+    })?;
+    if name.is_empty() || name.contains("__") || name.ends_with('_') {
+        return Err(format!(
+            "ambiguous mcp server name {name:?}: must be non-empty, \
+             contain no \"__\", and not end with '_'\n\n{USAGE}"
+        ));
+    }
+    if existing.iter().any(|config| config.name == name) {
+        return Err(format!("duplicate mcp server name {name:?}\n\n{USAGE}"));
+    }
+    let argv: Vec<String> = serde_json::from_str(argv_json).map_err(|error| {
+        format!(
+            "--mcp for server {name:?} needs a JSON array of strings \
+             ([\"program\",\"arg\",...]): {error}\n\n{USAGE}"
+        )
+    })?;
+    let (command, args) = argv
+        .split_first()
+        .ok_or_else(|| format!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}"))?;
+    if command.is_empty() {
+        return Err(format!(
+            "--mcp for server {name:?} needs a non-empty command\n\n{USAGE}"
+        ));
+    }
+    Ok(McpServerConfig {
+        name: name.to_string(),
+        transport: McpTransport::Stdio {
+            command: command.clone(),
+            args: args.to_vec(),
+        },
+    })
 }
 
 fn parse_cli() -> Result<Option<Cli>, String> {
@@ -164,6 +219,18 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
             "--prompt" => cli.prompt = Some(take_value("--prompt")?),
             "--invoke" => cli.invoke = Some(take_value("--invoke")?),
             "--arg" => cli.invoke_args.push(take_value("--arg")?),
+            "--mcp" => {
+                let value = take_value("--mcp")?;
+                let config = parse_mcp_spec(&value, &cli.mcp_servers)?;
+                cli.mcp_servers.push(config);
+            }
+            "--hide-tool" => {
+                let value = take_value("--hide-tool")?;
+                if value.trim().is_empty() {
+                    return Err(format!("--hide-tool needs a tool name\n\n{USAGE}"));
+                }
+                cli.hide_tools.push(value);
+            }
             "--connection" => {
                 cli.connection = Some(ConnectionArg::parse(&take_value("--connection")?)?)
             }
@@ -637,6 +704,27 @@ async fn run_headless(
     Ok(())
 }
 
+/// Discover tools from exactly the MCP servers configured with
+/// `--mcp`, in order, over one shared native client. Called only
+/// on the run path — never for `--help` (which returns during
+/// parsing) or a login-only run (which returns before this).
+async fn discover_mcp_servers(configs: &[McpServerConfig]) -> Result<Vec<McpServerEntry>, String> {
+    let client: Arc<dyn McpClient> = Arc::new(NativeMcpClient::new());
+    let mut entries = Vec::with_capacity(configs.len());
+    for config in configs {
+        let tools = client
+            .discover(config)
+            .await
+            .map_err(|fault| format!("mcp server {:?} discovery failed: {fault:?}", config.name))?;
+        entries.push(McpServerEntry {
+            config: config.clone(),
+            client: Arc::clone(&client),
+            tools,
+        });
+    }
+    Ok(entries)
+}
+
 async fn run() -> Result<(), String> {
     let cli = match parse_cli()? {
         Some(cli) => cli,
@@ -666,17 +754,23 @@ async fn run() -> Result<(), String> {
     };
     let (model, resolver, model_alias, limits, provider_label) =
         build_route(&cli, login_account).await?;
-    let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: cli.init.clone(),
-        home: cli.home.clone(),
-        store_root: cli.store.clone(),
-        directory,
-        model,
-        resolver,
-        model_alias,
-        limits,
-        observe,
-    }));
+    let mut options = ToolOptions::default();
+    options.hidden = cli.hide_tools.iter().cloned().collect();
+    options.mcp_servers = discover_mcp_servers(&cli.mcp_servers).await?;
+    let headless = Arc::new(PersistentHeadless::new_with_tools(
+        PersistentConfig {
+            init: cli.init.clone(),
+            home: cli.home.clone(),
+            store_root: cli.store.clone(),
+            directory,
+            model,
+            resolver,
+            model_alias,
+            limits,
+            observe,
+        },
+        options,
+    ));
     // Shutdown runs on every path once the headless exists —
     // including open failures and terminal/headless errors —
     // so a failed save or a fatal terminal fault still tears
@@ -804,6 +898,79 @@ mod tests {
         ] {
             assert!(parse(&args).is_err(), "expected rejection: {args:?}");
         }
+    }
+
+    #[test]
+    fn parses_mcp_and_hide_tool_options() {
+        assert!(USAGE.contains("--mcp"));
+        assert!(USAGE.contains("--hide-tool"));
+        let cli = parse(&[]).unwrap();
+        assert!(cli.mcp_servers.is_empty());
+        assert!(cli.hide_tools.is_empty());
+
+        // Separate and inline forms; argv strings are taken
+        // exactly (a space inside an argument is not split).
+        let cli = parse(&[
+            "--mcp",
+            "github=[\"srv-bin\",\"--flag\",\"a b\"]",
+            "--mcp=db=[\"/bin/true\"]",
+            "--hide-tool",
+            "read",
+            "--hide-tool=edit",
+        ])
+        .unwrap();
+        assert_eq!(cli.mcp_servers.len(), 2);
+        assert_eq!(cli.mcp_servers[0].name, "github");
+        match &cli.mcp_servers[0].transport {
+            McpTransport::Stdio { command, args } => {
+                assert_eq!(command, "srv-bin");
+                assert_eq!(args, &["--flag".to_string(), "a b".to_string()]);
+            }
+            McpTransport::LocalDuplex => panic!("expected stdio transport"),
+        }
+        assert_eq!(cli.mcp_servers[1].name, "db");
+        match &cli.mcp_servers[1].transport {
+            McpTransport::Stdio { command, args } => {
+                assert_eq!(command, "/bin/true");
+                assert!(args.is_empty());
+            }
+            McpTransport::LocalDuplex => panic!("expected stdio transport"),
+        }
+        assert_eq!(cli.hide_tools, ["read".to_string(), "edit".to_string()]);
+    }
+
+    #[test]
+    fn rejects_invalid_mcp_specs_and_hide_tool_names() {
+        for args in [
+            vec!["--mcp", "github"],
+            vec!["--mcp", "=[\"srv\"]"],
+            vec!["--mcp", "git__hub=[\"srv\"]"],
+            vec!["--mcp", "github_=[\"srv\"]"],
+            vec!["--mcp", "github=[]"],
+            vec!["--mcp", "github=[\"\"]"],
+            vec!["--mcp", "github=\"srv\""],
+            vec!["--mcp", "github=[1,2]"],
+            vec!["--mcp", "github=[\"srv\"]trailing"],
+            vec!["--mcp", "github=[\"srv\"]", "--mcp", "github=[\"other\"]"],
+            vec!["--hide-tool", ""],
+            vec!["--hide-tool=  "],
+            vec!["--mcp"],
+            vec!["--hide-tool"],
+        ] {
+            assert!(parse(&args).is_err(), "expected rejection: {args:?}");
+        }
+        // Duplicate and ambiguous names are rejected by name in
+        // the message, before any server could be spawned.
+        let duplicate = parse(&["--mcp", "github=[\"a\"]", "--mcp", "github=[\"b\"]"]).unwrap_err();
+        assert!(
+            duplicate.contains("duplicate mcp server name"),
+            "{duplicate}"
+        );
+        let ambiguous = parse(&["--mcp", "git__hub=[\"a\"]"]).unwrap_err();
+        assert!(
+            ambiguous.contains("ambiguous mcp server name"),
+            "{ambiguous}"
+        );
     }
 
     fn cli_with(connection: Option<ConnectionArg>) -> Cli {
