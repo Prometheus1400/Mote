@@ -1738,6 +1738,112 @@ pub trait ByteStore: Send + Sync {
     fn close(&self, handle: StoreHandle) -> Pending<'_, ResultOf<()>>;
 }
 
+// ---------------------------------------------------------------------------
+// Extension views, actions, editor and autocomplete (Phase 6A).
+//
+// These DTOs are the host<->frontend contract 6B consumes. Rust owns
+// registration metadata, layout, focus, the composer draft/cursor/
+// selection/undo and the autocomplete menu; Luau owns widget state
+// and returns one declarative description per refresh (decisions
+// 0026, 0048, 0049). A view snapshot's `tree` is opaque JSON to Rust:
+// the frontend interprets built-in components and styled lines.
+// ---------------------------------------------------------------------------
+
+/// Scope of a named action: local to its view/component (default) or
+/// global (decision 0022). Rust routes local actions only to the
+/// focused component; global actions are explicit opt-ins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionScope {
+    #[default]
+    Local,
+    Global,
+}
+
+/// One committed `mote.register_view` registration. `export` is the
+/// internal render export (`view.<view_id>.render`) the host invokes
+/// with kind `ViewRender`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewRegistration {
+    pub owner: String,
+    pub view_id: String,
+    pub area: String,
+    pub focusable: bool,
+    pub export: String,
+}
+
+/// One committed `mote.register_action` registration. `shortcut` is
+/// the declared key binding text (frontend-owned parsing in 6B);
+/// `priority` participates in shortcut-tie rules (decision 0023).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewActionRegistration {
+    pub owner: String,
+    pub action_name: String,
+    pub view_id: Option<String>,
+    pub scope: ActionScope,
+    pub shortcut: Option<String>,
+    pub priority: i64,
+    pub export: String,
+}
+
+/// One rendered view returned by Luau for a refresh. `generation`
+/// stamps the VM generation that produced it; `revision` increases
+/// per (owner, view) so the frontend can reuse unchanged output
+/// (decision 0048) and discard stale snapshots.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewSnapshot {
+    pub owner: String,
+    pub view_id: String,
+    pub generation: Generation,
+    pub revision: u64,
+    pub tree: JsonValue,
+}
+
+/// A coalesced refresh request drained by the frontend
+/// ([`RefreshRequest`]s are deduplicated per owner+view per frame).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub owner: String,
+    pub view_id: String,
+    pub generation: Generation,
+}
+
+/// The selected composer editor (role `composer.editor`): at most one
+/// owner wins exclusive resolution. The frontend offers it keys
+/// before global shortcuts (decision 0052); it handles or defers,
+/// never edits the draft directly (decision 0026).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditorRef {
+    pub owner: String,
+    pub export: String,
+}
+
+/// One independent autocomplete contributor. Contributors are not
+/// exclusive: several may coexist (decision 0031).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutocompleteContributorRef {
+    pub owner: String,
+    pub source: String,
+    pub export: String,
+}
+
+/// One independent autocomplete filter/annotation step applied to
+/// candidate suggestions before the selected ranker (decision 0031).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutocompleteFilterRef {
+    pub owner: String,
+    pub export: String,
+}
+
+/// The selected autocomplete ranker (role `autocomplete.ranker`):
+/// exactly one owner wins exclusive resolution and orders the
+/// remaining suggestions without changing their edits (decision 0031).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutocompleteRankerRef {
+    pub owner: String,
+    pub export: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

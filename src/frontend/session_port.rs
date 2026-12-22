@@ -11,11 +11,14 @@
 //! commands go through the same port, so the selected registry (and
 //! its dynamic completers) is the only source the terminal consults.
 
+use std::sync::Arc;
+
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     ControlReply, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos, ResultOf, SessionId,
     Snapshot, TurnId,
 };
+use crate::extensions::host::Loaded;
 
 /// A live-event stream independent of the concrete receiver type, so
 /// test doubles can feed scripted events (including `PendingInput`
@@ -92,6 +95,17 @@ pub trait SessionPort: Send + Sync {
     /// The session identity pages must be scoped to, if known without
     /// attaching first.
     fn session_id(&self) -> Option<SessionId> {
+        None
+    }
+    /// The current UI extension host, when the session has opened
+    /// one (Phase 6B). The terminal routes plugin editor input,
+    /// autocomplete and view shortcuts through it, and re-reads it
+    /// whenever the host is retired: a *new* `Arc` identity means
+    /// the previous host's registrations, editor and view cache are
+    /// invalid (the draft is preserved). `None` keeps the legacy
+    /// no-host terminal behavior. Implementations return a snapshot
+    /// `Arc` and never hold their lock across the call.
+    fn ui_host(&self) -> Option<Arc<Loaded>> {
         None
     }
 }

@@ -1,6 +1,6 @@
 # Phase 6 · Extensions, providers and release
 
-**Proposed worker plan · 2026-12-21 · Unrun** · [Delivery order](../implementation-plan.md#6-exercise-the-full-extension-and-provider-contracts) · [Extension host](../design/extension-host.md) · [Frontend](../design/frontend.md)
+**Complete · 2026-12-22 · 547 offline tests passed, including 7 release contracts repeated in release mode** · [Delivery order](../implementation-plan.md#6-exercise-the-full-extension-and-provider-contracts) · [Extension host](../design/extension-host.md) · [Frontend](../design/frontend.md)
 
 Exercise public Luau contracts, add a second provider through the shared Rust crate and package a release that runs outside the source tree. Tests use scripted providers and fixture transports only, with no real model calls, live authentication or external services.
 
@@ -40,4 +40,28 @@ Launch the release binary from a fresh temporary directory with an isolated conf
 
 ## Exit evidence
 
-Record terminal, multiplexer, hardware, history size, loaded plugins, launch-to-editable-frame timing and spinner row counts. Compare the same workload with short and long histories. Report the under-50-ms target separately from the observed measurements. [Offline tests](../decisions/0080-offline-model-tests.md) leave live service compatibility unverified.
+The same Luau `lookup` tool and widget ran headless and in the captured terminal with OpenAI Responses and Anthropic. Resize committed no extra rows. A broken plugin produced a diagnostic without leaving its tool or view registered. Editing a development asset changed the next VM; the embedded copy stayed fixed.
+
+OpenAI used a fixture transport. `genai` 0.7.7 does not expose an injectable Anthropic transport, so the tests checked request conversion and synthetic stream events separately. [Offline tests](../decisions/0080-offline-model-tests.md) leave the live wire protocol, authentication and service compatibility unverified.
+
+### Startup and redraws · 2026-12-22
+
+Apple M3 (arm64), macOS 27.2.1, rustc 1.97.0-nightly (`d7f14d3d8`), Python 3.15.3. The [release probe](../../experiments/03-inline-terminal-rendering/release_probe.py) used a 100×30 PTY under Rex (`xterm-256color`, no multiplexer). It copied the binary outside the checkout once, then resumed fresh isolated stores of alternating user and assistant entries, short history first. Each launch loaded bundled context, prompt, guidance, store and status plugins plus a disk widget. Timing ended at the first editable cursor, not at history catch-up. The probe verified typing and quit without submitting.
+
+The [startup target](../brief.md#motivation-and-regressions-to-avoid) is under 50 ms. The first launch of the copied binary missed it. The first long-history run reused that copy, so the two first runs are not comparable cold starts.
+
+| Entries | Spawn to editable cursor, five runs (ms) | Live writes over three ticks | Committed lines before → after |
+| ---: | --- | --- | --- |
+| 10 | 266.0, 21.3, 19.2, 17.4, 16.8 | 16 → 19 | 11 → 11 |
+| 10,000 | 50.5, 51.3, 50.6, 50.0, 48.3 | 172 → 175 | 10,001 → 10,001 |
+
+The separate [captured spinner test](../../tests/spinner_trace.rs) held a scripted reply after catch-up. Three manual ticks drew 12 live lines at each history size, with no committed writes and no additional calls to the unrelated widget.
+
+```sh
+cargo test --locked --test release_contracts
+cargo test --release --locked --test release_contracts
+cargo test --locked --test spinner_trace --test group_trace -- --nocapture
+cargo build --release --locked
+python3 -B experiments/03-inline-terminal-rendering/release_probe.py --smoke target/release/mote
+python3 -B experiments/03-inline-terminal-rendering/release_probe.py target/release/mote
+```

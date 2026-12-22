@@ -213,6 +213,17 @@ impl PersistentHeadless {
         *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
         PersistentHeadless { core }
     }
+
+    /// The current VM generation's loaded extension host, for the
+    /// frontend's read-only UI surface (view/action registrations,
+    /// selection, refresh wakeup). `None` until a VM is opened.
+    /// The returned `Arc` is a snapshot: after a reload/fork/resume
+    /// a new `Arc` is installed and the old one must be dropped by
+    /// the caller (its generation is retired). The state lock is
+    /// released before returning — never held across an await.
+    pub fn ui_host(&self) -> Option<Arc<Loaded>> {
+        self.core.state.lock().unwrap().loaded.clone()
+    }
 }
 
 impl std::ops::Deref for PersistentHeadless {
@@ -501,8 +512,10 @@ impl HeadlessCore {
     /// services). Any previous VM must already be retired.
     async fn open_vm(&self) -> ResultOf<()> {
         let address = self.cfg.resolver.resolve(self.cfg.model_alias.as_deref())?;
-        let mut bundled = crate::context::bundled();
-        bundled.extend(crate::store::bundled());
+        // One unified loader for every bundled ID (6A): embedded in
+        // release, disk on reload in debug; user plugins still load
+        // from disk inside `load_with_home`.
+        let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
         let loaded =
             load_with_home(self.cfg.init.as_deref(), bundled, self.cfg.home.clone()).await?;
         // Required services only — never silently substitute a
@@ -1734,12 +1747,23 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn session_id(&self) -> Option<crate::contracts::SessionId> {
         HeadlessCore::session_id(&self.core)
     }
+
+    fn ui_host(&self) -> Option<std::sync::Arc<crate::extensions::host::Loaded>> {
+        // Delegate to the inherent snapshot accessor: a clone of
+        // the installed `Arc<Loaded>` (a fresh identity after any
+        // reload/fork/resume), taken without holding the state lock.
+        PersistentHeadless::ui_host(self)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{DirectRequest, Reply};
+    use crate::contracts::{
+        DirectRequest, Limits, Model, ModelAddress, ModelError, Preview, Reply,
+    };
+    use crate::runtime::FixedResolver;
+    use std::collections::VecDeque;
 
     struct RecordingDirectModel {
         seen: Mutex<Option<Option<String>>>,
@@ -1804,5 +1828,105 @@ mod tests {
             *recording.seen.lock().unwrap(),
             Some(Some("conversation".to_string()))
         );
+    }
+
+    /// Scripted model capturing every request's debug text.
+    struct CaptureModel {
+        replies: Mutex<VecDeque<String>>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl CaptureModel {
+        fn new(texts: &[&str]) -> Arc<CaptureModel> {
+            Arc::new(CaptureModel {
+                replies: Mutex::new(texts.iter().map(|t| t.to_string()).collect()),
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl Model for CaptureModel {
+        fn attempt(
+            &self,
+            req: Arc<crate::contracts::Request>,
+            _cancel: CancelToken,
+            _emit: Arc<dyn Fn(Preview) + Send + Sync>,
+        ) -> Pending<'_, Result<Reply, ModelError>> {
+            let text = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra model attempt");
+            self.seen.lock().unwrap().push(format!("{:?}", req.input));
+            Box::pin(async move {
+                Ok(Reply {
+                    usage: None,
+                    metadata: None,
+                    text,
+                    calls: Vec::new(),
+                })
+            })
+        }
+    }
+
+    /// Fork enters the child on a fresh VM: the child's guidance
+    /// cache is rebuilt from disk (decision 0072: parent closures /
+    /// caches never cross into the child), and `ui_host()` exposes
+    /// the new generation's `Loaded`.
+    #[tokio::test]
+    async fn fork_enters_fresh_vm_and_rebuilds_cached_guidance() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        let store_root = root.path().join("store");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&store_root).unwrap();
+        std::fs::write(work.join("AGENTS.md"), "guides-v1-token\n").unwrap();
+        let model = CaptureModel::new(&["one", "two", "child"]);
+        let hl = PersistentHeadless::new(PersistentConfig {
+            init: None,
+            home: None,
+            store_root: store_root.clone(),
+            directory: work.clone(),
+            model: model.clone() as Arc<dyn Model>,
+            resolver: Arc::new(FixedResolver::new(ModelAddress {
+                model: "scripted".to_string(),
+                connection: "scripted".to_string(),
+            })),
+            model_alias: None,
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            observe: Arc::new(|_, _| {}),
+        });
+        assert!(hl.ui_host().is_none(), "no VM before first session");
+        hl.create("s1").await.unwrap();
+        let parent_host = hl.ui_host().expect("VM opened");
+        hl.turn("first".to_string()).await.unwrap();
+        std::fs::write(work.join("AGENTS.md"), "guides-v2-token\n").unwrap();
+        hl.turn("second".to_string()).await.unwrap();
+        let seen = model.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("guides-v1-token"), "{}", seen[0]);
+        // Same VM: guidance cache still serves v1.
+        assert!(seen[1].contains("guides-v1-token"), "{}", seen[1]);
+        assert!(!seen[1].contains("guides-v2-token"), "{}", seen[1]);
+        let through = hl.confirmed_through();
+        let child = hl.fork(through, None).await.unwrap();
+        assert_ne!(child.id, "s1");
+        let child_host = hl.ui_host().expect("child VM opened");
+        assert!(
+            !Arc::ptr_eq(&parent_host, &child_host),
+            "fork must install a fresh Loaded"
+        );
+        hl.turn("child turn".to_string()).await.unwrap();
+        let seen = model.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        // Fresh VM: cache rebuilt from disk, so v2 (not cached v1).
+        assert!(seen[2].contains("guides-v2-token"), "{}", seen[2]);
+        assert!(!seen[2].contains("guides-v1-token"), "{}", seen[2]);
+        hl.shutdown().await;
     }
 }

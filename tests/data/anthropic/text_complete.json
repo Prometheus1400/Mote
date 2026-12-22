@@ -1,0 +1,21 @@
+{
+  "description": "Synthetic genai ChatStreamEvent sequence for a plain end_turn text completion with no tool calls.",
+  "events": [
+    {"kind": "start"},
+    {"kind": "chunk", "content": "Hel"},
+    {"kind": "chunk", "content": "lo"},
+    {
+      "kind": "end",
+      "stop_reason": "end_turn",
+      "response_id": "msg_ant_2",
+      "text": "Hello",
+      "tool_calls": [],
+      "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18, "cached_tokens": 3, "reasoning_tokens": 2}
+    }
+  ],
+  "expected": {
+    "text": "Hello",
+    "calls": [],
+    "usage": {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18, "cached_tokens": 3, "reasoning_tokens": 2}
+  }
+}

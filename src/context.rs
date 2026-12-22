@@ -43,43 +43,31 @@ pub fn bundled_contributor_owners() -> Vec<String> {
     ]
 }
 
-const MANAGER_SOURCE: &str = include_str!("../bundled/context/manager.luau");
-const PROMPT_SOURCE: &str = include_str!("../bundled/context/prompt.luau");
-const PROJECT_GUIDANCE_SOURCE: &str = include_str!("../bundled/context/project-guidance.luau");
-const SKILL_GUIDANCE_SOURCE: &str = include_str!("../bundled/context/skill-guidance.luau");
-
-/// Bundled sources as `(owner, source)` for `extensions::host::load`.
-/// Debug builds read `bundled/context/*.luau` from disk; release builds
-/// use the embedded copies.
+/// Bundled context sources as `(owner, source)` for
+/// `extensions::host::load`, through the unified 6A asset loader
+/// (debug: disk on every call so idle reload sees edits; release:
+/// embedded only).
 pub fn bundled() -> Vec<(String, String)> {
-    let files: [(&str, &str, &str); 4] = [
-        (BUNDLED_CONTEXT_OWNER, "manager.luau", MANAGER_SOURCE),
-        (BUNDLED_PROMPT_OWNER, "prompt.luau", PROMPT_SOURCE),
-        (
-            BUNDLED_PROJECT_GUIDANCE_OWNER,
-            "project-guidance.luau",
-            PROJECT_GUIDANCE_SOURCE,
-        ),
-        (
-            BUNDLED_SKILL_GUIDANCE_OWNER,
-            "skill-guidance.luau",
-            SKILL_GUIDANCE_SOURCE,
-        ),
-    ];
-    files
-        .into_iter()
-        .map(|(owner, file, embedded)| {
-            let source = if cfg!(debug_assertions) {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("bundled/context")
-                    .join(file);
-                std::fs::read_to_string(&path).unwrap_or_else(|_| embedded.to_string())
-            } else {
-                embedded.to_string()
-            };
-            (owner.to_string(), source)
-        })
-        .collect()
+    bundled_with(crate::extensions::assets::BundledSources::default_mode())
+}
+
+/// [`bundled`] over an explicit source set (tests point the disk
+/// mode at a temporary tree; the same loader serves both).
+pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
+    sources.specs_for(&[
+        BUNDLED_CONTEXT_OWNER,
+        BUNDLED_PROMPT_OWNER,
+        BUNDLED_PROJECT_GUIDANCE_OWNER,
+        BUNDLED_SKILL_GUIDANCE_OWNER,
+    ])
+}
+
+/// [`bundled`] with the disk mode rooted at `root` (a `bundled/`
+/// shaped temporary tree in tests).
+pub fn bundled_with_root(root: &Path) -> Vec<(String, String)> {
+    bundled_with(crate::extensions::assets::BundledSources::with_disk_root(
+        root.to_path_buf(),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2,7 +2,10 @@
 //! (`src/extensions/host.rs`) drives the VM and calls these helpers so
 //! replacement/conflict rules are settled centrally.
 
+pub mod assets;
 pub mod host;
+
+pub use assets::{AssetMode, BUNDLED_ASSETS, BundledAsset, BundledSources};
 
 use std::collections::BTreeSet;
 

@@ -1,8 +1,8 @@
 # Mote implementation plan
 
-**2026-12-21 · Phases 1–5 complete · Next: Phase 6, extensions, providers and release**
+**2026-12-22 · Phases 1–6 complete · Live provider compatibility unverified**
 
-[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 6A](implementation/extensions-and-release.md#6a--host-and-release-interfaces)
+[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Release checks and measurements](implementation/extensions-and-release.md#exit-evidence)
 
 **Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
@@ -71,9 +71,9 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 ### 6. Exercise the full extension and provider contracts
 
-Split independent work across the [composer and extension views](design/frontend.md), a second provider through the [shared Rust crate](design/source-map.md#rust-stack), and release packaging. Verify Vim motions, undo, autocomplete contributions, grouped calls, widgets and focus with actual plugins. Embed bundled Luau in the executable and keep development reload working.
+The [composer and extension views](design/frontend.md) support Luau editors, suggestions, actions and cached widgets. The release embeds bundled Luau and loads user plugins from disk. Anthropic uses `genai` alongside the native OpenAI adapter.
 
-**Advance when** the release runs outside the source tree, unmodified plugins work across the tested providers, and terminal resize preserves committed output. Repeat the [performance checks](brief.md#motivation-and-regressions-to-avoid) with long histories and representative extensions. Report measurements against the under-50-ms startup target, with hardware, workload and remaining gaps.
+**Regression checks** · Run `release_contracts` in debug and release. The same plugin ran across both adapters and both frontends. Resize preserved committed output. See the [outside-tree smoke test and performance measurements](implementation/extensions-and-release.md#exit-evidence) for startup misses and the unverified live transport.
 
 ## How the orchestrator runs a batch
 

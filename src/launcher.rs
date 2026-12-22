@@ -1,6 +1,6 @@
 //! Production launcher construction (Phase 4E integration).
 //!
-//! The binary's explicit `--connection api-key|chatgpt --model ID`
+//! The binary's explicit `--connection api-key|chatgpt|anthropic --model ID`
 //! routes are built here from *injected* seams: transport, decoder and
 //! credential construction are supplied by the caller. The production
 //! caller (in `main.rs`) passes the real reqwest transport, the OpenAI
@@ -20,8 +20,10 @@ use mote::providers::auth::{
     AccountRecord, AccountSource, AccountState, ApiKeyCredentialSource, AuthFailure, ModelDiscovery,
 };
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, ConfiguredCatalog};
+use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
 use mote::providers::{
-    AliasResolver, ConnectionKind, CredentialSource, ProviderClient, ProviderDecoder, Transport,
+    ANTHROPIC_CONNECTION_ID, AliasResolver, ConnectionKind, CredentialSource, ProviderClient,
+    ProviderDecoder, Transport,
 };
 
 /// Limits stamped on production catalog entries. The loop's budget
@@ -118,6 +120,67 @@ pub fn build_api_key_launcher(
     Ok(finish(catalog, credentials, deps))
 }
 
+/// Build the Anthropic route for exactly `model_id` on the canonical
+/// `anthropic` connection. `key` must come from the caller, which
+/// reads `ANTHROPIC_API_KEY` only when this route was explicitly
+/// chosen; this builder never reads the environment itself. The
+/// catalog is built by hand (not [`ConfiguredCatalog::explicit`],
+/// which stamps the OpenAI provider) so the single entry carries
+/// the `anthropic` provider the genai adapter requires; alias
+/// semantics match `explicit`: the model id is its own alias and
+/// the default, with no fallback to any other model/connection.
+/// The model is the genai-backed adapter (direct requests reach it
+/// through the same injected-direct-model path as the OpenAI
+/// routes: catalog alias resolution, then `Model::attempt`).
+pub fn build_anthropic_launcher(
+    model_id: &str,
+    key: String,
+    http: reqwest::Client,
+) -> Result<BuiltLauncher, String> {
+    if key.trim().is_empty() {
+        return Err(
+            "ANTHROPIC_API_KEY is empty; export it or choose another connection".to_string(),
+        );
+    }
+    let mut catalog = ConfiguredCatalog::new();
+    catalog
+        .add_connection(
+            ANTHROPIC_CONNECTION_ID,
+            ConnectionKind::ApiKey,
+            ANTHROPIC_PROVIDER,
+        )
+        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    catalog
+        .add_model(
+            ANTHROPIC_CONNECTION_ID,
+            model_id.to_string(),
+            model_id.to_string(),
+            PRODUCTION_LIMITS,
+        )
+        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    catalog
+        .set_default_alias(model_id)
+        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    let resolved = catalog.entries()[0].clone();
+    let credentials: Arc<dyn CredentialSource> = Arc::new(ApiKeyCredentialSource::explicit_key(
+        ANTHROPIC_CONNECTION_ID,
+        key,
+    ));
+    let adapter = AnthropicGenaiModel::with_http_client(resolved, credentials, http)
+        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    let alias = catalog.default_alias().unwrap_or_default().to_string();
+    let limits = catalog.entries()[0].limits.clone();
+    let catalog = Arc::new(catalog);
+    let resolver: Arc<dyn ModelResolver> = catalog.clone() as Arc<dyn ModelResolver>;
+    Ok(BuiltLauncher {
+        catalog,
+        model: Arc::new(adapter),
+        resolver,
+        alias,
+        limits,
+    })
+}
+
 /// Choose the ChatGPT account for this run: the explicit `--account`
 /// selection when given (it must be a stored, signed-in account),
 /// otherwise the single signed-in account. Zero or several signed-in
@@ -204,7 +267,10 @@ pub async fn build_chatgpt_launcher(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mote::contracts::{CancelToken as Token, ModelAddress};
+    use mote::contracts::{
+        CancelToken as Token, DirectModel, Fault, ModelAddress, ModelError, Pending, Preview,
+        Reply, Request,
+    };
     use mote::providers::auth::{
         ChatGptCredentialSource, FakeAccountSource, FakeModelDiscovery, FakeTokenRefresher,
     };
@@ -259,6 +325,99 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("OPENAI_API_KEY is empty"), "{error}");
+    }
+
+    fn make_anthropic_launcher() -> BuiltLauncher {
+        build_anthropic_launcher(
+            "claude-test",
+            "test-key-not-real".to_string(),
+            reqwest::Client::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn anthropic_launcher_resolves_explicit_model_on_anthropic_connection() {
+        let launcher = make_anthropic_launcher();
+        assert_eq!(launcher.alias, "claude-test");
+        assert_eq!(launcher.limits, PRODUCTION_LIMITS);
+        let address = ModelAddress {
+            model: "claude-test".to_string(),
+            connection: ANTHROPIC_CONNECTION_ID.to_string(),
+        };
+        assert_eq!(launcher.resolver.resolve(None).unwrap(), address);
+        assert_eq!(
+            launcher.resolver.resolve(Some("claude-test")).unwrap(),
+            address
+        );
+        // Exact alias resolution: no substitution, no fallback.
+        assert!(launcher.resolver.resolve(Some("gpt-other")).is_err());
+        assert!(launcher.resolver.resolve(Some("default")).is_ok());
+        let entry = &launcher.catalog.entries()[0];
+        assert_eq!(entry.provider, ANTHROPIC_PROVIDER);
+        assert_eq!(entry.kind, ConnectionKind::ApiKey);
+        assert_eq!(entry.connection_id, ANTHROPIC_CONNECTION_ID);
+        assert_eq!(entry.limits, PRODUCTION_LIMITS);
+    }
+
+    #[test]
+    fn anthropic_launcher_rejects_empty_key_without_echoing() {
+        let error =
+            build_anthropic_launcher("claude-test", "  ".to_string(), reqwest::Client::new())
+                .err()
+                .unwrap();
+        assert!(error.contains("ANTHROPIC_API_KEY is empty"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn anthropic_direct_model_rejects_unknown_alias_and_cancellation() {
+        let launcher = make_anthropic_launcher();
+        // The production direct path shape (injected direct model
+        // over a Model + the launcher's catalog resolver, as
+        // headless builds it), but over a strict scripted model
+        // that panics if attempted: unknown aliases fail at
+        // resolution and cancelled calls fail before resolution,
+        // so neither a model attempt nor any send can happen.
+        struct NeverAttemptedModel;
+        impl Model for NeverAttemptedModel {
+            fn attempt(
+                &self,
+                _req: Arc<Request>,
+                _cancel: CancelToken,
+                _emit: Arc<dyn Fn(Preview) + Send + Sync>,
+            ) -> Pending<'_, Result<Reply, ModelError>> {
+                panic!("strict scripted model must not be attempted")
+            }
+        }
+        let direct = mote::runtime::InjectedDirectModel::new(
+            Arc::new(NeverAttemptedModel),
+            launcher.resolver.clone(),
+            Arc::new(|_| {}),
+        );
+        let outcome = direct
+            .request(
+                mote::contracts::DirectRequest {
+                    model: Some("bogus".to_string()),
+                    input: vec![],
+                    tools: vec![],
+                },
+                CancelToken::new(),
+            )
+            .await;
+        assert!(outcome.is_err());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let outcome = direct
+            .request(
+                mote::contracts::DirectRequest {
+                    model: None,
+                    input: vec![],
+                    tools: vec![],
+                },
+                cancelled,
+            )
+            .await;
+        assert!(matches!(outcome, Err(Fault::Cancelled)));
     }
 
     #[tokio::test]

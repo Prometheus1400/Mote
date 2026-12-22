@@ -46,6 +46,12 @@ pub enum CallbackKind {
     StoreRead,
     StoreFork,
     StoreAppend,
+    ViewRender,
+    ViewAction,
+    EditorInput,
+    AutocompleteContribute,
+    AutocompleteFilter,
+    AutocompleteRanker,
     Export,
 }
 

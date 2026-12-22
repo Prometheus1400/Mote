@@ -55,9 +55,11 @@ use crate::commands::{
     normalize_command_name,
 };
 use crate::contracts::{
-    Availability, ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest, Entry,
-    ExtensionEntry, Fault, Generation, JsonValue, MessageData, OutcomeData, Pending, RecordData,
-    ReplyData, ResultOf, StoreHandle, TokenEstimator, ToolContext,
+    ActionScope, AutocompleteContributorRef, AutocompleteFilterRef, AutocompleteRankerRef,
+    Availability, ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest,
+    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, OutcomeData,
+    Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle, TokenEstimator,
+    ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
 };
 use crate::extensions::{RoleChoice, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
@@ -67,6 +69,13 @@ use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOw
 pub const ROLE_CONTEXT_MANAGER: &str = "context.manager";
 pub const ROLE_SESSION_STORE: &str = "session.store";
 pub const ROLE_PROMPT_BUILDER: &str = "prompt.builder";
+/// Exclusive role for the composer editor (6A hook, decision 0026):
+/// at most one owner wins; Rust keeps the editing state.
+pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
+/// Exclusive role for the autocomplete ranker (6A hook, decision
+/// 0031): exactly one owner orders suggestions; contributors and
+/// filters remain independent.
+pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
 /// Owner attributed to inline registrations made directly by `init.luau`.
 pub const INIT_OWNER: &str = "init";
@@ -379,6 +388,301 @@ impl Loaded {
         }
         results
     }
+
+    // --- Phase 6A views/actions/editor/autocomplete hooks ---
+
+    /// Live diagnostics (load-time snapshot plus anything recorded
+    /// since, e.g. failed listener/invoke deliveries).
+    pub fn live_diagnostics(&self) -> Vec<Diagnostic> {
+        self.shared.diagnostics.lock().unwrap().clone()
+    }
+
+    pub fn view_registrations(&self) -> Vec<ViewRegistration> {
+        self.shared.views.lock().unwrap().clone()
+    }
+
+    pub fn action_registrations(&self) -> Vec<ViewActionRegistration> {
+        self.shared.actions.lock().unwrap().clone()
+    }
+
+    pub fn editor_refs(&self) -> Vec<EditorRef> {
+        self.shared.editors.lock().unwrap().clone()
+    }
+
+    /// The selected composer editor (role `composer.editor`), if any
+    /// owner won exclusive resolution.
+    pub fn selected_editor(&self) -> Option<EditorRef> {
+        let owner = self.selected(ROLE_COMPOSER_EDITOR)?;
+        self.editor_refs()
+            .into_iter()
+            .find(|editor| editor.owner == owner)
+    }
+
+    pub fn autocomplete_contributors(&self) -> Vec<AutocompleteContributorRef> {
+        self.shared
+            .autocomplete_contributors
+            .lock()
+            .unwrap()
+            .clone()
+    }
+
+    pub fn autocomplete_filters(&self) -> Vec<AutocompleteFilterRef> {
+        self.shared.autocomplete_filters.lock().unwrap().clone()
+    }
+
+    pub fn autocomplete_ranker_refs(&self) -> Vec<AutocompleteRankerRef> {
+        self.shared.autocomplete_rankers.lock().unwrap().clone()
+    }
+
+    /// The selected autocomplete ranker (role `autocomplete.ranker`).
+    pub fn selected_ranker(&self) -> Option<AutocompleteRankerRef> {
+        let owner = self.selected(ROLE_AUTOCOMPLETE_RANKER)?;
+        self.autocomplete_ranker_refs()
+            .into_iter()
+            .find(|ranker| ranker.owner == owner)
+    }
+
+    /// Drain coalesced refresh requests for the current generation.
+    /// Requests stamped with an older generation are discarded:
+    /// generation isolation means a pre-reload request never renders
+    /// into the new VM's snapshot.
+    pub fn drain_refresh_requests(&self) -> Vec<RefreshRequest> {
+        self.take_refresh_requests(self.host.generation())
+    }
+
+    /// Remove queued requests stamped `generation` or older and
+    /// return the `generation` ones. Newer-generation requests stay
+    /// queued for the waiter that owns that generation.
+    fn take_refresh_requests(&self, generation: Generation) -> Vec<RefreshRequest> {
+        let mut queue = self.shared.refresh_queue.lock().unwrap();
+        let mut taken = Vec::new();
+        queue.retain(|req| {
+            if req.generation == generation {
+                taken.push(req.clone());
+                false
+            } else if req.generation < generation {
+                false // stale: discard (generation isolation)
+            } else {
+                true // newer: leave for its own generation's waiter
+            }
+        });
+        taken
+    }
+
+    /// True if any queued request is stamped `generation`.
+    fn has_refresh(&self, generation: Generation) -> bool {
+        self.shared
+            .refresh_queue
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|req| req.generation == generation)
+    }
+
+    /// Wait until coalesced refresh requests for the current
+    /// generation are queued — the idle event loop's no-polling
+    /// wakeup. Returns `true` when requests are ready to drain via
+    /// [`Loaded::drain_refresh_requests`] (this does *not* drain);
+    /// returns `false` when the generation retired while waiting
+    /// (the host's cancellation token fired), in which case the
+    /// caller must re-read the current host instead of rendering.
+    /// Interest is registered with the notify endpoint *before*
+    /// the queue is checked, so a request queued concurrently with
+    /// the check is never missed. Only committed requests can wake
+    /// this (setup-time requests queue on commit; rolled-back
+    /// setups never queue). No lock is held across the await.
+    pub async fn wait_for_refresh(&self) -> bool {
+        let generation = self.host.generation();
+        let cancel = self.host.cancel_token();
+        loop {
+            let notified = self.shared.refresh_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if cancel.is_cancelled() || self.host.generation() != generation {
+                return false;
+            }
+            if self.has_refresh(generation) {
+                return true;
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = cancel.cancelled() => return false,
+            }
+        }
+    }
+
+    fn invoke_with(
+        &self,
+        owner: &str,
+        export: &str,
+        kind: CallbackKind,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> Pending<'_, ResultOf<JsonValue>> {
+        let generation = self.host.generation();
+        let cancel = self.host.cancel_token();
+        let services = services.unwrap_or_else(|| {
+            HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator))
+        });
+        let req = InvokeRequest::new(generation, cancel, owner, export, kind, args)
+            .with_services(services);
+        self.host.invoke(req)
+    }
+
+    /// Render one registered view (kind `ViewRender`). The displayed
+    /// target identity is re-validated against the live registration
+    /// before invoking; invoking an unregistered/removed view is an
+    /// `Invalid` fault and Luau is never called. The returned
+    /// snapshot carries a fresh per-(owner, view) revision.
+    pub async fn refresh_view(
+        &self,
+        owner: &str,
+        view_id: &str,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<ViewSnapshot> {
+        let registration = self
+            .view_registrations()
+            .into_iter()
+            .find(|view| view.owner == owner && view.view_id == view_id)
+            .ok_or_else(|| {
+                Fault::Invalid(format!("view '{view_id}' is not registered by '{owner}'"))
+            })?;
+        let generation = self.host.generation();
+        let tree = self
+            .invoke_with(
+                owner,
+                &registration.export,
+                CallbackKind::ViewRender,
+                args,
+                services,
+            )
+            .await?;
+        // Generation isolation: a callback that raced a reload must
+        // not surface a snapshot stamped into the new generation.
+        if self.host.generation() != generation {
+            return Err(Fault::Cancelled);
+        }
+        let revision = self.shared.next_view_revision(owner, view_id);
+        Ok(ViewSnapshot {
+            owner: owner.to_string(),
+            view_id: view_id.to_string(),
+            generation,
+            revision,
+            tree,
+        })
+    }
+
+    /// Invoke one named action (kind `ViewAction`). Registration is
+    /// re-validated at invoke time; if the displayed target has
+    /// disappeared the action is a no-op error, never a call into a
+    /// stale export (decision 0049).
+    pub async fn invoke_action(
+        &self,
+        owner: &str,
+        action_name: &str,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<JsonValue> {
+        let registration = self
+            .action_registrations()
+            .into_iter()
+            .find(|action| action.owner == owner && action.action_name == action_name)
+            .ok_or_else(|| {
+                Fault::Invalid(format!(
+                    "action '{action_name}' is not registered by '{owner}'"
+                ))
+            })?;
+        self.invoke_with(
+            owner,
+            &registration.export,
+            CallbackKind::ViewAction,
+            args,
+            services,
+        )
+        .await
+    }
+
+    /// Offer an editing input to the selected editor (kind
+    /// `EditorInput`). Returns the editor's result (handled/deferred
+    /// is frontend interpretation in 6B); `None` when no editor is
+    /// selected, meaning the input defers unchanged.
+    pub async fn handle_editor_input(
+        &self,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<Option<JsonValue>> {
+        let Some(editor) = self.selected_editor() else {
+            return Ok(None);
+        };
+        let result = self
+            .invoke_with(
+                &editor.owner,
+                &editor.export,
+                CallbackKind::EditorInput,
+                args,
+                services,
+            )
+            .await?;
+        Ok(Some(result))
+    }
+
+    /// Invoke one autocomplete contributor (kind
+    /// `AutocompleteContribute`); contributors are independent.
+    pub async fn invoke_autocomplete_contributor(
+        &self,
+        contributor: &AutocompleteContributorRef,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<JsonValue> {
+        self.invoke_with(
+            &contributor.owner,
+            &contributor.export,
+            CallbackKind::AutocompleteContribute,
+            args,
+            services,
+        )
+        .await
+    }
+
+    /// Invoke one autocomplete filter (kind `AutocompleteFilter`).
+    pub async fn invoke_autocomplete_filter(
+        &self,
+        filter: &AutocompleteFilterRef,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<JsonValue> {
+        self.invoke_with(
+            &filter.owner,
+            &filter.export,
+            CallbackKind::AutocompleteFilter,
+            args,
+            services,
+        )
+        .await
+    }
+
+    /// Invoke the selected ranker (kind `AutocompleteRanker`);
+    /// `None` when no ranker was selected (contributor order stands).
+    pub async fn invoke_autocomplete_ranker(
+        &self,
+        args: Vec<JsonValue>,
+        services: Option<HostServices>,
+    ) -> ResultOf<Option<JsonValue>> {
+        let Some(ranker) = self.selected_ranker() else {
+            return Ok(None);
+        };
+        let result = self
+            .invoke_with(
+                &ranker.owner,
+                &ranker.export,
+                CallbackKind::AutocompleteRanker,
+                args,
+                services,
+            )
+            .await?;
+        Ok(Some(result))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +715,20 @@ struct PendingRegs {
     tool_defs: Vec<(String, String, Availability)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
+    views: Vec<(String, String, bool, Value)>,
+    actions: Vec<(
+        String,
+        Option<String>,
+        ActionScope,
+        Option<String>,
+        i64,
+        Value,
+    )>,
+    editors: Vec<Value>,
+    autocomplete_contributors: Vec<(String, Value)>,
+    autocomplete_filters: Vec<Value>,
+    autocomplete_rankers: Vec<Value>,
+    refreshes: Vec<(String, Generation)>,
 }
 
 struct ListenerInfo {
@@ -456,6 +774,19 @@ struct Shared {
     tool_filters: Mutex<Vec<ToolFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
     commands: Mutex<Vec<PluginCommand>>,
+    views: Mutex<Vec<ViewRegistration>>,
+    actions: Mutex<Vec<ViewActionRegistration>>,
+    editors: Mutex<Vec<EditorRef>>,
+    autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
+    autocomplete_filters: Mutex<Vec<AutocompleteFilterRef>>,
+    autocomplete_rankers: Mutex<Vec<AutocompleteRankerRef>>,
+    refresh_queue: Mutex<Vec<RefreshRequest>>,
+    /// Signalled on every effective [`Shared::queue_refresh`] push.
+    /// Waiters register interest *before* checking the queue
+    /// (`Notified::enable`), so a push racing the check is never
+    /// missed.
+    refresh_notify: tokio::sync::Notify,
+    view_revisions: Mutex<BTreeMap<(String, String), u64>>,
     events: Mutex<EventQueue>,
     /// Weak on purpose: the owner task holds this `Shared` (through the
     /// closures in the VM) and the drainer needs the handle, so a
@@ -484,6 +815,15 @@ impl Shared {
             tool_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
+            views: Mutex::new(Vec::new()),
+            actions: Mutex::new(Vec::new()),
+            editors: Mutex::new(Vec::new()),
+            autocomplete_contributors: Mutex::new(Vec::new()),
+            autocomplete_filters: Mutex::new(Vec::new()),
+            autocomplete_rankers: Mutex::new(Vec::new()),
+            refresh_queue: Mutex::new(Vec::new()),
+            refresh_notify: tokio::sync::Notify::new(),
+            view_revisions: Mutex::new(BTreeMap::new()),
             events: Mutex::new(EventQueue::default()),
             handle: Mutex::new(None),
             counter: AtomicU64::new(0),
@@ -601,6 +941,79 @@ impl Shared {
                 complete_export,
             });
         }
+        for (view_id, area, focusable, value) in pending.views {
+            let export = format!("view.{view_id}.render");
+            self.insert_function(owner, &export, value);
+            let mut views = self.views.lock().unwrap();
+            views.retain(|view| !(view.owner == owner && view.view_id == view_id));
+            views.push(ViewRegistration {
+                owner: owner.to_string(),
+                view_id,
+                area,
+                focusable,
+                export,
+            });
+        }
+        for (action_name, view_id, scope, shortcut, priority, value) in pending.actions {
+            let export = format!("action.{action_name}");
+            self.insert_function(owner, &export, value);
+            let mut actions = self.actions.lock().unwrap();
+            actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
+            actions.push(ViewActionRegistration {
+                owner: owner.to_string(),
+                action_name,
+                view_id,
+                scope,
+                shortcut,
+                priority,
+                export,
+            });
+        }
+        for value in pending.editors {
+            let export = "editor.input".to_string();
+            self.insert_function(owner, &export, value);
+            let mut editors = self.editors.lock().unwrap();
+            editors.retain(|editor| editor.owner != owner);
+            editors.push(EditorRef {
+                owner: owner.to_string(),
+                export,
+            });
+        }
+        for (source, value) in pending.autocomplete_contributors {
+            let export = format!("autocomplete.contribute:{source}");
+            self.insert_function(owner, &export, value);
+            let mut contributors = self.autocomplete_contributors.lock().unwrap();
+            contributors.retain(|c| !(c.owner == owner && c.source == source));
+            contributors.push(AutocompleteContributorRef {
+                owner: owner.to_string(),
+                source,
+                export,
+            });
+        }
+        for value in pending.autocomplete_filters {
+            let export = format!("autocomplete.filter:{}", self.next_id());
+            self.insert_function(owner, &export, value);
+            self.autocomplete_filters
+                .lock()
+                .unwrap()
+                .push(AutocompleteFilterRef {
+                    owner: owner.to_string(),
+                    export,
+                });
+        }
+        for value in pending.autocomplete_rankers {
+            let export = "autocomplete.ranker".to_string();
+            self.insert_function(owner, &export, value);
+            let mut rankers = self.autocomplete_rankers.lock().unwrap();
+            rankers.retain(|ranker| ranker.owner != owner);
+            rankers.push(AutocompleteRankerRef {
+                owner: owner.to_string(),
+                export,
+            });
+        }
+        for (view_id, generation) in pending.refreshes {
+            self.queue_refresh(owner, &view_id, generation);
+        }
         if !pending.candidates.is_empty() {
             let mut candidates = self.candidates.lock().unwrap();
             for role in pending.candidates {
@@ -614,6 +1027,41 @@ impl Shared {
             .lock()
             .unwrap()
             .insert(owner.to_string());
+    }
+
+    /// Queue one refresh, coalesced per (owner, view): repeat
+    /// requests for a view already pending are dropped (decision
+    /// 0048 per-frame coalescing).
+    fn queue_refresh(&self, owner: &str, view_id: &str, generation: Generation) {
+        {
+            let mut queue = self.refresh_queue.lock().unwrap();
+            // Coalesce within a generation only: a stale-generation
+            // pending entry must not swallow a current-generation
+            // request (the drain discards the stale one).
+            if queue.iter().any(|req| {
+                req.owner == owner && req.view_id == view_id && req.generation == generation
+            }) {
+                return;
+            }
+            queue.push(RefreshRequest {
+                owner: owner.to_string(),
+                view_id: view_id.to_string(),
+                generation,
+            });
+        }
+        // Only committed requests reach here: setup-time requests
+        // sit in the pending transaction and are applied on commit
+        // (rolled-back setups never queue nor notify).
+        self.refresh_notify.notify_waiters();
+    }
+
+    fn next_view_revision(&self, owner: &str, view_id: &str) -> u64 {
+        let mut revisions = self.view_revisions.lock().unwrap();
+        let entry = revisions
+            .entry((owner.to_string(), view_id.to_string()))
+            .or_insert(0);
+        *entry += 1;
+        *entry
     }
 
     /// Generation/token stamp for a newly queued event: the emitting
@@ -832,6 +1280,132 @@ impl PluginCtx {
                         ..PendingRegs::default()
                     },
                 );
+            }
+        }
+    }
+
+    fn add_view(&self, view_id: String, area: String, focusable: bool, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.views.push((view_id, area, focusable, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        views: vec![(view_id, area, focusable, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_action(
+        &self,
+        action_name: String,
+        view_id: Option<String>,
+        scope: ActionScope,
+        shortcut: Option<String>,
+        priority: i64,
+        value: Value,
+    ) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => {
+                pending
+                    .actions
+                    .push((action_name, view_id, scope, shortcut, priority, value))
+            }
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        actions: vec![(action_name, view_id, scope, shortcut, priority, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_editor(&self, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.editors.push(value),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        editors: vec![value],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_autocomplete_contributor(&self, source: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.autocomplete_contributors.push((source, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        autocomplete_contributors: vec![(source, value)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_autocomplete_filter(&self, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.autocomplete_filters.push(value),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        autocomplete_filters: vec![value],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_autocomplete_ranker(&self, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.autocomplete_rankers.push(value),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        autocomplete_rankers: vec![value],
+                        candidates: vec![ROLE_AUTOCOMPLETE_RANKER.to_string()],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn request_refresh(&self, view_id: String, generation: Generation) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.refreshes.push((view_id, generation)),
+            None => {
+                drop(pending);
+                self.shared.queue_refresh(&self.owner, &view_id, generation);
             }
         }
     }
@@ -1620,6 +2194,261 @@ fn make_mote_table(
             lua.create_function(move |_lua, func: Function| {
                 c.add_contribution(Value::Function(func));
                 Ok(())
+            })?,
+        )?;
+    }
+    // --- views, actions, editor, autocomplete (Phase 6A hooks) ---
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_view",
+            lua.create_function(move |_lua, args: MultiValue| {
+                let values: Vec<Value> = args.into_iter().collect();
+                let (view_id, area, focusable, func) = match values.as_slice() {
+                    [Value::Table(table), Value::Function(func)] => {
+                        let view_id = table
+                            .get::<Option<String>>("id")?
+                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
+                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
+                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
+                        let area = table
+                            .get::<Option<String>>("area")?
+                            .unwrap_or_else(|| "main".to_string());
+                        let focusable =
+                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
+                        (view_id, area, focusable, func.clone())
+                    }
+                    [Value::String(id), Value::Function(func)] => {
+                        (id.to_str()?.to_string(), "main".to_string(), false, func.clone())
+                    }
+                    [Value::String(id), Value::Table(opts), Value::Function(func)] => {
+                        let area = opts
+                            .get::<Option<String>>("area")?
+                            .unwrap_or_else(|| "main".to_string());
+                        let focusable =
+                            opts.get::<Option<bool>>("focusable")?.unwrap_or(false);
+                        (id.to_str()?.to_string(), area, focusable, func.clone())
+                    }
+                    [Value::Table(table)] => {
+                        let view_id = table
+                            .get::<Option<String>>("id")?
+                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
+                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
+                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
+                        let mut found = None;
+                        for field in ["render", "draw", "view", "handler"] {
+                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                                found = Some(func);
+                                break;
+                            }
+                        }
+                        let func = found.ok_or_else(|| {
+                            runtime_err("register_view table needs a render function")
+                        })?;
+                        let area = table
+                            .get::<Option<String>>("area")?
+                            .unwrap_or_else(|| "main".to_string());
+                        let focusable =
+                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
+                        (view_id, area, focusable, func)
+                    }
+                    _ => {
+                        return Err(runtime_err("mote.register_view expects (id, fn), (id, opts, fn) or ({id=..., render=fn, ...})"));
+                    }
+                };
+                if view_id.is_empty() {
+                    return Err(runtime_err("register_view: view id must not be empty"));
+                }
+                c.add_view(view_id, area, focusable, Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_action",
+            lua.create_function(move |_lua, args: MultiValue| {
+                let values: Vec<Value> = args.into_iter().collect();
+                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64)> {
+                    let view_id = table
+                        .get::<Option<String>>("view")?
+                        .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
+                    let scope = match table.get::<Option<String>>("scope")? {
+                        Some(text) if text == "global" => ActionScope::Global,
+                        Some(text) if text == "local" => ActionScope::Local,
+                        Some(other) => {
+                            return Err(runtime_err(format!(
+                                "register_action scope must be \"local\" or \"global\", got \"{other}\""
+                            )))
+                        }
+                        None => ActionScope::Local,
+                    };
+                    let shortcut = table
+                        .get::<Option<String>>("shortcut")?
+                        .or_else(|| table.get::<Option<String>>("key").ok().flatten());
+                    let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
+                    Ok((view_id, scope, shortcut, priority))
+                };
+                let (name, view_id, scope, shortcut, priority, func) = match values.as_slice() {
+                    [Value::String(name), Value::Function(func)] => (
+                        name.to_str()?.to_string(),
+                        None,
+                        ActionScope::Local,
+                        None,
+                        0,
+                        func.clone(),
+                    ),
+                    [Value::String(name), Value::Function(func), Value::Table(opts)] => {
+                        let (view_id, scope, shortcut, priority) = parse_opts(opts)?;
+                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, func.clone())
+                    }
+                    [Value::Table(table)] => {
+                        let name = table
+                            .get::<Option<String>>("name")?
+                            .or_else(|| table.get::<Option<String>>("action").ok().flatten())
+                            .ok_or_else(|| runtime_err("register_action table needs a name"))?;
+                        let mut found = None;
+                        for field in ["handler", "execute", "run", "action", "fn"] {
+                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                                found = Some(func);
+                                break;
+                            }
+                        }
+                        let func = found.ok_or_else(|| {
+                            runtime_err("register_action table needs a handler function")
+                        })?;
+                        let (view_id, scope, shortcut, priority) = parse_opts(table)?;
+                        (name, view_id, scope, shortcut, priority, func)
+                    }
+                    _ => {
+                        return Err(runtime_err("mote.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
+                    }
+                };
+                if name.is_empty() {
+                    return Err(runtime_err("register_action: action name must not be empty"));
+                }
+                c.add_action(name, view_id, scope, shortcut, priority, Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_editor = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, value: Value| {
+                let func = match &value {
+                    Value::Function(func) => func.clone(),
+                    Value::Table(table) => {
+                        let mut found = None;
+                        for field in ["input", "handle", "handle_input", "on_input"] {
+                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                                found = Some(func);
+                                break;
+                            }
+                        }
+                        found.ok_or_else(|| {
+                            runtime_err("register_editor table needs an input function")
+                        })?
+                    }
+                    _ => {
+                        return Err(runtime_err(
+                            "mote.register_editor expects a function or {input=fn}",
+                        ));
+                    }
+                };
+                c.add_candidate(ROLE_COMPOSER_EDITOR.to_string());
+                c.add_editor(Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "register_editor",
+            lua.create_function(make_editor(c.clone()))?,
+        )?;
+        mote.raw_set(
+            "register_composer_editor",
+            lua.create_function(make_editor(c))?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_contributor = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, (source, func): (String, Function)| {
+                c.add_autocomplete_contributor(source, Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "register_autocomplete_contributor",
+            lua.create_function(make_contributor(c.clone()))?,
+        )?;
+        mote.raw_set(
+            "autocomplete_contributor",
+            lua.create_function(make_contributor(c.clone()))?,
+        )?;
+        mote.raw_set(
+            "contribute_autocomplete",
+            lua.create_function(make_contributor(c))?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_filter = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, func: Function| {
+                c.add_autocomplete_filter(Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "register_autocomplete_filter",
+            lua.create_function(make_filter(c.clone()))?,
+        )?;
+        mote.raw_set("autocomplete_filter", lua.create_function(make_filter(c))?)?;
+    }
+    {
+        let c = ctx.clone();
+        let make_ranker = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, func: Function| {
+                c.add_candidate(ROLE_AUTOCOMPLETE_RANKER.to_string());
+                c.add_autocomplete_ranker(Value::Function(func));
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "register_autocomplete_ranker",
+            lua.create_function(make_ranker(c.clone()))?,
+        )?;
+        mote.raw_set(
+            "set_autocomplete_ranker",
+            lua.create_function(make_ranker(c.clone()))?,
+        )?;
+        mote.raw_set("autocomplete_ranker", lua.create_function(make_ranker(c))?)?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "request_refresh",
+            lua.create_async_function(move |lua: Lua, view_id: String| {
+                let c = c.clone();
+                async move {
+                    let generation = c
+                        .shared
+                        .services_for(&lua)
+                        .map(|services| services.generation)
+                        .or_else(|| {
+                            c.shared
+                                .handle
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .and_then(Weak::upgrade)
+                                .map(|handle| handle.generation())
+                        })
+                        .unwrap_or(1);
+                    c.request_refresh(view_id, generation);
+                    Ok(())
+                }
             })?,
         )?;
     }
@@ -2913,6 +3742,8 @@ async fn load_inner(
             ROLE_CONTEXT_MANAGER.to_string(),
             ROLE_SESSION_STORE.to_string(),
             ROLE_PROMPT_BUILDER.to_string(),
+            ROLE_COMPOSER_EDITOR.to_string(),
+            ROLE_AUTOCOMPLETE_RANKER.to_string(),
         ];
         for role in candidates.keys().chain(explicit.keys()) {
             if !roles.contains(role) {
@@ -6066,5 +6897,344 @@ return {
             }
             other => panic!("expected extension entries, got {other:?}"),
         }
+    }
+
+    // ---- Phase 6A: views, actions, editor, autocomplete ----
+
+    #[tokio::test]
+    async fn views_and_actions_register_refresh_and_rollback() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "good",
+                    r#"return { setup = function()
+                        mote.register_view({ id = "status", area = "sidebar", focusable = true,
+                            render = function(who) return { lines = { "hi " .. (who or "?") } } end })
+                        mote.register_action("refresh-now", function() return "refreshed" end,
+                            { view = "status", scope = "global", shortcut = "ctrl-r", priority = 3 })
+                        mote.request_refresh("status")
+                        mote.request_refresh("status")
+                    end }"#,
+                ),
+                (
+                    "bad",
+                    r#"return { setup = function()
+                        mote.register_view("doomed", function() return {} end)
+                        error("boom")
+                    end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        // Failed setup rolled back its view; the good owner committed.
+        let views = loaded.view_registrations();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].owner, "good");
+        assert_eq!(views[0].view_id, "status");
+        assert_eq!(views[0].area, "sidebar");
+        assert!(views[0].focusable);
+        assert_eq!(views[0].export, "view.status.render");
+        assert!(
+            loaded
+                .live_diagnostics()
+                .iter()
+                .any(|d| d.owner.as_deref() == Some("bad"))
+        );
+        let actions = loaded.action_registrations();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].scope, ActionScope::Global);
+        assert_eq!(actions[0].shortcut.as_deref(), Some("ctrl-r"));
+        assert_eq!(actions[0].priority, 3);
+        // Two setup-time refresh requests coalesced into one.
+        let drained = loaded.drain_refresh_requests();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].view_id, "status");
+        // Render + action invoke through the host with revisions.
+        let snap = loaded
+            .refresh_view("good", "status", vec![json!("x")], None)
+            .await
+            .unwrap();
+        assert_eq!(snap.tree, json!({"lines": ["hi x"]}));
+        assert_eq!(snap.revision, 1);
+        let snap2 = loaded
+            .refresh_view("good", "status", vec![json!("y")], None)
+            .await
+            .unwrap();
+        assert_eq!(snap2.revision, 2);
+        assert_eq!(
+            loaded
+                .invoke_action("good", "refresh-now", vec![], None)
+                .await
+                .unwrap(),
+            json!("refreshed")
+        );
+        // Unregistered targets never reach Luau.
+        assert!(matches!(
+            loaded.refresh_view("bad", "doomed", vec![], None).await,
+            Err(Fault::Invalid(_))
+        ));
+        assert!(matches!(
+            loaded.invoke_action("good", "nope", vec![], None).await,
+            Err(Fault::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn editor_and_autocomplete_selection_conflicts_and_invokes() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "solo",
+                r#"return { setup = function()
+                    mote.register_editor(function(key) return { handled = true, key = key } end)
+                    mote.register_autocomplete_contributor("words", function() return { "alpha" } end)
+                    mote.autocomplete_filter(function(items) return items end)
+                    mote.set_autocomplete_ranker(function(items) return items end)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            loaded.selected_editor().map(|e| e.owner),
+            Some("solo".to_string())
+        );
+        assert_eq!(
+            loaded.selected_ranker().map(|r| r.owner),
+            Some("solo".to_string())
+        );
+        assert_eq!(loaded.autocomplete_contributors().len(), 1);
+        assert_eq!(loaded.autocomplete_filters().len(), 1);
+        let handled = loaded
+            .handle_editor_input(vec![json!("tab")], None)
+            .await
+            .unwrap();
+        assert_eq!(handled, Some(json!({"handled": true, "key": "tab"})));
+        let contributor = loaded.autocomplete_contributors()[0].clone();
+        assert_eq!(
+            loaded
+                .invoke_autocomplete_contributor(&contributor, vec![], None)
+                .await
+                .unwrap(),
+            json!(["alpha"])
+        );
+        let filter = loaded.autocomplete_filters()[0].clone();
+        assert_eq!(
+            loaded
+                .invoke_autocomplete_filter(&filter, vec![json!(["a"])], None)
+                .await
+                .unwrap(),
+            json!(["a"])
+        );
+        assert_eq!(
+            loaded
+                .invoke_autocomplete_ranker(vec![json!(["a", "b"])], None)
+                .await
+                .unwrap(),
+            Some(json!(["a", "b"]))
+        );
+
+        // Ambiguous exclusive roles: no selection, diagnostic, never
+        // a load-order tiebreak.
+        let conflicted = load(
+            None,
+            bundled(&[
+                ("ed-a", r#"return { setup = function() mote.register_editor(function() return "a" end) end }"#),
+                ("ed-b", r#"return { setup = function() mote.register_editor(function() return "b" end) end }"#),
+                ("rk-a", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
+                ("rk-b", r#"return { setup = function() mote.set_autocomplete_ranker(function(x) return x end) end }"#),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert!(conflicted.selected_editor().is_none());
+        assert!(conflicted.selected_ranker().is_none());
+        assert!(
+            conflicted
+                .handle_editor_input(vec![], None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            conflicted
+                .invoke_autocomplete_ranker(vec![], None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let messages: Vec<String> = conflicted
+            .live_diagnostics()
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert!(
+            messages.iter().any(|m| m.contains("composer.editor")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("autocomplete.ranker")),
+            "{messages:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_render_and_refresh_are_generation_isolated() {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let view: Arc<dyn HistoryView> = FakeView::blocked_view(
+            Arc::new(Mutex::new(Some(entered_tx))),
+            Arc::new(Mutex::new(Some(release_rx))),
+        );
+        let loaded = Arc::new(
+            load(
+                None,
+                bundled(&[(
+                    "panel",
+                    r#"return { setup = function()
+                        mote.register_view("status", function()
+                            local records = mote.history.read(1, 1)
+                            return { lines = { records[1].entry } }
+                        end)
+                        mote.provide("panel", {
+                            kick = function() mote.request_refresh("status"); return "kicked" end,
+                        })
+                    end }"#,
+                )]),
+            )
+            .await
+            .unwrap(),
+        );
+        // A refresh queued in the current generation drains...
+        assert_eq!(
+            call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+            json!("kicked")
+        );
+        assert_eq!(loaded.drain_refresh_requests().len(), 1);
+        // ...but one queued before a bump is discarded after it.
+        assert_eq!(
+            call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+            json!("kicked")
+        );
+        let spawner = loaded.clone();
+        let generation_1 = loaded.host.generation();
+        let mut services = HostServices::new(
+            generation_1,
+            loaded.host.cancel_token(),
+            Arc::new(CharEstimator),
+        );
+        services.history = Some(view);
+        let pending = tokio::spawn(async move {
+            spawner
+                .refresh_view("panel", "status", vec![], Some(services))
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .expect("render should reach its history read")
+            .unwrap();
+        loaded.host.bump_generation();
+        let _ = release_tx.send(());
+        let stale = pending.await.unwrap();
+        assert!(
+            matches!(stale, Err(Fault::Cancelled)),
+            "pending render across bump: {stale:?}"
+        );
+        assert!(loaded.drain_refresh_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_for_refresh_wakes_without_missed_wake() {
+        use std::task::Poll;
+        let loaded = Arc::new(
+            load(
+                None,
+                bundled(&[
+                    (
+                        "panel",
+                        r#"return { setup = function()
+                            mote.register_view("status", function() return { lines = {} } end)
+                            mote.provide("panel", {
+                                kick = function() mote.request_refresh("status"); return "kicked" end,
+                            })
+                        end }"#,
+                    ),
+                    (
+                        "doomed",
+                        r#"return { setup = function()
+                            mote.request_refresh("status")
+                            error("boom")
+                        end }"#,
+                    ),
+                ]),
+            )
+            .await
+            .unwrap(),
+        );
+        // Rolled-back setup never queued: a single poll stays pending
+        // (deterministic, no wall-clock negative waits).
+        let mut wait = Box::pin(loaded.wait_for_refresh());
+        assert!(
+            matches!(futures_util::poll!(&mut wait), Poll::Pending),
+            "rolled-back refresh must not wake"
+        );
+        assert!(loaded.drain_refresh_requests().is_empty());
+        // Producer first: two kicks coalesce; the waiter returns true
+        // without draining — the requests stay for the drainer.
+        for _ in 0..2 {
+            assert_eq!(
+                call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+                json!("kicked")
+            );
+        }
+        assert!(
+            matches!(futures_util::poll!(&mut wait), Poll::Ready(true)),
+            "queued refresh should complete the waiter immediately"
+        );
+        let drained = loaded.drain_refresh_requests();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].generation, loaded.host.generation());
+        // Parked waiter, then a kick completes it with true.
+        let mut wait = Box::pin(loaded.wait_for_refresh());
+        assert!(matches!(futures_util::poll!(&mut wait), Poll::Pending));
+        assert_eq!(
+            call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+            json!("kicked")
+        );
+        assert!(matches!(futures_util::poll!(&mut wait), Poll::Ready(true)));
+        assert_eq!(loaded.drain_refresh_requests().len(), 1);
+        // Retirement wakes a parked waiter with false, even though
+        // no refresh notification ever fires for it.
+        let mut wait = Box::pin(loaded.wait_for_refresh());
+        assert!(matches!(futures_util::poll!(&mut wait), Poll::Pending));
+        loaded.host.bump_generation();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), &mut wait).await,
+            Ok(false),
+            "retired generation must resolve the waiter false"
+        );
+        // Generation isolation: a pre-bump request is not delivered
+        // to a post-bump waiter; a fresh kick wakes it, and the
+        // drain contains only the current-generation request.
+        assert_eq!(
+            call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+            json!("kicked")
+        );
+        loaded.host.bump_generation();
+        let mut wait = Box::pin(loaded.wait_for_refresh());
+        assert!(
+            matches!(futures_util::poll!(&mut wait), Poll::Pending),
+            "stale-generation request must not complete the waiter"
+        );
+        assert_eq!(
+            call_ok(&loaded, "panel", "panel.kick", CallbackKind::Export, vec![]).await,
+            json!("kicked")
+        );
+        assert!(matches!(futures_util::poll!(&mut wait), Poll::Ready(true)));
+        let drained = loaded.drain_refresh_requests();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].generation, loaded.host.generation());
     }
 }

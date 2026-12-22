@@ -8,7 +8,7 @@
 //! options an explicit offline scripted model answers
 //! deterministically (echoing the last user entry), runnable end to
 //! end without credentials or a network and reading no ambient
-//! credentials. `--connection api-key|chatgpt --model ID` selects a
+//! credentials. `--connection api-key|chatgpt|anthropic --model ID` selects a
 //! production provider route exactly (see `src/launcher.rs`); there
 //! is no fallback between routes. Run `--help` for flags.
 
@@ -28,7 +28,7 @@ use mote::providers::auth::{AccountSource, ModelDiscovery, SiwcBackend, SiwcCred
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::transport::ReqwestTransport;
-use mote::providers::{CredentialSource, ProviderDecoder, Transport};
+use mote::providers::{ANTHROPIC_CONNECTION_ID, CredentialSource, ProviderDecoder, Transport};
 use mote::terminal::{LoopConfig, run_real};
 use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
 use mote::tools::{McpServerEntry, ToolOptions};
@@ -44,6 +44,7 @@ Usage:
   mote --headless --invoke NAME [--arg ARG ...]
   mote --connection api-key --model ID [options]
   mote --connection chatgpt --model ID [--account ID] [options]
+  mote --connection anthropic --model ID [options]
   mote --login chatgpt [--account ID]
 
 Options:
@@ -74,13 +75,14 @@ Options:
                        not end in '_'.
   --hide-tool NAME     Hide the named tool from the model;
                        repeatable.
-  --connection NAME    Production provider route: api-key or chatgpt.
-                       Requires --model ID; there is no fallback to
-                       the other route. Without --connection the
-                       offline scripted model runs and no ambient
-                       credentials are read. api-key reads
-                       OPENAI_API_KEY (only for this explicit route);
-                       chatgpt never reads it.
+  --connection NAME    Production provider route: api-key, chatgpt
+                       or anthropic. Requires --model ID; there is
+                       no fallback to another route. Without
+                       --connection the offline scripted model runs
+                       and no ambient credentials are read. api-key
+                       reads OPENAI_API_KEY and anthropic reads
+                       ANTHROPIC_API_KEY (only for the explicit
+                       route named); chatgpt never reads either.
   --model ID           Provider model id for --connection. For
                        chatgpt the id must be discovered for the
                        signed-in account.
@@ -100,6 +102,7 @@ Options:
 enum ConnectionArg {
     ApiKey,
     ChatGpt,
+    Anthropic,
 }
 
 impl ConnectionArg {
@@ -107,6 +110,7 @@ impl ConnectionArg {
         match value {
             "api-key" => Ok(ConnectionArg::ApiKey),
             "chatgpt" => Ok(ConnectionArg::ChatGpt),
+            "anthropic" => Ok(ConnectionArg::Anthropic),
             other => Err(format!("unknown connection {other}\n\n{USAGE}")),
         }
     }
@@ -114,6 +118,7 @@ impl ConnectionArg {
         match self {
             ConnectionArg::ApiKey => API_KEY_CONNECTION_ID,
             ConnectionArg::ChatGpt => CHATGPT_CONNECTION_ID,
+            ConnectionArg::Anthropic => ANTHROPIC_CONNECTION_ID,
         }
     }
 }
@@ -275,6 +280,11 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
                 "--login chatgpt cannot be combined with --connection api-key\n\n{USAGE}"
             ));
         }
+        if cli.connection == Some(ConnectionArg::Anthropic) {
+            return Err(format!(
+                "--login chatgpt cannot be combined with --connection anthropic\n\n{USAGE}"
+            ));
+        }
     }
     if cli.account.as_deref() == Some("") {
         return Err(format!("--account needs a non-empty account id\n\n{USAGE}"));
@@ -365,12 +375,14 @@ impl ModelResolver for ScriptedResolver {
 
 /// The route a run will take. `env_key` is supplied by the caller,
 /// which reads `OPENAI_API_KEY` *only* when the api-key connection
-/// was explicitly chosen — the chatgpt and offline routes never see
-/// it, so ambient credentials cannot leak into those runs.
+/// was explicitly chosen and `ANTHROPIC_API_KEY` *only* when the
+/// anthropic connection was — the chatgpt and offline routes never
+/// see either, so ambient credentials cannot leak into those runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Route {
     Offline,
     ApiKey { key: String },
+    Anthropic { key: String },
     ChatGpt { account: Option<String> },
 }
 
@@ -386,6 +398,16 @@ fn select_route(cli: &Cli, env_key: Option<String>) -> Result<Route, String> {
                         .to_string()
                 })?;
             Ok(Route::ApiKey { key })
+        }
+        Some(ConnectionArg::Anthropic) => {
+            let key = env_key
+                .filter(|key| !key.trim().is_empty())
+                .ok_or_else(|| {
+                    "ANTHROPIC_API_KEY is not set; export it for --connection anthropic, \
+                     or choose another connection"
+                        .to_string()
+                })?;
+            Ok(Route::Anthropic { key })
         }
         Some(ConnectionArg::ChatGpt) => Ok(Route::ChatGpt {
             account: cli.account.clone(),
@@ -478,6 +500,20 @@ fn production_deps() -> Result<launcher::ClientDeps, String> {
     Ok(launcher::ClientDeps { transport, decoder })
 }
 
+/// HTTP client for the Anthropic route, mirroring the production
+/// transport's policy (redirects refused, no protocol retry, bounded
+/// connect/read): the Anthropic adapter owns its send, so the same
+/// no-double-submit guarantees are built into its client here.
+fn anthropic_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|_| "failed to build the HTTP client (http_client_failed)".to_string())
+}
+
 /// Browser sign-in (`--login chatgpt`): start the siwc flow (returning
 /// sign-in for `--account`/the selected account, else a new
 /// registration), open the browser, wait for completion, and persist
@@ -530,11 +566,12 @@ type BuiltRoute = (
 /// this process, used only when `--account` did not pin another.
 async fn build_route(cli: &Cli, login_account: Option<String>) -> Result<BuiltRoute, String> {
     // The environment is read only for the explicitly chosen
-    // api-key route; every other route receives no key at all.
-    let env_key = if cli.connection == Some(ConnectionArg::ApiKey) {
-        std::env::var("OPENAI_API_KEY").ok()
-    } else {
-        None
+    // api-key/anthropic route named by --connection; every other
+    // route receives no key at all.
+    let env_key = match cli.connection {
+        Some(ConnectionArg::ApiKey) => std::env::var("OPENAI_API_KEY").ok(),
+        Some(ConnectionArg::Anthropic) => std::env::var("ANTHROPIC_API_KEY").ok(),
+        _ => None,
     };
     let model_id = cli.model.clone().unwrap_or_default();
     match select_route(cli, env_key)? {
@@ -557,6 +594,21 @@ async fn build_route(cli: &Cli, login_account: Option<String>) -> Result<BuiltRo
                 ConnectionArg::ApiKey.connection_id()
             );
             let built = launcher::build_api_key_launcher(&model_id, key, production_deps()?)?;
+            Ok((
+                built.model,
+                built.resolver,
+                Some(built.alias),
+                built.limits,
+                label,
+            ))
+        }
+        Route::Anthropic { key } => {
+            let label = format!(
+                "provider {} model {model_id}",
+                ConnectionArg::Anthropic.connection_id()
+            );
+            let built =
+                launcher::build_anthropic_launcher(&model_id, key, anthropic_http_client()?)?;
             Ok((
                 built.model,
                 built.resolver,
@@ -801,8 +853,23 @@ async fn open_and_run(
     if let Some(id) = headless.session_id() {
         eprintln!("mote: session {id} (resume with --session {id})");
     }
-    for diagnostic in headless.command_diagnostics() {
+    let command_diagnostics = headless.command_diagnostics();
+    for diagnostic in &command_diagnostics {
         eprintln!("mote: command diagnostic: {diagnostic}");
+    }
+    // Plugin setup/load warnings collected at VM open are not part
+    // of the registry diagnostics above; surface them here, before
+    // the terminal takes over, so interactive startup shows them
+    // too. Registry messages routed into diagnostics() at VM open
+    // were already printed above and are not repeated.
+    for diagnostic in headless.diagnostics() {
+        if command_diagnostics.contains(&diagnostic.message) {
+            continue;
+        }
+        match &diagnostic.owner {
+            Some(owner) => eprintln!("mote: diagnostic: {owner}: {}", diagnostic.message),
+            None => eprintln!("mote: diagnostic: {}", diagnostic.message),
+        }
     }
     if cli.headless {
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
@@ -864,6 +931,14 @@ mod tests {
         assert_eq!(cli.connection, Some(ConnectionArg::ApiKey));
         assert_eq!(cli.model.as_deref(), Some("gpt-y"));
 
+        let cli = parse(&["--connection", "anthropic", "--model", "claude-x"]).unwrap();
+        assert_eq!(cli.connection, Some(ConnectionArg::Anthropic));
+        assert_eq!(cli.model.as_deref(), Some("claude-x"));
+        assert_eq!(
+            ConnectionArg::Anthropic.connection_id(),
+            ANTHROPIC_CONNECTION_ID
+        );
+
         let cli = parse(&["--login", "chatgpt"]).unwrap();
         assert_eq!(cli.login.as_deref(), Some("chatgpt"));
         assert_eq!(cli.connection, None);
@@ -876,6 +951,7 @@ mod tests {
             vec!["--model", "gpt-x"],
             vec!["--connection", "chatgpt"],
             vec!["--connection", "api-key"],
+            vec!["--connection", "anthropic"],
             vec!["--login", "api-key"],
             vec![
                 "--login",
@@ -884,6 +960,22 @@ mod tests {
                 "api-key",
                 "--model",
                 "gpt-x",
+            ],
+            vec![
+                "--login",
+                "chatgpt",
+                "--connection",
+                "anthropic",
+                "--model",
+                "claude-x",
+            ],
+            vec![
+                "--connection",
+                "anthropic",
+                "--model",
+                "claude-x",
+                "--account",
+                "acct-1",
             ],
             vec![
                 "--connection",
@@ -1020,6 +1112,29 @@ mod tests {
                 key: "test-key-not-real".to_string()
             }
         );
+    }
+
+    #[test]
+    fn route_selection_anthropic_requires_the_explicit_env_key() {
+        let cli = cli_with(Some(ConnectionArg::Anthropic));
+        let missing = select_route(&cli, None).unwrap_err();
+        assert!(
+            missing.contains("ANTHROPIC_API_KEY is not set"),
+            "{missing}"
+        );
+        let blank = select_route(&cli, Some("  ".to_string())).unwrap_err();
+        assert!(blank.contains("ANTHROPIC_API_KEY is not set"), "{blank}");
+        let route = select_route(&cli, Some("test-key-not-real".to_string())).unwrap();
+        assert_eq!(
+            route,
+            Route::Anthropic {
+                key: "test-key-not-real".to_string()
+            }
+        );
+        // The OpenAI key is never accepted for this route: selection
+        // only ever sees the value build_route read from
+        // ANTHROPIC_API_KEY, and a missing one fails above.
+        assert_eq!(cli.connection, Some(ConnectionArg::Anthropic));
     }
 
     #[test]

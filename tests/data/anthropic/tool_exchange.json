@@ -1,0 +1,26 @@
+{
+  "description": "Synthetic genai ChatStreamEvent sequence for a tool_use completion. ToolCallChunk fn_arguments are cumulative snapshots (Value::String), matching genai 0.7.7 AnthropicStreamer behaviour. The end event carries the authoritative captured content, stop reason and usage.",
+  "events": [
+    {"kind": "start"},
+    {"kind": "chunk", "content": "Let me look that up. "},
+    {"kind": "chunk", "content": "One moment."},
+    {"kind": "tool_chunk", "call_id": "toolu_01", "fn_name": "lookup", "arguments": "{\"ci"},
+    {"kind": "tool_chunk", "call_id": "toolu_01", "fn_name": "lookup", "arguments": "{\"city\": \"Par"},
+    {"kind": "tool_chunk", "call_id": "toolu_01", "fn_name": "lookup", "arguments": "{\"city\": \"Paris\", \"units\": \"metric\"}"},
+    {
+      "kind": "end",
+      "stop_reason": "tool_use",
+      "response_id": "msg_ant_1",
+      "text": "Let me look that up. One moment.",
+      "tool_calls": [
+        {"call_id": "toolu_01", "fn_name": "lookup", "arguments": {"city": "Paris", "units": "metric"}}
+      ],
+      "usage": {"prompt_tokens": 42, "completion_tokens": 17, "total_tokens": 59, "cached_tokens": 10}
+    }
+  ],
+  "expected": {
+    "text": "Let me look that up. One moment.",
+    "calls": [{"id": "toolu_01", "name": "lookup", "args": "{\"city\":\"Paris\",\"units\":\"metric\"}"}],
+    "usage": {"input_tokens": 42, "output_tokens": 17, "total_tokens": 59, "cached_tokens": 10}
+  }
+}

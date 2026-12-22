@@ -23,6 +23,7 @@ use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, Phase, Pos,
     Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
 };
+use crate::terminal::frontend::composer::{Composer, KeyStroke};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::render::{
     fault_label, render_call, render_record, stable_prefix_len, wrap_line, wrap_text,
@@ -181,7 +182,13 @@ pub struct TerminalCore {
     /// Whether the initial/catch-up paging has finished.
     paging_done: bool,
     /// Live accepted records held until paging reaches them.
-    buffered: BTreeMap<Pos, Record>,
+    /// Held live records (`pos -> (record, tracker_owned)`).
+    /// `tracker_owned` is captured when the record arrives:
+    /// only then may printing suppress the call/outcome lines
+    /// the bridge's tool tracker already owns. Catch-up page
+    /// records are never tracker-owned, so historical calls are
+    /// never lost to suppression.
+    buffered: BTreeMap<Pos, (Record, bool)>,
     active_turn: Option<TurnId>,
     phase_label: String,
     step: u64,
@@ -203,8 +210,31 @@ pub struct TerminalCore {
     /// snapshot does not carry the tracked preview key. See
     /// [`RetainedPrinted`].
     retained_printed: Option<RetainedPrinted>,
-    draft: String,
-    draft_cursor: usize,
+    /// The one draft store (decision 0026): Rust owns
+    /// draft/cursor/selection/undo even when a selected Luau
+    /// editor interprets the keys. Legacy input edits it through
+    /// the same `Composer` default path the loop uses for a
+    /// deferred key, so there is exactly one editing model.
+    composer: Composer,
+    /// Rows supplied by the UI bridge (live tool-group rows plus
+    /// registered view rows) drawn immediately above the prompt.
+    above_composer: Vec<String>,
+    /// True while the bridge's bundled.status views own the
+    /// working and queue rows: the core suppresses its own copies
+    /// so no widget is ever drawn twice (decision 0025).
+    external_widgets: bool,
+    /// True while the bridge's tool-group tracker owns call rows
+    /// (live and committed): the core suppresses its per-call
+    /// lines (decision 0020).
+    external_tools: bool,
+    /// Set by the loop per live event: the bridge tracker will
+    /// mirror this event (host present, paging complete).
+    /// Captured into buffered records at arrival time.
+    tracker_active: bool,
+    /// Start index of `above_composer` within the last computed
+    /// live frame (for pointer routing); interior because
+    /// `live_frame` takes `&self`.
+    last_above_start: std::cell::Cell<Option<usize>>,
     /// Submitted text retained until the session accepts it, so an
     /// unmatched control restores the draft.
     submitted_text: Option<String>,
@@ -245,8 +275,12 @@ impl TerminalCore {
             preview_key: None,
             printed_source: 0,
             retained_printed: None,
-            draft: String::new(),
-            draft_cursor: 0,
+            composer: Composer::new(),
+            above_composer: Vec::new(),
+            external_widgets: false,
+            external_tools: false,
+            tracker_active: false,
+            last_above_start: std::cell::Cell::new(None),
             submitted_text: None,
             collecting: None,
             invoking: None,
@@ -278,7 +312,137 @@ impl TerminalCore {
     }
 
     pub fn draft(&self) -> &str {
-        &self.draft
+        self.composer.draft()
+    }
+
+    /// The shared composer (draft/cursor/selection/menu). The loop
+    /// routes plugin editor input through it when a UI host is
+    /// present; legacy input edits the same store.
+    pub fn composer(&self) -> &Composer {
+        &self.composer
+    }
+
+    pub fn composer_mut(&mut self) -> &mut Composer {
+        &mut self.composer
+    }
+
+    pub fn height(&self) -> usize {
+        self.height as usize
+    }
+
+    pub fn active_turn(&self) -> Option<TurnId> {
+        self.active_turn
+    }
+
+    pub fn spinner_frame(&self) -> usize {
+        self.spinner_frame
+    }
+
+    pub fn phase_label(&self) -> &str {
+        &self.phase_label
+    }
+
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+
+    pub fn attempt(&self) -> u64 {
+        self.attempt
+    }
+
+    pub fn pending_input(&self) -> &[String] {
+        &self.pending_input
+    }
+
+    pub fn definitions(&self) -> &[CommandDefinition] {
+        &self.definitions
+    }
+
+    pub fn paging_done(&self) -> bool {
+        self.paging_done
+    }
+
+    /// Replace the whole draft (command replies, restored
+    /// submissions), cursor at the end, through the composer so
+    /// selection and menu stay consistent with the text.
+    fn set_draft(&mut self, text: &str) {
+        let cursor = text.chars().count();
+        self.composer.load_draft(text, cursor);
+    }
+
+    fn clear_draft(&mut self) {
+        self.composer.load_draft("", 0);
+    }
+
+    /// Render the current live frame as an effect without input.
+    pub fn render_live(&self) -> Effect {
+        self.live()
+    }
+
+    /// Set the status line (shortcut ties, refresh failures) and
+    /// redraw. Editor/plugin warnings surface here because the
+    /// composer itself only records them.
+    pub fn set_status(&mut self, status: String) -> Vec<Effect> {
+        self.status = status;
+        vec![self.live()]
+    }
+
+    /// The explicit interrupt path (decision 0051): when an
+    /// interrupt action was invoked by the UI bridge, cancel the
+    /// active turn. Without an active turn this is a no-op status.
+    pub fn interrupt_active(&mut self) -> Vec<Effect> {
+        match self.active_turn {
+            Some(turn) => {
+                self.status = format!("stopping turn {turn}…");
+                vec![Effect::Interrupt(turn), self.live()]
+            }
+            None => vec![self.live()],
+        }
+    }
+
+    /// A fresh UI host was installed (or removed): retire
+    /// host-scoped composer state (open menu) but preserve the
+    /// draft exactly (decision 0026).
+    pub fn on_ui_host_changed(&mut self) {
+        self.composer.menu_mut().close();
+        self.composer.take_warnings();
+        self.above_composer.clear();
+        self.external_widgets = false;
+        self.external_tools = false;
+        self.tracker_active = false;
+        self.last_above_start.set(None);
+    }
+
+    /// Supply the bridge's above-composer rows (tool-group live
+    /// rows and view rows) for the next live frame.
+    pub fn set_above_composer_rows(&mut self, rows: Vec<String>) {
+        self.above_composer = rows;
+    }
+
+    /// Toggle status-widget row ownership: with bundled.status
+    /// live, the core stops drawing its own spinner/queue rows.
+    pub fn set_external_widgets(&mut self, external: bool) {
+        self.external_widgets = external;
+    }
+
+    /// Toggle tool-group row ownership: with the bridge tracker
+    /// live, the core stops drawing its own per-call lines.
+    pub fn set_external_tools(&mut self, external: bool) {
+        self.external_tools = external;
+    }
+
+    /// Per-live-event ownership flag from the loop: true only
+    /// while the bridge tracker mirrors live events (host
+    /// present and catch-up paging complete). Records buffered
+    /// while this is false keep their call lines when printed.
+    pub fn set_tracker_active(&mut self, active: bool) {
+        self.tracker_active = active;
+    }
+
+    /// Start index of the above-composer rows in the last live
+    /// frame this core produced.
+    pub fn above_composer_start(&self) -> Option<usize> {
+        self.last_above_start.get()
     }
 
     fn session_key(&self) -> Option<SessionId> {
@@ -450,7 +614,7 @@ impl TerminalCore {
         let has_records = !page.records.is_empty();
         for record in page.records {
             if record.pos > self.printed_here() {
-                effects.extend(self.print_record(record));
+                effects.extend(self.print_record(record, false));
             }
         }
         let cursor = match page.next {
@@ -589,14 +753,15 @@ impl TerminalCore {
             self.active_turn = Some(turn);
         }
         if !self.paging_done {
-            self.buffered.insert(record.pos, record);
+            let owned = self.tracker_active;
+            self.buffered.insert(record.pos, (record, owned));
             return Vec::new();
         }
         if record.pos <= self.printed_here() {
             return Vec::new();
         }
         if record.pos == self.printed_here() + 1 {
-            let mut effects = self.print_record(record);
+            let mut effects = self.print_record(record, self.tracker_active);
             effects.extend(self.flush_buffered());
             if !effects.is_empty() {
                 effects.push(self.live());
@@ -606,7 +771,7 @@ impl TerminalCore {
         // Gap: buffer and fetch the missing range through the bound.
         let pos = record.pos;
         self.bound = self.bound.max(pos);
-        self.buffered.insert(pos, record);
+        self.buffered.insert(pos, (record, self.tracker_active));
         self.catchup_through = Some(self.bound);
         self.paging_done = false;
         vec![
@@ -625,7 +790,7 @@ impl TerminalCore {
         loop {
             let next_pos = self.printed_here() + 1;
             match self.buffered.remove(&next_pos) {
-                Some(record) => effects.extend(self.print_record(record)),
+                Some((record, owned)) => effects.extend(self.print_record(record, owned)),
                 None => break,
             }
         }
@@ -634,7 +799,7 @@ impl TerminalCore {
 
     /// Commit one accepted record exactly once. Returns the commit
     /// effect, if the record produces lines not already printed.
-    fn print_record(&mut self, record: Record) -> Vec<Effect> {
+    fn print_record(&mut self, record: Record, tracker_owned: bool) -> Vec<Effect> {
         self.mark_printed(record.pos);
         // An assistant record for the turn whose preview is being
         // tracked consumes that preview: stable blocks may already
@@ -697,12 +862,17 @@ impl TerminalCore {
                 if !suffix.trim().is_empty() {
                     lines.extend(wrap_text(suffix.trim_matches('\n'), self.width()));
                 }
-                for call in &reply.calls {
-                    let args: String = call.args.replace('\n', " ").chars().take(80).collect();
-                    lines.extend(wrap_line(
-                        &format!("  → {} {}", call.name, args),
-                        self.width(),
-                    ));
+                // When the tracker owns this record it already
+                // committed the group rows before this text; the
+                // per-call lines are the no-host fallback.
+                if !tracker_owned {
+                    for call in &reply.calls {
+                        let args: String = call.args.replace('\n', " ").chars().take(80).collect();
+                        lines.extend(wrap_line(
+                            &format!("  → {} {}", call.name, args),
+                            self.width(),
+                        ));
+                    }
                 }
                 if lines.is_empty() {
                     Vec::new()
@@ -711,7 +881,22 @@ impl TerminalCore {
                 }
             }
             _ => {
-                let lines = render_record(&record, self.width());
+                let lines = match &record.entry {
+                    // Same ownership rule as the suffix branch: no
+                    // per-call lines when the tracker owns groups.
+                    Entry::Assistant(reply) if tracker_owned => {
+                        if reply.text.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            wrap_text(reply.text.trim_matches('\n'), self.width())
+                        }
+                    }
+                    // The tracker's settled group rows already show
+                    // this outcome; printing the record too would
+                    // duplicate it.
+                    Entry::Tool(_) if tracker_owned => Vec::new(),
+                    _ => render_record(&record, self.width()),
+                };
                 if lines.is_empty() {
                     Vec::new()
                 } else {
@@ -878,48 +1063,41 @@ impl TerminalCore {
                 vec![self.live()]
             }
             InputEvent::Backspace => {
-                if self.draft_cursor > 0 {
-                    let mut chars: Vec<char> = self.draft.chars().collect();
-                    chars.remove(self.draft_cursor - 1);
-                    self.draft_cursor -= 1;
-                    self.draft = chars.into_iter().collect();
-                }
+                self.composer
+                    .apply_default_key(&KeyStroke::named("backspace", None));
                 vec![self.live()]
             }
             InputEvent::Delete => {
-                let mut chars: Vec<char> = self.draft.chars().collect();
-                if self.draft_cursor < chars.len() {
-                    chars.remove(self.draft_cursor);
-                    self.draft = chars.into_iter().collect();
-                }
+                self.composer
+                    .apply_default_key(&KeyStroke::named("delete", None));
                 vec![self.live()]
             }
             InputEvent::Left => {
-                self.draft_cursor = self.draft_cursor.saturating_sub(1);
+                self.composer
+                    .apply_default_key(&KeyStroke::named("left", None));
                 vec![self.live()]
             }
             InputEvent::Right => {
-                let len = self.draft.chars().count();
-                if self.draft_cursor < len {
-                    self.draft_cursor += 1;
-                }
+                self.composer
+                    .apply_default_key(&KeyStroke::named("right", None));
                 vec![self.live()]
             }
             InputEvent::Home => {
-                self.draft_cursor = 0;
+                self.composer
+                    .apply_default_key(&KeyStroke::named("home", None));
                 vec![self.live()]
             }
             InputEvent::End => {
-                self.draft_cursor = self.draft.chars().count();
+                self.composer
+                    .apply_default_key(&KeyStroke::named("end", None));
                 vec![self.live()]
             }
             InputEvent::Up | InputEvent::Down | InputEvent::PageUp | InputEvent::PageDown => {
                 Vec::new()
             }
             InputEvent::Escape => {
-                if self.collecting.take().is_some() || !self.draft.is_empty() {
-                    self.draft.clear();
-                    self.draft_cursor = 0;
+                if self.collecting.take().is_some() || !self.composer.draft().is_empty() {
+                    self.clear_draft();
                     self.status = String::new();
                     vec![self.live()]
                 } else {
@@ -932,9 +1110,8 @@ impl TerminalCore {
                 if let Some(turn) = self.active_turn {
                     self.status = format!("stopping turn {turn}…");
                     vec![Effect::Interrupt(turn), self.live()]
-                } else if !self.draft.is_empty() {
-                    self.draft.clear();
-                    self.draft_cursor = 0;
+                } else if !self.composer.draft().is_empty() {
+                    self.clear_draft();
                     self.status = String::new();
                     vec![self.live()]
                 } else {
@@ -969,24 +1146,26 @@ impl TerminalCore {
                     Vec::new()
                 }
             }
+            // Rich modified keys and pointer events are routed by
+            // the loop's UI bridge when a host is present; the
+            // legacy core has no interpretation for them. (The
+            // viewer handler has its own catch-all.)
+            InputEvent::Key(_) | InputEvent::Pointer(_) => Vec::new(),
         }
     }
 
     fn insert_draft(&mut self, text: &str) {
-        let mut chars: Vec<char> = self.draft.chars().collect();
-        let at = self.draft_cursor.min(chars.len());
-        for (offset, c) in text.chars().enumerate() {
-            chars.insert(at + offset, c);
-        }
-        self.draft_cursor = at + text.chars().count();
-        self.draft = chars.into_iter().collect();
+        // The composer's typed-text path: replaces any selection
+        // (none exists on the legacy path) and keeps typing runs
+        // in one undo group.
+        self.composer.insert_text(text);
     }
 
     fn take_draft(&mut self) -> String {
-        let text = self.draft.trim_end().to_string();
-        self.draft.clear();
-        self.draft_cursor = 0;
-        text
+        // `Composer::take_draft` trims trailing whitespace, clears
+        // the draft and closes the menu — exactly the submission
+        // contract the core has always had.
+        self.composer.take_draft()
     }
 
     fn submit_draft(&mut self, followup: bool) -> Vec<Effect> {
@@ -1025,7 +1204,7 @@ impl TerminalCore {
                 }
             };
         }
-        let text = self.draft.trim_end().to_string();
+        let text = self.composer.draft().trim_end().to_string();
         if text.trim().is_empty() {
             return Vec::new();
         }
@@ -1193,8 +1372,7 @@ impl TerminalCore {
                 // The submission is accepted: a restored draft is
                 // consumed, and the named turn becomes active so
                 // Enter steers it and Ctrl-C interrupts it.
-                self.draft.clear();
-                self.draft_cursor = 0;
+                self.clear_draft();
                 self.status = match reply {
                     ControlReply::Started(turn) => {
                         self.active_turn = Some(turn);
@@ -1214,8 +1392,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
-                    self.draft = text;
-                    self.draft_cursor = self.draft.chars().count();
+                    self.set_draft(&text);
                 }
                 self.status = fault_label(&fault);
                 vec![self.live()]
@@ -1261,16 +1438,14 @@ impl TerminalCore {
             Ok(InvokeOutcome::Unavailable) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
-                    self.draft = text;
-                    self.draft_cursor = self.draft.chars().count();
+                    self.set_draft(&text);
                 }
                 self.status = format!("/{name} unavailable");
             }
             Err(fault) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
-                    self.draft = text;
-                    self.draft_cursor = self.draft.chars().count();
+                    self.set_draft(&text);
                 }
                 self.status = fault_label(&fault);
             }
@@ -1314,8 +1489,7 @@ impl TerminalCore {
             Ok(Some(draft)) => {
                 self.submitted_text = None;
                 self.collecting = None;
-                self.draft = draft;
-                self.draft_cursor = self.draft.chars().count();
+                self.set_draft(&draft);
                 self.status = format!("/{name} done");
             }
             Ok(None) => {
@@ -1324,8 +1498,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
-                    self.draft = text;
-                    self.draft_cursor = self.draft.chars().count();
+                    self.set_draft(&text);
                 }
                 self.status = fault_label(&fault);
             }
@@ -1366,7 +1539,7 @@ impl TerminalCore {
             // Completing the argument being collected.
             let name = collecting.name.clone();
             let preceding = collecting.args.clone();
-            let prefix = self.draft.clone();
+            let prefix = self.composer.draft().to_string();
             self.pending_completion = Some(PendingCompletion { token_start: 0 });
             return vec![
                 Effect::CompleteArgument {
@@ -1377,7 +1550,12 @@ impl TerminalCore {
                 self.live(),
             ];
         }
-        let before_cursor: String = self.draft.chars().take(self.draft_cursor).collect();
+        let before_cursor: String = self
+            .composer
+            .draft()
+            .chars()
+            .take(self.composer.cursor())
+            .collect();
         let Some(rest) = before_cursor.strip_prefix('/') else {
             return vec![self.live()];
         };
@@ -1393,7 +1571,7 @@ impl TerminalCore {
                 words.pop().unwrap_or_default().to_string()
             };
             let preceding: Vec<String> = words.iter().skip(1).map(|w| w.to_string()).collect();
-            let token_start = self.draft_cursor - prefix.chars().count();
+            let token_start = self.composer.cursor() - prefix.chars().count();
             self.pending_completion = Some(PendingCompletion { token_start });
             vec![
                 Effect::CompleteArgument {
@@ -1464,12 +1642,11 @@ impl TerminalCore {
     /// Replace the draft chars from `token_start` up to the cursor
     /// with `text`, leaving the cursor after the inserted text.
     fn replace_token(&mut self, token_start: usize, text: &str) {
-        let mut chars: Vec<char> = self.draft.chars().collect();
-        let start = token_start.min(chars.len());
-        let end = self.draft_cursor.min(chars.len()).max(start);
-        chars.splice(start..end, text.chars());
-        self.draft_cursor = start + text.chars().count();
-        self.draft = chars.into_iter().collect();
+        let len = self.composer.char_len();
+        let start = token_start.min(len);
+        let end = self.composer.cursor().min(len).max(start);
+        self.composer.replace_range(start, end, text);
+        self.composer.set_cursor(start + text.chars().count());
     }
 
     // -- viewer ---------------------------------------------------------------
@@ -1648,7 +1825,10 @@ impl TerminalCore {
     pub fn live_frame(&self) -> Vec<String> {
         let width = self.width();
         let mut upper: Vec<String> = Vec::new();
-        if self.active_turn.is_some() {
+        // With extension views live, bundled.status owns the
+        // spinner row (and the queue rows below): drawing our own
+        // copies too would duplicate widgets (decision 0025).
+        if self.active_turn.is_some() && !self.external_widgets {
             let spinner = SPINNER[self.spinner_frame % SPINNER.len()];
             let mut line = format!("{spinner} {}", self.phase_label);
             if self.step > 0 {
@@ -1680,14 +1860,21 @@ impl TerminalCore {
             let tool: String = tool.replace('\n', " ").chars().take(100).collect();
             upper.extend(wrap_line(&format!("⚙ {tool}"), width));
         }
-        for call in &self.calls {
-            upper.extend(wrap_line(&render_call(call), width));
+        // Tool-group live rows belong to the bridge's tracker
+        // while extension views are live (decision 0020); the
+        // core's per-call lines are the no-host fallback.
+        if !self.external_tools {
+            for call in &self.calls {
+                upper.extend(wrap_line(&render_call(call), width));
+            }
         }
-        for (index, pending) in self.pending_input.iter().enumerate() {
-            upper.extend(wrap_line(
-                &format!("⧗ {}. {}", index + 1, pending.replace('\n', " ")),
-                width,
-            ));
+        if !self.external_widgets {
+            for (index, pending) in self.pending_input.iter().enumerate() {
+                upper.extend(wrap_line(
+                    &format!("⧗ {}. {}", index + 1, pending.replace('\n', " ")),
+                    width,
+                ));
+            }
         }
         upper.extend(
             wrap_line("", width)
@@ -1696,19 +1883,80 @@ impl TerminalCore {
         );
         let prompt = self.prompt_line();
         let prompt_lines = wrap_line(&prompt, width);
+        // Bound the menu to the height left after the prompt: a
+        // full menu appended below the prompt would otherwise let
+        // the height-cap drain from the front eat the draft and
+        // cursor entirely (e.g. `/` with many commands).
+        let menu_budget = (self.height as usize).saturating_sub(prompt_lines.len());
+        let menu_lines = self.menu_lines(width, menu_budget);
+        // Bridge rows (tool groups, registered views) sit directly
+        // above the prompt, after any streaming tail.
+        let above_start = upper.len() + streaming.len();
         // Cap total height: drop the oldest streaming lines first;
         // status, calls, queue, and the prompt stay visible.
         let height = self.height as usize;
         let mut lower: Vec<String> = Vec::new();
         lower.extend(upper);
         lower.extend(streaming);
+        lower.extend(self.above_composer.iter().cloned());
         lower.extend(prompt_lines);
+        lower.extend(menu_lines);
+        let mut dropped = 0;
         if lower.len() > height {
             let excess = lower.len() - height;
-            let drop = excess.min(lower.len().saturating_sub(1));
-            lower.drain(0..drop);
+            dropped = excess.min(lower.len().saturating_sub(1));
+            lower.drain(0..dropped);
         }
+        self.last_above_start.set(
+            (above_start >= dropped && !self.above_composer.is_empty())
+                .then(|| above_start - dropped),
+        );
         lower
+    }
+
+    /// Suggestion rows under the prompt while the composer menu
+    /// is open; the selected row carries the cursor marker.
+    /// At most `budget` wrapped lines are returned, windowed so
+    /// the selected suggestion (its marker line included) is
+    /// always visible.
+    fn menu_lines(&self, width: usize, budget: usize) -> Vec<String> {
+        let menu = self.composer.menu();
+        if !menu.is_open() || budget == 0 {
+            return Vec::new();
+        }
+        let mut groups: Vec<Vec<String>> = Vec::new();
+        for (index, suggestion) in menu.suggestions.iter().enumerate() {
+            let marker = if menu.selected == Some(index) {
+                "▌"
+            } else {
+                " "
+            };
+            let mut text = format!("{marker} {}", suggestion.label);
+            if let Some(detail) = &suggestion.detail {
+                text.push_str(&format!(" — {detail}"));
+            }
+            groups.push(wrap_line(&text, width));
+        }
+        let total: usize = groups.iter().map(Vec::len).sum();
+        if total <= budget {
+            return groups.into_iter().flatten().collect();
+        }
+        let selected = menu
+            .selected
+            .unwrap_or(0)
+            .min(groups.len().saturating_sub(1));
+        let sel_start: usize = groups[..selected].iter().map(Vec::len).sum();
+        let sel_len = groups[selected].len();
+        let mut start = sel_start.min(total - budget);
+        if sel_len <= budget && sel_start + sel_len > start + budget {
+            start = sel_start + sel_len - budget;
+        }
+        groups
+            .into_iter()
+            .flatten()
+            .skip(start)
+            .take(budget)
+            .collect()
     }
 
     fn prompt_line(&self) -> String {
@@ -1716,8 +1964,8 @@ impl TerminalCore {
             Some(collecting) => format!("/{name}› ", name = collecting.name),
             None => "> ".to_string(),
         };
-        let chars: Vec<char> = self.draft.chars().collect();
-        let cursor = self.draft_cursor.min(chars.len());
+        let chars: Vec<char> = self.composer.draft().chars().collect();
+        let cursor = self.composer.cursor().min(chars.len());
         let mut rendered = String::with_capacity(chars.len() + prefix.len() + 3);
         rendered.push_str(&prefix);
         for (index, c) in chars.iter().enumerate() {
@@ -3113,6 +3361,32 @@ mod tests {
         assert_eq!(
             committed.last().map(String::as_str),
             Some("next preview done")
+        );
+    }
+
+    #[test]
+    fn large_menu_is_bounded_and_keeps_prompt_and_selection_visible() {
+        use crate::terminal::frontend::composer::Suggestion;
+        // Height 4: prompt + at most 3 menu rows can be visible.
+        let mut core = TerminalCore::new(40, 4);
+        core.composer_mut().load_draft("/", 1);
+        let suggestions: Vec<Suggestion> = (0..20)
+            .map(|index| Suggestion::new(format!("cmd{index}"), "test"))
+            .collect();
+        core.composer_mut().set_suggestions(suggestions, true);
+        // Move the selection deep into the list.
+        for _ in 0..15 {
+            core.composer_mut().menu_next();
+        }
+        let frame = core.live_frame();
+        assert!(frame.len() <= 4, "frame fits the height: {frame:?}");
+        assert!(
+            frame.iter().any(|line| line == "> /▌"),
+            "draft and cursor stay visible under a large menu: {frame:?}"
+        );
+        assert!(
+            frame.iter().any(|line| line == "▌ cmd15"),
+            "selected suggestion stays visible: {frame:?}"
         );
     }
 

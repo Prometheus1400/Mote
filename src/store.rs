@@ -164,19 +164,25 @@ impl SessionBackend for LuauSessionBackend {
 /// Owner id of the bundled JSONL store plugin.
 pub const BUNDLED_OWNER: &str = "bundled.store";
 
-/// Bundled store specs as `(owner, source)` pairs for
-/// `extensions::host::load`. Development builds read the source from the
-/// repository tree (`bundled/store/jsonl.luau` under the manifest dir) so
-/// idle reloads pick up edits; if that file is unreadable the embedded
-/// copy is used.
+/// Bundled store spec as an `(owner, source)` pair for
+/// `extensions::host::load`, through the unified 6A asset loader
+/// (debug: disk so idle reload sees edits; release: embedded only —
+/// the previous always-disk read violated decision 0057).
 pub fn bundled() -> Vec<(String, String)> {
-    let disk = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("bundled")
-        .join("store")
-        .join("jsonl.luau");
-    let source = std::fs::read_to_string(&disk)
-        .unwrap_or_else(|_| include_str!("../bundled/store/jsonl.luau").to_string());
-    vec![(BUNDLED_OWNER.to_string(), source)]
+    bundled_with(crate::extensions::assets::BundledSources::default_mode())
+}
+
+/// [`bundled`] over an explicit source set (tests: temporary tree).
+pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
+    sources.specs_for(&[BUNDLED_OWNER])
+}
+
+/// [`bundled`] with the disk mode rooted at `root` (a `bundled/`
+/// shaped temporary tree in tests).
+pub fn bundled_with_root(root: &std::path::Path) -> Vec<(String, String)> {
+    bundled_with(crate::extensions::assets::BundledSources::with_disk_root(
+        root.to_path_buf(),
+    ))
 }
 
 /// Byte/read counters snapshot for the rooted [`FileByteStore`]. Comparing

@@ -23,6 +23,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod openai;
+pub mod shared_crate;
 pub mod transport;
 
 pub use transport::{
@@ -43,6 +44,11 @@ use crate::contracts::{
 // ---------------------------------------------------------------------------
 // Alias resolution.
 // ---------------------------------------------------------------------------
+
+/// Canonical connection id for the explicit Anthropic route
+/// (`--connection anthropic`); mirrors the catalog constants for
+/// the OpenAI routes in [`catalog`].
+pub const ANTHROPIC_CONNECTION_ID: &str = "anthropic";
 
 /// How a connection authenticates. The OpenAI adapter serves both kinds;
 /// the kind changes credential handling, never request framing.

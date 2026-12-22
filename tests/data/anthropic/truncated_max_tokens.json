@@ -1,0 +1,22 @@
+{
+  "description": "Synthetic genai sequence for a max_tokens truncation mid tool-use. genai still emits an End event (captured tool input is the partial string), so the translator must refuse dispatch on the stop reason alone.",
+  "events": [
+    {"kind": "start"},
+    {"kind": "chunk", "content": "Working"},
+    {"kind": "tool_chunk", "call_id": "toolu_02", "fn_name": "lookup", "arguments": "{\"ci"},
+    {
+      "kind": "end",
+      "stop_reason": "max_tokens",
+      "response_id": "msg_ant_3",
+      "text": "Working",
+      "tool_calls": [
+        {"call_id": "toolu_02", "fn_name": "lookup", "arguments": "{\"ci"}
+      ],
+      "usage": {"prompt_tokens": 30, "completion_tokens": 100, "total_tokens": 130}
+    }
+  ],
+  "expected": {
+    "stop": "Truncated",
+    "code": "max_tokens"
+  }
+}

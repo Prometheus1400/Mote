@@ -217,6 +217,19 @@ fn trace_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
         .any(|entry| entry.lines.iter().any(|line| line.contains(needle)))
 }
 
+/// Whether the latest live frame carries `needle` (grouped live
+/// rows are redrawn in place until the group closes, so only the
+/// newest live write reflects the settled call states).
+fn latest_live_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live)
+        .is_some_and(|entry| entry.lines.iter().any(|line| line.contains(needle)))
+}
+
 fn loop_config() -> LoopConfig {
     LoopConfig {
         width: 80,
@@ -857,16 +870,26 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     for event in prompt_events(README_PROMPT) {
         input.push(event);
     }
-    // Wait until the gate is parked AND the core has committed the
-    // saved call group, so the tick comparison below cannot race a
-    // late Accepted print.
+    // Wait until the gate is parked AND both calls are settled on
+    // the live grouped rows, so the tick comparison below cannot
+    // race a late Accepted print. With tool-group ownership the
+    // group stays live until visible assistant text or turn end:
+    // the gated attempt emits no preview text before its gate, so
+    // nothing closes the group here and the edit outcome must be
+    // visible live while still uncommitted.
     wait_for(|| {
         explanation_gate.started.load(Ordering::SeqCst)
-            && committed_lines(&trace)
-                .iter()
-                .any(|line| line.contains("Replaced 1 occurrence"))
+            && latest_live_contains(&trace, "2 tool calls")
+            && latest_live_contains(&trace, "Replaced 1 occurrence")
     })
     .await;
+    assert!(
+        !committed_lines(&trace)
+            .iter()
+            .any(|line| line.contains("Replaced 1 occurrence")),
+        "edit outcome must stay uncommitted while the group is live: {:?}",
+        committed_lines(&trace)
+    );
     let committed_before_ticks = committed_lines(&trace);
     assert!(
         committed_before_ticks
@@ -933,6 +956,58 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
             .iter()
             .all(|record| !record.to_string().contains("gated")),
         "the interrupted preview never landed: {interrupted:?}"
+    );
+    // Interruption closes the live group: on turn end the tracker
+    // commits its rows once, in order, before the interrupted
+    // status renders. Wait for that commit to reach the trace
+    // (session idleness alone can race the frontend), then check
+    // the group and both outcomes landed exactly once and the
+    // gated explanation never committed.
+    wait_for(|| {
+        committed_lines(&trace)
+            .iter()
+            .any(|line| line.contains("Replaced 1 occurrence"))
+    })
+    .await;
+    let committed_at_interrupt = committed_lines(&trace);
+    eprintln!("[spinner-trace] committed_at_interrupt={committed_at_interrupt:?}");
+    let count_containing = |needle: &str| {
+        committed_at_interrupt
+            .iter()
+            .filter(|line| line.contains(needle))
+            .count()
+    };
+    assert_eq!(
+        count_containing("2 tool calls"),
+        1,
+        "group header committed exactly once on interrupt: {committed_at_interrupt:?}"
+    );
+    assert_eq!(
+        count_containing("Fix teh typo"),
+        1,
+        "read outcome committed exactly once: {committed_at_interrupt:?}"
+    );
+    assert_eq!(
+        count_containing("Replaced 1 occurrence"),
+        1,
+        "edit outcome committed exactly once: {committed_at_interrupt:?}"
+    );
+    assert_eq!(
+        count_containing("Explained (gated)."),
+        0,
+        "gated explanation never committed: {committed_at_interrupt:?}"
+    );
+    let header_at = committed_at_interrupt
+        .iter()
+        .position(|line| line.contains("2 tool calls"))
+        .expect("group header committed on interrupt");
+    let edit_at = committed_at_interrupt
+        .iter()
+        .position(|line| line.contains("Replaced 1 occurrence"))
+        .expect("edit outcome committed on interrupt");
+    assert!(
+        header_at < edit_at,
+        "group header precedes the edit row: header@{header_at} edit@{edit_at}"
     );
 
     // Resume in the same terminal: one fresh attempt, no replay of

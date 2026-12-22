@@ -57,6 +57,22 @@ pub trait OutputSink: Send {
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
     }
+    /// The last live frame's drawn geometry: `(first_row_y,
+    /// start_index, drawn_rows)` — the absolute terminal row at
+    /// which the frame's line `start_index` was drawn, and how
+    /// many of its lines were actually drawn (clipping applied).
+    /// Pointer routing maps clicks through this, never through
+    /// guessed viewport arithmetic.
+    fn last_live_area(&self) -> Option<(u16, usize, usize)> {
+        None
+    }
+    /// Enable or disable pointer (mouse) capture. Off by
+    /// default so native terminal scrollback/selection keeps
+    /// working; the loop enables it only while the host has
+    /// registered interactive (focusable) views.
+    fn set_pointer_capture(&mut self, _enabled: bool) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Capturing writer for tests: records every write with its kind and
@@ -65,6 +81,7 @@ pub trait OutputSink: Send {
 pub struct CaptureSink {
     trace: Arc<Mutex<Vec<TraceEntry>>>,
     clock: Arc<dyn Clock>,
+    pointer_capture_calls: Arc<Mutex<Vec<bool>>>,
 }
 
 impl CaptureSink {
@@ -72,7 +89,15 @@ impl CaptureSink {
         CaptureSink {
             trace: Arc::new(Mutex::new(Vec::new())),
             clock,
+            pointer_capture_calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Shared handle so a test can assert capture enable/disable
+    /// calls (gating + exit cleanup) after the sink moved into
+    /// the event loop.
+    pub fn pointer_capture_handle(&self) -> Arc<Mutex<Vec<bool>>> {
+        Arc::clone(&self.pointer_capture_calls)
     }
 
     pub fn trace(&self) -> Vec<TraceEntry> {
@@ -142,6 +167,22 @@ impl OutputSink for CaptureSink {
         Ok(())
     }
 
+    fn last_live_area(&self) -> Option<(u16, usize, usize)> {
+        // Test geometry: the recorded frame drawn from row 0,
+        // unclipped.
+        let trace = self.trace.lock().unwrap();
+        trace
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Live)
+            .map(|entry| (0, 0, entry.lines.len()))
+    }
+
+    fn set_pointer_capture(&mut self, enabled: bool) -> io::Result<()> {
+        self.pointer_capture_calls.lock().unwrap().push(enabled);
+        Ok(())
+    }
+
     fn enter_viewer(&mut self) -> io::Result<()> {
         self.record(WriteKind::EnterViewer, &[]);
         Ok(())
@@ -170,6 +211,10 @@ pub struct RatatuiSink<W: Write> {
     pending_commits: Vec<String>,
     in_viewer: bool,
     clear_live_first: bool,
+    /// Geometry of the last drawn live frame:
+    /// `(first_row_y, start_index, drawn_rows)`.
+    last_live: Option<(u16, usize, usize)>,
+    pointer_capture: bool,
     /// Configured inline cap: the live area never grows past it,
     /// whatever height a resize reports.
     cap_height: u16,
@@ -194,6 +239,8 @@ impl<W: Write> RatatuiSink<W> {
             pending_commits: Vec::new(),
             in_viewer: false,
             clear_live_first: false,
+            last_live: None,
+            pointer_capture: false,
             cap_height,
             height: cap_height,
         })
@@ -217,16 +264,28 @@ impl<W: Write> RatatuiSink<W> {
 
     fn draw_live(&mut self) -> io::Result<()> {
         let lines: Vec<String> = self.clipped(&self.live_lines.clone()).to_vec();
-        self.draw_lines(&lines)
+        let start = self.live_lines.len() - lines.len();
+        self.draw_lines_at(&lines, Some(start))
     }
 
     fn draw_lines(&mut self, lines: &[String]) -> io::Result<()> {
+        self.draw_lines_at(lines, None)
+    }
+
+    fn draw_lines_at(&mut self, lines: &[String], live_start: Option<usize>) -> io::Result<()> {
         let owned: Vec<String> = lines.to_vec();
+        let drawn_y = std::cell::Cell::new(0u16);
+        let drawn_rows = std::cell::Cell::new(0usize);
         self.terminal.draw(|frame| {
             let area = frame.area();
+            drawn_y.set(area.y);
+            drawn_rows.set((area.height as usize).min(owned.len()));
             let text = owned.join("\n");
             Paragraph::new(text).render(area, frame.buffer_mut());
         })?;
+        if let Some(start) = live_start {
+            self.last_live = Some((drawn_y.get(), start, drawn_rows.get()));
+        }
         Ok(())
     }
 
@@ -299,6 +358,29 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         self.draw_live()
     }
 
+    fn last_live_area(&self) -> Option<(u16, usize, usize)> {
+        self.last_live
+    }
+
+    fn set_pointer_capture(&mut self, enabled: bool) -> io::Result<()> {
+        if self.pointer_capture == enabled {
+            return Ok(());
+        }
+        self.pointer_capture = enabled;
+        if enabled {
+            crossterm::execute!(
+                self.terminal.backend_mut(),
+                crossterm::event::EnableMouseCapture
+            )?;
+        } else {
+            crossterm::execute!(
+                self.terminal.backend_mut(),
+                crossterm::event::DisableMouseCapture
+            )?;
+        }
+        Ok(())
+    }
+
     fn enter_viewer(&mut self) -> io::Result<()> {
         crossterm::execute!(
             self.terminal.backend_mut(),
@@ -347,6 +429,12 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
     fn finish(&mut self) -> io::Result<()> {
         if self.in_viewer {
             self.exit_viewer()?;
+        }
+        // Mouse capture must not outlive the terminal session:
+        // leaving it on would keep the user's shell reporting
+        // pointer events. No-op when already disabled.
+        if self.pointer_capture {
+            self.set_pointer_capture(false)?;
         }
         self.terminal.show_cursor()?;
         Ok(())

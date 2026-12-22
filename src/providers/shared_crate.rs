@@ -1,0 +1,2441 @@
+//! Anthropic provider support through the shared `genai` crate (0.7.7).
+//!
+//! Phase 6C. The dedicated OpenAI Responses adapter
+//! ([`super::openai`]) stays the path for OpenAI models; this module
+//! adds Anthropic as the second provider without touching it. Soup-to-
+//! nuts the pieces are:
+//!
+//! * [`to_genai_chat_request`] — pure conversion of a core
+//!   [`Request`] into a genai [`ChatRequest`] plus the [`ChatOptions`]
+//!   the live adapter runs with. Validates exactly what the OpenAI
+//!   encoder validates (empty model, tool names/schemas, duplicate
+//!   tools) and fails before anything is sent.
+//! * [`AnthropicStreamTranslator`] — the strict stream translator:
+//!   genai [`ChatStreamEvent`]s in, core [`Reply`] (or a typed
+//!   [`ModelError`]) out. Tool-call chunks from genai are cumulative
+//!   snapshots, so they replace rather than append. A reply is only
+//!   produced on affirmative terminal evidence: an `End` event whose
+//!   stop reason is a completed/tool_use end, cross-checked against
+//!   the captured final content. A truncated `End` (genai does emit
+//!   one for `max_tokens`, partial tool input included), a missing
+//!   stop reason, an inconsistent capture, or EOF without `End`
+//!   never dispatch calls.
+//! * [`AnthropicGenaiModel`] — the live adapter implementing the core
+//!   [`Model`] and [`DirectModel`] contracts over a real genai
+//!   `Client` bound to the Anthropic adapter kind. Strict by
+//!   construction: provider string, API-key connection kind, exact
+//!   connection/model address, and credential connection/kind are
+//!   all checked before any request is built, and the credential
+//!   comes only from the injected [`CredentialSource`] — never from
+//!   the environment or a provider default. Cancellation is raced
+//!   against credential fetch, request start, and every stream item.
+//!
+//! Why the live adapter sits beside the shared `ProviderClient`
+//! instead of inside it: genai's `AdapterDispatcher` (the thing that
+//! turns a [`ChatRequest`] into wire bytes) is crate-private, and
+//! genai's client owns its HTTP transport (a reqwest client), so
+//! there is no injectable transport to plug into the fixture-driven
+//! `ProviderClient` path. Per the 6C plan allowance, conversion and
+//! stream translation are therefore tested offline with synthetic
+//! genai events (see `tests/data/anthropic/`), and the live adapter
+//! is a separate `Model`. Nothing here contacts a real model,
+//! credential store, or service during tests, and there is no live
+//! fallback: a misconfigured route fails typed, before sending.
+//!
+//! Serving-limit classification mirrors the OpenAI decoder's
+//! fail-closed rules: only provider codes that positively identify
+//! a transient failure classify [`Stop::Transient`]; plan limits
+//! classify [`Stop::Limit`], context overflow
+//! [`Stop::ContextOverflow`], rejected credentials
+//! [`Stop::AuthDenied`], and everything unidentified fails as
+//! [`Stop::Failed`]. Provider message text never enters a
+//! [`ModelError`]; raw codes are preserved through the sanitizing
+//! constructor.
+
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use genai::adapter::AdapterKind;
+use genai::chat::{
+    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent,
+    StopReason, StreamEnd, Tool, ToolCall, ToolChunk, ToolResponse,
+};
+use genai::resolver::{AuthData, ProviderConfig};
+use genai::{Client, ModelIden};
+use serde_json::Value;
+
+use crate::contracts::{
+    Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
+    ModelError, Pending, Preview, ProviderMetadata, Reply, Request, ResultOf, Stop, Usage,
+};
+
+use super::{
+    ConnectionKind, CredentialSource, ResolvedModel, SessionUpdate, default_http_error, stamp,
+};
+
+/// Catalog `provider` value an Anthropic route must resolve to.
+/// [`AnthropicGenaiModel::new`] refuses any other provider string:
+/// silently serving an OpenAI-routed model through Anthropic (or
+/// vice versa) would bill the wrong account.
+pub const ANTHROPIC_PROVIDER: &str = "anthropic";
+
+// ---------------------------------------------------------------------------
+// Request conversion.
+// ---------------------------------------------------------------------------
+
+/// Convert a core request into the genai chat request and options
+/// the Anthropic live adapter sends.
+///
+/// Mirrors the OpenAI encoder's validation and shaping so the same
+/// neutral request means the same thing on both adapters:
+///
+/// * an empty resolved model id fails [`Stop::Failed`]
+///   (`invalid_model`);
+/// * tool definitions are validated before conversion (trimmed-empty
+///   or duplicate names, unparseable or non-object schemas fail);
+/// * [`Message::Instruction`]s join with `"\n\n"` into the genai
+///   system prompt, empty ones skipped;
+/// * user entries become user messages (even when empty), assistant
+///   entries become an assistant message with its text part followed
+///   by its tool-call parts (recorded argument strings must parse as
+///   JSON, since genai tool calls carry a JSON value; an empty
+///   argument string means no arguments), and consecutive tool
+///   outcomes group into one tool-response message;
+/// * [`Entry::Extension`] bookkeeping is not conversation and is
+///   skipped, exactly as the OpenAI encoder skips it.
+///
+/// Capture flags are pinned on: the stream translator's terminal
+/// cross-checks need captured usage and captured final content.
+/// `max_tokens` is left unset so genai's Anthropic adapter resolves
+/// its per-model default (the Anthropic API requires the field).
+pub fn to_genai_chat_request(
+    resolved: &ResolvedModel,
+    req: &Request,
+) -> Result<(ChatRequest, ChatOptions), ModelError> {
+    if resolved.model_id.trim().is_empty() {
+        return Err(ModelError::with_code(
+            Stop::Failed,
+            "invalid_model",
+            "resolved model id is empty",
+        ));
+    }
+    let tools = convert_tools(&req.tools)?;
+    let (system, messages) = convert_messages(&req.input)?;
+
+    let mut chat_req = ChatRequest::new(messages);
+    if let Some(system) = system {
+        chat_req = chat_req.with_system(system);
+    }
+    if !tools.is_empty() {
+        chat_req = chat_req.with_tools(tools);
+    }
+    let options = ChatOptions::default()
+        .with_capture_usage(true)
+        .with_capture_content(true)
+        .with_capture_tool_calls(true);
+    Ok((chat_req, options))
+}
+
+/// Convert tool definitions to genai tools, exactly as resolved.
+/// Fails before sending on an unparseable or non-object schema, an
+/// empty name, or a duplicate name (same codes as the OpenAI
+/// encoder).
+fn convert_tools(definitions: &[Definition]) -> Result<Vec<Tool>, ModelError> {
+    let mut seen: Vec<&str> = Vec::with_capacity(definitions.len());
+    let mut tools = Vec::with_capacity(definitions.len());
+    for definition in definitions {
+        let name = definition.name.trim();
+        if name.is_empty() {
+            return Err(ModelError::with_code(
+                Stop::Failed,
+                "invalid_tool_name",
+                "tool definition has an empty name",
+            ));
+        }
+        if seen.contains(&name) {
+            return Err(ModelError::with_code(
+                Stop::Failed,
+                "duplicate_tool_name",
+                format!("duplicate tool definition `{name}`"),
+            ));
+        }
+        seen.push(name);
+        let schema: Value = serde_json::from_str(&definition.schema).map_err(|_| {
+            ModelError::with_code(
+                Stop::Failed,
+                "invalid_tool_schema",
+                format!("schema of tool `{name}` is not valid JSON"),
+            )
+        })?;
+        if !schema.is_object() {
+            return Err(ModelError::with_code(
+                Stop::Failed,
+                "invalid_tool_schema",
+                format!("schema of tool `{name}` is not a JSON object"),
+            ));
+        }
+        tools.push(Tool::new(definition.name.clone()).with_schema(schema));
+    }
+    Ok(tools)
+}
+
+/// Encode the selected input. [`Message::Instruction`]s are joined
+/// in order into the system string; conversation entries become
+/// genai messages. Returns `(system, messages)`.
+fn convert_messages(input: &[Message]) -> Result<(Option<String>, Vec<ChatMessage>), ModelError> {
+    let mut instructions: Vec<&str> = Vec::new();
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    let mut pending_tools: Vec<ToolResponse> = Vec::new();
+    for message in input {
+        match message {
+            Message::Instruction(text) => {
+                if !text.is_empty() {
+                    instructions.push(text);
+                }
+            }
+            Message::Conversation(entry) => match entry {
+                Entry::User(text) => {
+                    flush_tool_responses(&mut messages, &mut pending_tools);
+                    messages.push(ChatMessage::user(text.clone()));
+                }
+                Entry::Assistant(reply) => {
+                    flush_tool_responses(&mut messages, &mut pending_tools);
+                    let mut parts: Vec<ContentPart> = Vec::new();
+                    if !reply.text.is_empty() {
+                        parts.push(ContentPart::Text(reply.text.clone()));
+                    }
+                    for call in &reply.calls {
+                        parts.push(ContentPart::ToolCall(convert_recorded_call(call)?));
+                    }
+                    if !parts.is_empty() {
+                        messages.push(ChatMessage::assistant(MessageContent::from_parts(parts)));
+                    }
+                }
+                Entry::Tool(outcome) => {
+                    pending_tools.push(ToolResponse::new(
+                        outcome.id.clone(),
+                        outcome.content.clone(),
+                    ));
+                }
+                // Bookkeeping, not conversation (see module docs).
+                Entry::Extension(_) => {}
+            },
+        }
+    }
+    flush_tool_responses(&mut messages, &mut pending_tools);
+    let system = if instructions.is_empty() {
+        None
+    } else {
+        Some(instructions.join("\n\n"))
+    };
+    Ok((system, messages))
+}
+
+fn flush_tool_responses(messages: &mut Vec<ChatMessage>, pending: &mut Vec<ToolResponse>) {
+    if !pending.is_empty() {
+        messages.push(ChatMessage::from(std::mem::take(pending)));
+    }
+}
+
+/// One recorded core call as a genai tool call. Recorded argument
+/// text must be valid JSON (an empty string means no arguments);
+/// a call without its id or name cannot be replayed faithfully and
+/// fails conversion before anything is sent.
+fn convert_recorded_call(call: &Call) -> Result<ToolCall, ModelError> {
+    if call.id.trim().is_empty() || call.name.trim().is_empty() {
+        return Err(ModelError::with_code(
+            Stop::Failed,
+            "malformed_tool_call",
+            "recorded tool call is missing its id or name",
+        ));
+    }
+    let fn_arguments: Value = if call.args.trim().is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        serde_json::from_str(call.args.as_str()).map_err(|_| {
+            ModelError::with_code(
+                Stop::Failed,
+                "malformed_call_arguments",
+                format!(
+                    "recorded arguments of tool call `{}` are not valid JSON",
+                    call.id
+                ),
+            )
+        })?
+    };
+    Ok(ToolCall {
+        call_id: call.id.clone(),
+        fn_name: call.name.clone(),
+        fn_arguments,
+        thought_signatures: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Stream translation.
+// ---------------------------------------------------------------------------
+
+/// One in-flight tool call fragment: the latest cumulative argument
+/// snapshot genai reported for the call.
+struct CallFragment {
+    call_id: String,
+    fn_name: String,
+    args: String,
+}
+
+/// Strict translator from genai [`ChatStreamEvent`]s to a core
+/// [`Reply`].
+///
+/// Text chunks append and emit cumulative [`Preview::Text`]s.
+/// Tool-call chunks are cumulative snapshots in genai (each chunk
+/// carries the full argument text so far), so they replace the
+/// fragment's arguments — never append — and emit cumulative
+/// [`Preview::Tool`]s, mirroring the OpenAI decoder. Reasoning and
+/// heartbeat events carry nothing the core reply can hold and are
+/// ignored.
+///
+/// Only an `End` event produces a reply, and only when it carries
+/// affirmative evidence of a complete response:
+///
+/// * the stop reason must be present and be a completing one
+///   (`Completed`/`StopSequence`, or `ToolCall` with actual calls).
+///   `MaxTokens` is [`Stop::Truncated`] even though genai emits a
+///   tidy `End` for it (its captured tool input may be a partial
+///   string); `ContentFilter` and unrecognized reasons fail closed;
+///   a missing stop reason is malformed, never success;
+/// * when genai captured the final content (the live adapter always
+///   asks it to), the capture is authoritative and cross-checked:
+///   captured text must equal the streamed text, every captured
+///   call must match a streamed fragment by id, name and arguments,
+///   every fragment must be captured, and duplicate captured ids
+///   fail. Any mismatch is [`Stop::Failed`] and releases no calls;
+/// * without a capture, fragments are final authority and their
+///   arguments must parse as JSON (empty means `{}`).
+///
+/// EOF before `End` ([`Self::finish`]) is the identified transient
+/// `early_eof` interruption — the same code the OpenAI path uses.
+/// Once a terminal update is reached it is cached and returned for
+/// every later event, like the OpenAI session.
+pub struct AnthropicStreamTranslator {
+    resolved: ResolvedModel,
+    text: String,
+    calls: Vec<CallFragment>,
+    terminal: Option<SessionUpdate>,
+}
+
+impl AnthropicStreamTranslator {
+    pub fn new(resolved: ResolvedModel) -> AnthropicStreamTranslator {
+        AnthropicStreamTranslator {
+            resolved,
+            text: String::new(),
+            calls: Vec::new(),
+            terminal: None,
+        }
+    }
+
+    /// Feed one genai event. `emit` receives cumulative previews as
+    /// text and tool argument snapshots become whole.
+    pub fn push(&mut self, event: ChatStreamEvent, emit: &dyn Fn(Preview)) -> SessionUpdate {
+        if let Some(terminal) = &self.terminal {
+            return terminal.clone();
+        }
+        let update = match event {
+            ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => SessionUpdate::Pending,
+            ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::ThoughtSignatureChunk(_) => {
+                SessionUpdate::Pending
+            }
+            ChatStreamEvent::Chunk(chunk) => {
+                self.text.push_str(&chunk.content);
+                emit(Preview::Text(self.text.clone()));
+                SessionUpdate::Pending
+            }
+            ChatStreamEvent::ToolCallChunk(ToolChunk { tool_call }) => {
+                self.push_tool_chunk(tool_call, emit)
+            }
+            ChatStreamEvent::End(end) => self.on_end(&end),
+        };
+        if !matches!(update, SessionUpdate::Pending) {
+            self.terminal = Some(update.clone());
+        }
+        update
+    }
+
+    /// The event stream ended. Without a terminal `End` this is the
+    /// identified transient interruption; a cached terminal update
+    /// is returned unchanged.
+    pub fn finish(&mut self) -> SessionUpdate {
+        if let Some(terminal) = &self.terminal {
+            return terminal.clone();
+        }
+        let update = SessionUpdate::Stopped(ModelError::with_code(
+            Stop::Transient,
+            "early_eof",
+            "provider stream ended before a complete response",
+        ));
+        self.terminal = Some(update.clone());
+        update
+    }
+
+    fn push_tool_chunk(&mut self, tool_call: ToolCall, emit: &dyn Fn(Preview)) -> SessionUpdate {
+        if tool_call.call_id.trim().is_empty() || tool_call.fn_name.trim().is_empty() {
+            return stopped(ModelError::with_code(
+                Stop::Failed,
+                "malformed_tool_call",
+                "tool call chunk is missing its id or name",
+            ));
+        }
+        // Genai tool chunks are cumulative: the newest snapshot
+        // replaces the fragment's arguments wholesale.
+        let snapshot = match &tool_call.fn_arguments {
+            Value::String(text) => text.clone(),
+            value => serde_json::to_string(value).unwrap_or_default(),
+        };
+        let index = match self
+            .calls
+            .iter()
+            .position(|fragment| fragment.call_id == tool_call.call_id)
+        {
+            Some(index) => {
+                if self.calls[index].fn_name != tool_call.fn_name {
+                    return stopped(ModelError::with_code(
+                        Stop::Failed,
+                        "inconsistent_call",
+                        "tool call chunk changed the name for a call id",
+                    ));
+                }
+                index
+            }
+            None => {
+                self.calls.push(CallFragment {
+                    call_id: tool_call.call_id.clone(),
+                    fn_name: tool_call.fn_name.clone(),
+                    args: String::new(),
+                });
+                self.calls.len() - 1
+            }
+        };
+        self.calls[index].args = snapshot;
+        let current = self.calls[index].args.clone();
+        emit(Preview::Tool(current));
+        SessionUpdate::Pending
+    }
+
+    /// Judge an `End` event: completing stop evidence plus the
+    /// captured-content cross-checks decide between a dispatchable
+    /// reply and a typed stop that releases no calls.
+    fn on_end(&self, end: &StreamEnd) -> SessionUpdate {
+        let Some(stop_reason) = &end.captured_stop_reason else {
+            return stopped(ModelError::with_code(
+                Stop::Failed,
+                "malformed_completion",
+                "stream end carries no stop reason",
+            ));
+        };
+        let expects_calls = match stop_reason {
+            StopReason::Completed(_) | StopReason::StopSequence(_) => false,
+            StopReason::ToolCall(_) => true,
+            StopReason::MaxTokens(raw) => {
+                // Genai folds Anthropic's input-window failure into
+                // MaxTokens; per the model contract it is a context
+                // overflow, not an output truncation.
+                if raw == "model_context_window_exceeded" {
+                    return stopped(ModelError::with_code(
+                        Stop::ContextOverflow,
+                        raw,
+                        "input exceeds the model context window",
+                    ));
+                }
+                return stopped(ModelError::with_code(
+                    Stop::Truncated,
+                    nonempty_or(raw, "max_tokens"),
+                    "response was truncated at the provider token limit",
+                ));
+            }
+            StopReason::ContentFilter(raw) => {
+                return stopped(ModelError::with_code(
+                    Stop::Failed,
+                    nonempty_or(raw, "content_filter"),
+                    "provider refused the response content",
+                ));
+            }
+            StopReason::Other(raw) => {
+                return stopped(ModelError::with_code(
+                    Stop::Failed,
+                    nonempty_or(raw, "unknown_stop_reason"),
+                    "provider reported an unrecognized stop reason",
+                ));
+            }
+        };
+
+        let final_calls = match self.final_calls(end) {
+            Ok(calls) => calls,
+            Err(update) => return update,
+        };
+        if !expects_calls && !final_calls.is_empty() {
+            // end_turn/stop_sequence evidence with tool calls in
+            // the completion: the calls are not dispatchable
+            // success, whatever the content cross-checks say.
+            return stopped(ModelError::with_code(
+                Stop::Failed,
+                "inconsistent_stop",
+                "stream carries tool calls but the stop reason is not tool_use",
+            ));
+        }
+        if expects_calls && final_calls.is_empty() {
+            return stopped(ModelError::with_code(
+                Stop::Failed,
+                "malformed_completion",
+                "tool_use stop reason without any tool calls",
+            ));
+        }
+
+        SessionUpdate::Completed(Reply {
+            text: self.text.clone(),
+            calls: final_calls,
+            usage: end.captured_usage.as_ref().map(core_usage),
+            metadata: Some(ProviderMetadata {
+                provider: self.resolved.provider.clone(),
+                model: self.resolved.model_id.clone(),
+                connection: self.resolved.connection_id.clone(),
+                response_id: end.captured_response_id.clone(),
+            }),
+        })
+    }
+
+    /// The dispatchable calls for an `End`, cross-checking the
+    /// captured final content against the streamed fragments when
+    /// genai captured it. `Err` carries the stopping update.
+    fn final_calls(&self, end: &StreamEnd) -> Result<Vec<Call>, SessionUpdate> {
+        let Some(content) = &end.captured_content else {
+            // No capture: fragments are final authority; their
+            // arguments must be whole JSON (empty means `{}`).
+            let mut calls = Vec::with_capacity(self.calls.len());
+            for fragment in &self.calls {
+                let args = if fragment.args.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    fragment.args.clone()
+                };
+                if serde_json::from_str::<Value>(&args).is_err() {
+                    return Err(stopped(ModelError::with_code(
+                        Stop::Failed,
+                        "malformed_call_arguments",
+                        "streamed tool call arguments are not valid JSON",
+                    )));
+                }
+                calls.push(Call {
+                    id: fragment.call_id.clone(),
+                    name: fragment.fn_name.clone(),
+                    args,
+                });
+            }
+            return Ok(calls);
+        };
+
+        let captured_text: String = content.texts().join("");
+        if captured_text != self.text {
+            return Err(stopped(ModelError::with_code(
+                Stop::Failed,
+                "inconsistent_text",
+                "captured final text disagrees with the streamed text",
+            )));
+        }
+        let captured = content.tool_calls();
+        let mut seen: Vec<&str> = Vec::with_capacity(captured.len());
+        for call in &captured {
+            if call.call_id.trim().is_empty() || call.fn_name.trim().is_empty() {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "malformed_tool_call",
+                    "captured tool call is missing its id or name",
+                )));
+            }
+            if seen.contains(&call.call_id.as_str()) {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "inconsistent_call",
+                    "captured final content repeats a tool call id",
+                )));
+            }
+            seen.push(&call.call_id);
+        }
+        for call in &captured {
+            let Some(fragment) = self
+                .calls
+                .iter()
+                .find(|fragment| fragment.call_id == call.call_id)
+            else {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "inconsistent_call",
+                    "captured tool call was never streamed",
+                )));
+            };
+            if fragment.fn_name != call.fn_name {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "inconsistent_call",
+                    "captured tool call changed the streamed name",
+                )));
+            }
+            if !args_snapshot_equal(&call.fn_arguments, &fragment.args) {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "inconsistent_call_arguments",
+                    "captured tool call arguments disagree with the streamed arguments",
+                )));
+            }
+        }
+        for fragment in &self.calls {
+            if !captured.iter().any(|call| call.call_id == fragment.call_id) {
+                return Err(stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "inconsistent_call",
+                    "streamed tool call is missing from the captured final content",
+                )));
+            }
+        }
+        let mut calls = Vec::with_capacity(captured.len());
+        for call in captured {
+            let args = captured_args_string(&call.fn_arguments).ok_or_else(|| {
+                stopped(ModelError::with_code(
+                    Stop::Failed,
+                    "malformed_call_arguments",
+                    "captured tool call arguments are not valid JSON",
+                ))
+            })?;
+            calls.push(Call {
+                id: call.call_id.clone(),
+                name: call.fn_name.clone(),
+                args,
+            });
+        }
+        Ok(calls)
+    }
+}
+
+fn stopped(error: ModelError) -> SessionUpdate {
+    SessionUpdate::Stopped(error)
+}
+
+fn nonempty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
+    if raw.trim().is_empty() { fallback } else { raw }
+}
+
+/// Whether a captured final argument value equals the latest
+/// streamed snapshot. Captured values are parsed JSON (or, when
+/// genai captured a cut-off call, the raw partial string); streamed
+/// snapshots are the cumulative raw text. Compare by value so key
+/// order and whitespace cannot manufacture a mismatch.
+fn args_snapshot_equal(captured: &Value, fragment_args: &str) -> bool {
+    match captured {
+        Value::String(text) => text == fragment_args,
+        value => {
+            let fragment_value: Value = if fragment_args.trim().is_empty() {
+                Value::Object(serde_json::Map::new())
+            } else {
+                match serde_json::from_str(fragment_args) {
+                    Ok(parsed) => parsed,
+                    Err(_) => return false,
+                }
+            };
+            fragment_value == *value
+        }
+    }
+}
+
+/// The dispatchable argument string for a captured call: the raw
+/// string when genai captured one (validated as JSON here), else
+/// the compact serialization of the captured value. An empty raw
+/// string means no arguments were ever streamed for a complete
+/// call, i.e. `{}`.
+fn captured_args_string(arguments: &Value) -> Option<String> {
+    match arguments {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                Some("{}".to_string())
+            } else if serde_json::from_str::<Value>(text).is_ok() {
+                Some(text.clone())
+            } else {
+                None
+            }
+        }
+        value => serde_json::to_string(value).ok(),
+    }
+}
+
+/// Genai usage into core token accounting. Negative counters (never
+/// expected from Anthropic) drop to absent rather than wrapping; a
+/// missing total is derived from input + output when both are known.
+fn core_usage(usage: &genai::chat::Usage) -> Usage {
+    fn tokens(value: Option<i32>) -> Option<u64> {
+        value.filter(|count| *count >= 0).map(|count| count as u64)
+    }
+    let input_tokens = tokens(usage.prompt_tokens);
+    let output_tokens = tokens(usage.completion_tokens);
+    let total_tokens = tokens(usage.total_tokens).or(match (input_tokens, output_tokens) {
+        (Some(input), Some(output)) => input.checked_add(output),
+        _ => None,
+    });
+    Usage {
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        reasoning_tokens: usage
+            .completion_tokens_details
+            .as_ref()
+            .and_then(|details| tokens(details.reasoning_tokens)),
+        cached_tokens: usage
+            .prompt_tokens_details
+            .as_ref()
+            .and_then(|details| tokens(details.cached_tokens)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Genai error classification.
+// ---------------------------------------------------------------------------
+
+/// Raw codes (or code substrings where noted) that mean the serving
+/// plan/quota is exhausted: [`Stop::Limit`], never retried, never
+/// rerouted to another connection or credential.
+const LIMIT_SUBSTRINGS: [&str; 8] = [
+    "insufficient_quota",
+    "usage_limit",
+    "plan_limit",
+    "limit_reached",
+    "credit_balance_exhausted",
+    "subscription_sharing_usage_limit_exceeded",
+    "billing_error",
+    "credit_balance",
+];
+
+/// Codes meaning the input does not fit the model's context window.
+const OVERFLOW_CODES: [&str; 7] = [
+    "context_length_exceeded",
+    "context_window_exceeded",
+    "model_context_window_exceeded",
+    "max_input_tokens",
+    "input_too_large",
+    "prompt_too_long",
+    "request_too_large",
+];
+
+/// Codes identifying a rejected credential, independent of any HTTP
+/// status: [`Stop::AuthDenied`], never retried.
+const AUTH_CODES: [&str; 7] = [
+    "invalid_api_key",
+    "invalid_authentication",
+    "invalid_credential",
+    "invalid_credentials",
+    "authentication_error",
+    "permission_error",
+    "invalid_x_api_key",
+];
+
+/// Codes identifying a request the provider rejected as invalid:
+/// [`Stop::Failed`], never retried (the same request would fail
+/// identically).
+const INVALID_REQUEST_CODES: [&str; 4] = [
+    "invalid_request",
+    "invalid_request_error",
+    "bad_request",
+    "not_found_error",
+];
+
+/// Codes identifying a server-side failure that may succeed on a
+/// retry: the only codes classified [`Stop::Transient`].
+const TRANSIENT_CODES: [&str; 9] = [
+    "server_error",
+    "internal_server_error",
+    "api_error",
+    "overloaded_error",
+    "service_unavailable",
+    "temporarily_unavailable",
+    "rate_limit_error",
+    "rate_limit_exceeded",
+    "timeout_error",
+];
+
+/// Classify one provider error code (from an HTTP error body or a
+/// mid-stream error event) into a typed stop, preserving the raw
+/// code. `status` is the HTTP status when there is one. Provider
+/// message text never enters the error. Unidentified failures fail
+/// closed as [`Stop::Failed`] (or follow the shared HTTP status
+/// mapping when a status exists).
+fn classify_provider_code(code: Option<&str>, status: Option<u16>) -> ModelError {
+    let code_value: Option<String> = code.map(str::to_string);
+    if let Some(error) = recognized_code_error(code_value.as_deref(), status) {
+        return error;
+    }
+    match status {
+        Some(413) => {
+            let mut error = ModelError::with_code(
+                Stop::ContextOverflow,
+                code_value.unwrap_or_else(|| "request_too_large".to_string()),
+                "input exceeds the model context window",
+            );
+            error = error.with_http_status(413);
+            error
+        }
+        Some(status) => {
+            let mut error = default_http_error(status, b"");
+            if let Some(code) = code_value
+                && error
+                    .code
+                    .as_deref()
+                    .is_none_or(|existing| existing.starts_with("http_"))
+            {
+                error = error.with_raw_code(code);
+            }
+            error.with_http_status(status)
+        }
+        None => ModelError::with_code(
+            Stop::Failed,
+            code_value.unwrap_or_else(|| "provider_error".to_string()),
+            "provider reported an unrecognized failure",
+        ),
+    }
+}
+
+/// Status-independent classification for codes that positively
+/// identify the failure family. Returns `None` when the code
+/// identifies nothing, leaving the caller to apply the HTTP status
+/// mapping or fail closed.
+fn recognized_code_error(code: Option<&str>, status: Option<u16>) -> Option<ModelError> {
+    let code = code?;
+    let stamped = |error: ModelError| match status {
+        Some(status) => error.with_http_status(status),
+        None => error,
+    };
+    if OVERFLOW_CODES.contains(&code) {
+        return Some(stamped(ModelError::with_code(
+            Stop::ContextOverflow,
+            code,
+            "input exceeds the model context window",
+        )));
+    }
+    if LIMIT_SUBSTRINGS.iter().any(|limit| code.contains(limit)) {
+        return Some(stamped(ModelError::with_code(
+            Stop::Limit,
+            code,
+            "provider usage limit reached",
+        )));
+    }
+    if AUTH_CODES.contains(&code) {
+        return Some(stamped(ModelError::with_code(
+            Stop::AuthDenied,
+            code,
+            "provider rejected the credential",
+        )));
+    }
+    if INVALID_REQUEST_CODES.contains(&code) {
+        return Some(stamped(ModelError::with_code(
+            Stop::Failed,
+            code,
+            "provider rejected the request as invalid",
+        )));
+    }
+    if TRANSIENT_CODES.contains(&code) {
+        return Some(stamped(ModelError::with_code(
+            Stop::Transient,
+            code,
+            "provider reported a transient failure",
+        )));
+    }
+    None
+}
+
+/// Extract the provider's raw error code from an error body:
+/// `error.type` / `error.code` in a JSON body (Anthropic and
+/// OpenAI shapes both), falling back to a substring search over the
+/// known code sets so a non-JSON body still classifies. Only the
+/// code is read; provider message text is never propagated.
+fn extract_provider_code(text: &str) -> Option<String> {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        if let Some(code) = code_from_json_value(&value) {
+            return Some(code);
+        }
+    }
+    let known: [&str; 31] = [
+        "insufficient_quota",
+        "usage_limit",
+        "plan_limit",
+        "limit_reached",
+        "credit_balance_exhausted",
+        "subscription_sharing_usage_limit_exceeded",
+        "billing_error",
+        "credit_balance",
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "max_input_tokens",
+        "input_too_large",
+        "prompt_too_long",
+        "request_too_large",
+        "model_context_window_exceeded",
+        "invalid_api_key",
+        "invalid_authentication",
+        "invalid_credential",
+        "invalid_credentials",
+        "authentication_error",
+        "permission_error",
+        "invalid_x_api_key",
+        "invalid_request_error",
+        "invalid_request",
+        "bad_request",
+        "not_found_error",
+        "server_error",
+        "internal_server_error",
+        "api_error",
+        "overloaded_error",
+        "rate_limit_error",
+    ];
+    known
+        .iter()
+        .find(|candidate| text.contains(**candidate))
+        .map(|candidate| candidate.to_string())
+}
+
+fn code_from_json_value(value: &Value) -> Option<String> {
+    value
+        .pointer("/error/type")
+        .or_else(|| value.pointer("/error/code"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn failed_code(code: &str, message: &str) -> ModelError {
+    ModelError::with_code(Stop::Failed, code, message)
+}
+
+/// Map a genai failure into the core typed error. No provider
+/// payload text is ever copied into the result: codes are preserved
+/// (sanitized by construction) and messages are ours. Variants
+/// whose `Display` embeds request/response payloads are matched
+/// without being formatted.
+pub fn classify_genai_error(error: &genai::Error) -> ModelError {
+    match error {
+        genai::Error::HttpError { status, body, .. } => classify_provider_code(
+            extract_provider_code(body).as_deref(),
+            Some(status.as_u16()),
+        ),
+        genai::Error::StreamResponseNotSse { status, body, .. } => classify_provider_code(
+            extract_provider_code(body).as_deref(),
+            Some(status.as_u16()),
+        ),
+        genai::Error::ChatResponse { body, .. } => {
+            classify_provider_code(extract_provider_code(&body.to_string()).as_deref(), None)
+        }
+        genai::Error::WebModelCall { .. } | genai::Error::WebAdapterCall { .. } => {
+            match error.status() {
+                Some(status) => classify_provider_code(None, Some(status.as_u16())),
+                // A connection-level failure (DNS, refused, reset) with
+                // no HTTP response: identified, so transient — the loop
+                // retries the same address exactly once.
+                None => ModelError::with_code(
+                    Stop::Transient,
+                    "transport_error",
+                    "provider connection failed without an HTTP response",
+                ),
+            }
+        }
+        genai::Error::NoAuthData { .. } => ModelError::with_code(
+            Stop::AuthDenied,
+            "no_auth_data",
+            "no authentication data is available for this model",
+        ),
+        genai::Error::RequiresApiKey { .. } => ModelError::with_code(
+            Stop::AuthDenied,
+            "requires_api_key",
+            "this model requires an API key",
+        ),
+        genai::Error::NoAuthResolver { .. } => ModelError::with_code(
+            Stop::AuthDenied,
+            "no_auth_resolver",
+            "no authentication resolver is configured",
+        ),
+        genai::Error::StreamParse { .. } => {
+            failed_code("stream_parse_error", "provider stream could not be parsed")
+        }
+        genai::Error::WebStream { .. } => ModelError::with_code(
+            Stop::Transient,
+            "web_stream_error",
+            "provider stream was interrupted",
+        ),
+        // Display for this variant embeds the request and response
+        // payloads; the payloads themselves are never read here.
+        genai::Error::ChatResponseGeneration { .. } => failed_code(
+            "genai_response_error",
+            "provider response generation failed",
+        ),
+        genai::Error::ChatReqHasNoMessages { .. } => {
+            failed_code("empty_request", "chat request has no messages")
+        }
+        genai::Error::LastChatMessageIsNotUser { .. } => {
+            failed_code("invalid_request", "last chat message is not a user message")
+        }
+        genai::Error::MessageRoleNotSupported { .. } => failed_code(
+            "unsupported_message_role",
+            "message role is not supported by this provider",
+        ),
+        genai::Error::MessageContentTypeNotSupported { .. } => failed_code(
+            "unsupported_content_type",
+            "message content is not supported by this provider",
+        ),
+        genai::Error::AdapterKindMismatch { .. } => failed_code(
+            "adapter_kind_mismatch",
+            "model resolves to a different provider adapter",
+        ),
+        genai::Error::AdapterNotSupported { .. } => failed_code(
+            "adapter_not_supported",
+            "adapter does not support this operation",
+        ),
+        genai::Error::CacheBreakpointNoEligibleContent { .. } => failed_code(
+            "unsupported_cache_breakpoint",
+            "cache breakpoint has no eligible content block",
+        ),
+        genai::Error::ClientBuildFail { .. } => {
+            failed_code("client_build_failed", "provider client could not be built")
+        }
+        genai::Error::Resolver { .. } | genai::Error::ModelMapperFailed { .. } => failed_code(
+            "resolver_error",
+            "provider routing or authentication resolution failed",
+        ),
+        genai::Error::JsonModeWithoutInstruction
+        | genai::Error::VerbosityParsing { .. }
+        | genai::Error::ReasoningParsingError { .. }
+        | genai::Error::ServiceTierParsing { .. }
+        | genai::Error::PromptCacheRetentionParsing { .. } => failed_code(
+            "invalid_chat_options",
+            "chat options are not supported by this provider",
+        ),
+        genai::Error::NoChatResponse { .. } => {
+            failed_code("no_chat_response", "provider returned no chat response")
+        }
+        genai::Error::Internal(_) => {
+            failed_code("internal_error", "provider client internal error")
+        }
+        genai::Error::SerdeJson(_) | genai::Error::JsonValueExt(_) => {
+            failed_code("malformed_stream", "provider stream data was malformed")
+        }
+        _ => failed_code("genai_error", "provider call failed"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live adapter.
+// ---------------------------------------------------------------------------
+
+/// Live Anthropic [`Model`] (and [`DirectModel`]) over a genai
+/// client bound to the Anthropic adapter.
+///
+/// Strict by construction and per attempt — no fallback anywhere:
+///
+/// * construction refuses a resolved model whose provider is not
+///   [`ANTHROPIC_PROVIDER`], whose connection kind is not API key,
+///   or whose model id is empty;
+/// * each attempt must address exactly this adapter's
+///   connection/model pair (`unknown_address` otherwise, mirroring
+///   the shared client's strict by-address resolution);
+/// * the credential is fetched per attempt from the injected
+///   [`CredentialSource`] and must belong to this connection, match
+///   the API-key kind, and be non-empty — the checks (and codes) of
+///   `ProviderClient::run`, before any request is built;
+/// * the genai client is bound with `with_adapter_kind(Anthropic)`
+///   and given the fetched secret as provider-config auth, so the
+///   adapter-default environment credential is never consulted and
+///   no other provider's endpoint or auth can be reached. The
+///   endpoint is genai's Anthropic default
+///   (`https://api.anthropic.com/v1/`, `messages` appended for chat).
+///
+/// Cancellation is raced (biased) against the credential fetch, the
+/// request start, and every stream item, exactly as in
+/// `ProviderClient::run`; dropping the stream aborts the download.
+pub struct AnthropicGenaiModel {
+    resolved: ResolvedModel,
+    credentials: Arc<dyn CredentialSource>,
+    http: reqwest::Client,
+    preview: Arc<dyn Fn(Preview) + Send + Sync>,
+}
+
+impl std::fmt::Debug for AnthropicGenaiModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The resolved route only: credentials and transport state
+        // are never formatted.
+        f.debug_struct("AnthropicGenaiModel")
+            .field("resolved", &self.resolved)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AnthropicGenaiModel {
+    /// Build with a fresh reqwest client (rustls, as configured for
+    /// the crate). Fails typed on a provider/kind/model mismatch or
+    /// if the HTTP client cannot be built.
+    pub fn new(
+        resolved: ResolvedModel,
+        credentials: Arc<dyn CredentialSource>,
+    ) -> Result<AnthropicGenaiModel, ModelError> {
+        Self::validate(&resolved)?;
+        let http = reqwest::Client::builder().build().map_err(|_| {
+            stamp(
+                ModelError::with_code(
+                    Stop::Failed,
+                    "client_build_failed",
+                    "HTTP client could not be built",
+                ),
+                &resolved,
+            )
+        })?;
+        Ok(AnthropicGenaiModel {
+            resolved,
+            credentials,
+            http,
+            preview: Arc::new(|_| {}),
+        })
+    }
+
+    /// Build over a caller-owned reqwest client (e.g. one shared
+    /// with the OpenAI transport so connection pooling is unified).
+    pub fn with_http_client(
+        resolved: ResolvedModel,
+        credentials: Arc<dyn CredentialSource>,
+        http: reqwest::Client,
+    ) -> Result<AnthropicGenaiModel, ModelError> {
+        Self::validate(&resolved)?;
+        Ok(AnthropicGenaiModel {
+            resolved,
+            credentials,
+            http,
+            preview: Arc::new(|_| {}),
+        })
+    }
+
+    /// Preview sink for direct requests (turn steps receive previews
+    /// through [`Model::attempt`]). Builder-style; call before sharing.
+    pub fn with_preview_sink(
+        mut self,
+        preview: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> AnthropicGenaiModel {
+        self.preview = preview;
+        self
+    }
+
+    /// The single route this adapter serves.
+    pub fn resolved(&self) -> &ResolvedModel {
+        &self.resolved
+    }
+
+    fn validate(resolved: &ResolvedModel) -> Result<(), ModelError> {
+        if resolved.provider != ANTHROPIC_PROVIDER {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::Failed,
+                    "provider_mismatch",
+                    format!(
+                        "model `{}` does not belong to the Anthropic provider",
+                        resolved.model_id
+                    ),
+                ),
+                resolved,
+            ));
+        }
+        if resolved.kind != ConnectionKind::ApiKey {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::Failed,
+                    "unsupported_connection_kind",
+                    "Anthropic connections require an API key credential",
+                ),
+                resolved,
+            ));
+        }
+        if resolved.model_id.trim().is_empty() {
+            return Err(stamp(
+                ModelError::with_code(Stop::Failed, "invalid_model", "resolved model id is empty"),
+                resolved,
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One validated Anthropic attempt, ready to send. Holding one
+/// implies no network use has happened yet.
+struct PreparedAttempt {
+    secret: String,
+    chat_request: ChatRequest,
+    options: ChatOptions,
+}
+
+impl std::fmt::Debug for PreparedAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The secret is never formatted.
+        f.debug_struct("PreparedAttempt")
+            .field("secret", &"<redacted>")
+            .field("chat_request", &self.chat_request)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+impl AnthropicGenaiModel {
+    /// Validate one attempt end to end and convert it, without
+    /// sending: strict address, credential fetch raced with
+    /// cancellation, strict credential ownership, then conversion
+    /// through [`to_genai_chat_request`]. `attempt` sends exactly
+    /// what this returns. Tests exercise this method — never
+    /// `attempt` — for pre-send failures, so a validation
+    /// regression cannot fall back to a live send.
+    async fn prepare_attempt(
+        &self,
+        req: &Request,
+        cancel: CancelToken,
+    ) -> Result<PreparedAttempt, ModelError> {
+        let resolved = &self.resolved;
+        if cancel.is_cancelled() {
+            return Err(ModelError::new(Stop::Cancelled));
+        }
+        // Strict address: this adapter serves one connection/
+        // model pair and never substitutes another.
+        if req.connection != resolved.connection_id || req.model != resolved.model_id {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::Failed,
+                    "unknown_address",
+                    format!(
+                        "no model `{}` on connection `{}` in this Anthropic adapter",
+                        req.model, req.connection
+                    ),
+                ),
+                resolved,
+            ));
+        }
+
+        // Credential fetch, raced with cancellation, then the
+        // same strict ownership checks as ProviderClient::run.
+        let credential = {
+            let fetch = self
+                .credentials
+                .credential(&resolved.connection_id, cancel.clone());
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+                result = fetch => result.map_err(|e| e.into_model_error(resolved))?,
+            }
+        };
+        if credential.connection_id() != resolved.connection_id {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::AuthDenied,
+                    "credential_connection_mismatch",
+                    "credential source returned a credential for a different connection",
+                ),
+                resolved,
+            ));
+        }
+        let kind_matches = credential.kind() == &resolved.kind
+            && (resolved.kind != ConnectionKind::ChatGptSubscription
+                || credential.account_id().is_some());
+        if !kind_matches {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::AuthDenied,
+                    "credential_kind_mismatch",
+                    "credential kind does not match the resolved connection kind",
+                ),
+                resolved,
+            ));
+        }
+        if credential.secret().trim().is_empty() {
+            return Err(stamp(
+                ModelError::with_code(
+                    Stop::AuthDenied,
+                    "empty_credential",
+                    "credential for this connection is empty",
+                ),
+                resolved,
+            ));
+        }
+
+        let (chat_request, options) =
+            to_genai_chat_request(resolved, req).map_err(|e| stamp(e, resolved))?;
+        Ok(PreparedAttempt {
+            secret: credential.secret().to_string(),
+            chat_request,
+            options,
+        })
+    }
+}
+
+impl Model for AnthropicGenaiModel {
+    fn attempt(
+        &self,
+        req: Arc<Request>,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> Pending<'_, Result<Reply, ModelError>> {
+        Box::pin(async move {
+            let prepared = self.prepare_attempt(&req, cancel.clone()).await?;
+            let resolved = &self.resolved;
+
+            // One genai client per attempt, bound to Anthropic only,
+            // authenticated solely with the fetched secret. The
+            // adapter's environment-key default is never consulted:
+            // the provider-config auth below takes precedence.
+            let client = Client::builder()
+                .with_reqwest(self.http.clone())
+                .with_adapter_kind(AdapterKind::Anthropic)
+                .append_provider_config(
+                    AdapterKind::Anthropic,
+                    ProviderConfig::from_auth(AuthData::from_single(prepared.secret.clone())),
+                )
+                .build()
+                .map_err(|e| stamp(classify_genai_error(&e), resolved))?;
+
+            let iden = ModelIden::new(AdapterKind::Anthropic, resolved.model_id.clone());
+            let response = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+                result =
+                    client.exec_chat_stream(iden, prepared.chat_request, Some(&prepared.options)) =>
+                {
+                    result.map_err(|e| stamp(classify_genai_error(&e), resolved))?
+                }
+            };
+
+            let stream = response.stream;
+            futures_util::pin_mut!(stream);
+            let mut translator = AnthropicStreamTranslator::new(resolved.clone());
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        // Dropping `stream` aborts the download.
+                        return Err(ModelError::new(Stop::Cancelled));
+                    }
+                    item = stream.next() => match item {
+                        Some(Ok(event)) => match translator.push(event, &*emit) {
+                            SessionUpdate::Pending => {}
+                            SessionUpdate::Completed(reply) => return Ok(reply),
+                            SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
+                        },
+                        Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
+                        None => match translator.finish() {
+                            SessionUpdate::Completed(reply) => return Ok(reply),
+                            SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
+                            SessionUpdate::Pending => {
+                                return Err(stamp(
+                                    ModelError::with_code(
+                                        Stop::Transient,
+                                        "early_eof",
+                                        "provider stream ended before a complete response",
+                                    ),
+                                    resolved,
+                                ));
+                            }
+                        },
+                    },
+                }
+            }
+        })
+    }
+}
+
+impl DirectModel for AnthropicGenaiModel {
+    fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
+        Box::pin(async move {
+            // Direct requests name this adapter's single alias
+            // exactly; anything else is unknown here, never rerouted.
+            let alias = req.model.as_deref().unwrap_or("");
+            if alias != self.resolved.alias {
+                return Err(Fault::Model(ModelError::with_code(
+                    Stop::Failed,
+                    "unknown_alias",
+                    format!("no model alias `{alias}` in the catalog"),
+                )));
+            }
+            let request = Request {
+                model: self.resolved.model_id.clone(),
+                connection: self.resolved.connection_id.clone(),
+                input: req.input,
+                tools: req.tools,
+            };
+            match self
+                .attempt(Arc::new(request), cancel, Arc::clone(&self.preview))
+                .await
+            {
+                Ok(reply) => Ok(reply),
+                Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
+                Err(error) => Err(Fault::Model(error)),
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Offline tests. Synthetic genai events only: nothing here builds a
+// live client against a service, reads a real credential, or touches
+// the network. Live-path tests exercise only pre-send strict checks.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::openai::OpenAiDecoder;
+    use crate::providers::{Credential, ProviderDecoder, StaticCredentialSource};
+    use std::sync::Mutex;
+
+    // Single shared fixture source: the JSON event sequences in
+    // tests/data/anthropic/ and the one parser for them live in
+    // tests/support/anthropic.rs. Included here test-only (never
+    // in production code); 6D integration tests include the same
+    // file via #[path]. include! (not #[path] mod) because this
+    // inline module's would-be directory does not exist on disk.
+    extern crate self as mote;
+    include!("../../tests/support/anthropic.rs");
+
+    const FRAGMENTED_CALLS_SSE: &str =
+        include_str!("../../tests/data/responses/fragmented_calls.sse");
+
+    fn resolved() -> ResolvedModel {
+        anthropic_resolved()
+    }
+
+    /// The neutral request both adapters must mean identically:
+    /// instruction, user turn, assistant text + tool call, tool
+    /// outcome, user follow-up.
+    fn collect() -> (Arc<Mutex<Vec<Preview>>>, Arc<dyn Fn(Preview) + Send + Sync>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |preview| seen.lock().unwrap().push(preview))
+                as Arc<dyn Fn(Preview) + Send + Sync>
+        };
+        (seen, sink)
+    }
+
+    fn run_events(events: Vec<ChatStreamEvent>) -> (SessionUpdate, Vec<Preview>) {
+        let (seen, emit) = collect();
+        let mut translator = AnthropicStreamTranslator::new(resolved());
+        let mut update = SessionUpdate::Pending;
+        for event in events {
+            update = translator.push(event, &*emit);
+            if !matches!(update, SessionUpdate::Pending) {
+                break;
+            }
+        }
+        let previews = seen.lock().unwrap().clone();
+        (update, previews)
+    }
+
+    fn tool_chunk(call_id: &str, fn_name: &str, arguments: Value) -> ChatStreamEvent {
+        ChatStreamEvent::ToolCallChunk(ToolChunk {
+            tool_call: ToolCall {
+                call_id: call_id.to_string(),
+                fn_name: fn_name.to_string(),
+                fn_arguments: arguments,
+                thought_signatures: None,
+            },
+        })
+    }
+
+    fn end_event(
+        stop: Option<StopReason>,
+        text: &str,
+        calls: Vec<ToolCall>,
+        usage: Option<genai::chat::Usage>,
+    ) -> ChatStreamEvent {
+        let mut parts = vec![ContentPart::Text(text.to_string())];
+        parts.extend(calls.into_iter().map(ContentPart::ToolCall));
+        ChatStreamEvent::End(StreamEnd {
+            captured_usage: usage,
+            captured_stop_reason: stop,
+            captured_content: Some(MessageContent::from_parts(parts)),
+            captured_reasoning_content: None,
+            captured_response_id: Some("msg_synth".to_string()),
+        })
+    }
+
+    fn stopped_parts(update: &SessionUpdate) -> (Stop, Option<String>) {
+        match update {
+            SessionUpdate::Stopped(error) => (error.stop.clone(), error.code.clone()),
+            other => panic!("expected Stopped, got {other:?}"),
+        }
+    }
+
+    // -- Conversion.
+
+    #[test]
+    fn conversion_preserves_tool_exchange_and_matches_openai_encode() {
+        let resolved = resolved();
+        let req = neutral_request();
+        let (chat_req, options) =
+            to_genai_chat_request(&resolved, &req).expect("conversion succeeds");
+        assert!(options.capture_usage.unwrap_or(false));
+        assert!(options.capture_content.unwrap_or(false));
+        assert!(options.capture_tool_calls.unwrap_or(false));
+
+        assert_eq!(chat_req.system.as_deref(), Some("Be terse."));
+        assert_eq!(chat_req.messages.len(), 4);
+        assert!(matches!(
+            chat_req.messages[0].role,
+            genai::chat::ChatRole::User
+        ));
+        // Assistant: text part followed by the tool call, ids and
+        // JSON arguments preserved as a value.
+        let assistant_parts = chat_req.messages[1].content.parts();
+        assert_eq!(assistant_parts.len(), 2);
+        assert_eq!(
+            assistant_parts[0].as_text(),
+            Some("Let me look that up. One moment.")
+        );
+        let recorded = chat_req.messages[1].content.tool_calls();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].call_id, "toolu_01");
+        assert_eq!(recorded[0].fn_name, "lookup");
+        assert_eq!(
+            recorded[0].fn_arguments,
+            serde_json::json!({"city": "Paris", "units": "metric"})
+        );
+        // Tool outcome: one grouped tool-response message carrying
+        // the outcome id and content.
+        let tool_parts = chat_req.messages[2].content.parts();
+        assert_eq!(tool_parts.len(), 1);
+        match &tool_parts[0] {
+            ContentPart::ToolResponse(response) => {
+                assert_eq!(response.call_id, "toolu_01");
+                assert_eq!(response.content, "sunny, 21C");
+            }
+            other => panic!("expected tool response part, got {other:?}"),
+        }
+        assert_eq!(chat_req.messages[3].content.texts(), vec!["Thanks."]);
+        let tools = chat_req.tools.expect("tools converted");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name.to_string(), "lookup");
+        assert_eq!(
+            tools[0].schema,
+            Some(
+                serde_json::json!({"type":"object","properties":{"city":{"type":"string"},"units":{"type":"string"}},"required":["city"]})
+            )
+        );
+
+        // The same neutral request through the OpenAI encoder must
+        // mean the same thing: same instructions, same tool
+        // definition, same call id/name/arguments and tool output.
+        let openai_resolved = ResolvedModel {
+            model_id: "gpt-fake".to_string(),
+            connection_id: "conn-1".to_string(),
+            provider: "openai".to_string(),
+            ..resolved.clone()
+        };
+        let encoded = OpenAiDecoder
+            .encode(&openai_resolved, &req)
+            .expect("openai encode");
+        let body: Value = serde_json::from_slice(&encoded.body).expect("openai body");
+        assert_eq!(body["instructions"], Value::String("Be terse.".to_string()));
+        assert_eq!(
+            body["tools"][0]["name"],
+            Value::String("lookup".to_string())
+        );
+        assert_eq!(
+            body["tools"][0]["parameters"]["properties"]["city"]["type"],
+            Value::String("string".to_string())
+        );
+        let input = body["input"].as_array().expect("openai input");
+        let fn_call = input
+            .iter()
+            .find(|item| item["type"] == "function_call")
+            .expect("function_call item");
+        assert_eq!(fn_call["call_id"], Value::String("toolu_01".to_string()));
+        assert_eq!(fn_call["name"], Value::String("lookup".to_string()));
+        let openai_args: Value =
+            serde_json::from_str(fn_call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(openai_args, recorded[0].fn_arguments);
+        let fn_output = input
+            .iter()
+            .find(|item| item["type"] == "function_call_output")
+            .expect("function_call_output item");
+        assert_eq!(fn_output["call_id"], Value::String("toolu_01".to_string()));
+        assert_eq!(fn_output["output"], Value::String("sunny, 21C".to_string()));
+    }
+
+    #[test]
+    fn conversion_rejects_invalid_definitions_and_recorded_calls() {
+        let resolved = resolved();
+        let cases: Vec<(Request, &str)> = vec![
+            (
+                Request {
+                    tools: vec![lookup_tool(), lookup_tool()],
+                    ..neutral_request()
+                },
+                "duplicate_tool_name",
+            ),
+            (
+                Request {
+                    tools: vec![Definition::new("bad", "not json")],
+                    ..neutral_request()
+                },
+                "invalid_tool_schema",
+            ),
+            (
+                Request {
+                    tools: vec![Definition::new("bad", "[1,2]")],
+                    ..neutral_request()
+                },
+                "invalid_tool_schema",
+            ),
+            (
+                Request {
+                    tools: vec![Definition::new("  ", "{}")],
+                    ..neutral_request()
+                },
+                "invalid_tool_name",
+            ),
+        ];
+        for (req, code) in cases {
+            let error = to_genai_chat_request(&resolved, &req).expect_err("conversion must fail");
+            assert_eq!(error.stop, Stop::Failed);
+            assert_eq!(error.code.as_deref(), Some(code));
+        }
+
+        // Empty resolved model id.
+        let mut empty_model = resolved.clone();
+        empty_model.model_id = "  ".to_string();
+        let error =
+            to_genai_chat_request(&empty_model, &neutral_request()).expect_err("empty model fails");
+        assert_eq!(error.code.as_deref(), Some("invalid_model"));
+
+        // Recorded call with unparseable arguments.
+        let mut req = neutral_request();
+        if let Message::Conversation(Entry::Assistant(reply)) = &mut req.input[2] {
+            reply.calls[0].args = "{oops".to_string();
+        }
+        let error = to_genai_chat_request(&resolved, &req).expect_err("bad recorded args fail");
+        assert_eq!(error.code.as_deref(), Some("malformed_call_arguments"));
+
+        // Recorded call without an id.
+        let mut req = neutral_request();
+        if let Message::Conversation(Entry::Assistant(reply)) = &mut req.input[2] {
+            reply.calls[0].id = String::new();
+        }
+        let error =
+            to_genai_chat_request(&resolved, &req).expect_err("id-less recorded call fails");
+        assert_eq!(error.code.as_deref(), Some("malformed_tool_call"));
+    }
+
+    // -- Stream translation against fixtures.
+
+    #[test]
+    fn translator_tool_exchange_fixture() {
+        let (update, previews) = run_events(load_fixture_events("tool_exchange"));
+        assert_eq!(
+            previews,
+            vec![
+                Preview::Text("Let me look that up. ".to_string()),
+                Preview::Text("Let me look that up. One moment.".to_string()),
+                Preview::Tool("{\"ci".to_string()),
+                Preview::Tool("{\"city\": \"Par".to_string()),
+                Preview::Tool("{\"city\": \"Paris\", \"units\": \"metric\"}".to_string()),
+            ]
+        );
+        let SessionUpdate::Completed(reply) = update else {
+            panic!("expected Completed, got {update:?}");
+        };
+        assert_eq!(reply.text, "Let me look that up. One moment.");
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].id, "toolu_01");
+        assert_eq!(reply.calls[0].name, "lookup");
+        let args: Value = serde_json::from_str(&reply.calls[0].args).expect("args parse");
+        assert_eq!(
+            args,
+            serde_json::json!({"city": "Paris", "units": "metric"})
+        );
+        let usage = reply.usage.expect("usage preserved");
+        assert_eq!(usage.input_tokens, Some(42));
+        assert_eq!(usage.output_tokens, Some(17));
+        assert_eq!(usage.total_tokens, Some(59));
+        assert_eq!(usage.cached_tokens, Some(10));
+        assert_eq!(usage.reasoning_tokens, None);
+        let metadata = reply.metadata.expect("metadata stamped");
+        assert_eq!(metadata.provider, ANTHROPIC_PROVIDER);
+        assert_eq!(metadata.model, "claude-fake");
+        assert_eq!(metadata.connection, "anthropic-1");
+        assert_eq!(metadata.response_id.as_deref(), Some("msg_ant_1"));
+    }
+
+    #[test]
+    fn translator_text_complete_fixture() {
+        let (update, previews) = run_events(load_fixture_events("text_complete"));
+        assert_eq!(
+            previews,
+            vec![
+                Preview::Text("Hel".to_string()),
+                Preview::Text("Hello".to_string()),
+            ]
+        );
+        let SessionUpdate::Completed(reply) = update else {
+            panic!("expected Completed, got {update:?}");
+        };
+        assert_eq!(reply.text, "Hello");
+        assert!(reply.calls.is_empty());
+        let usage = reply.usage.expect("usage preserved");
+        assert_eq!(usage.input_tokens, Some(11));
+        assert_eq!(usage.output_tokens, Some(7));
+        assert_eq!(usage.total_tokens, Some(18));
+        assert_eq!(usage.cached_tokens, Some(3));
+        assert_eq!(usage.reasoning_tokens, Some(2));
+    }
+
+    #[test]
+    fn translator_truncated_fixture_refuses_dispatch() {
+        // Genai emits a well-formed End for max_tokens, partial
+        // tool input included. The stop reason alone must refuse
+        // dispatch: no Completed, no calls released.
+        let (update, _) = run_events(load_fixture_events("truncated_max_tokens"));
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Truncated);
+        assert_eq!(code.as_deref(), Some("max_tokens"));
+        assert!(
+            !matches!(stop, Stop::Transient),
+            "truncation is never retried as transient"
+        );
+    }
+
+    #[test]
+    fn translator_completed_stop_with_tool_calls_refuses_dispatch() {
+        let chunk = || {
+            ChatStreamEvent::Chunk(StreamChunk {
+                content: "Hi".to_string(),
+            })
+        };
+        let captured = ToolCall {
+            call_id: "toolu_01".to_string(),
+            fn_name: "lookup".to_string(),
+            fn_arguments: serde_json::json!({"city": "Paris"}),
+            thought_signatures: None,
+        };
+
+        // end_turn with a captured call that agrees with the
+        // streamed fragment: content cross-checks pass, but the
+        // stop evidence is not tool_use, so nothing dispatches.
+        let (update, _) = run_events(vec![
+            chunk(),
+            tool_chunk(
+                "toolu_01",
+                "lookup",
+                Value::String("{\"city\":\"Paris\"}".to_string()),
+            ),
+            end_event(
+                Some(StopReason::from("end_turn".to_string())),
+                "Hi",
+                vec![captured],
+                None,
+            ),
+        ]);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("inconsistent_stop"));
+
+        // stop_sequence with no capture: the streamed fragment
+        // alone must not dispatch either.
+        let bare_end = match end_event(
+            Some(StopReason::StopSequence("stop_sequence".to_string())),
+            "Hi",
+            vec![],
+            None,
+        ) {
+            ChatStreamEvent::End(mut end) => {
+                end.captured_content = None;
+                ChatStreamEvent::End(end)
+            }
+            other => panic!("expected End, got {other:?}"),
+        };
+        let (update, _) = run_events(vec![
+            chunk(),
+            tool_chunk(
+                "toolu_01",
+                "lookup",
+                Value::String("{\"city\":\"Paris\"}".to_string()),
+            ),
+            bare_end,
+        ]);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("inconsistent_stop"));
+    }
+
+    #[test]
+    fn translator_model_context_window_exceeded_is_overflow() {
+        // Genai maps Anthropic's model_context_window_exceeded to
+        // StopReason::MaxTokens; it is an input-window overflow,
+        // not an output truncation (max_tokens), and must not be
+        // retried unchanged.
+        let (update, _) = run_events(vec![end_event(
+            Some(StopReason::from(
+                "model_context_window_exceeded".to_string(),
+            )),
+            "Hi",
+            vec![],
+            None,
+        )]);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::ContextOverflow);
+        assert_eq!(code.as_deref(), Some("model_context_window_exceeded"));
+
+        // Classifier parity for the same provider code over HTTP.
+        let error = classify_genai_error(&http_error(
+            413,
+            r#"{"error":{"code":"model_context_window_exceeded"}}"#,
+        ));
+        assert_eq!(error.stop, Stop::ContextOverflow);
+        assert_eq!(error.code.as_deref(), Some("model_context_window_exceeded"));
+    }
+
+    #[test]
+    fn translator_interrupted_stream_is_transient_early_eof() {
+        // Stream vanishes with neither End nor error: identified
+        // interruption (retryable against the same address).
+        let (seen, emit) = collect();
+        let mut translator = AnthropicStreamTranslator::new(resolved());
+        for event in load_fixture_events("tool_exchange")
+            .into_iter()
+            .filter(|event| !matches!(event, ChatStreamEvent::End(_)))
+        {
+            assert!(matches!(
+                translator.push(event, &*emit),
+                SessionUpdate::Pending
+            ));
+        }
+        let update = translator.finish();
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Transient);
+        assert!(matches!(stop, Stop::Transient));
+        assert_eq!(code.as_deref(), Some("early_eof"));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            5,
+            "previews were emitted before the interruption"
+        );
+
+        // Empty stream: same identified interruption.
+        let mut translator = AnthropicStreamTranslator::new(resolved());
+        let (stop, code) = stopped_parts(&translator.finish());
+        assert_eq!(stop, Stop::Transient);
+        assert_eq!(code.as_deref(), Some("early_eof"));
+    }
+
+    #[test]
+    fn translator_end_without_stop_reason_fails_closed() {
+        let events = vec![
+            ChatStreamEvent::Chunk(StreamChunk {
+                content: "Hi".to_string(),
+            }),
+            end_event(None, "Hi", vec![], None),
+        ];
+        let (update, _) = run_events(events);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("malformed_completion"));
+    }
+
+    #[test]
+    fn translator_tool_use_end_without_calls_fails() {
+        let events = vec![end_event(
+            Some(StopReason::from("tool_use".to_string())),
+            "",
+            vec![],
+            None,
+        )];
+        let (update, _) = run_events(events);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("malformed_completion"));
+    }
+
+    #[test]
+    fn translator_unknown_and_refused_stop_reasons_fail_closed() {
+        let (update, _) = run_events(vec![end_event(
+            Some(StopReason::Other("mystery_stop".to_string())),
+            "",
+            vec![],
+            None,
+        )]);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("mystery_stop"));
+
+        let (update, _) = run_events(vec![end_event(
+            Some(StopReason::ContentFilter("refusal".to_string())),
+            "",
+            vec![],
+            None,
+        )]);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("refusal"));
+    }
+
+    #[test]
+    fn translator_cross_checks_captured_content() {
+        let lookup = |args: Value| ToolCall {
+            call_id: "toolu_01".to_string(),
+            fn_name: "lookup".to_string(),
+            fn_arguments: args,
+            thought_signatures: None,
+        };
+        let streamed = || {
+            vec![
+                ChatStreamEvent::Chunk(StreamChunk {
+                    content: "Hi".to_string(),
+                }),
+                tool_chunk(
+                    "toolu_01",
+                    "lookup",
+                    Value::String("{\"city\":\"Paris\"}".to_string()),
+                ),
+            ]
+        };
+
+        // Captured text disagrees with streamed text.
+        let mut events = streamed();
+        events.push(end_event(
+            Some(StopReason::ToolCall("tool_use".to_string())),
+            "Changed",
+            vec![lookup(serde_json::json!({"city": "Paris"}))],
+            None,
+        ));
+        let (update, _) = run_events(events);
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("inconsistent_text"));
+
+        // Captured arguments disagree with the streamed snapshot.
+        let mut events = streamed();
+        events.push(end_event(
+            Some(StopReason::ToolCall("tool_use".to_string())),
+            "Hi",
+            vec![lookup(serde_json::json!({"city": "Berlin"}))],
+            None,
+        ));
+        let (update, _) = run_events(events);
+        let (_stop, code) = stopped_parts(&update);
+        assert_eq!(code.as_deref(), Some("inconsistent_call_arguments"));
+
+        // Streamed fragment missing from the capture.
+        let mut events = streamed();
+        events.push(end_event(
+            Some(StopReason::ToolCall("tool_use".to_string())),
+            "Hi",
+            vec![],
+            None,
+        ));
+        let (update, _) = run_events(events);
+        let (_stop, code) = stopped_parts(&update);
+        assert_eq!(code.as_deref(), Some("inconsistent_call"));
+
+        // Captured name changed.
+        let renamed = ToolCall {
+            fn_name: "other".to_string(),
+            ..lookup(serde_json::json!({"city": "Paris"}))
+        };
+        let mut events = streamed();
+        events.push(end_event(
+            Some(StopReason::ToolCall("tool_use".to_string())),
+            "Hi",
+            vec![renamed],
+            None,
+        ));
+        let (update, _) = run_events(events);
+        let (_stop, code) = stopped_parts(&update);
+        assert_eq!(code.as_deref(), Some("inconsistent_call"));
+
+        // Duplicate captured ids.
+        let mut events = streamed();
+        events.push(end_event(
+            Some(StopReason::ToolCall("tool_use".to_string())),
+            "Hi",
+            vec![
+                lookup(serde_json::json!({"city": "Paris"})),
+                lookup(serde_json::json!({"city": "Paris"})),
+            ],
+            None,
+        ));
+        let (update, _) = run_events(events);
+        let (_stop, code) = stopped_parts(&update);
+        assert_eq!(code.as_deref(), Some("inconsistent_call"));
+
+        // Name change mid-stream for one call id.
+        let mut events = streamed();
+        events.push(tool_chunk(
+            "toolu_01",
+            "renamed",
+            Value::String("{}".to_string()),
+        ));
+        let (update, _) = run_events(events);
+        let (_stop, code) = stopped_parts(&update);
+        assert_eq!(code.as_deref(), Some("inconsistent_call"));
+    }
+
+    #[test]
+    fn translator_cumulative_tool_chunks_replace_not_append() {
+        let (update, previews) = run_events(vec![
+            tool_chunk("toolu_09", "lookup", Value::String("{\"a\"".to_string())),
+            tool_chunk("toolu_09", "lookup", Value::String("{\"a\":1}".to_string())),
+            end_event(
+                Some(StopReason::ToolCall("tool_use".to_string())),
+                "",
+                vec![ToolCall {
+                    call_id: "toolu_09".to_string(),
+                    fn_name: "lookup".to_string(),
+                    fn_arguments: serde_json::json!({"a": 1}),
+                    thought_signatures: None,
+                }],
+                None,
+            ),
+        ]);
+        assert_eq!(
+            previews,
+            vec![
+                Preview::Tool("{\"a\"".to_string()),
+                Preview::Tool("{\"a\":1}".to_string()),
+            ],
+            "second preview is the cumulative snapshot, not a concatenation"
+        );
+        let SessionUpdate::Completed(reply) = update else {
+            panic!("expected Completed, got {update:?}");
+        };
+        assert_eq!(reply.calls[0].args, "{\"a\":1}");
+    }
+
+    #[test]
+    fn translator_terminal_is_cached() {
+        let (seen, emit) = collect();
+        let mut translator = AnthropicStreamTranslator::new(resolved());
+        let first = translator.push(
+            end_event(
+                Some(StopReason::Completed("end_turn".to_string())),
+                "",
+                vec![],
+                None,
+            ),
+            &*emit,
+        );
+        let SessionUpdate::Completed(reply) = &first else {
+            panic!("expected Completed, got {first:?}");
+        };
+        assert_eq!(reply.text, "");
+        // Late events after the terminal End return the same update
+        // and emit nothing.
+        let second = translator.push(
+            ChatStreamEvent::Chunk(StreamChunk {
+                content: "late".to_string(),
+            }),
+            &*emit,
+        );
+        assert_eq!(second, first);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    // -- Error classification.
+
+    fn http_error(status: u16, body: &str) -> genai::Error {
+        genai::Error::HttpError {
+            status: reqwest::StatusCode::from_u16(status).expect("status"),
+            canonical_reason: "synthetic".to_string(),
+            body: body.to_string(),
+            headers: Box::new(reqwest::header::HeaderMap::new()),
+        }
+    }
+
+    #[test]
+    fn classify_http_and_stream_errors() {
+        let cases: Vec<(genai::Error, Stop, &str, Option<u16>)> = vec![
+            (
+                http_error(
+                    401,
+                    r#"{"type":"error","error":{"type":"authentication_error","message":"bad key sk-secret"}}"#,
+                ),
+                Stop::AuthDenied,
+                "authentication_error",
+                Some(401),
+            ),
+            (
+                http_error(
+                    403,
+                    r#"{"error":{"type":"permission_error","message":"no"}}"#,
+                ),
+                Stop::AuthDenied,
+                "permission_error",
+                Some(403),
+            ),
+            (
+                http_error(
+                    429,
+                    r#"{"error":{"type":"rate_limit_error","message":"slow down"}}"#,
+                ),
+                Stop::Transient,
+                "rate_limit_error",
+                Some(429),
+            ),
+            (
+                http_error(
+                    429,
+                    r#"{"error":{"type":"insufficient_quota","message":"pay up"}}"#,
+                ),
+                Stop::Limit,
+                "insufficient_quota",
+                Some(429),
+            ),
+            (
+                http_error(
+                    400,
+                    r#"{"error":{"type":"prompt_too_long","message":"too big"}}"#,
+                ),
+                Stop::ContextOverflow,
+                "prompt_too_long",
+                Some(400),
+            ),
+            (
+                http_error(
+                    413,
+                    r#"{"error":{"type":"request_too_large","message":"too big"}}"#,
+                ),
+                Stop::ContextOverflow,
+                "request_too_large",
+                Some(413),
+            ),
+            (
+                http_error(
+                    400,
+                    r#"{"error":{"type":"invalid_request_error","message":"bad"}}"#,
+                ),
+                Stop::Failed,
+                "invalid_request_error",
+                Some(400),
+            ),
+            (
+                http_error(500, r#"{"error":{"type":"api_error","message":"boom"}}"#),
+                Stop::Transient,
+                "api_error",
+                Some(500),
+            ),
+            (
+                http_error(
+                    529,
+                    r#"{"error":{"type":"overloaded_error","message":"busy"}}"#,
+                ),
+                Stop::Transient,
+                "overloaded_error",
+                Some(529),
+            ),
+            (
+                http_error(400, r#"{"error":{"type":"mystery_code","message":"?"}}"#),
+                Stop::Failed,
+                "mystery_code",
+                Some(400),
+            ),
+            (
+                genai::Error::ChatResponse {
+                    model_iden: ModelIden::new(AdapterKind::Anthropic, "claude-fake"),
+                    body: serde_json::json!({"type":"error","error":{"type":"overloaded_error","message":"busy sk-secret"}}),
+                },
+                Stop::Transient,
+                "overloaded_error",
+                None,
+            ),
+            (
+                genai::Error::ChatResponse {
+                    model_iden: ModelIden::new(AdapterKind::Anthropic, "claude-fake"),
+                    body: serde_json::json!({"type":"error","error":{"type":"weird_error","message":"?"}}),
+                },
+                Stop::Failed,
+                "weird_error",
+                None,
+            ),
+            (
+                genai::Error::NoAuthData {
+                    model_iden: ModelIden::new(AdapterKind::Anthropic, "claude-fake"),
+                },
+                Stop::AuthDenied,
+                "no_auth_data",
+                None,
+            ),
+            (
+                genai::Error::StreamParse {
+                    model_iden: ModelIden::new(AdapterKind::Anthropic, "claude-fake"),
+                    serde_error: serde_json::from_str::<Value>("{").expect_err("parse fails"),
+                },
+                Stop::Failed,
+                "stream_parse_error",
+                None,
+            ),
+        ];
+        for (error, stop, code, status) in cases {
+            let classified = classify_genai_error(&error);
+            assert_eq!(classified.stop, stop, "code {code}");
+            assert_eq!(classified.code.as_deref(), Some(code));
+            assert_eq!(classified.http_status, status, "code {code}");
+            assert!(
+                !format!("{:?}", classified).contains("sk-secret"),
+                "provider payload must never leak into the typed error: {classified:?}"
+            );
+            assert!(
+                !classified
+                    .message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("sk-secret")
+            );
+        }
+        // Transient is identified-only: unknown shapes fail closed.
+        let classified =
+            classify_genai_error(&genai::Error::Internal("sk-secret guts".to_string()));
+        assert_eq!(classified.stop, Stop::Failed);
+        assert!(!classified.is_transient());
+        assert!(!format!("{:?}", classified).contains("sk-secret"));
+    }
+
+    // -- Live adapter strictness (pre-send paths only; by construction
+    //    none of these tests can reach a network or a real credential).
+
+    fn credentials() -> StaticCredentialSource {
+        StaticCredentialSource::new().with_credential(
+            "anthropic-1",
+            Credential::api_key("anthropic-1", "sk-test-secret"),
+        )
+    }
+
+    #[test]
+    fn live_model_rejects_wrong_provider_and_kind_at_construction() {
+        let mut openai = resolved();
+        openai.provider = "openai".to_string();
+        let error = AnthropicGenaiModel::new(openai, Arc::new(credentials()))
+            .expect_err("openai route refused");
+        assert_eq!(error.stop, Stop::Failed);
+        assert_eq!(error.code.as_deref(), Some("provider_mismatch"));
+
+        let mut subscription = resolved();
+        subscription.kind = ConnectionKind::ChatGptSubscription;
+        let error = AnthropicGenaiModel::new(subscription, Arc::new(credentials()))
+            .expect_err("subscription refused");
+        assert_eq!(error.code.as_deref(), Some("unsupported_connection_kind"));
+    }
+
+    #[tokio::test]
+    async fn prepare_attempt_strict_pre_send_failures() {
+        // Every case goes through prepare_attempt only: no genai
+        // client is built and nothing is sent, whatever the
+        // validation outcome — a regression in the strict checks
+        // cannot fall back to a live attempt from tests.
+        let model =
+            AnthropicGenaiModel::new(resolved(), Arc::new(credentials())).expect("model builds");
+
+        // Wrong address: refused before credential fetch or send.
+        let mut wrong = neutral_request();
+        wrong.model = "gpt-fake".to_string();
+        wrong.connection = "conn-1".to_string();
+        let error = model
+            .prepare_attempt(&wrong, CancelToken::new())
+            .await
+            .expect_err("wrong address refused");
+        assert_eq!(error.stop, Stop::Failed);
+        assert_eq!(error.code.as_deref(), Some("unknown_address"));
+        assert_eq!(error.provider.as_deref(), Some(ANTHROPIC_PROVIDER));
+        assert_eq!(error.connection.as_deref(), Some("anthropic-1"));
+
+        // Cancelled before anything.
+        let token = CancelToken::new();
+        token.cancel();
+        let error = model
+            .prepare_attempt(&neutral_request(), token)
+            .await
+            .expect_err("cancelled attempt");
+        assert_eq!(error.stop, Stop::Cancelled);
+
+        // Missing credential: no entry for this connection.
+        let missing = AnthropicGenaiModel::new(resolved(), Arc::new(StaticCredentialSource::new()))
+            .expect("model builds");
+        let error = missing
+            .prepare_attempt(&neutral_request(), CancelToken::new())
+            .await
+            .expect_err("missing credential refused");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(error.code.as_deref(), Some("credential_unavailable"));
+        assert_eq!(error.provider.as_deref(), Some(ANTHROPIC_PROVIDER));
+        assert_eq!(error.connection.as_deref(), Some("anthropic-1"));
+
+        // Credential belonging to another connection: refused.
+        let foreign = StaticCredentialSource::new().with_credential(
+            "anthropic-1",
+            Credential::api_key("someone-else", "sk-test-secret"),
+        );
+        let model = AnthropicGenaiModel::new(resolved(), Arc::new(foreign)).expect("model builds");
+        let error = model
+            .prepare_attempt(&neutral_request(), CancelToken::new())
+            .await
+            .expect_err("foreign credential refused");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(
+            error.code.as_deref(),
+            Some("credential_connection_mismatch")
+        );
+
+        // Empty credential: refused.
+        let empty = StaticCredentialSource::new()
+            .with_credential("anthropic-1", Credential::api_key("anthropic-1", "  "));
+        let model = AnthropicGenaiModel::new(resolved(), Arc::new(empty)).expect("model builds");
+        let error = model
+            .prepare_attempt(&neutral_request(), CancelToken::new())
+            .await
+            .expect_err("empty credential refused");
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert_eq!(error.code.as_deref(), Some("empty_credential"));
+
+        // Conversion failure (duplicate tools) after a valid
+        // credential: typed, stamped, and still no send.
+        let model =
+            AnthropicGenaiModel::new(resolved(), Arc::new(credentials())).expect("model builds");
+        let mut dup = neutral_request();
+        dup.tools = vec![lookup_tool(), lookup_tool()];
+        let error = model
+            .prepare_attempt(&dup, CancelToken::new())
+            .await
+            .expect_err("duplicate tools refused");
+        assert_eq!(error.stop, Stop::Failed);
+        assert_eq!(error.code.as_deref(), Some("duplicate_tool_name"));
+        assert_eq!(error.provider.as_deref(), Some(ANTHROPIC_PROVIDER));
+    }
+
+    #[tokio::test]
+    async fn prepare_attempt_valid_converts_without_sending() {
+        let model =
+            AnthropicGenaiModel::new(resolved(), Arc::new(credentials())).expect("model builds");
+        let prepared = model
+            .prepare_attempt(&neutral_request(), CancelToken::new())
+            .await
+            .expect("valid attempt prepares");
+        assert_eq!(prepared.secret, "sk-test-secret");
+        assert_eq!(prepared.chat_request.system.as_deref(), Some("Be terse."));
+        assert_eq!(prepared.chat_request.messages.len(), 4);
+        let tools = prepared.chat_request.tools.expect("tools converted");
+        assert_eq!(tools.len(), 1);
+    }
+
+    #[test]
+    fn same_fragmented_calls_agree_across_adapters() {
+        // OpenAI side: the recorded Responses SSE fixture through
+        // the real OpenAiDecoder session.
+        let openai_resolved = ResolvedModel {
+            alias: "fast".to_string(),
+            model_id: "gpt-fake".to_string(),
+            connection_id: "conn-1".to_string(),
+            kind: ConnectionKind::ApiKey,
+            provider: "openai".to_string(),
+            limits: Limits {
+                window: 1000,
+                reserve: 100,
+                framing: 10,
+            },
+        };
+        let decoder = OpenAiDecoder;
+        let mut session = decoder.session(&openai_resolved);
+        let mut openai_update = SessionUpdate::Pending;
+        for chunk in FRAGMENTED_CALLS_SSE.as_bytes().chunks(7) {
+            openai_update = session.push(chunk, &|_| {});
+            if !matches!(openai_update, SessionUpdate::Pending) {
+                break;
+            }
+        }
+        let SessionUpdate::Completed(openai_reply) = openai_update else {
+            panic!("openai session must complete");
+        };
+
+        // Anthropic side: the equivalent genai cumulative-chunk
+        // sequence through the translator.
+        let captured_args = |path: &str, extra: Value| {
+            let mut object = serde_json::Map::new();
+            object.insert("path".to_string(), Value::String(path.to_string()));
+            if let Value::Object(extra) = extra {
+                object.extend(extra);
+            }
+            Value::Object(object)
+        };
+        let events = vec![
+            ChatStreamEvent::Start,
+            tool_chunk(
+                "call_read_1",
+                "read",
+                Value::String("{\"path\":".to_string()),
+            ),
+            tool_chunk(
+                "call_edit_1",
+                "edit",
+                Value::String("{\"path\":\"a.txt\",".to_string()),
+            ),
+            tool_chunk(
+                "call_read_1",
+                "read",
+                Value::String("{\"path\":\"README.md\"}".to_string()),
+            ),
+            tool_chunk(
+                "call_edit_1",
+                "edit",
+                Value::String("{\"path\":\"a.txt\",\"old\":\"x\",\"new\":\"y\"}".to_string()),
+            ),
+            end_event(
+                Some(StopReason::ToolCall("tool_use".to_string())),
+                "",
+                vec![
+                    ToolCall {
+                        call_id: "call_read_1".to_string(),
+                        fn_name: "read".to_string(),
+                        fn_arguments: captured_args("README.md", Value::Null),
+                        thought_signatures: None,
+                    },
+                    ToolCall {
+                        call_id: "call_edit_1".to_string(),
+                        fn_name: "edit".to_string(),
+                        fn_arguments: captured_args(
+                            "a.txt",
+                            serde_json::json!({"old": "x", "new": "y"}),
+                        ),
+                        thought_signatures: None,
+                    },
+                ],
+                Some(genai::chat::Usage {
+                    prompt_tokens: Some(20),
+                    prompt_tokens_details: Some(genai::chat::PromptTokensDetails {
+                        cache_creation_tokens: None,
+                        cache_creation_details: None,
+                        cached_tokens: Some(0),
+                        audio_tokens: None,
+                    }),
+                    completion_tokens: Some(15),
+                    completion_tokens_details: Some(genai::chat::CompletionTokensDetails {
+                        accepted_prediction_tokens: None,
+                        rejected_prediction_tokens: None,
+                        reasoning_tokens: Some(4),
+                        audio_tokens: None,
+                    }),
+                    total_tokens: Some(35),
+                }),
+            ),
+        ];
+        let (anthropic_update, _) = run_events(events);
+        let SessionUpdate::Completed(anthropic_reply) = anthropic_update else {
+            panic!("anthropic translator must complete, got {anthropic_update:?}");
+        };
+
+        assert_eq!(anthropic_reply.text, openai_reply.text);
+        assert_eq!(anthropic_reply.calls.len(), openai_reply.calls.len());
+        for (anthropic_call, openai_call) in anthropic_reply.calls.iter().zip(&openai_reply.calls) {
+            assert_eq!(anthropic_call.id, openai_call.id);
+            assert_eq!(anthropic_call.name, openai_call.name);
+            let anthropic_args: Value = serde_json::from_str(&anthropic_call.args).unwrap();
+            let openai_args: Value = serde_json::from_str(&openai_call.args).unwrap();
+            assert_eq!(anthropic_args, openai_args);
+        }
+        assert_eq!(anthropic_reply.usage, openai_reply.usage);
+    }
+}

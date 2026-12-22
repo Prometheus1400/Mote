@@ -22,11 +22,12 @@ use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::contracts::{Fault, Pending, ResultOf};
+use crate::contracts::{Entry, Fault, LiveEvent, Pending, Preview, ResultOf};
 use crate::terminal::frontend::clock::Clock;
 use crate::terminal::frontend::core::{Effect, PageToken, TerminalCore};
 use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
+use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::writer::OutputSink;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
@@ -65,6 +66,18 @@ where
     S: OutputSink,
 {
     let mut core = TerminalCore::new(config.width, config.height);
+    // Phase 6B UI bridge: inert while the port reports no host
+    // (`ui_host() == None` keeps the legacy terminal exactly).
+    let mut bridge = UiBridge::new();
+    // Mouse capture is enabled only while the host has a
+    // focusable (interactive) view registered; off by default
+    // so native scrollback/selection keeps working. Tracked
+    // here so enable/disable is issued only on change, and so
+    // every exit path can turn it back off.
+    let mut pointer_capture = false;
+    // Session identity of the last attach, to reset view/tool
+    // state on a switch (the first attach is `None` here).
+    let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
     let mut source: Option<Box<dyn crate::terminal::frontend::session_port::LiveSource>> = None;
     let mut pages = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
@@ -86,6 +99,11 @@ where
     let mut eof_drain = false;
 
     loop {
+        // Adopt a retired/replaced host promptly: a fresh `Arc`
+        // identity invalidates cached views and the open menu
+        // (the draft survives). Cheap pointer comparison when
+        // unchanged.
+        bridge.sync_host(port.ui_host(), &mut core);
         if !pending_effects.is_empty() {
             let effects = std::mem::take(&mut pending_effects);
             for effect in effects {
@@ -95,10 +113,24 @@ where
                             snapshot,
                             source: new_source,
                         }) => {
+                            let switched = match &attached_session {
+                                Some(previous) => previous != &snapshot.session,
+                                None => false,
+                            };
+                            if switched {
+                                bridge.reset_views();
+                            }
+                            attached_session = Some(snapshot.session.clone());
+                            if bridge.has_host() {
+                                bridge.seed_tool_calls(&snapshot.calls);
+                            }
                             source = Some(new_source);
                             pending_effects.extend(core.on_attached(snapshot));
                         }
                         Err(fault) => {
+                            if pointer_capture {
+                                let _ = sink.set_pointer_capture(false);
+                            }
                             let _ = sink
                                 .live(&[format!("attach failed: {fault:?}"), "> ▌".to_string()]);
                             return Err(fault);
@@ -162,9 +194,47 @@ where
                     Effect::Commit(lines) => sink
                         .commit(&lines)
                         .map_err(|error| Fault::Read(error.to_string()))?,
-                    Effect::Live(lines) => sink
-                        .live(&lines)
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::Live(lines) => {
+                        if bridge.has_host() && core.viewer().is_none() {
+                            // Refresh only when dirty (or, inside
+                            // `refresh`, when a turn drives the
+                            // spinner); then render the core frame
+                            // with bridge rows folded in. While
+                            // idle and clean this is a recompute of
+                            // the same frame — no Luau callbacks,
+                            // no spinner work.
+                            bridge.refresh(&mut core).await;
+                            // Gate mouse capture on interactive
+                            // views: enabled only while at least
+                            // one registered view is focusable.
+                            let interactive = bridge
+                                .views()
+                                .registrations()
+                                .iter()
+                                .any(|registration| registration.focusable);
+                            if interactive != pointer_capture {
+                                sink.set_pointer_capture(interactive)
+                                    .map_err(|error| Fault::Read(error.to_string()))?;
+                                pointer_capture = interactive;
+                            }
+                            let frame = core.live_frame();
+                            sink.live(&frame)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                        } else {
+                            if pointer_capture {
+                                sink.set_pointer_capture(false)
+                                    .map_err(|error| Fault::Read(error.to_string()))?;
+                                pointer_capture = false;
+                            }
+                            sink.live(&lines)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                        }
+                        // Record the geometry the sink actually
+                        // drew (its area, clipping start, drawn
+                        // rows) for pointer routing — never
+                        // guessed from frame lengths.
+                        bridge.note_drawn(sink.last_live_area());
+                    }
                     Effect::EnterViewer => sink
                         .enter_viewer()
                         .map_err(|error| Fault::Read(error.to_string()))?,
@@ -178,6 +248,9 @@ where
                         .resize(width, height)
                         .map_err(|error| Fault::Read(error.to_string()))?,
                     Effect::Quit => {
+                        if pointer_capture {
+                            let _ = sink.set_pointer_capture(false);
+                        }
                         sink.finish()
                             .map_err(|error| Fault::Read(error.to_string()))?;
                         return Ok(());
@@ -186,6 +259,9 @@ where
                         // Clean terminal exit with the session error
                         // (e.g. `Fault::Save`): finish the sink, then
                         // propagate instead of hanging or reporting Ok.
+                        if pointer_capture {
+                            let _ = sink.set_pointer_capture(false);
+                        }
                         let _ = sink.finish();
                         return Err(fault);
                     }
@@ -195,6 +271,9 @@ where
         }
 
         if core.is_quit() || eof_drain {
+            if pointer_capture {
+                let _ = sink.set_pointer_capture(false);
+            }
             let _ = sink.finish();
             return Ok(());
         }
@@ -211,6 +290,20 @@ where
             }
         };
         tokio::pin!(recv_future);
+        // Idle refresh wake-up: the host registers interest
+        // *before* checking, so recreating this future each pass
+        // cannot miss a queued request. `wait_for_refresh` never
+        // drains — the drain happens inside the bridge refresh
+        // that follows. A `false` wake means our host generation
+        // retired: drop the stale snapshot and re-read the port.
+        let refresh_host = bridge.host().cloned();
+        let refresh_wait = async move {
+            match refresh_host {
+                Some(loaded) => loaded.wait_for_refresh().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(refresh_wait);
 
         tokio::select! {
             biased;
@@ -219,7 +312,55 @@ where
             }
             event = &mut recv_future, if !source_done => {
                 match event {
-                    Some(event) => pending_effects.extend(core.on_live(event)),
+                    Some(event) => {
+                        bridge.mark_dirty();
+                        // Mirror tool-group lifecycle into the
+                        // tracker *before* the core commits
+                        // anything for this event: close rows land
+                        // ahead of the closing text (decision
+                        // 0020). Gated on paging completion so
+                        // catch-up history is never overtaken;
+                        // page replies never reach the tracker, so
+                        // committed history is never replayed.
+                        let mut effects: Vec<Effect> = Vec::new();
+                        if bridge.has_host() && core.paging_done() {
+                            let closing = match &event {
+                                LiveEvent::Call { call, .. } => {
+                                    bridge.on_tool_call(call.clone())
+                                }
+                                LiveEvent::Preview {
+                                    preview: Preview::Text(text),
+                                    ..
+                                } => bridge.on_assistant_text(text),
+                                LiveEvent::Accepted { record, .. } => match &record.entry {
+                                    Entry::Assistant(reply)
+                                        if !reply.text.trim().is_empty() =>
+                                    {
+                                        bridge.on_assistant_text(&reply.text)
+                                    }
+                                    _ => Vec::new(),
+                                },
+                                LiveEvent::Completed { .. }
+                                | LiveEvent::Failed { .. }
+                                | LiveEvent::Interrupted { .. } => bridge.on_turn_end(),
+                                _ => Vec::new(),
+                            };
+                            if !closing.is_empty() {
+                                effects.push(Effect::Commit(closing));
+                            }
+                        }
+                        // Ownership is captured by the core at
+                        // arrival: only records mirrored here may
+                        // suppress their call/outcome lines when
+                        // printed (page/held records keep theirs).
+                        // Tool outcomes are owned too: the tracker
+                        // shows them in its live group rows and
+                        // commits them when the group closes, so
+                        // an outcome record must not also print.
+                        core.set_tracker_active(bridge.has_host() && core.paging_done());
+                        effects.extend(core.on_live(event));
+                        pending_effects.extend(effects);
+                    }
                     None => source_done = true,
                 }
             }
@@ -239,9 +380,32 @@ where
                             },
                             other => other,
                         };
-                        pending_effects.extend(core.on_input(event));
+                        bridge.mark_dirty();
+                        // The bridge routes through editor / menu /
+                        // shortcut stages when a host is present;
+                        // `None` (no host, viewer, or an explicit
+                        // fall-through) keeps the legacy core
+                        // interpretation of the same event.
+                        let effects = match bridge.route_input(&mut core, &event).await {
+                            Some(effects) => effects,
+                            None => core.on_input(event),
+                        };
+                        pending_effects.extend(effects);
                     }
                     None => input_done = true,
+                }
+            }
+            // Disabled while the viewer is open: the bridge does
+            // not refresh (and so does not drain) behind it, and an
+            // undrained request would otherwise return `true` on
+            // every pass and spin. The wake fires again after the
+            // viewer closes and the next mark-dirty refresh drains.
+            ready = &mut refresh_wait, if bridge.has_host() && !eof_drain && core.viewer().is_none() => {
+                if ready {
+                    bridge.mark_dirty();
+                    pending_effects.push(core.render_live());
+                } else {
+                    bridge.sync_host(port.ui_host(), &mut core);
                 }
             }
             _ = tokio::time::sleep(Duration::ZERO), if input_done || source_done => {
@@ -256,6 +420,7 @@ where
                 tick_sleep
                     .as_mut()
                     .reset(tokio::time::Instant::now() + interval);
+                bridge.mark_dirty();
                 pending_effects.extend(core.on_input(InputEvent::Tick));
             }
         }
@@ -299,6 +464,9 @@ mod tests {
         prompts: Vec<String>,
         invokes: Vec<(String, Vec<String>)>,
         invoke_outcome: Option<InvokeOutcome>,
+        interrupts: Vec<crate::contracts::TurnId>,
+        host: Option<Arc<crate::extensions::host::Loaded>>,
+        pending_input: Vec<String>,
     }
 
     struct FakePort {
@@ -319,7 +487,7 @@ mod tests {
                 attempt: 0,
                 through: self.snapshot_through,
                 confirmed_through: self.snapshot_through,
-                pending_input: Vec::new(),
+                pending_input: self.state.lock().unwrap().pending_input.clone(),
                 partial_reply: String::new(),
                 provisional_tool: None,
                 calls: Vec::new(),
@@ -420,7 +588,15 @@ mod tests {
         }
 
         fn interrupt(&self, turn: crate::contracts::TurnId) -> Pending<'_, ResultOf<ControlReply>> {
-            Box::pin(async move { Ok(ControlReply::Stopping(turn)) })
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                state.lock().unwrap().interrupts.push(turn);
+                Ok(ControlReply::Stopping(turn))
+            })
+        }
+
+        fn ui_host(&self) -> Option<Arc<crate::extensions::host::Loaded>> {
+            self.state.lock().unwrap().host.clone()
         }
 
         fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
@@ -793,6 +969,480 @@ mod tests {
         assert!(
             matches!(result, Err(Fault::Save(_))),
             "save failure during drain must propagate as Err: {result:?}"
+        );
+    }
+
+    // -- Phase 6B integration: real host, real input, real loop --
+
+    async fn load_host(plugins: &[(&str, &str)]) -> Arc<crate::extensions::host::Loaded> {
+        let bundled = plugins
+            .iter()
+            .map(|(owner, source)| (owner.to_string(), source.to_string()))
+            .collect();
+        Arc::new(
+            crate::extensions::host::load(None, bundled)
+                .await
+                .expect("fixture host loads"),
+        )
+    }
+
+    fn fake_port(state: &Arc<StdMutex<FakeState>>, live_events: Vec<LiveEvent>) -> FakePort {
+        FakePort {
+            state: Arc::clone(state),
+            snapshot_through: 0,
+            page_records: Vec::new(),
+            live_events,
+            source_never_eof: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn loop_vim_editor_handles_escape_into_normal_mode() {
+        use crate::terminal::frontend::composer::editor_fixtures::{
+            VIM_EDITOR_OWNER, VIM_EDITOR_SOURCE,
+        };
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(load_host(&[(VIM_EDITOR_OWNER, VIM_EDITOR_SOURCE)]).await);
+        let state = Arc::new(StdMutex::new(initial));
+        let port = Arc::new(fake_port(&state, Vec::new()));
+        // h i (insert) Escape (normal) $ (end) h (left) x (delete i).
+        let events = vec![
+            InputEvent::Char('h'),
+            InputEvent::Char('i'),
+            InputEvent::Escape,
+            InputEvent::Char('$'),
+            InputEvent::Char('h'),
+            InputEvent::Char('x'),
+        ];
+        run_terminal(
+            port,
+            QueueInput::new(events),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert!(state.lock().unwrap().prompts.is_empty());
+        let trace = trace.lock().unwrap();
+        let last_live = trace
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Live)
+            .expect("a live frame was rendered");
+        assert!(
+            last_live.lines.iter().any(|line| line == "> h▌"),
+            "Escape left insert mode and normal-mode x deleted 'i': {:?}",
+            last_live.lines
+        );
+    }
+
+    const INTERRUPT_ACTION_SOURCE: &str = r##"return { setup = function() mote.register_action("interrupt", function(t) return "ok" end, { shortcut = "ctrl+c", scope = "global" }) end }"##;
+
+    #[tokio::test]
+    async fn loop_menu_escape_dismisses_before_global_interrupt() {
+        use crate::terminal::frontend::composer::editor_fixtures::{
+            WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE,
+        };
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(
+            load_host(&[
+                (WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE),
+                ("interrupt-fixture", INTERRUPT_ACTION_SOURCE),
+            ])
+            .await,
+        );
+        let state = Arc::new(StdMutex::new(initial));
+        let port = Arc::new(fake_port(
+            &state,
+            vec![LiveEvent::Preview {
+                turn: 1,
+                step: 1,
+                attempt: 1,
+                preview: crate::contracts::Preview::Text("working".to_string()),
+            }],
+        ));
+        // 'a' opens the plugin menu; Escape dismisses ONLY the
+        // menu (draft retained, no interrupt); Ctrl-C then falls
+        // through the closed menu to the global interrupt action.
+        let events = vec![
+            InputEvent::Char('a'),
+            InputEvent::Escape,
+            InputEvent::InterruptKey,
+        ];
+        run_terminal(
+            port,
+            QueueInput::new(events),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.lock().unwrap().interrupts, vec![1]);
+        let trace = trace.lock().unwrap().clone();
+        let is_live =
+            |entry: &crate::terminal::frontend::writer::TraceEntry| entry.kind == WriteKind::Live;
+        let stopping = trace
+            .iter()
+            .position(|entry| {
+                is_live(entry)
+                    && entry
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("stopping turn"))
+            })
+            .expect("the global interrupt action stopped the turn");
+        assert!(
+            trace[..stopping]
+                .iter()
+                .filter(|entry| is_live(entry))
+                .any(|entry| entry.lines.iter().any(|line| line.contains("alpha"))),
+            "typing 'a' opened the contributor menu before Escape"
+        );
+        let before_stop = trace[..stopping]
+            .iter()
+            .rev()
+            .find(|entry| is_live(entry))
+            .expect("a live frame precedes the interrupt");
+        assert!(
+            before_stop.lines.iter().any(|line| line == "> a▌"),
+            "Escape kept the draft: {:?}",
+            before_stop.lines
+        );
+        assert!(
+            !before_stop.lines.iter().any(|line| line.contains("alpha")),
+            "Escape dismissed the menu and it stayed closed: {:?}",
+            before_stop.lines
+        );
+    }
+
+    #[tokio::test]
+    async fn loop_tool_group_commits_once_before_answer_text() {
+        use crate::contracts::{Call, CallActivity, CallState};
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(load_host(&[]).await);
+        let state = Arc::new(StdMutex::new(initial));
+        let call = |id: &str, name: &str| CallActivity {
+            id: id.to_string(),
+            name: name.to_string(),
+            parent: None,
+            state: CallState::Provisional,
+            preview: None,
+            outcome: None,
+        };
+        let port = Arc::new(fake_port(
+            &state,
+            vec![
+                LiveEvent::Call {
+                    turn: 1,
+                    step: 1,
+                    attempt: 1,
+                    call: call("c1", "read"),
+                },
+                LiveEvent::Call {
+                    turn: 1,
+                    step: 1,
+                    attempt: 1,
+                    call: call("c2", "grep"),
+                },
+                LiveEvent::Preview {
+                    turn: 1,
+                    step: 1,
+                    attempt: 1,
+                    preview: crate::contracts::Preview::Text("answer".to_string()),
+                },
+                LiveEvent::Accepted {
+                    turn: 1,
+                    record: Record {
+                        pos: 1,
+                        entry: Entry::Assistant(crate::contracts::Reply {
+                            usage: None,
+                            metadata: None,
+                            text: "answer".to_string(),
+                            calls: vec![
+                                Call {
+                                    id: "c1".to_string(),
+                                    name: "read".to_string(),
+                                    args: "f.rs".to_string(),
+                                },
+                                Call {
+                                    id: "c2".to_string(),
+                                    name: "grep".to_string(),
+                                    args: "x".to_string(),
+                                },
+                            ],
+                        }),
+                    },
+                },
+                LiveEvent::Completed {
+                    turn: 1,
+                    through: 1,
+                },
+            ],
+        ));
+        run_terminal(
+            port,
+            QueueInput::new(Vec::new()),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let trace = trace.lock().unwrap();
+        let committed: Vec<String> = trace
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Committed)
+            .flat_map(|entry| entry.lines.clone())
+            .collect();
+        let headers: Vec<usize> = committed
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains("2 tool calls"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            headers.len(),
+            1,
+            "group header committed once: {committed:?}"
+        );
+        let answer = committed
+            .iter()
+            .position(|line| line == "answer")
+            .expect("answer text committed");
+        assert!(
+            headers[0] < answer,
+            "group closes before the text: {committed:?}"
+        );
+        assert!(
+            !committed.iter().any(|line| line.starts_with("→")),
+            "accepted call lines are owned by the tracker, not printed again: {committed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn loop_bundled_status_owns_spinner_and_queue_rows() {
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.pending_input = vec!["queued one".to_string()];
+        initial.host = Some(
+            load_host(&[(
+                "bundled.status",
+                include_str!("../../bundled/ui/status.luau"),
+            )])
+            .await,
+        );
+        let state = Arc::new(StdMutex::new(initial));
+        let port = Arc::new(fake_port(
+            &state,
+            vec![LiveEvent::Preview {
+                turn: 1,
+                step: 1,
+                attempt: 1,
+                preview: crate::contracts::Preview::Text("working".to_string()),
+            }],
+        ));
+        run_terminal(
+            port,
+            QueueInput::new(Vec::new()),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let trace = trace.lock().unwrap();
+        let last_live = trace
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Live)
+            .expect("a live frame was rendered");
+        let queued = last_live
+            .lines
+            .iter()
+            .filter(|line| line.contains("queued one"))
+            .count();
+        assert_eq!(queued, 1, "queue row rendered once: {:?}", last_live.lines);
+        let spinners = last_live
+            .lines
+            .iter()
+            .filter(|line| {
+                line.chars()
+                    .next()
+                    .is_some_and(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
+            })
+            .count();
+        assert_eq!(
+            spinners, 1,
+            "only the bundled spinner renders (core copy suppressed): {:?}",
+            last_live.lines
+        );
+    }
+
+    #[tokio::test]
+    async fn loop_page_history_keeps_calls_live_tool_outcome_suppressed() {
+        use crate::contracts::{Call, Outcome, Status};
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(load_host(&[]).await);
+        let state = Arc::new(StdMutex::new(initial));
+        let port = Arc::new(FakePort {
+            state: Arc::clone(&state),
+            snapshot_through: 1,
+            page_records: vec![Record {
+                pos: 1,
+                entry: Entry::Assistant(crate::contracts::Reply {
+                    usage: None,
+                    metadata: None,
+                    text: "hist".to_string(),
+                    calls: vec![Call {
+                        id: "h1".to_string(),
+                        name: "histread".to_string(),
+                        args: "hist.rs".to_string(),
+                    }],
+                }),
+            }],
+            live_events: vec![
+                LiveEvent::Accepted {
+                    turn: 1,
+                    record: Record {
+                        pos: 2,
+                        entry: Entry::Assistant(crate::contracts::Reply {
+                            usage: None,
+                            metadata: None,
+                            text: "done".to_string(),
+                            calls: Vec::new(),
+                        }),
+                    },
+                },
+                LiveEvent::Accepted {
+                    turn: 1,
+                    record: Record {
+                        pos: 3,
+                        entry: Entry::Tool(Outcome {
+                            id: "c9".to_string(),
+                            status: Status::Succeeded,
+                            content: "live-out".to_string(),
+                            children: Vec::new(),
+                        }),
+                    },
+                },
+                LiveEvent::Completed {
+                    turn: 1,
+                    through: 3,
+                },
+            ],
+            source_never_eof: false,
+        });
+        run_terminal(
+            port,
+            QueueInput::new(Vec::new()),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let trace = trace.lock().unwrap();
+        let committed: Vec<String> = trace
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Committed)
+            .flat_map(|entry| entry.lines.clone())
+            .collect();
+        assert!(
+            committed.iter().any(|line| line.contains("histread")),
+            "historical page calls are never suppressed: {committed:?}"
+        );
+        assert!(committed.iter().any(|line| line == "done"), "{committed:?}");
+        assert!(
+            !committed.iter().any(|line| line.contains("live-out")),
+            "tracker-owned live tool outcome is not duplicated: {committed:?}"
+        );
+    }
+
+    /// Focusable above-composer view whose rows carry pointer
+    /// targets; the inspect action records the clicked target
+    /// and asks for a refresh so the next frame proves dispatch.
+    const CLICK_DOCK_SOURCE: &str = r#"return { setup = function()
+        local last = "none"
+        local jobs = {
+            { key = "a", label = "alpha" },
+            { key = "b", label = "beta" },
+            { key = "c", label = "gamma" },
+        }
+        mote.register_view({ id = "dock", area = "above-composer", focusable = true,
+            render = function(arg)
+                local rows = {}
+                for _, job in ipairs(jobs) do
+                    rows[#rows + 1] = { key = job.key, label = job.label }
+                end
+                rows[#rows + 1] = { label = "last=" .. last }
+                return { type = "column", activate = "inspect", rows = rows }
+            end })
+        mote.register_action("inspect", function(arg)
+            last = tostring(arg and arg.target_id)
+            mote.request_refresh("dock")
+            return last
+        end, { view = "dock" })
+    end }"#;
+
+    #[tokio::test]
+    async fn loop_click_dispatches_pointer_target_at_nonzero_row() {
+        use crate::terminal::frontend::input::{PointerInput, PointerKind};
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let capture_calls = sink.pointer_capture_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(load_host(&[("click.fixture", CLICK_DOCK_SOURCE)]).await);
+        let state = Arc::new(StdMutex::new(initial));
+        let port = Arc::new(fake_port(&state, Vec::new()));
+        // Click terminal row 1: with the capture geometry
+        // (area_y=0, start=0) that is frame line 1 — the "beta"
+        // target row — a nonzero offset below the frame origin.
+        let click = InputEvent::Pointer(PointerInput {
+            column: 1,
+            row: 1,
+            kind: PointerKind::Down(crossterm::event::MouseButton::Left),
+        });
+        run_terminal(
+            port,
+            QueueInput::new(vec![click]),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let trace = trace.lock().unwrap();
+        let hit = trace
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Live)
+            .any(|entry| entry.lines.iter().any(|line| line.contains("last=b")));
+        assert!(hit, "click on row 1 dispatched the beta target: {trace:?}");
+        assert!(
+            trace
+                .iter()
+                .filter(|entry| entry.kind == WriteKind::Live)
+                .all(|entry| !entry.lines.iter().any(|line| line.contains("last=a"))),
+            "no other row was dispatched"
+        );
+        // Capture was enabled for the focusable view and turned
+        // back off on exit.
+        let calls = capture_calls.lock().unwrap();
+        assert_eq!(calls.first(), Some(&true), "capture enabled: {calls:?}");
+        assert_eq!(
+            calls.last(),
+            Some(&false),
+            "capture cleaned up on exit: {calls:?}"
         );
     }
 }
