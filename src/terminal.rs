@@ -1,0 +1,79 @@
+//! Terminal frontend (Phase 3C), implemented against the attach,
+//! paging, live-subscription, and invoke contract in
+//! [`crate::contracts`].
+//!
+//! The implementation lives in [`frontend`]: a pure core state
+//! machine, an event loop over injectable input / clock / writer, and
+//! a real crossterm + inline-Ratatui backend. Phase 3D connects it by
+//! calling [`run_real`] with its production
+//! [`frontend::SessionPort`], or drives [`frontend::run_terminal`]
+//! directly in tests.
+
+#[path = "frontend/mod.rs"]
+pub mod frontend;
+
+pub use frontend::clock::{Clock, ManualClock, SystemClock};
+pub use frontend::core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
+pub use frontend::input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
+pub use frontend::loop_::{LoopConfig, run_terminal};
+pub use frontend::session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
+pub use frontend::writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};
+
+use std::io::{self, Write};
+use std::sync::Arc;
+
+/// Run the real interactive terminal on stdout: raw mode, inline
+/// Ratatui viewport (native scrollback above, live region below),
+/// crossterm input. Committed lines enter scrollback through
+/// `insert_before`; the viewer uses the alternate screen.
+///
+/// The caller owns session setup and supplies the production
+/// `SessionPort` (Phase 3D, over the headless core).
+pub async fn run_real<P>(port: Arc<P>, config: LoopConfig) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+{
+    run_real_with_writer(port, io::stdout(), config).await
+}
+
+/// [`run_real`] over an explicit writer, kept separate so tests can
+/// inject a capturing writer without a TTY.
+pub async fn run_real_with_writer<P, W>(
+    port: Arc<P>,
+    writer: W,
+    config: LoopConfig,
+) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+    W: Write + Send + 'static,
+{
+    let (width, height) = crossterm::terminal::size().unwrap_or((config.width, config.height));
+    crossterm::terminal::enable_raw_mode()
+        .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
+    let mut config = config;
+    config.width = width;
+    config.height = limit_height(height, config.height);
+    let result = async {
+        let sink = RatatuiSink::new(writer, config.height)
+            .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
+        let input = CrosstermInput::new();
+        run_terminal(port, input, sink, Arc::new(SystemClock), config).await
+    }
+    .await;
+    let _ = crossterm::terminal::disable_raw_mode();
+    result
+}
+
+fn limit_height(terminal_height: u16, configured: u16) -> u16 {
+    let cap = configured.max(1);
+    let effective = terminal_height.min(cap).max(1);
+    // Leave at least one row above the live area for native
+    // scrollback whenever the terminal has room to spare: a live
+    // area filling the whole screen has nowhere for committed
+    // rows to enter.
+    if effective >= terminal_height && terminal_height > 1 {
+        effective - 1
+    } else {
+        effective
+    }
+}

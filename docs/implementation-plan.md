@@ -1,8 +1,8 @@
 # Mote implementation plan
 
-**2026-12-21 · Phases 1 and 2 complete · Next: Phase 3, terminal and controls**
+**2026-12-21 · Phases 1–3 complete · Next: Phase 4, providers and native tools**
 
-[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 3A](implementation/terminal-and-controls.md#3a--capture-state-and-subscribe-in-one-operation)
+[Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Start with task 4A](implementation/providers-and-shell.md#4a--separate-provider-logic-from-io)
 
 **Astra 6.3 orchestrates. DeepSeek V4.1 Flash 1214 high subagents write the code.** This pairing governs development of Mote. Users choose their own providers in the finished agent.
 
@@ -53,9 +53,9 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 ### 3. Run the same session from the terminal
 
-Split [turn control](design/session-runtime-and-agent-loop.md), the shared command registry and the [terminal client](design/frontend.md). Build the executable with headless and interactive entry points. Start the terminal against captured events while the session worker implements snapshot plus subscription. Add steering, follow-ups, cancellation and save failure. Keep committed output in native scrollback. Exercise the separate viewer and recover a slow client without duplicate output.
+**Complete.** The [CLI](../src/main.rs) runs an offline scripted model. The [terminal](design/frontend.md) and headless client share [turn controls](design/session-runtime-and-agent-loop.md), commands and history. The terminal keeps committed output in native scrollback and pages through history in a separate viewer.
 
-**Advance when** terminal and headless runs agree on history, results and closure, including the replacement cases. Cancel between edits and confirm history before reporting interruption. Fail a save and verify a clean exit. On reopen, record any missing result as unknown without replay. Measure the first editable frame and check spinner ticks touch zero committed rows.
+**Regression checks** · Run `cargo test --locked --test terminal_controls` for client parity, Luau replacements, interruption, failed saves and recovery without replay. The [render trace and startup measurements](implementation/terminal-and-controls.md#exit-evidence) show no committed writes during spinner ticks. The first launch after building exceeded 50 ms.
 
 ### 4. Connect providers and finish native file and shell tools
 

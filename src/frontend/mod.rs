@@ -1,0 +1,22 @@
+//! Interactive terminal frontend (Phase 3C): an injectable core state
+//! machine plus the event loop connecting it to a session port, an
+//! input source, a clock, and an output sink. The terminal depends
+//! only on the contracts and the command registry types; Phase 3D
+//! supplies the production [`SessionPort`] over its headless core
+//! and owns `main`/the real-binary event loop.
+
+pub mod clock;
+pub mod core;
+pub mod input;
+#[path = "loop.rs"]
+pub mod loop_;
+pub mod render;
+pub mod session_port;
+pub mod writer;
+
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
+pub use input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
+pub use loop_::{LoopConfig, run_terminal};
+pub use session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
+pub use writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};

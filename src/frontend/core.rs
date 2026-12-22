@@ -1,0 +1,2999 @@
+//! Terminal core: a synchronous state machine between session events /
+//! user input and terminal effects. The event loop executes effects;
+//! tests drive the core directly and assert on effects and on the
+//! capturing writer's trace.
+//!
+//! Invariants implemented here (Decisions 0019, 0046, 0047, 0076):
+//! - committed lines are emitted once, in position order, per session;
+//! - a cumulative preview's stable blocks commit once, tracked by
+//!   source byte offset independently of terminal width;
+//! - failed/interrupted attempts discard their unprinted preview and
+//!   are marked below any blocks that already reached scrollback;
+//! - live records arriving before the initial page completes are
+//!   buffered and matched by position, so an accepted record prints
+//!   exactly once across snapshot, pages, and subscription;
+//! - viewer page replies are scoped to viewer instance, session, and
+//!   captured boundary; stale replies are discarded and read failures
+//!   keep the current page.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::commands::{CommandDefinition, CommandTarget};
+use crate::contracts::{
+    ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, Phase, Pos,
+    Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
+};
+use crate::terminal::frontend::input::InputEvent;
+use crate::terminal::frontend::render::{
+    fault_label, render_call, render_record, stable_prefix_len, wrap_line, wrap_text,
+};
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const VIEWER_PAGE: usize = MAX_PAGE_ENTRIES;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PagePurpose {
+    /// Session history from a snapshot bound (initial load, overflow
+    /// catch-up, or gap fill).
+    CatchUp,
+    /// Transcript viewer pages, scoped to one viewer instance.
+    Viewer { id: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageToken {
+    pub purpose: PagePurpose,
+    pub session: Option<SessionId>,
+    pub through: Pos,
+    pub cursor: Pos,
+}
+
+/// Work for the event loop. `Commit`/`Live`/`Viewer` carry rendered
+/// lines; everything else is a session call or a sink mode change.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Attach,
+    Page(PageToken),
+    Prompt(String),
+    Steer(TurnId, String),
+    FollowUp(String),
+    Interrupt(TurnId),
+    ResumeFollowUps,
+    RemoveFollowUp(usize),
+    Invoke {
+        name: String,
+        args: Vec<String>,
+    },
+    /// A `Frontend`-target (UI-only) command. `draft` is the
+    /// composer draft as submitted, leading `/` included.
+    UiCommand {
+        name: String,
+        args: Vec<String>,
+        draft: String,
+    },
+    /// Fetch the selected command definitions for discovery and
+    /// completion (sent on attach).
+    FetchDefinitions,
+    /// Ask the port for argument completions. `prefix` is the
+    /// partial argument token; the reply inserts at the core's
+    /// recorded token position.
+    CompleteArgument {
+        name: String,
+        prefix: String,
+        preceding: Vec<String>,
+    },
+    Commit(Vec<String>),
+    Live(Vec<String>),
+    EnterViewer,
+    Viewer(Vec<String>),
+    ExitViewer,
+    Resize {
+        width: u16,
+        height: u16,
+    },
+    Quit,
+    /// Terminal failure (a `Fault::Save` from the session): the
+    /// loop finishes the sink and returns this error instead of
+    /// continuing against a session that can no longer persist.
+    Fatal(Fault),
+}
+
+#[derive(Clone, Debug)]
+pub struct ViewerState {
+    pub id: u64,
+    pub session: Option<SessionId>,
+    pub through: Pos,
+    pub cursor: Pos,
+    pub next: Option<Pos>,
+    pub page_stack: Vec<Pos>,
+    pub records: Vec<Record>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub scroll: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Collecting {
+    name: String,
+    args: Vec<String>,
+}
+
+/// Terminal-local slash actions. A registered definition with the
+/// same name takes precedence; these only fire when no selected
+/// registration shadows them. The same actions stay available on
+/// keyboard shortcuts (Ctrl-T viewer, Alt+Enter follow-up, Ctrl-C
+/// interrupt).
+const LOCAL_COMMANDS: [&str; 7] = [
+    "commands",
+    "viewer",
+    "steer",
+    "followup",
+    "interrupt",
+    "resume-followups",
+    "remove-followup",
+];
+
+/// Active Tab-completion cycle: candidates for one token, the
+/// current choice, and the char index where the token starts.
+#[derive(Clone, Debug)]
+struct Completion {
+    candidates: Vec<String>,
+    index: usize,
+    token_start: usize,
+}
+
+/// An outstanding `CompleteArgument` request and the char index its
+/// token starts at in the draft.
+#[derive(Clone, Debug)]
+struct PendingCompletion {
+    token_start: usize,
+}
+
+type PreviewKey = (TurnId, u64, u64);
+
+/// Stable preview blocks committed to scrollback whose accepted
+/// record has not been printed yet, retained across an overflow
+/// reattach that no longer reports the same preview key (typically
+/// an idle snapshot taken after the final `Accepted` but before
+/// it was read). The next matching accepted Assistant record
+/// during catch-up prints only the suffix beyond `printed_source`;
+/// unrelated history is never sliced by it, and it is dropped when
+/// catch-up completes without a match.
+#[derive(Clone, Debug)]
+struct RetainedPrinted {
+    text: String,
+    printed_source: usize,
+}
+
+pub struct TerminalCore {
+    width: u16,
+    height: u16,
+    started: bool,
+    session: Option<SessionId>,
+    /// Highest position printed to scrollback, per session.
+    printed: HashMap<Option<SessionId>, Pos>,
+    /// Snapshot bound for page requests.
+    bound: Pos,
+    /// Bound of the in-flight catch-up paging, kept separate from
+    /// `bound` so live completions advancing `bound` cannot
+    /// invalidate a held page reply.
+    catchup_through: Option<Pos>,
+    /// Whether the initial/catch-up paging has finished.
+    paging_done: bool,
+    /// Live accepted records held until paging reaches them.
+    buffered: BTreeMap<Pos, Record>,
+    active_turn: Option<TurnId>,
+    phase_label: String,
+    step: u64,
+    attempt: u64,
+    status: String,
+    pending_input: Vec<String>,
+    /// Selected command definitions from the last discovery reply.
+    definitions: Vec<CommandDefinition>,
+    completion: Option<Completion>,
+    pending_completion: Option<PendingCompletion>,
+    /// Cumulative preview text of the current attempt.
+    partial: String,
+    provisional_tool: Option<String>,
+    calls: Vec<crate::contracts::CallActivity>,
+    preview_key: Option<PreviewKey>,
+    /// Byte offset into `partial` already committed to scrollback.
+    printed_source: usize,
+    /// Printed stable prefix retained across a reattach whose
+    /// snapshot does not carry the tracked preview key. See
+    /// [`RetainedPrinted`].
+    retained_printed: Option<RetainedPrinted>,
+    draft: String,
+    draft_cursor: usize,
+    /// Submitted text retained until the session accepts it, so an
+    /// unmatched control restores the draft.
+    submitted_text: Option<String>,
+    collecting: Option<Collecting>,
+    /// The invoke awaiting its reply, so `MissingArgs` can resume
+    /// collection with the arguments already given.
+    invoking: Option<(String, Vec<String>)>,
+    viewer: Option<ViewerState>,
+    next_viewer_id: u64,
+    spinner_frame: usize,
+    quit: bool,
+}
+
+impl TerminalCore {
+    pub fn new(width: u16, height: u16) -> TerminalCore {
+        TerminalCore {
+            width: width.max(1),
+            height: height.max(1),
+            started: false,
+            session: None,
+            printed: HashMap::new(),
+            bound: 0,
+            catchup_through: None,
+            paging_done: false,
+            buffered: BTreeMap::new(),
+            active_turn: None,
+            phase_label: "idle".to_string(),
+            step: 0,
+            attempt: 0,
+            status: String::new(),
+            pending_input: Vec::new(),
+            definitions: Vec::new(),
+            completion: None,
+            pending_completion: None,
+            partial: String::new(),
+            provisional_tool: None,
+            calls: Vec::new(),
+            preview_key: None,
+            printed_source: 0,
+            retained_printed: None,
+            draft: String::new(),
+            draft_cursor: 0,
+            submitted_text: None,
+            collecting: None,
+            invoking: None,
+            viewer: None,
+            next_viewer_id: 0,
+            spinner_frame: 0,
+            quit: false,
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width as usize
+    }
+
+    pub fn is_quit(&self) -> bool {
+        self.quit
+    }
+
+    pub fn wants_tick(&self) -> bool {
+        self.active_turn.is_some()
+    }
+
+    pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
+        self.printed.get(session).copied().unwrap_or(0)
+    }
+
+    pub fn viewer(&self) -> Option<&ViewerState> {
+        self.viewer.as_ref()
+    }
+
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    fn session_key(&self) -> Option<SessionId> {
+        self.session.clone()
+    }
+
+    fn printed_here(&self) -> Pos {
+        self.printed_through(&self.session_key())
+    }
+
+    fn mark_printed(&mut self, pos: Pos) {
+        let key = self.session_key();
+        let entry = self.printed.entry(key).or_insert(0);
+        *entry = (*entry).max(pos);
+    }
+
+    fn live(&self) -> Effect {
+        Effect::Live(self.live_frame())
+    }
+
+    // -- attach / snapshot -------------------------------------------------
+
+    pub fn on_attached(&mut self, snapshot: Snapshot) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let switched = self.started && snapshot.session != self.session;
+        if self.viewer.take().is_some() {
+            effects.push(Effect::ExitViewer);
+        }
+        if switched {
+            let id = snapshot
+                .session
+                .clone()
+                .unwrap_or_else(|| "(in-memory)".to_string());
+            let lines = wrap_line(&format!("── session {id} ──"), self.width());
+            effects.push(Effect::Commit(lines));
+            self.partial.clear();
+            self.provisional_tool = None;
+            self.calls.clear();
+            self.preview_key = None;
+            self.printed_source = 0;
+            self.retained_printed = None;
+            self.active_turn = None;
+            self.status.clear();
+        }
+        self.started = true;
+        self.session = snapshot.session.clone();
+        self.bound = snapshot.through;
+        self.paging_done = false;
+        self.buffered.clear();
+        self.pending_input = snapshot.pending_input.clone();
+        self.phase_label = phase_label(&snapshot.phase).to_string();
+        self.step = snapshot.step;
+        self.attempt = snapshot.attempt;
+        // Preview identity is the (turn, step, attempt) key, never
+        // text-prefix compatibility: an empty snapshot partial is
+        // a prefix of everything, and a retry can repeat the exact
+        // text of a failed attempt. Real snapshots report 1-based
+        // step/attempt while a turn is active, so key equality is
+        // the identity check. On a key match the printed-source
+        // offset (clamped to the stable prefix) survives the
+        // reattach and stable blocks are never committed again.
+        let snapshot_key = snapshot
+            .turn
+            .map(|turn| (turn, snapshot.step, snapshot.attempt));
+        let same_attempt = snapshot_key.is_some() && self.preview_key == snapshot_key;
+        if !same_attempt
+            && self.retained_printed.is_none()
+            && self.printed_source > 0
+            && !self.partial.is_empty()
+        {
+            // The snapshot no longer reports the preview whose
+            // stable blocks are already in scrollback — e.g. an
+            // idle snapshot after the final Accepted, read before
+            // the consumer saw it. Retain the printed prefix so
+            // catch-up history prints only its unprinted suffix;
+            // the snapshot preview (if any) is adopted below as the
+            // live preview and is not discarded by the match.
+            self.retained_printed = Some(RetainedPrinted {
+                text: self.partial.clone(),
+                printed_source: self.printed_source,
+            });
+        }
+        if same_attempt {
+            if snapshot.partial_reply.len() >= self.partial.len() {
+                self.partial = snapshot.partial_reply.clone();
+            }
+            let stable = stable_prefix_len(&self.partial);
+            self.printed_source = self.printed_source.min(stable);
+        } else {
+            self.partial = snapshot.partial_reply.clone();
+            self.printed_source = 0;
+            self.preview_key = snapshot
+                .turn
+                .map(|turn| (turn, snapshot.step, snapshot.attempt));
+            // Blocks already stable in the snapshot preview commit on
+            // the next preview/accepted event via the same machinery;
+            // (Accepted history, not completion, prints the rest.)
+        }
+        self.provisional_tool = snapshot.provisional_tool.clone();
+        self.calls = snapshot.calls.clone();
+        self.active_turn = snapshot.turn;
+        if matches!(snapshot.phase, Phase::Idle) {
+            // An idle snapshot supersedes any pre-overflow status
+            // (retrying/started/…): it must not linger on the
+            // reattached live frame.
+            self.status.clear();
+        }
+        if !matches!(snapshot.phase, Phase::Idle) && snapshot.turn.is_none() {
+            // Phase without a turn id: treat as running for display.
+            self.phase_label = phase_label(&snapshot.phase).to_string();
+        }
+        let cursor = self.printed_here().saturating_add(1);
+        if cursor <= self.bound {
+            self.catchup_through = Some(self.bound);
+            effects.push(Effect::Page(PageToken {
+                purpose: PagePurpose::CatchUp,
+                session: self.session_key(),
+                through: self.bound,
+                cursor,
+            }));
+        } else {
+            self.paging_done = true;
+            self.catchup_through = None;
+            // No catch-up will run, so no accepted record can
+            // consume a retained prefix; drop it rather than let
+            // it truncate a later unrelated reply.
+            self.retained_printed = None;
+        }
+        // Stable blocks of an adopted snapshot preview print once,
+        // but only once catch-up history is in place: preview
+        // output must never precede earlier records.
+        if self.paging_done {
+            effects.extend(self.commit_stable_blocks());
+        }
+        effects.push(Effect::FetchDefinitions);
+        effects.push(self.live());
+        effects
+    }
+
+    // -- pages --------------------------------------------------------------
+
+    pub fn on_page(&mut self, token: PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+        match &token.purpose {
+            PagePurpose::CatchUp => self.on_catchup_page(&token, result),
+            PagePurpose::Viewer { id } => self.on_viewer_page(*id, &token, result),
+        }
+    }
+
+    fn on_catchup_page(&mut self, token: &PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+        let Some(through) = self.catchup_through else {
+            return Vec::new();
+        };
+        if token.session != self.session || token.through != through {
+            return Vec::new();
+        }
+        let page = match result {
+            Ok(page) => page,
+            Err(fault) => {
+                self.status = format!("history read failed: {}", fault_label(&fault));
+                self.paging_done = true;
+                self.catchup_through = None;
+                // Catch-up is abandoned; a retained printed prefix
+                // must not slice a later unrelated reply.
+                self.retained_printed = None;
+                return vec![self.live()];
+            }
+        };
+        let mut effects = Vec::new();
+        let has_records = !page.records.is_empty();
+        for record in page.records {
+            if record.pos > self.printed_here() {
+                effects.extend(self.print_record(record));
+            }
+        }
+        let cursor = match page.next {
+            Some(next) => next,
+            None => through.saturating_add(1),
+        };
+        if cursor <= through && has_records {
+            effects.push(Effect::Page(PageToken {
+                purpose: PagePurpose::CatchUp,
+                session: self.session_key(),
+                through,
+                cursor,
+            }));
+        } else {
+            self.paging_done = true;
+            self.catchup_through = None;
+            effects.extend(self.flush_buffered());
+            // Catch-up is over: a retained printed prefix that no
+            // accepted record matched belongs to an attempt that
+            // will never be accepted here. Drop it.
+            self.retained_printed = None;
+        }
+        effects.push(self.live());
+        effects
+    }
+
+    fn on_viewer_page(
+        &mut self,
+        id: u64,
+        token: &PageToken,
+        result: ResultOf<Page>,
+    ) -> Vec<Effect> {
+        let viewer = match self.viewer.as_mut() {
+            Some(viewer) if viewer.id == id => viewer,
+            _ => return Vec::new(),
+        };
+        if token.session != viewer.session
+            || token.through != viewer.through
+            || token.cursor != viewer.cursor
+        {
+            // Stale reply: discard without touching the current page.
+            return Vec::new();
+        }
+        match result {
+            Ok(page) => {
+                viewer.records = page.records;
+                viewer.next = page.next;
+                viewer.loading = false;
+                viewer.error = None;
+                viewer.scroll = 0;
+            }
+            Err(fault) => {
+                // Keep the current page; the user may retry with `r`.
+                viewer.loading = false;
+                viewer.error = Some(fault_label(&fault));
+            }
+        }
+        vec![Effect::Viewer(self.viewer_lines())]
+    }
+
+    // -- live events ----------------------------------------------------------
+
+    pub fn on_live(&mut self, event: LiveEvent) -> Vec<Effect> {
+        match event {
+            LiveEvent::Accepted { turn, record } => self.on_accepted(turn, record),
+            LiveEvent::Confirmed { turn: _, through } => {
+                let _ = through;
+                Vec::new()
+            }
+            LiveEvent::Preview {
+                turn,
+                step,
+                attempt,
+                preview,
+            } => self.on_preview(turn, step, attempt, preview),
+            LiveEvent::Retrying {
+                turn,
+                step,
+                attempt,
+            } => self.on_retrying(turn, step, attempt),
+            LiveEvent::Call {
+                turn: _,
+                step: _,
+                attempt: _,
+                call,
+            } => {
+                match self
+                    .calls
+                    .iter_mut()
+                    .find(|existing| existing.id == call.id)
+                {
+                    Some(existing) => *existing = call,
+                    None => self.calls.push(call),
+                }
+                vec![self.live()]
+            }
+            LiveEvent::Completed { turn, through } => self.on_completed(turn, through),
+            LiveEvent::Failed { turn: _, fault } => {
+                if matches!(fault, Fault::Save(_)) {
+                    // A persistence failure ends the session: mark
+                    // the turn ended, then exit with the error
+                    // instead of idling against a broken store.
+                    let mut effects = self.on_turn_ended(&fault_label(&fault), true);
+                    effects.push(Effect::Fatal(fault));
+                    effects
+                } else {
+                    self.on_turn_ended(&fault_label(&fault), true)
+                }
+            }
+            LiveEvent::Overflow => vec![Effect::Attach],
+            LiveEvent::PendingInput { pending_input } => self.on_pending_input(pending_input),
+            LiveEvent::Interrupted { turn, through } => self.on_interrupted(turn, through),
+        }
+    }
+
+    /// The session's queued steer/follow-up input changed: adopt
+    /// the full queue as the pending-input display.
+    pub fn on_pending_input(&mut self, pending_input: Vec<String>) -> Vec<Effect> {
+        self.pending_input = pending_input;
+        vec![self.live()]
+    }
+
+    /// The turn was interrupted: history through `through` is
+    /// confirmed and work has stopped. Unprinted preview is
+    /// discarded; printed blocks are marked.
+    pub fn on_interrupted(&mut self, _turn: TurnId, through: Pos) -> Vec<Effect> {
+        self.bound = self.bound.max(through);
+        self.on_turn_ended("interrupted", true)
+    }
+
+    fn on_accepted(&mut self, turn: TurnId, record: Record) -> Vec<Effect> {
+        // Turn 0 is the idle sentinel (e.g. extension entries
+        // recorded outside any turn): print the record, but never
+        // let it mark a turn active.
+        if turn != 0 {
+            self.active_turn = Some(turn);
+        }
+        if !self.paging_done {
+            self.buffered.insert(record.pos, record);
+            return Vec::new();
+        }
+        if record.pos <= self.printed_here() {
+            return Vec::new();
+        }
+        if record.pos == self.printed_here() + 1 {
+            let mut effects = self.print_record(record);
+            effects.extend(self.flush_buffered());
+            if !effects.is_empty() {
+                effects.push(self.live());
+            }
+            return effects;
+        }
+        // Gap: buffer and fetch the missing range through the bound.
+        let pos = record.pos;
+        self.bound = self.bound.max(pos);
+        self.buffered.insert(pos, record);
+        self.catchup_through = Some(self.bound);
+        self.paging_done = false;
+        vec![
+            Effect::Page(PageToken {
+                purpose: PagePurpose::CatchUp,
+                session: self.session_key(),
+                through: self.bound,
+                cursor: self.printed_here() + 1,
+            }),
+            self.live(),
+        ]
+    }
+
+    fn flush_buffered(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        loop {
+            let next_pos = self.printed_here() + 1;
+            match self.buffered.remove(&next_pos) {
+                Some(record) => effects.extend(self.print_record(record)),
+                None => break,
+            }
+        }
+        effects
+    }
+
+    /// Commit one accepted record exactly once. Returns the commit
+    /// effect, if the record produces lines not already printed.
+    fn print_record(&mut self, record: Record) -> Vec<Effect> {
+        self.mark_printed(record.pos);
+        // An assistant record for the turn whose preview is being
+        // tracked consumes that preview: stable blocks may already
+        // be printed, so only the unprinted suffix is committed.
+        // Either way the preview state is cleared below, so a later
+        // accepted reply in the same turn is never sliced by a stale
+        // offset and completion never reprints the tail.
+        let consumed_preview = matches!(record.entry, Entry::Assistant(_))
+            && self
+                .preview_key
+                .is_some_and(|(turn, _, _)| self.active_turn == Some(turn));
+        // A retained printed prefix (see `RetainedPrinted`) matches
+        // only an accepted Assistant whose text extends the whole
+        // retained cumulative preview. That record is the accepted
+        // form of an attempt whose stable blocks are already in
+        // scrollback; unrelated history never matches it and prints
+        // in full. A retained match consumes the retained prefix,
+        // not the tracked live preview (which may belong to a newer
+        // turn adopted from the snapshot).
+        let retained_offset = match (&record.entry, &self.retained_printed) {
+            (Entry::Assistant(reply), Some(retained)) if reply.text.starts_with(&retained.text) => {
+                Some(retained.printed_source)
+            }
+            _ => None,
+        };
+        // The tracked preview is consumed only by its own accepted
+        // form: this record must be text-compatible with the tracked
+        // partial. An older turn's record printing during catch-up
+        // while the snapshot carries a newer live preview must not
+        // discard that preview.
+        let tracked_consumed = consumed_preview
+            && retained_offset.is_none()
+            && match &record.entry {
+                Entry::Assistant(reply) => {
+                    self.partial.is_empty()
+                        || reply.text.starts_with(&self.partial)
+                        || self.partial.starts_with(&reply.text)
+                }
+                _ => false,
+            };
+        let suffix_from = retained_offset.or_else(|| {
+            if consumed_preview && self.printed_source > 0 {
+                Some(self.printed_source)
+            } else {
+                None
+            }
+        });
+        let effects = match &record.entry {
+            Entry::Assistant(reply) if suffix_from.is_some() => {
+                // Finish the streamed attempt once: commit only the
+                // accepted suffix beyond the printed source offset.
+                let offset = suffix_from.unwrap_or(0);
+                let accepted = &reply.text;
+                let suffix = if accepted.len() > offset && accepted.is_char_boundary(offset) {
+                    &accepted[offset..]
+                } else {
+                    ""
+                };
+                let mut lines = Vec::new();
+                if !suffix.trim().is_empty() {
+                    lines.extend(wrap_text(suffix.trim_matches('\n'), self.width()));
+                }
+                for call in &reply.calls {
+                    let args: String = call.args.replace('\n', " ").chars().take(80).collect();
+                    lines.extend(wrap_line(
+                        &format!("  → {} {}", call.name, args),
+                        self.width(),
+                    ));
+                }
+                if lines.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Effect::Commit(lines)]
+                }
+            }
+            _ => {
+                let lines = render_record(&record, self.width());
+                if lines.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Effect::Commit(lines)]
+                }
+            }
+        };
+        if tracked_consumed {
+            self.partial.clear();
+            self.provisional_tool = None;
+            self.printed_source = 0;
+            self.preview_key = None;
+        }
+        if retained_offset.is_some() {
+            self.retained_printed = None;
+        }
+        effects
+    }
+
+    fn on_preview(
+        &mut self,
+        turn: TurnId,
+        step: u64,
+        attempt: u64,
+        preview: Preview,
+    ) -> Vec<Effect> {
+        self.active_turn = Some(turn);
+        self.step = step;
+        self.attempt = attempt;
+        let key = (turn, step, attempt);
+        if self.preview_key != Some(key) {
+            // New attempt (or step): its preview starts fresh. Blocks
+            // already committed stay in scrollback untouched.
+            self.preview_key = Some(key);
+            self.partial.clear();
+            self.provisional_tool = None;
+            self.printed_source = 0;
+        }
+        match preview {
+            Preview::Text(text) => {
+                self.partial = text;
+                // While catch-up history is still being read, stable
+                // preview blocks must not commit ahead of earlier
+                // records; the accepted record prints them in order.
+                let mut effects = if self.paging_done {
+                    self.commit_stable_blocks()
+                } else {
+                    Vec::new()
+                };
+                effects.push(self.live());
+                effects
+            }
+            Preview::Tool(tool) => {
+                self.provisional_tool = Some(tool);
+                vec![self.live()]
+            }
+        }
+    }
+
+    /// Commit every stable block of the current preview not yet
+    /// printed. Source offset advances past the separator so the
+    /// printed block is never recomputed at a new width.
+    fn commit_stable_blocks(&mut self) -> Vec<Effect> {
+        let stable = stable_prefix_len(&self.partial);
+        if stable <= self.printed_source {
+            return Vec::new();
+        }
+        if !self.partial.is_char_boundary(self.printed_source) {
+            return Vec::new();
+        }
+        let chunk = &self.partial[self.printed_source..stable];
+        self.printed_source = stable;
+        let trimmed = chunk.trim_matches('\n');
+        if trimmed.trim().is_empty() {
+            return Vec::new();
+        }
+        vec![Effect::Commit(wrap_text(trimmed, self.width()))]
+    }
+
+    fn on_retrying(&mut self, turn: TurnId, step: u64, attempt: u64) -> Vec<Effect> {
+        self.active_turn = Some(turn);
+        self.step = step;
+        self.attempt = attempt;
+        let printed_any = self.printed_source > 0;
+        let failed_attempt = attempt.saturating_sub(1).max(1);
+        self.partial.clear();
+        self.provisional_tool = None;
+        self.printed_source = 0;
+        self.preview_key = Some((turn, step, attempt));
+        let mut effects = Vec::new();
+        if printed_any {
+            let line = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
+            effects.push(Effect::Commit(wrap_line(&line, self.width())));
+            self.status = format!("retrying (attempt {attempt})");
+        } else {
+            self.status = format!("⟳ retrying (attempt {attempt})");
+        }
+        effects.push(self.live());
+        effects
+    }
+
+    fn on_completed(&mut self, _turn: TurnId, through: Pos) -> Vec<Effect> {
+        // Advancing the live bound must not disturb an in-flight
+        // catch-up (tracked separately in `catchup_through`).
+        self.bound = self.bound.max(through);
+        // No tail flush here: accepted history already printed the
+        // reply text exactly once (`print_record` consumed the
+        // preview). Completion only closes the turn.
+        let mut effects = Vec::new();
+        self.partial.clear();
+        self.provisional_tool = None;
+        self.calls.clear();
+        self.printed_source = 0;
+        self.preview_key = None;
+        self.active_turn = None;
+        self.phase_label = "idle".to_string();
+        self.status = "done".to_string();
+        effects.push(self.live());
+        effects
+    }
+
+    fn on_turn_ended(&mut self, label: &str, discard_preview: bool) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if discard_preview {
+            if self.printed_source > 0 {
+                let line = format!("[{label}]");
+                effects.push(Effect::Commit(wrap_line(&line, self.width())));
+            }
+            self.partial.clear();
+            self.provisional_tool = None;
+            self.printed_source = 0;
+            self.preview_key = None;
+        }
+        self.calls.clear();
+        self.active_turn = None;
+        self.phase_label = "idle".to_string();
+        self.status = label.to_string();
+        effects.push(self.live());
+        effects
+    }
+
+    // -- input ---------------------------------------------------------------
+
+    pub fn on_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if self.viewer.is_some() {
+            return self.on_viewer_input(input);
+        }
+        // Any edit other than Tab itself abandons the current
+        // completion cycle and any in-flight completion request.
+        if !matches!(
+            &input,
+            InputEvent::Tab | InputEvent::Tick | InputEvent::Resize { .. }
+        ) {
+            self.completion = None;
+            self.pending_completion = None;
+        }
+        match input {
+            InputEvent::Char(c) => {
+                self.insert_draft(&c.to_string());
+                vec![self.live()]
+            }
+            InputEvent::Paste(text) => {
+                self.insert_draft(&text.replace(['\n', '\r'], " "));
+                vec![self.live()]
+            }
+            InputEvent::Backspace => {
+                if self.draft_cursor > 0 {
+                    let mut chars: Vec<char> = self.draft.chars().collect();
+                    chars.remove(self.draft_cursor - 1);
+                    self.draft_cursor -= 1;
+                    self.draft = chars.into_iter().collect();
+                }
+                vec![self.live()]
+            }
+            InputEvent::Delete => {
+                let mut chars: Vec<char> = self.draft.chars().collect();
+                if self.draft_cursor < chars.len() {
+                    chars.remove(self.draft_cursor);
+                    self.draft = chars.into_iter().collect();
+                }
+                vec![self.live()]
+            }
+            InputEvent::Left => {
+                self.draft_cursor = self.draft_cursor.saturating_sub(1);
+                vec![self.live()]
+            }
+            InputEvent::Right => {
+                let len = self.draft.chars().count();
+                if self.draft_cursor < len {
+                    self.draft_cursor += 1;
+                }
+                vec![self.live()]
+            }
+            InputEvent::Home => {
+                self.draft_cursor = 0;
+                vec![self.live()]
+            }
+            InputEvent::End => {
+                self.draft_cursor = self.draft.chars().count();
+                vec![self.live()]
+            }
+            InputEvent::Up | InputEvent::Down | InputEvent::PageUp | InputEvent::PageDown => {
+                Vec::new()
+            }
+            InputEvent::Escape => {
+                if self.collecting.take().is_some() || !self.draft.is_empty() {
+                    self.draft.clear();
+                    self.draft_cursor = 0;
+                    self.status = String::new();
+                    vec![self.live()]
+                } else {
+                    // Escape alone never interrupts a turn; only the
+                    // explicit interrupt action does.
+                    Vec::new()
+                }
+            }
+            InputEvent::InterruptKey => {
+                if let Some(turn) = self.active_turn {
+                    self.status = format!("stopping turn {turn}…");
+                    vec![Effect::Interrupt(turn), self.live()]
+                } else if !self.draft.is_empty() {
+                    self.draft.clear();
+                    self.draft_cursor = 0;
+                    self.status = String::new();
+                    vec![self.live()]
+                } else {
+                    self.quit = true;
+                    vec![Effect::Quit]
+                }
+            }
+            InputEvent::Enter => self.submit_draft(false),
+            InputEvent::FollowUpSubmit => self.submit_draft(true),
+            InputEvent::OpenViewer => self.open_viewer(),
+            InputEvent::Tab => self.on_tab(),
+            InputEvent::Resize { width, height } => {
+                self.width = width.max(1);
+                self.height = height.max(1);
+                // Committed rows are outside the redraw: only the
+                // live frame is rewrapped at the new width. The
+                // printed source offset is width-independent, so no
+                // text is lost or repeated after this point.
+                vec![
+                    Effect::Resize {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    self.live(),
+                ]
+            }
+            InputEvent::Tick => {
+                if self.wants_tick() {
+                    self.spinner_frame = (self.spinner_frame + 1) % SPINNER.len().max(1);
+                    vec![self.live()]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn insert_draft(&mut self, text: &str) {
+        let mut chars: Vec<char> = self.draft.chars().collect();
+        let at = self.draft_cursor.min(chars.len());
+        for (offset, c) in text.chars().enumerate() {
+            chars.insert(at + offset, c);
+        }
+        self.draft_cursor = at + text.chars().count();
+        self.draft = chars.into_iter().collect();
+    }
+
+    fn take_draft(&mut self) -> String {
+        let text = self.draft.trim_end().to_string();
+        self.draft.clear();
+        self.draft_cursor = 0;
+        text
+    }
+
+    fn submit_draft(&mut self, followup: bool) -> Vec<Effect> {
+        if let Some(collecting) = self.collecting.take() {
+            let name = collecting.name.clone();
+            let text = self.take_draft();
+            if text.is_empty() {
+                self.status = format!("/{name} needs arguments:");
+                self.collecting = Some(collecting);
+                return vec![self.live()];
+            }
+            let mut args = collecting.args;
+            args.push(text.clone());
+            if let Some(definition) = self.definition(&name).cloned()
+                && args.len() < definition.required_args
+            {
+                self.status = format!("/{name} needs arguments:");
+                self.collecting = Some(Collecting { name, args });
+                return vec![self.live()];
+            }
+            return match self.definition(&name).map(|d| d.target) {
+                Some(CommandTarget::Frontend) => {
+                    self.submitted_text = Some(text.clone());
+                    vec![
+                        Effect::UiCommand {
+                            name,
+                            args,
+                            draft: text,
+                        },
+                        self.live(),
+                    ]
+                }
+                _ => {
+                    self.submitted_text = None;
+                    vec![self.invoke_effect(name, args), self.live()]
+                }
+            };
+        }
+        let text = self.draft.trim_end().to_string();
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        if let Some(command) = text.strip_prefix('/') {
+            return self.submit_command(command.trim(), &text);
+        }
+        // Literal prompt: never treated as a command.
+        let text = self.take_draft();
+        self.submitted_text = Some(text.clone());
+        if followup {
+            self.status = "queueing follow-up…".to_string();
+            return vec![Effect::FollowUp(text), self.live()];
+        }
+        match self.active_turn {
+            // Enter during a turn steers it (the explicit choice the
+            // frontend contract requires); `/followup` and
+            // Alt+Enter queue for later instead.
+            Some(turn) => {
+                self.status = format!("steering turn {turn}…");
+                vec![Effect::Steer(turn, text), self.live()]
+            }
+            None => {
+                self.status = "sending…".to_string();
+                vec![Effect::Prompt(text), self.live()]
+            }
+        }
+    }
+
+    fn submit_command(&mut self, command: &str, original: &str) -> Vec<Effect> {
+        let mut parts = command.split_whitespace();
+        let name = parts.next().unwrap_or_default().to_string();
+        let args: Vec<String> = parts.map(str::to_string).collect();
+        // A selected registration wins over every local shortcut of
+        // the same name: route by its target, and prompt locally
+        // for missing required arguments instead of a round-trip.
+        if let Some(definition) = self.definition(&name).cloned() {
+            if args.len() < definition.required_args {
+                self.take_draft();
+                self.collecting = Some(Collecting {
+                    name: name.clone(),
+                    args,
+                });
+                self.status = format!("/{name} needs arguments:");
+                return vec![self.live()];
+            }
+            let submitted = original.trim_end().to_string();
+            self.take_draft();
+            self.submitted_text = Some(submitted.clone());
+            return match definition.target {
+                CommandTarget::Frontend => vec![
+                    Effect::UiCommand {
+                        name,
+                        args,
+                        draft: submitted,
+                    },
+                    self.live(),
+                ],
+                CommandTarget::Session => vec![self.invoke_effect(name, args), self.live()],
+            };
+        }
+        match name.as_str() {
+            "viewer" => {
+                self.take_draft();
+                self.open_viewer()
+            }
+            "steer" => {
+                let rest = args.join(" ");
+                match self.active_turn {
+                    Some(turn) if !rest.is_empty() => {
+                        self.take_draft();
+                        self.submitted_text = Some(rest.clone());
+                        self.status = format!("steering turn {turn}…");
+                        vec![Effect::Steer(turn, rest), self.live()]
+                    }
+                    _ => {
+                        self.status = if rest.is_empty() {
+                            "/steer needs text".to_string()
+                        } else {
+                            "/steer needs an active turn".to_string()
+                        };
+                        vec![self.live()]
+                    }
+                }
+            }
+            "followup" | "follow-up" => {
+                let rest = args.join(" ");
+                if rest.is_empty() {
+                    self.status = "/followup needs text".to_string();
+                    return vec![self.live()];
+                }
+                self.take_draft();
+                self.submitted_text = Some(rest.clone());
+                self.status = "queueing follow-up…".to_string();
+                vec![Effect::FollowUp(rest), self.live()]
+            }
+            "interrupt" => match self.active_turn {
+                Some(turn) => {
+                    self.status = format!("stopping turn {turn}…");
+                    vec![Effect::Interrupt(turn), self.live()]
+                }
+                None => {
+                    self.status = "no active turn to interrupt".to_string();
+                    vec![self.live()]
+                }
+            },
+            "commands" | "help" => {
+                self.take_draft();
+                if self.definitions.is_empty() {
+                    self.status = "loading commands…".to_string();
+                    return vec![Effect::FetchDefinitions, self.live()];
+                }
+                let mut lines = vec!["commands:".to_string()];
+                for definition in &self.definitions {
+                    let mut line = format!("/{} — {}", definition.name, definition.description);
+                    if definition.required_args > 0 {
+                        line.push_str(&format!(
+                            " (needs {} argument(s))",
+                            definition.required_args
+                        ));
+                    }
+                    if definition.target == CommandTarget::Frontend {
+                        line.push_str(" [ui]");
+                    }
+                    lines.extend(wrap_line(&line, self.width()));
+                }
+                lines.push(
+                    "terminal: /viewer /steer /followup /interrupt /resume-followups /remove-followup"
+                        .to_string(),
+                );
+                vec![Effect::Commit(lines), self.live()]
+            }
+            "resume-followups" => {
+                self.take_draft();
+                vec![Effect::ResumeFollowUps, self.live()]
+            }
+            "remove-followup" => match args.first().and_then(|arg| arg.parse::<usize>().ok()) {
+                Some(one_based) if one_based >= 1 => {
+                    self.take_draft();
+                    vec![Effect::RemoveFollowUp(one_based - 1), self.live()]
+                }
+                _ => {
+                    self.status = "/remove-followup needs a 1-based number".to_string();
+                    vec![self.live()]
+                }
+            },
+            "" => vec![self.live()],
+            _ => {
+                // Command path: invoke through the registry, distinct
+                // from submitting the literal text as a prompt.
+                let submitted = original.trim_end().to_string();
+                self.take_draft();
+                self.submitted_text = Some(submitted);
+                vec![self.invoke_effect(name, args), self.live()]
+            }
+        }
+    }
+
+    /// Reply to a prompt/steer/follow-up/interrupt control. On error
+    /// the submitted text returns to the draft (nothing is accepted
+    /// until the session explicitly queues it).
+    pub fn on_control_reply(&mut self, reply: ResultOf<ControlReply>) -> Vec<Effect> {
+        match reply {
+            Ok(reply) => {
+                self.submitted_text = None;
+                // The submission is accepted: a restored draft is
+                // consumed, and the named turn becomes active so
+                // Enter steers it and Ctrl-C interrupts it.
+                self.draft.clear();
+                self.draft_cursor = 0;
+                self.status = match reply {
+                    ControlReply::Started(turn) => {
+                        self.active_turn = Some(turn);
+                        format!("turn {turn} started")
+                    }
+                    ControlReply::Queued(turn) => {
+                        self.active_turn = Some(turn);
+                        format!("queued for turn {turn}")
+                    }
+                    ControlReply::QueuedForLater => "queued as follow-up".to_string(),
+                    ControlReply::Stopping(turn) => {
+                        self.active_turn = Some(turn);
+                        format!("stopping turn {turn}…")
+                    }
+                };
+                vec![self.live()]
+            }
+            Err(fault) => {
+                if let Some(text) = self.submitted_text.take() {
+                    self.draft = text;
+                    self.draft_cursor = self.draft.chars().count();
+                }
+                self.status = fault_label(&fault);
+                vec![self.live()]
+            }
+        }
+    }
+
+    /// Reply to a follow-up queue management action.
+    pub fn on_followup_reply(&mut self, reply: ResultOf<()>, action: &str) -> Vec<Effect> {
+        self.status = match reply {
+            Ok(()) => format!("follow-ups {action}"),
+            Err(fault) => fault_label(&fault),
+        };
+        vec![self.live()]
+    }
+
+    /// Reply to a registry command invocation. `MissingArgs` puts the
+    /// terminal into argument collection; the next submitted line is
+    /// passed as the (single) argument and invocation is retried.
+    pub fn on_invoke_reply(&mut self, name: &str, reply: ResultOf<InvokeOutcome>) -> Vec<Effect> {
+        let mut reattach = false;
+        match reply {
+            Ok(InvokeOutcome::Handled) => {
+                self.invoking = None;
+                self.submitted_text = None;
+                self.status = format!("/{name} done");
+                reattach = matches!(name, "reload" | "fork");
+            }
+            Ok(InvokeOutcome::MissingArgs) => {
+                self.submitted_text = None;
+                // Resume collection with the arguments already given.
+                let args = match &self.invoking {
+                    Some((invoked, args)) if invoked == name => args.clone(),
+                    _ => Vec::new(),
+                };
+                self.invoking = None;
+                self.collecting = Some(Collecting {
+                    name: name.to_string(),
+                    args,
+                });
+                self.status = format!("/{name} needs arguments:");
+            }
+            Ok(InvokeOutcome::Unavailable) => {
+                self.invoking = None;
+                if let Some(text) = self.submitted_text.take() {
+                    self.draft = text;
+                    self.draft_cursor = self.draft.chars().count();
+                }
+                self.status = format!("/{name} unavailable");
+            }
+            Err(fault) => {
+                self.invoking = None;
+                if let Some(text) = self.submitted_text.take() {
+                    self.draft = text;
+                    self.draft_cursor = self.draft.chars().count();
+                }
+                self.status = fault_label(&fault);
+            }
+        }
+        let mut effects = vec![self.live()];
+        // `reload` re-reads session state and `fork` switches to the
+        // forked session: either way the snapshot (and, after a
+        // reload, the command definitions) must be re-acquired.
+        // Attach produces the session boundary line on a switch.
+        if reattach {
+            effects.insert(0, Effect::Attach);
+        }
+        effects
+    }
+
+    // -- discovery, completion, UI commands ------------------------------------
+
+    fn definition(&self, name: &str) -> Option<&CommandDefinition> {
+        self.definitions.iter().find(|d| d.name == name)
+    }
+
+    fn invoke_effect(&mut self, name: String, args: Vec<String>) -> Effect {
+        self.invoking = Some((name.clone(), args.clone()));
+        Effect::Invoke { name, args }
+    }
+
+    /// Reply to a definitions fetch: cache the selected
+    /// registrations for discovery, completion, and routing.
+    pub fn on_definitions(&mut self, reply: ResultOf<Vec<CommandDefinition>>) -> Vec<Effect> {
+        match reply {
+            Ok(definitions) => self.definitions = definitions,
+            Err(fault) => self.status = fault_label(&fault),
+        }
+        vec![self.live()]
+    }
+
+    /// Reply to a UI-only command. `Ok(Some(draft))` replaces the
+    /// composer draft; `Err` restores the submitted text.
+    pub fn on_ui_reply(&mut self, name: &str, reply: ResultOf<Option<String>>) -> Vec<Effect> {
+        match reply {
+            Ok(Some(draft)) => {
+                self.submitted_text = None;
+                self.collecting = None;
+                self.draft = draft;
+                self.draft_cursor = self.draft.chars().count();
+                self.status = format!("/{name} done");
+            }
+            Ok(None) => {
+                self.submitted_text = None;
+                self.status = format!("/{name} done");
+            }
+            Err(fault) => {
+                if let Some(text) = self.submitted_text.take() {
+                    self.draft = text;
+                    self.draft_cursor = self.draft.chars().count();
+                }
+                self.status = fault_label(&fault);
+            }
+        }
+        vec![self.live()]
+    }
+
+    /// Reply to an argument-completion request: insert the first
+    /// candidate and enter the Tab cycle at the recorded token.
+    pub fn on_completions(&mut self, reply: ResultOf<Vec<String>>) -> Vec<Effect> {
+        let Some(pending) = self.pending_completion.take() else {
+            return vec![self.live()];
+        };
+        match reply {
+            Ok(candidates) if !candidates.is_empty() => {
+                self.apply_completion(candidates, pending.token_start)
+            }
+            Ok(_) => {
+                self.status = "no completions".to_string();
+                vec![self.live()]
+            }
+            Err(fault) => {
+                self.status = fault_label(&fault);
+                vec![self.live()]
+            }
+        }
+    }
+
+    fn on_tab(&mut self) -> Vec<Effect> {
+        if self.completion.is_some() {
+            return vec![self.cycle_completion()];
+        }
+        if self.pending_completion.is_some() {
+            // A completion request is already in flight.
+            return vec![self.live()];
+        }
+        if let Some(collecting) = &self.collecting {
+            // Completing the argument being collected.
+            let name = collecting.name.clone();
+            let preceding = collecting.args.clone();
+            let prefix = self.draft.clone();
+            self.pending_completion = Some(PendingCompletion { token_start: 0 });
+            return vec![
+                Effect::CompleteArgument {
+                    name,
+                    prefix,
+                    preceding,
+                },
+                self.live(),
+            ];
+        }
+        let before_cursor: String = self.draft.chars().take(self.draft_cursor).collect();
+        let Some(rest) = before_cursor.strip_prefix('/') else {
+            return vec![self.live()];
+        };
+        if rest.contains(char::is_whitespace) {
+            // Completing an argument of the named command: ask the
+            // port (static list or dynamic completer).
+            let ends_with_space = rest.ends_with(char::is_whitespace);
+            let mut words: Vec<&str> = rest.split_whitespace().collect();
+            let name = words.first().copied().unwrap_or_default().to_string();
+            let prefix = if ends_with_space {
+                String::new()
+            } else {
+                words.pop().unwrap_or_default().to_string()
+            };
+            let preceding: Vec<String> = words.iter().skip(1).map(|w| w.to_string()).collect();
+            let token_start = self.draft_cursor - prefix.chars().count();
+            self.pending_completion = Some(PendingCompletion { token_start });
+            vec![
+                Effect::CompleteArgument {
+                    name,
+                    prefix,
+                    preceding,
+                },
+                self.live(),
+            ]
+        } else {
+            // Completing the command name from the cached
+            // definitions, plus unshadowed local shortcuts.
+            let prefix = rest.to_string();
+            let mut candidates: Vec<String> = self
+                .definitions
+                .iter()
+                .map(|d| d.name.clone())
+                .filter(|n| n.starts_with(&prefix))
+                .collect();
+            for local in LOCAL_COMMANDS {
+                if local.starts_with(&prefix)
+                    && self.definition(local).is_none()
+                    && !candidates.iter().any(|c| c == local)
+                {
+                    candidates.push(local.to_string());
+                }
+            }
+            candidates.sort();
+            candidates.dedup();
+            self.apply_completion(candidates, 1)
+        }
+    }
+
+    /// Insert the first candidate at `token_start` and start the
+    /// cycle; an empty list only reports in the status line.
+    fn apply_completion(&mut self, candidates: Vec<String>, token_start: usize) -> Vec<Effect> {
+        if candidates.is_empty() {
+            self.status = "no completions".to_string();
+            return vec![self.live()];
+        }
+        if candidates.len() > 1 {
+            self.status = format!("completions: {}", candidates.join(", "));
+        } else {
+            self.status = String::new();
+        }
+        self.completion = Some(Completion {
+            candidates: candidates.clone(),
+            index: 0,
+            token_start,
+        });
+        self.replace_token(token_start, &candidates[0].clone());
+        vec![self.live()]
+    }
+
+    fn cycle_completion(&mut self) -> Effect {
+        let Some(completion) = self.completion.as_mut() else {
+            return self.live();
+        };
+        completion.index = (completion.index + 1) % completion.candidates.len();
+        let (token_start, candidate) = (
+            completion.token_start,
+            completion.candidates[completion.index].clone(),
+        );
+        self.replace_token(token_start, &candidate);
+        self.live()
+    }
+
+    /// Replace the draft chars from `token_start` up to the cursor
+    /// with `text`, leaving the cursor after the inserted text.
+    fn replace_token(&mut self, token_start: usize, text: &str) {
+        let mut chars: Vec<char> = self.draft.chars().collect();
+        let start = token_start.min(chars.len());
+        let end = self.draft_cursor.min(chars.len()).max(start);
+        chars.splice(start..end, text.chars());
+        self.draft_cursor = start + text.chars().count();
+        self.draft = chars.into_iter().collect();
+    }
+
+    // -- viewer ---------------------------------------------------------------
+
+    fn open_viewer(&mut self) -> Vec<Effect> {
+        if self.viewer.is_some() {
+            return Vec::new();
+        }
+        self.next_viewer_id += 1;
+        let id = self.next_viewer_id;
+        let through = self.bound.max(self.printed_here());
+        let cursor = if through == 0 {
+            1
+        } else {
+            through.saturating_sub(VIEWER_PAGE as Pos - 1).max(1)
+        };
+        self.viewer = Some(ViewerState {
+            id,
+            session: self.session_key(),
+            through,
+            cursor,
+            next: None,
+            page_stack: Vec::new(),
+            records: Vec::new(),
+            error: None,
+            loading: true,
+            scroll: 0,
+        });
+        vec![
+            Effect::EnterViewer,
+            Effect::Page(PageToken {
+                purpose: PagePurpose::Viewer { id },
+                session: self.session_key(),
+                through,
+                cursor,
+            }),
+            Effect::Viewer(self.viewer_lines()),
+        ]
+    }
+
+    fn close_viewer(&mut self) -> Vec<Effect> {
+        if self.viewer.take().is_none() {
+            return Vec::new();
+        }
+        // Committed scrollback was never touched by the viewer; the
+        // live region redraws from current state, and any output
+        // committed while open is flushed by the sink on return.
+        vec![Effect::ExitViewer, self.live()]
+    }
+
+    fn on_viewer_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        match input {
+            InputEvent::Escape | InputEvent::InterruptKey => self.close_viewer(),
+            InputEvent::Char('q') => self.close_viewer(),
+            InputEvent::Char('r') => {
+                let viewer = match self.viewer.as_mut() {
+                    Some(viewer) => viewer,
+                    None => return Vec::new(),
+                };
+                viewer.loading = true;
+                viewer.error = None;
+                let token = PageToken {
+                    purpose: PagePurpose::Viewer { id: viewer.id },
+                    session: viewer.session.clone(),
+                    through: viewer.through,
+                    cursor: viewer.cursor,
+                };
+                vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())]
+            }
+            InputEvent::Char('j') | InputEvent::Down => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.scroll = viewer.scroll.saturating_add(1);
+                }
+                vec![Effect::Viewer(self.viewer_lines())]
+            }
+            InputEvent::Char('k') | InputEvent::Up => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.scroll = viewer.scroll.saturating_sub(1);
+                }
+                vec![Effect::Viewer(self.viewer_lines())]
+            }
+            InputEvent::PageDown => {
+                let token = match self.viewer.as_mut() {
+                    Some(viewer) => match viewer.next {
+                        Some(next) => {
+                            viewer.page_stack.push(viewer.cursor);
+                            viewer.cursor = next;
+                            viewer.loading = true;
+                            viewer.error = None;
+                            Some(PageToken {
+                                purpose: PagePurpose::Viewer { id: viewer.id },
+                                session: viewer.session.clone(),
+                                through: viewer.through,
+                                cursor: next,
+                            })
+                        }
+                        None => None,
+                    },
+                    None => None,
+                };
+                match token {
+                    Some(token) => vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())],
+                    None => vec![Effect::Viewer(self.viewer_lines())],
+                }
+            }
+            InputEvent::PageUp => {
+                let token = match self.viewer.as_mut() {
+                    Some(viewer) => match viewer.page_stack.pop() {
+                        Some(previous) => {
+                            viewer.cursor = previous;
+                            // Unknown until the page reply reports it.
+                            viewer.next = None;
+                            viewer.loading = true;
+                            viewer.error = None;
+                            Some(PageToken {
+                                purpose: PagePurpose::Viewer { id: viewer.id },
+                                session: viewer.session.clone(),
+                                through: viewer.through,
+                                cursor: previous,
+                            })
+                        }
+                        None => None,
+                    },
+                    None => None,
+                };
+                match token {
+                    Some(token) => vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())],
+                    None => vec![Effect::Viewer(self.viewer_lines())],
+                }
+            }
+            InputEvent::Resize { width, height } => {
+                self.width = width.max(1);
+                self.height = height.max(1);
+                vec![
+                    Effect::Resize {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    Effect::Viewer(self.viewer_lines()),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn viewer_lines(&self) -> Vec<String> {
+        let viewer = match self.viewer.as_ref() {
+            Some(viewer) => viewer,
+            None => return Vec::new(),
+        };
+        let session = viewer
+            .session
+            .clone()
+            .unwrap_or_else(|| "(in-memory)".to_string());
+        let mut lines = vec![format!(
+            "[viewer #{id}] session {session} through {through} — q/Esc close, r retry, PgUp/PgDn pages",
+            id = viewer.id,
+            through = viewer.through,
+        )];
+        if viewer.loading && viewer.records.is_empty() {
+            lines.push("loading…".to_string());
+        }
+        for record in &viewer.records {
+            lines.extend(render_record(record, self.width()));
+        }
+        if let Some(error) = &viewer.error {
+            lines.push(format!("read failed: {error} — press r to retry"));
+        }
+        let visible = (self.height as usize).saturating_sub(1).max(1);
+        let skipped: Vec<String> = lines.into_iter().skip(viewer.scroll).collect();
+        skipped.into_iter().take(visible.max(1)).collect()
+    }
+
+    // -- live frame -------------------------------------------------------------
+
+    pub fn live_frame(&self) -> Vec<String> {
+        let width = self.width();
+        let mut upper: Vec<String> = Vec::new();
+        if self.active_turn.is_some() {
+            let spinner = SPINNER[self.spinner_frame % SPINNER.len()];
+            let mut line = format!("{spinner} {}", self.phase_label);
+            if self.step > 0 {
+                line.push_str(&format!(" · step {}", self.step));
+            }
+            if self.attempt > 1 {
+                line.push_str(&format!(" · attempt {}", self.attempt));
+            }
+            upper.extend(wrap_line(&line, width));
+        }
+        if !self.status.is_empty() {
+            upper.extend(wrap_line(&self.status, width));
+        }
+        // Streaming tail: only source past the printed offset. Wrap
+        // is recomputed at the current width, which is exactly the
+        // uncommitted text a resize may rewrap.
+        let tail = if self.printed_source < self.partial.len()
+            && self.partial.is_char_boundary(self.printed_source)
+        {
+            &self.partial[self.printed_source..]
+        } else {
+            ""
+        };
+        let mut streaming: Vec<String> = Vec::new();
+        if !tail.trim().is_empty() {
+            streaming = wrap_text(tail.trim_matches('\n'), width);
+        }
+        if let Some(tool) = &self.provisional_tool {
+            let tool: String = tool.replace('\n', " ").chars().take(100).collect();
+            upper.extend(wrap_line(&format!("⚙ {tool}"), width));
+        }
+        for call in &self.calls {
+            upper.extend(wrap_line(&render_call(call), width));
+        }
+        for (index, pending) in self.pending_input.iter().enumerate() {
+            upper.extend(wrap_line(
+                &format!("⧗ {}. {}", index + 1, pending.replace('\n', " ")),
+                width,
+            ));
+        }
+        upper.extend(
+            wrap_line("", width)
+                .into_iter()
+                .filter(|line| !line.is_empty()),
+        );
+        let prompt = self.prompt_line();
+        let prompt_lines = wrap_line(&prompt, width);
+        // Cap total height: drop the oldest streaming lines first;
+        // status, calls, queue, and the prompt stay visible.
+        let height = self.height as usize;
+        let mut lower: Vec<String> = Vec::new();
+        lower.extend(upper);
+        lower.extend(streaming);
+        lower.extend(prompt_lines);
+        if lower.len() > height {
+            let excess = lower.len() - height;
+            let drop = excess.min(lower.len().saturating_sub(1));
+            lower.drain(0..drop);
+        }
+        lower
+    }
+
+    fn prompt_line(&self) -> String {
+        let prefix = match &self.collecting {
+            Some(collecting) => format!("/{name}› ", name = collecting.name),
+            None => "> ".to_string(),
+        };
+        let chars: Vec<char> = self.draft.chars().collect();
+        let cursor = self.draft_cursor.min(chars.len());
+        let mut rendered = String::with_capacity(chars.len() + prefix.len() + 3);
+        rendered.push_str(&prefix);
+        for (index, c) in chars.iter().enumerate() {
+            if index == cursor {
+                rendered.push('▌');
+            }
+            rendered.push(*c);
+        }
+        if cursor == chars.len() {
+            rendered.push('▌');
+        }
+        rendered
+    }
+}
+
+fn phase_label(phase: &Phase) -> &'static str {
+    match phase {
+        Phase::Idle => "idle",
+        Phase::Preparing => "preparing",
+        Phase::Executing => "executing",
+        Phase::Cancelling => "cancelling",
+        Phase::Running => "running",
+        Phase::Closing => "closing",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{Call, Entry, Fault, Reply};
+
+    fn user(pos: Pos, text: &str) -> Record {
+        Record {
+            pos,
+            entry: Entry::User(text.to_string()),
+        }
+    }
+
+    fn assistant(pos: Pos, text: &str) -> Record {
+        Record {
+            pos,
+            entry: Entry::Assistant(Reply {
+                text: text.to_string(),
+                calls: Vec::new(),
+            }),
+        }
+    }
+
+    fn idle_snapshot(through: Pos) -> Snapshot {
+        Snapshot {
+            session: Some("s1".to_string()),
+            turn: None,
+            phase: Phase::Idle,
+            step: 0,
+            attempt: 0,
+            through,
+            confirmed_through: through,
+            pending_input: Vec::new(),
+            partial_reply: String::new(),
+            provisional_tool: None,
+            calls: Vec::new(),
+        }
+    }
+
+    fn commits(effects: &[Effect]) -> Vec<String> {
+        effects
+            .iter()
+            .flat_map(|effect| match effect {
+                Effect::Commit(lines) => lines.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    fn pages(effects: &[Effect]) -> Vec<PageToken> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Page(token) => Some(token.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn attach_requests_initial_page_then_prints_once() {
+        let mut core = TerminalCore::new(40, 10);
+        let effects = core.on_attached(idle_snapshot(2));
+        let requested = pages(&effects);
+        assert_eq!(requested.len(), 1);
+        assert_eq!(requested[0].cursor, 1);
+        assert_eq!(requested[0].through, 2);
+        let token = requested.into_iter().next().unwrap();
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "hello"), assistant(2, "hi there")],
+                next: None,
+            }),
+        );
+        assert_eq!(commits(&effects), vec!["› hello", "hi there"]);
+        assert_eq!(core.printed_through(&Some("s1".to_string())), 2);
+    }
+
+    #[test]
+    fn live_accepted_during_initial_page_is_buffered_and_printed_once() {
+        let mut core = TerminalCore::new(40, 10);
+        let _ = core.on_attached(idle_snapshot(2));
+        // Live record 3 arrives before the page for 1..=2 returns.
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 1,
+            record: user(3, "third"),
+        });
+        assert!(commits(&effects).is_empty());
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 2,
+            cursor: 1,
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "one"), user(2, "two")],
+                next: None,
+            }),
+        );
+        assert_eq!(commits(&effects), vec!["› one", "› two", "› third"]);
+        // A duplicate delivery of 3 (page/subscription overlap) is dropped.
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 1,
+            record: user(3, "third"),
+        });
+        assert!(commits(&effects).is_empty());
+    }
+
+    #[test]
+    fn stable_blocks_commit_once_and_acceptance_finishes_once() {
+        let mut core = TerminalCore::new(40, 12);
+        let _ = core.on_attached(idle_snapshot(1));
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 1,
+            cursor: 1,
+        };
+        let _ = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "q")],
+                next: None,
+            }),
+        );
+        let preview = |text: &str| LiveEvent::Preview {
+            turn: 7,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(text.to_string()),
+        };
+        let e1 = core.on_live(preview("First block.\n\nSecond block is ope"));
+        assert_eq!(commits(&e1), vec!["First block."]);
+        let e2 = core.on_live(preview("First block.\n\nSecond block is open"));
+        assert!(commits(&e2).is_empty(), "stable block must not reprint");
+        let e3 = core.on_live(LiveEvent::Accepted {
+            turn: 7,
+            record: Record {
+                pos: 2,
+                entry: Entry::Assistant(Reply {
+                    text: "First block.\n\nSecond block is open".to_string(),
+                    calls: vec![Call {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        args: "{}".into(),
+                    }],
+                }),
+            },
+        });
+        assert_eq!(commits(&e3), vec!["Second block is open", "  → read {}"]);
+        let e4 = core.on_live(LiveEvent::Completed {
+            turn: 7,
+            through: 2,
+        });
+        assert!(commits(&e4).is_empty(), "completion must not double-print");
+    }
+
+    #[test]
+    fn retry_marks_printed_output_but_live_indicator_only_before_printing() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        // Retry before anything printed: live indicator only.
+        let effects = core.on_live(LiveEvent::Retrying {
+            turn: 3,
+            step: 1,
+            attempt: 2,
+        });
+        assert!(commits(&effects).is_empty());
+        assert!(core.live_frame().iter().any(|l| l.contains("retrying")));
+        // Print a stable block, then retry: marker below it, fresh preview.
+        let preview = |text: &str| LiveEvent::Preview {
+            turn: 3,
+            step: 1,
+            attempt: 2,
+            preview: Preview::Text(text.to_string()),
+        };
+        let _ = core.on_live(preview("kept block\n\nopen tail"));
+        let effects = core.on_live(LiveEvent::Retrying {
+            turn: 3,
+            step: 1,
+            attempt: 3,
+        });
+        assert_eq!(commits(&effects).len(), 1);
+        assert!(commits(&effects)[0].contains("discarded"));
+        assert!(!core.live_frame().iter().any(|l| l.contains("open tail")));
+    }
+
+    #[test]
+    fn failed_turn_discards_unprinted_preview_and_marks_printed() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 4,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("printed\n\nunfinished tail".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::Failed {
+            turn: 4,
+            fault: Fault::Cancelled,
+        });
+        let committed = commits(&effects);
+        assert_eq!(committed.len(), 1);
+        assert!(committed[0].contains("interrupted"));
+        assert!(!core.live_frame().iter().any(|l| l.contains("unfinished")));
+        assert!(!core.wants_tick());
+        // Interrupted handler (Phase 3B event) behaves the same way.
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("more\n\ntail".to_string()),
+        });
+        let effects = core.on_interrupted(5, 9);
+        assert!(commits(&effects)[0].contains("interrupted"));
+        assert!(core.live_frame().iter().any(|l| l.contains("interrupted")));
+    }
+
+    #[test]
+    fn resize_rewraps_only_live_and_keeps_source_tracking() {
+        let mut core = TerminalCore::new(80, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let preview = |text: &str| LiveEvent::Preview {
+            turn: 9,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(text.to_string()),
+        };
+        let e = core.on_live(preview("stable\n\none two three four five six seven"));
+        assert_eq!(commits(&e), vec!["stable"]);
+        let effects = core.on_input(InputEvent::Resize {
+            width: 12,
+            height: 12,
+        });
+        assert!(commits(&effects).is_empty(), "resize never recommits");
+        let frame = core.live_frame();
+        assert!(
+            frame
+                .iter()
+                .all(|l| l.chars().count() <= 12 || l.contains('▌'))
+        );
+        // The accepted suffix still prints exactly once after resize.
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 9,
+            record: assistant(1, "stable\n\none two three four five six seven"),
+        });
+        let committed = commits(&effects);
+        assert!(!committed.is_empty());
+        assert!(committed.iter().all(|l| !l.contains("stable")));
+        assert!(committed.join(" ").contains("one two"));
+    }
+
+    #[test]
+    fn pending_input_and_calls_render_live_only() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = core.on_pending_input(vec!["run the tests".to_string()]);
+        assert!(commits(&effects).is_empty());
+        assert!(
+            core.live_frame()
+                .iter()
+                .any(|l| l.contains("1. run the tests"))
+        );
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 2,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Tool("reading src/main.rs".to_string()),
+        });
+        assert!(commits(&effects).is_empty());
+        assert!(
+            core.live_frame()
+                .iter()
+                .any(|l| l.contains("reading src/main.rs"))
+        );
+    }
+
+    #[test]
+    fn composer_routes_prompt_steer_followup_interrupt_and_quit() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "fix it".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Prompt("fix it".to_string())));
+        assert_eq!(core.draft(), "");
+        // Session rejects the turn: draft is retained.
+        let effects = core.on_control_reply(Err(Fault::Busy));
+        assert_eq!(core.draft(), "fix it");
+        assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
+        // Accept it; now Enter steers, Alt+Enter follows up, Ctrl-C stops.
+        let _ = core.on_control_reply(Ok(ControlReply::Started(11)));
+        for c in "also this".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Steer(11, "also this".to_string())));
+        let _ = core.on_control_reply(Ok(ControlReply::Queued(11)));
+        for c in "later".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::FollowUpSubmit);
+        assert!(effects.contains(&Effect::FollowUp("later".to_string())));
+        let effects = core.on_input(InputEvent::InterruptKey);
+        assert!(effects.contains(&Effect::Interrupt(11)));
+        // Idle + empty draft: Ctrl-C quits; Escape never interrupts.
+        let _ = core.on_live(LiveEvent::Completed {
+            turn: 11,
+            through: 3,
+        });
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(!effects.contains(&Effect::Quit));
+        let effects = core.on_input(InputEvent::InterruptKey);
+        assert!(effects.contains(&Effect::Quit));
+        assert!(core.is_quit());
+    }
+
+    #[test]
+    fn commands_invoke_and_missing_args_collect_before_retry() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "/goal".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Invoke { name, args } if name == "goal" && args.is_empty()
+        )));
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Prompt(_))),
+            "command path must not submit a prompt"
+        );
+        let _ = core.on_invoke_reply("goal", Ok(InvokeOutcome::MissingArgs));
+        assert!(core.live_frame().iter().any(|l| l.contains("/goal›")));
+        for c in "fix tests".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Invoke { name, args } if name == "goal" && args == &vec!["fix tests".to_string()]
+        )));
+        // Follow-up queue management builtins.
+        for c in "/remove-followup 2".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::RemoveFollowUp(1)));
+    }
+
+    #[test]
+    fn overflow_reattaches_and_session_switch_prints_boundary() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(1));
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 1,
+            cursor: 1,
+        };
+        let _ = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "in s1")],
+                next: None,
+            }),
+        );
+        let effects = core.on_live(LiveEvent::Overflow);
+        assert_eq!(effects, vec![Effect::Attach]);
+        // Re-attach same session: resume after last printed (1).
+        let mut snap = idle_snapshot(3);
+        snap.session = Some("s1".to_string());
+        let effects = core.on_attached(snap);
+        let requested = pages(&effects);
+        assert_eq!(requested[0].cursor, 2);
+        assert!(commits(&effects).is_empty());
+        // Switch sessions: boundary committed, resume per-session.
+        let mut snap2 = idle_snapshot(5);
+        snap2.session = Some("s2".to_string());
+        let effects = core.on_attached(snap2);
+        assert!(commits(&effects)[0].contains("session s2"));
+        let requested = pages(&effects);
+        assert_eq!(requested[0].cursor, 1);
+        assert_eq!(requested[0].session, Some("s2".to_string()));
+        // Back to s1: resumes after its own last printed position.
+        let effects = core.on_attached(idle_snapshot(1));
+        let requested = pages(&effects);
+        assert!(requested.is_empty(), "s1 already printed through bound");
+    }
+
+    #[test]
+    fn viewer_scopes_replies_discards_stale_and_retries_after_error() {
+        let mut core = TerminalCore::new(60, 14);
+        let _ = core.on_attached(idle_snapshot(2));
+        let token = PageToken {
+            purpose: PagePurpose::CatchUp,
+            session: Some("s1".to_string()),
+            through: 2,
+            cursor: 1,
+        };
+        let _ = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "one"), assistant(2, "two")],
+                next: None,
+            }),
+        );
+        let effects = core.on_input(InputEvent::OpenViewer);
+        assert!(effects.contains(&Effect::EnterViewer));
+        let viewer_token = pages(&effects).into_iter().next().unwrap();
+        // Stale reply (wrong boundary) is discarded.
+        let mut stale = viewer_token.clone();
+        stale.through = 99;
+        let effects = core.on_page(
+            stale,
+            Ok(Page {
+                records: vec![user(1, "stale")],
+                next: None,
+            }),
+        );
+        assert!(effects.is_empty());
+        assert!(core.viewer().unwrap().records.is_empty());
+        // Good reply renders; an error keeps the page and offers retry.
+        let effects = core.on_page(
+            viewer_token.clone(),
+            Ok(Page {
+                records: vec![user(1, "one")],
+                next: None,
+            }),
+        );
+        assert!(effects.iter().any(
+            |e| matches!(e, Effect::Viewer(lines) if lines.iter().any(|l| l.contains("one")))
+        ));
+        let retry_token = PageToken {
+            purpose: PagePurpose::Viewer {
+                id: viewer_token_purpose_id(&viewer_token),
+            },
+            session: viewer_token.session.clone(),
+            through: viewer_token.through,
+            cursor: viewer_token.cursor,
+        };
+        let effects = core.on_page(retry_token, Err(Fault::Read("boom".to_string())));
+        assert_eq!(
+            core.viewer().unwrap().records.len(),
+            1,
+            "page kept on failure"
+        );
+        assert!(effects.iter().any(
+            |e| matches!(e, Effect::Viewer(lines) if lines.iter().any(|l| l.contains("retry")))
+        ));
+        // `r` reissues the same scoped request.
+        let effects = core.on_input(InputEvent::Char('r'));
+        assert_eq!(pages(&effects).len(), 1);
+        // Closing emits no new commits.
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(effects.contains(&Effect::ExitViewer));
+        assert!(commits(&effects).is_empty());
+        assert!(core.viewer().is_none());
+    }
+
+    fn definition(name: &str, target: CommandTarget, required_args: usize) -> CommandDefinition {
+        CommandDefinition {
+            name: name.to_string(),
+            description: format!("{name} description"),
+            target,
+            owner: "test".to_string(),
+            required_args,
+            completions: Vec::new(),
+            builtin: true,
+        }
+    }
+
+    fn type_text(core: &mut TerminalCore, text: &str) -> Vec<Effect> {
+        for c in text.chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        core.on_input(InputEvent::Enter)
+    }
+
+    #[test]
+    fn definitions_route_by_target_and_shadow_local_shortcuts() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = core.on_definitions(Ok(vec![
+            definition("view", CommandTarget::Frontend, 0),
+            definition("goal", CommandTarget::Session, 1),
+            definition("viewer", CommandTarget::Session, 0),
+        ]));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
+        // Frontend target: UiCommand with the submitted draft.
+        let effects = type_text(&mut core, "/view");
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::UiCommand { name, draft, .. } if name == "view" && draft == "/view"
+        )));
+        // Session target with a missing required argument collects
+        // locally instead of invoking.
+        let effects = type_text(&mut core, "/goal");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Invoke { .. })));
+        assert!(core.live_frame().iter().any(|l| l.contains("/goal›")));
+        let effects = type_text(&mut core, "fix tests");
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Invoke { name, args } if name == "goal" && args == &["fix tests".to_string()]
+        )));
+        // A registered "viewer" shadows the local /viewer shortcut.
+        let effects = type_text(&mut core, "/viewer");
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Invoke { name, .. } if name == "viewer"
+        )));
+        assert!(core.viewer().is_none());
+        // /commands lists the selected registrations.
+        let effects = type_text(&mut core, "/commands");
+        let listed = commits(&effects).join("\n");
+        assert!(listed.contains("/goal"), "listing: {listed}");
+        assert!(listed.contains("/view"));
+    }
+
+    #[test]
+    fn ui_reply_replaces_draft_on_success_and_restores_on_error() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("view", CommandTarget::Frontend, 0)]));
+        let _ = type_text(&mut core, "/view");
+        let _ = core.on_ui_reply("view", Ok(Some("replacement".to_string())));
+        assert_eq!(core.draft(), "replacement");
+        let _ = type_text(&mut core, "");
+        // Error path: the submitted text comes back.
+        let _ = core.on_input(InputEvent::Paste("/view".to_string()));
+        let _ = core.on_input(InputEvent::Enter);
+        let _ = core.on_ui_reply("view", Err(Fault::Invalid("nope".to_string())));
+        assert_eq!(core.draft(), "/view");
+    }
+
+    #[test]
+    fn tab_completes_command_names_then_cycles() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![
+            definition("goal", CommandTarget::Session, 1),
+            definition("greet", CommandTarget::Session, 0),
+        ]));
+        let _ = core.on_input(InputEvent::Paste("/g".to_string()));
+        let _ = core.on_input(InputEvent::Tab);
+        assert_eq!(core.draft(), "/goal");
+        let _ = core.on_input(InputEvent::Tab);
+        assert_eq!(core.draft(), "/greet");
+        // An edit ends the cycle but completion still works from scratch.
+        let _ = core.on_input(InputEvent::Char('x'));
+        let _ = core.on_input(InputEvent::Tab);
+        assert_eq!(core.draft(), "/greetx");
+    }
+
+    #[test]
+    fn tab_after_command_name_requests_argument_completions() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("goal", CommandTarget::Session, 1)]));
+        let _ = core.on_input(InputEvent::Paste("/goal fi".to_string()));
+        let effects = core.on_input(InputEvent::Tab);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::CompleteArgument { name, prefix, preceding }
+                if name == "goal" && prefix == "fi" && preceding.is_empty()
+        )));
+        let _ = core.on_completions(Ok(vec!["fix".to_string(), "file".to_string()]));
+        assert_eq!(core.draft(), "/goal fix");
+        let _ = core.on_input(InputEvent::Tab);
+        assert_eq!(core.draft(), "/goal file");
+    }
+
+    #[test]
+    fn missing_args_resume_keeps_arguments_already_given() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = type_text(&mut core, "/goal one");
+        let _ = core.on_invoke_reply("goal", Ok(InvokeOutcome::MissingArgs));
+        let effects = type_text(&mut core, "two");
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Invoke { name, args }
+                if name == "goal" && args == &["one".to_string(), "two".to_string()]
+        )));
+    }
+
+    #[test]
+    fn pending_input_and_interrupted_live_events_update_core() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("kept\n\nopen tail".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::PendingInput {
+            pending_input: vec!["steer this".to_string(), "later".to_string()],
+        });
+        assert!(core.live_frame().iter().any(|l| l.contains("steer this")));
+        assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
+        let effects = core.on_live(LiveEvent::Interrupted {
+            turn: 5,
+            through: 1,
+        });
+        // Printed stable block is marked; the open tail is discarded.
+        assert!(commits(&effects).iter().any(|l| l.contains("interrupted")));
+        assert!(!core.live_frame().iter().any(|l| l.contains("open tail")));
+        assert!(core.live_frame().iter().any(|l| l.contains("later")));
+    }
+
+    #[test]
+    fn short_preview_accepted_prints_once_and_completion_is_silent() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("short".to_string()),
+        });
+        assert!(commits(&effects).is_empty(), "no stable block yet");
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, "short"),
+        });
+        assert_eq!(
+            commits(&effects),
+            vec!["short"],
+            "accepted reply prints in full exactly once"
+        );
+        let effects = core.on_live(LiveEvent::Completed {
+            turn: 5,
+            through: 1,
+        });
+        assert!(
+            commits(&effects).is_empty(),
+            "completion must not reprint the tail"
+        );
+        assert!(!core.live_frame().iter().any(|l| l.contains("short")));
+    }
+
+    #[test]
+    fn stale_preview_key_does_not_truncate_next_reply_in_same_turn() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("first block\n\nopen".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, "first block\n\nopen"),
+        });
+        assert_eq!(commits(&effects), vec!["open"], "only the unprinted suffix");
+        // A fresh preview in the same turn starts a new attempt.
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 2,
+            attempt: 1,
+            preview: Preview::Text("second reply".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(2, "second reply"),
+        });
+        assert_eq!(
+            commits(&effects),
+            vec!["second reply"],
+            "second reply is not sliced by the first attempt's offset"
+        );
+    }
+
+    #[test]
+    fn held_catchup_preview_waits_and_completed_does_not_invalidate_page() {
+        let mut core = TerminalCore::new(60, 12);
+        let effects = core.on_attached(idle_snapshot(2));
+        let token = pages(&effects).into_iter().next().unwrap();
+        let mut printed = Vec::new();
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("block one\n\nblock two\n\n".to_string()),
+        });
+        printed.extend(commits(&effects));
+        assert!(
+            printed.is_empty(),
+            "preview must not commit ahead of history"
+        );
+        let effects = core.on_live(LiveEvent::Completed {
+            turn: 5,
+            through: 3,
+        });
+        printed.extend(commits(&effects));
+        assert!(printed.is_empty());
+        // The in-flight page (through = 2) is still valid even though
+        // the live bound advanced to 3.
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "q"), assistant(2, "hist")],
+                next: None,
+            }),
+        );
+        printed.extend(commits(&effects));
+        assert_eq!(printed, vec!["› q", "hist"]);
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(3, "block one\n\nblock two\n\n"),
+        });
+        printed.extend(commits(&effects));
+        assert_eq!(
+            printed
+                .iter()
+                .filter(|line| line.as_str() == "block one")
+                .count(),
+            1,
+            "accepted preview text prints once, after history: {printed:?}"
+        );
+        assert!(printed.iter().any(|line| line == "block two"));
+    }
+
+    #[test]
+    fn idle_extension_accepted_turn_zero_does_not_stick_active() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 0,
+            record: Record {
+                pos: 1,
+                entry: Entry::Extension(crate::contracts::ExtensionEntry {
+                    owner: "ext".to_string(),
+                    kind: "note".to_string(),
+                    payload: serde_json::Value::Null,
+                }),
+            },
+        });
+        assert!(
+            !commits(&effects).is_empty(),
+            "extension entry still prints"
+        );
+        // Idle Ctrl-C quits; an active turn would emit Interrupt instead.
+        let effects = core.on_input(InputEvent::InterruptKey);
+        assert!(
+            effects.iter().any(|e| matches!(e, Effect::Quit)),
+            "turn 0 must not mark the core active: {effects:?}"
+        );
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Interrupt(_))));
+    }
+
+    #[test]
+    fn save_failure_is_fatal_effect() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("partial".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::Failed {
+            turn: 5,
+            fault: Fault::Save("disk full".to_string()),
+        });
+        assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Fatal(Fault::Save(_)))),
+            "a save failure must exit the terminal erroring: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn reload_and_fork_handled_reattach_but_unavailable_does_not() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = core.on_invoke_reply("reload", Ok(InvokeOutcome::Handled));
+        assert!(
+            matches!(effects.first(), Some(Effect::Attach)),
+            "handled reload reattaches first: {effects:?}"
+        );
+        let effects = core.on_invoke_reply("fork", Ok(InvokeOutcome::Unavailable));
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Attach)),
+            "unavailable fork keeps the current attachment: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn streamed_table_split_header_delimiter_widens_and_matches_accepted() {
+        use crate::terminal::frontend::render::wrap_text;
+        let mut core = TerminalCore::new(40, 14);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut committed: Vec<String> = Vec::new();
+        // Header arrives; delimiter only partially. Prose commits,
+        // the would-be table stays live as prose.
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("Result:\n\n| Name | Done |\n| ---".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["Result:"]);
+        // Delimiter completes and rows widen both columns.
+        let full = "Result:\n\n| Name | Done |\n|---|---|\n| a | yes |\n| longername | no longer |\n\nDone.\n\nopen";
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(
+                "Result:\n\n| Name | Done |\n|---|---|\n| a | yes |\n| longername | no longer |"
+                    .to_string(),
+            ),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["Result:"], "open table stays live");
+        let frame = core.live_frame();
+        assert!(frame.iter().any(|l| l.contains("longername")));
+        assert!(frame.iter().any(|l| l.contains("no longer")));
+        // Closing the table (blank line) commits it aligned, once.
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(full.to_string()),
+        });
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, full),
+        });
+        committed.extend(commits(&effects));
+        // Committed chunks trim boundary blank lines but keep
+        // interior ones; ignoring blank separators on both sides,
+        // streamed commits match the accepted layout exactly once.
+        let content = |lines: &[String]| -> Vec<String> {
+            lines.iter().filter(|l| !l.is_empty()).cloned().collect()
+        };
+        assert_eq!(
+            content(&committed),
+            content(&wrap_text(full, 40)),
+            "streamed commits match accepted layout exactly once"
+        );
+        assert_eq!(
+            committed.iter().filter(|l| l.as_str() == "Result:").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn table_resize_before_close_rewraps_live_and_accepted_matches() {
+        use crate::terminal::frontend::render::{display_width, wrap_text};
+        let mut core = TerminalCore::new(40, 14);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut committed: Vec<String> = Vec::new();
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("Intro\n\n| Name | Done |\n|---|---|\n| a | yes |".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["Intro"]);
+        // Resize narrower before the table closes: no recommit,
+        // live table rewraps to the new width.
+        let effects = core.on_input(InputEvent::Resize {
+            width: 20,
+            height: 14,
+        });
+        assert!(commits(&effects).is_empty());
+        let full = "Intro\n\n| Name | Done |\n|---|---|\n| a | yes |\n| longername | no |";
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(full.to_string()),
+        });
+        let frame = core.live_frame();
+        assert!(frame.iter().all(|l| display_width(l) <= 20));
+        assert!(
+            frame.iter().any(|l| l.contains("longernam")),
+            "widened cell wraps inside its shrunk column: {frame:?}"
+        );
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, full),
+        });
+        committed.extend(commits(&effects));
+        let expected: Vec<String> = wrap_text(full, 20)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(committed, expected);
+    }
+
+    #[test]
+    fn overflow_reattach_same_preview_after_stable_prefix_does_not_duplicate() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut committed: Vec<String> = Vec::new();
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("block one\n\nopen tail".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["block one"]);
+        let effects = core.on_live(LiveEvent::Overflow);
+        assert_eq!(effects, vec![Effect::Attach]);
+        // Fresh snapshot mid-attempt with the actual 1-based
+        // step/attempt key: same preview identity, so the stable
+        // prefix already printed must not commit again.
+        let mut snap = idle_snapshot(0);
+        snap.turn = Some(5);
+        snap.phase = Phase::Executing;
+        snap.step = 1;
+        snap.attempt = 1;
+        snap.partial_reply = "block one\n\nopen tail".to_string();
+        let effects = core.on_attached(snap);
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["block one"]);
+        assert!(core.live_frame().iter().any(|l| l.contains("open tail")));
+        // The attempt continues; only the new suffix ever commits.
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("block one\n\nopen tail more".to_string()),
+        });
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, "block one\n\nopen tail more"),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["block one", "open tail more"]);
+    }
+
+    #[test]
+    fn overflow_reattach_after_retry_with_actual_key_does_not_duplicate() {
+        // A failed attempt commits its stable block, a retry repeats
+        // the text, and an overflow snapshot carrying the retry's
+        // actual (turn, step, attempt) key preserves exactly the
+        // retry's printed offset — identity is the key, so the
+        // repeated text commits once per attempt, never twice for
+        // the same attempt.
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut committed: Vec<String> = Vec::new();
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("hello\n\nworld".to_string()),
+        });
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Retrying {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+        });
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+            preview: Preview::Text("hello\n\nworld again".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(
+            commits(&core.on_live(LiveEvent::Overflow)),
+            Vec::<String>::new()
+        );
+        let mut snap = idle_snapshot(0);
+        snap.turn = Some(5);
+        snap.phase = Phase::Executing;
+        snap.step = 1;
+        snap.attempt = 2;
+        snap.partial_reply = "hello\n\nworld again".to_string();
+        let effects = core.on_attached(snap);
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+            preview: Preview::Text("hello\n\nworld again more".to_string()),
+        });
+        committed.extend(commits(&effects));
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 5,
+            record: assistant(1, "hello\n\nworld again more"),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(
+            committed,
+            vec![
+                "hello",
+                "⟳ attempt 1 discarded below this line; retrying",
+                "hello",
+                "world again more"
+            ]
+        );
+    }
+
+    #[test]
+    fn overflow_reattach_with_stale_attempt_key_is_not_same_preview() {
+        // Prefix compatibility is not identity: a snapshot still
+        // reporting attempt 1 (empty-step/attempt style stubs and
+        // repeated retry text both match any prefix) must not
+        // preserve the tracked attempt-2 preview offset. Source
+        // tracking restarts from the snapshot key.
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let mut committed: Vec<String> = Vec::new();
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+            preview: Preview::Text("same text\n\ntail two".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["same text"]);
+        let mut snap = idle_snapshot(0);
+        snap.turn = Some(5);
+        snap.phase = Phase::Executing;
+        snap.step = 1;
+        snap.attempt = 1;
+        snap.partial_reply = "same text\n\ntail".to_string();
+        let effects = core.on_attached(snap);
+        committed.extend(commits(&effects));
+        // The attempt-2 preview arriving again restarts tracking
+        // under its own key: its stable block commits for the new
+        // tracked preview instead of being suppressed by the stale
+        // attempt-1 snapshot.
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+            preview: Preview::Text("same text\n\ntail two".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["same text", "same text", "same text"]);
+    }
+
+    #[test]
+    fn overflow_after_final_accepted_idle_snapshot_catchup_prints_only_suffix() {
+        // Overflow lands after the final Accepted entered history
+        // but before the consumer read it: the reattach snapshot is
+        // idle, and catch-up history contains the accepted reply.
+        // The already-printed stable prefix must not repeat; the
+        // unrelated user record in between prints in full.
+        let mut core = TerminalCore::new(60, 12);
+        let effects = core.on_attached(idle_snapshot(1));
+        let token = match &effects[0] {
+            Effect::Page(token) => token.clone(),
+            other => panic!("expected catch-up page, got {other:?}"),
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "question")],
+                next: None,
+            }),
+        );
+        let mut committed = commits(&effects);
+        assert_eq!(committed, vec!["› question"]);
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("final answer\n\nopen tail".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["› question", "final answer"]);
+        // Accepted entered history at pos 3 (an unrelated user
+        // record at pos 2 came first) but was never read live.
+        assert_eq!(
+            commits(&core.on_live(LiveEvent::Overflow)),
+            Vec::<String>::new()
+        );
+        let effects = core.on_attached(idle_snapshot(3));
+        assert!(
+            commits(&effects).is_empty(),
+            "no duplicate on reattach: {effects:?}"
+        );
+        let token = match effects.iter().find_map(|effect| match effect {
+            Effect::Page(token) => Some(token.clone()),
+            _ => None,
+        }) {
+            Some(token) => token,
+            None => panic!("expected catch-up page after idle reattach"),
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![
+                    user(2, "another"),
+                    assistant(3, "final answer\n\nopen tail"),
+                ],
+                next: None,
+            }),
+        );
+        committed.extend(commits(&effects));
+        assert_eq!(
+            committed,
+            vec!["› question", "final answer", "› another", "open tail"]
+        );
+        // The retained prefix is spent: a later identical reply
+        // prints in full.
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 6,
+            record: assistant(4, "final answer\n\nopen tail"),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(
+            committed,
+            vec![
+                "› question",
+                "final answer",
+                "› another",
+                "open tail",
+                "final answer",
+                "",
+                "open tail"
+            ]
+        );
+    }
+
+    #[test]
+    fn overflow_idle_snapshot_clears_stale_status() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Retrying {
+            turn: 5,
+            step: 1,
+            attempt: 2,
+        });
+        let _ = core.on_live(LiveEvent::Overflow);
+        let effects = core.on_attached(idle_snapshot(0));
+        let live = effects.iter().rev().find_map(|effect| match effect {
+            Effect::Live(lines) => Some(lines.clone()),
+            _ => None,
+        });
+        let frame = live.unwrap_or_else(|| core.live_frame());
+        assert!(
+            !frame.iter().any(|line| line.contains("retrying")),
+            "stale retrying status cleared on idle reattach: {frame:?}"
+        );
+    }
+
+    #[test]
+    fn retained_prefix_survives_snapshot_with_newer_live_preview() {
+        // Overflow after turn 5's Accepted (unread); by reattach a
+        // new turn 6 is streaming. Catch-up must suffix-print turn
+        // 5's accepted reply via the retained prefix, print older
+        // history in full, and keep turn 6's snapshot preview as
+        // the live preview.
+        let mut core = TerminalCore::new(60, 12);
+        let effects = core.on_attached(idle_snapshot(1));
+        let token = match &effects[0] {
+            Effect::Page(token) => token.clone(),
+            other => panic!("expected catch-up page, got {other:?}"),
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "question")],
+                next: None,
+            }),
+        );
+        let mut committed = commits(&effects);
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("turn five\n\nopen tail".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["› question", "turn five"]);
+        let _ = core.on_live(LiveEvent::Overflow);
+        let mut snap = idle_snapshot(3);
+        snap.turn = Some(6);
+        snap.phase = Phase::Executing;
+        snap.step = 1;
+        snap.attempt = 1;
+        snap.partial_reply = "next preview".to_string();
+        let effects = core.on_attached(snap);
+        assert!(
+            commits(&effects).is_empty(),
+            "no duplicate on reattach: {effects:?}"
+        );
+        assert!(
+            core.live_frame()
+                .iter()
+                .any(|line| line.contains("next preview")),
+            "snapshot live preview adopted: {:?}",
+            core.live_frame()
+        );
+        let token = match effects.iter().find_map(|effect| match effect {
+            Effect::Page(token) => Some(token.clone()),
+            _ => None,
+        }) {
+            Some(token) => token,
+            None => panic!("expected catch-up page"),
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![assistant(2, "turn five\n\nopen tail"), user(3, "follow-up")],
+                next: None,
+            }),
+        );
+        committed.extend(commits(&effects));
+        assert_eq!(
+            committed,
+            vec!["› question", "turn five", "open tail", "› follow-up"]
+        );
+        assert!(
+            core.live_frame()
+                .iter()
+                .any(|line| line.contains("next preview")),
+            "turn 6 preview survives older history: {:?}",
+            core.live_frame()
+        );
+        // Turn 6 completes against its own tracked preview, in full.
+        let effects = core.on_live(LiveEvent::Accepted {
+            turn: 6,
+            record: assistant(4, "next preview done"),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(
+            committed.last().map(String::as_str),
+            Some("next preview done")
+        );
+    }
+
+    fn viewer_token_purpose_id(token: &PageToken) -> u64 {
+        match token.purpose {
+            PagePurpose::Viewer { id } => id,
+            PagePurpose::CatchUp => 0,
+        }
+    }
+}

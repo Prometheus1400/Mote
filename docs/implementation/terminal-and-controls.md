@@ -1,6 +1,6 @@
 # Phase 3 · Terminal and turn controls
 
-**Proposed worker plan · 2026-12-21 · Unrun** · [Delivery order](../implementation-plan.md#3-run-the-same-session-from-the-terminal) · [First-turn foundation](first-turn.md)
+**Complete · 2026-12-21 · 275 offline tests passed, including 21 in `terminal_controls`** · [Delivery order](../implementation-plan.md#3-run-the-same-session-from-the-terminal) · [First-turn foundation](first-turn.md)
 
 Connect the tested session to a terminal while keeping headless and interactive clients on the same commands and history. Tests use an injected scripted model, fixture store and captured terminal I/O. No automated test uses real credentials or makes a real model request.
 
@@ -38,4 +38,19 @@ The integration worker owns `src/main.rs`, `src/headless.rs` and `tests/terminal
 
 ## Exit evidence
 
-Advance when clients agree on history, outcomes and closure. Record revision, test result and a render trace showing spinner progress redraws no committed rows. Measure first editable frame separately and report terminal/multiplexer. Automated tests remain offline.
+The [offline acceptance tests](../../tests/terminal_controls/acceptance.rs) compare terminal and headless history, outcomes and closure for the README edit with native defaults and each of the three Luau replacements. They also exercise interrupted resume, failed saves, overflow, stale pages and resize.
+
+On 2026-12-21, with the Phase 3 worktree based on `3815112`, three manual spinner ticks increased live writes from 45 to 48. Committed output stayed at five writes and seven lines. Reproduce with `cargo test --locked --test terminal_controls terminal_interrupt_resumes -- --nocapture`.
+
+### First editable frame
+
+The [PTY probe](../../experiments/03-inline-terminal-rendering/first_frame.py) times process launch to the composer marker, then types `Z` and checks the redraw. Each launch uses a fresh home and working directory, an empty session and the offline scripted model. This measures bytes at the PTY, not desktop paint time.
+
+```sh
+cargo build --release --locked --bin mote
+for i in 1 2 3 4 5; do
+  python3 experiments/03-inline-terminal-rendering/first_frame.py "$PWD/target/release/mote" --interactive
+done
+```
+
+Apple M3, macOS 27.2.1 arm64, Rust 1.97.0-nightly (`d7f14d3d8`), Python 3.15.2, 100×30 PTY under Rex (`xterm-256color`), no tmux. Times in launch order: **169.5, 12.8, 11.2, 9.1, 10.6 ms**. All five echoed input in another 0.1 ms and exited cleanly. The first launch after the release build missed the 50 ms target. These runs do not establish startup performance with long histories or user plugins.

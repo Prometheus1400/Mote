@@ -57,6 +57,19 @@ pub fn resolve_role(
     }
 }
 
+/// Resolve one exclusive command name (`command.<name>`, see
+/// `crate::commands::command_role`). This is [`resolve_role`] under the
+/// command vocabulary: `builtin_present` is true for `/fork`, `/compact`
+/// and `/reload`, whose Rust built-ins are retained when replacements
+/// conflict or an explicit owner is missing.
+pub fn resolve_command(
+    explicit: Option<&str>,
+    candidate_owners: &[String],
+    builtin_present: bool,
+) -> RoleChoice {
+    resolve_role(explicit, candidate_owners, builtin_present)
+}
+
 /// One completion-check result from the host's per-owner collection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallbackOutcome {
@@ -150,6 +163,29 @@ mod tests {
                 owners: owners(&["a", "b"]),
                 retain_builtin: false,
             }
+        );
+    }
+
+    #[test]
+    fn command_resolution_retains_builtin_on_conflict() {
+        // `/fork` has a built-in; `/goal` does not.
+        assert_eq!(
+            resolve_command(None, &owners(&["zeta", "alpha"]), true),
+            RoleChoice::Ambiguous {
+                owners: owners(&["alpha", "zeta"]),
+                retain_builtin: true,
+            }
+        );
+        assert_eq!(
+            resolve_command(None, &owners(&["zeta", "alpha"]), false),
+            RoleChoice::Ambiguous {
+                owners: owners(&["alpha", "zeta"]),
+                retain_builtin: false,
+            }
+        );
+        assert_eq!(
+            resolve_command(Some("alpha"), &owners(&["alpha", "zeta"]), true),
+            RoleChoice::Selected("alpha".into())
         );
     }
 

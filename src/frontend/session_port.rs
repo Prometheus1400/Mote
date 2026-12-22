@@ -1,0 +1,97 @@
+//! The small session boundary the terminal drives. It depends only
+//! on the Phase 3A contracts, never on the headless client: Phase 3D
+//! supplies the production implementation over its headless core,
+//! while tests supply a scripted fake.
+//!
+//! Turn controls map to `docs/design/session-runtime-and-agent-loop.md`:
+//! `Submit -> Started(turn)`, `userSteer(turn, input) -> Queued(turn)`,
+//! `FollowUp(input) -> QueuedForLater`, `Cancel(turn) -> Stopping(turn)`.
+//! An unmatched control returns an error reply and the terminal
+//! retains the draft. Command discovery/completion and UI-only
+//! commands go through the same port, so the selected registry (and
+//! its dynamic completers) is the only source the terminal consults.
+
+use crate::commands::CommandDefinition;
+use crate::contracts::{
+    ControlReply, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos, ResultOf, SessionId,
+    Snapshot, TurnId,
+};
+
+/// A live-event stream independent of the concrete receiver type, so
+/// test doubles can feed scripted events (including `PendingInput`
+/// and `Interrupted`) without the crate-private receiver constructor.
+pub trait LiveSource: Send {
+    fn recv(&mut self) -> Pending<'_, Option<LiveEvent>>;
+}
+
+/// Wrapper adapting a real [`LiveReceiver`] to [`LiveSource`].
+pub struct ReceiverSource(pub LiveReceiver);
+
+impl LiveSource for ReceiverSource {
+    fn recv(&mut self) -> Pending<'_, Option<LiveEvent>> {
+        Box::pin(self.0.recv())
+    }
+}
+
+/// The result of [`SessionPort::attach`]: snapshot plus the live
+/// events registered in the same atomic operation.
+pub struct Attached {
+    pub snapshot: Snapshot,
+    pub source: Box<dyn LiveSource>,
+}
+
+pub trait SessionPort: Send + Sync {
+    /// Atomically capture the attach snapshot and register the live
+    /// receiver (see Decision 0046).
+    fn attach(&self) -> Pending<'_, ResultOf<Attached>>;
+    /// One bounded history page through `through`, starting at `cursor`.
+    fn page(
+        &self,
+        session: Option<SessionId>,
+        through: Pos,
+        cursor: Pos,
+        limit: usize,
+    ) -> Pending<'_, ResultOf<Page>>;
+    /// Invoke a named registry command; never submits a chat entry.
+    fn invoke(&self, name: &str, arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>>;
+    /// The selected registrations, for discovery (`/commands`) and
+    /// Tab completion of command names.
+    fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>>;
+    /// Argument completions for `name`: the partial token `prefix`
+    /// after the already-entered `preceding` arguments (static list
+    /// filtered, or a dynamic completer).
+    fn complete_argument(
+        &self,
+        name: &str,
+        prefix: &str,
+        preceding: Vec<String>,
+    ) -> Pending<'_, ResultOf<Vec<String>>>;
+    /// Run a `Frontend`-target (UI-only) command. `draft` is the
+    /// composer text as submitted, leading `/` included.
+    /// `Ok(Some(draft))` replaces the composer draft verbatim,
+    /// `Ok(None)` means handled with no draft change.
+    fn ui_command(
+        &self,
+        name: &str,
+        arguments: Vec<String>,
+        draft: String,
+    ) -> Pending<'_, ResultOf<Option<String>>>;
+    /// Submit a literal prompt to an idle session.
+    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    /// Queue a correction for the active turn's next step boundary.
+    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    /// Queue a prompt to start its own turn after the current one.
+    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    /// Ask the active turn to stop before final saving.
+    fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>>;
+    /// Resume queued follow-ups after a pause.
+    fn resume_followups(&self) -> Pending<'_, ResultOf<()>>;
+    /// Remove the queued follow-up at `index` (0-based, in the order
+    /// the terminal displays pending input); returns the text removed.
+    fn remove_followup(&self, index: usize) -> Pending<'_, ResultOf<String>>;
+    /// The session identity pages must be scoped to, if known without
+    /// attaching first.
+    fn session_id(&self) -> Option<SessionId> {
+        None
+    }
+}

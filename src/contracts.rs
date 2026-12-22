@@ -1,11 +1,11 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 pub type Pos = u64;
 pub type TurnId = u64;
@@ -176,6 +176,10 @@ pub enum StepEnd {
     Workflow(Vec<Feedback>),
     Answer,
     Failed(Fault),
+    /// The turn was cancelled before its final step began saving.
+    /// The session confirms the last accepted position before
+    /// publishing the interruption.
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -440,7 +444,8 @@ impl From<ItemData> for Item {
 
 struct CancelInner {
     flag: AtomicBool,
-    notify: Notify,
+    notify: Arc<Notify>,
+    parents: Vec<CancelToken>,
 }
 
 #[derive(Clone)]
@@ -450,7 +455,20 @@ impl CancelToken {
     pub fn new() -> CancelToken {
         CancelToken(Arc::new(CancelInner {
             flag: AtomicBool::new(false),
-            notify: Notify::new(),
+            notify: Arc::new(Notify::new()),
+            parents: Vec::new(),
+        }))
+    }
+
+    /// A token cancelled when this token is cancelled or when any
+    /// parent is cancelled. The agent loop links the turn token with
+    /// the host retirement token so one cancellation signal reaches
+    /// pending native and Luau operations without abandoning them.
+    pub fn linked(parents: impl IntoIterator<Item = CancelToken>) -> CancelToken {
+        CancelToken(Arc::new(CancelInner {
+            flag: AtomicBool::new(false),
+            notify: Arc::new(Notify::new()),
+            parents: parents.into_iter().collect(),
         }))
     }
 
@@ -460,7 +478,7 @@ impl CancelToken {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.flag.load(Ordering::SeqCst)
+        self.0.flag.load(Ordering::SeqCst) || self.0.parents.iter().any(CancelToken::is_cancelled)
     }
 
     pub fn check(&self) -> ResultOf<()> {
@@ -472,16 +490,45 @@ impl CancelToken {
     }
 
     pub async fn cancelled(&self) {
-        loop {
-            // Register interest before checking the flag so a cancel racing
-            // the check cannot be lost between poll and wait.
-            let notified = self.0.notify.notified();
-            tokio::pin!(notified);
-            let _ = notified.as_mut().enable();
+        // One `Notified` future per token in the ancestry, created
+        // before polling and kept alive across every poll: dropping
+        // a `Notified` future after a poll unregisters its waker and
+        // loses the wakeup.
+        let mut sources = Vec::new();
+        self.collect_notifies(&mut sources);
+        let mut notified: Vec<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>> = sources
+            .into_iter()
+            .map(|notify| {
+                Box::pin(async move {
+                    notify.notified().await;
+                }) as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
+            })
+            .collect();
+        std::future::poll_fn(|cx| {
             if self.is_cancelled() {
-                return;
+                return std::task::Poll::Ready(());
             }
-            notified.await;
+            let mut pending = std::task::Poll::Pending;
+            for future in &mut notified {
+                if future.as_mut().poll(cx) == std::task::Poll::Ready(()) {
+                    pending = std::task::Poll::Ready(());
+                }
+            }
+            // Registering above makes any later cancel wake this
+            // task; re-checking the flag after registering closes
+            // the race where cancel landed before registration.
+            if self.is_cancelled() {
+                return std::task::Poll::Ready(());
+            }
+            pending
+        })
+        .await;
+    }
+
+    fn collect_notifies(&self, sources: &mut Vec<Arc<Notify>>) {
+        sources.push(Arc::clone(&self.0.notify));
+        for parent in &self.0.parents {
+            parent.collect_notifies(sources);
         }
     }
 }
@@ -588,6 +635,26 @@ pub trait Tools: Send + Sync {
     fn run_ctx(&self, call: Call, _ctx: ToolContext) -> Pending<'_, Outcome> {
         self.run(call)
     }
+
+    /// Build the routed context for a call dispatched by the agent
+    /// loop: the caller's cancellation token (linked by routed
+    /// implementations with any host retirement token) and no parent.
+    /// Direct callers building a context by hand bypass retirement
+    /// linkage, so the loop must use this.
+    fn context_for(&self, call_id: &str, cancel: CancelToken) -> ToolContext {
+        ToolContext {
+            call_id: call_id.to_string(),
+            generation: 0,
+            cancel,
+            parent: None,
+        }
+    }
+
+    /// Install (or clear, with `None`) the sink for provisional and
+    /// settled tool-activity reports, including nested calls dispatched
+    /// through this router. The agent loop installs the active turn's
+    /// report channel around a run. Default: reports are dropped.
+    fn set_report_sink(&self, _sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {}
 }
 
 pub trait ActiveTurn: Send + Sync {
@@ -597,6 +664,26 @@ pub trait ActiveTurn: Send + Sync {
     fn progress(&self, preview: Preview);
     fn retrying(&self);
     fn check_active(&self) -> Pending<'_, ResultOf<()>>;
+
+    /// Token cancelled when this turn is cancelled. Implementations
+    /// must return the same token for the life of the turn; the agent
+    /// loop captures it once and links it into dispatched tool
+    /// contexts so pending operations are signalled directly. Default
+    /// is a fresh, never-cancelled token.
+    fn cancel_token(&self) -> CancelToken {
+        CancelToken::new()
+    }
+
+    /// Report the loop's current sub-phase (`Preparing`, `Executing`,
+    /// `Cancelling`) for snapshots. Default: ignored.
+    fn set_phase(&self, _phase: Phase) {}
+
+    /// Report provisional or settled tool activity for the current step,
+    /// including nested (child) calls whose parent is the call currently
+    /// being dispatched. A settled child outcome is retained in the
+    /// attach snapshot until its parent outcome is recorded, even
+    /// though no history entry exists for it yet. Default: no-op.
+    fn report_call(&self, _report: CallReport) {}
 
     /// Append a namespaced extension entry inside this turn.
     fn append_extension(
@@ -638,9 +725,340 @@ pub enum Event {
     Retrying,
     Completed(Pos),
     Failed(Fault),
+    /// Cancellation was confirmed through this position; published
+    /// only after the save barrier, never before.
+    Interrupted(Pos),
 }
 
 pub type Observe = Arc<dyn Fn(TurnId, Event) + Send + Sync>;
+
+// ---------------------------------------------------------------------------
+// Frontend attach contract (Phase 3A). `Session::attach` captures the
+// snapshot and registers the live receiver while handling one inbox
+// command, before any history read is awaited, so an accepted record is
+// delivered exactly once: either it is at or below the snapshot bound
+// (read back through `Session::page`) or it arrives on the receiver.
+// Reliable events travel on a bounded channel; disposable previews are
+// coalesced into a single latest-value slot per receiver. If reliable
+// events overflow the channel the receiver is signalled with
+// `LiveEvent::Overflow` and must re-acquire snapshot and receiver
+// together, resuming paging after its last printed position.
+// ---------------------------------------------------------------------------
+
+/// Capacity of each receiver's reliable-event channel.
+pub const LIVE_CAPACITY: usize = 64;
+/// Maximum entries returned by one `Session::page` call; larger limits
+/// are clamped to this bound.
+pub const MAX_PAGE_ENTRIES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Idle,
+    /// Context preparation and model streaming for a step.
+    Preparing,
+    /// Tool calls are being dispatched.
+    Executing,
+    /// Cancellation was requested; dispatch has stopped and pending
+    /// operations were signalled. The interruption is published only
+    /// after the save barrier.
+    Cancelling,
+    Running,
+    /// The turn's final step is accepted and awaiting confirmation
+    /// before completion is published.
+    Closing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallState {
+    /// Reported provisionally before an accepted assistant entry (or a
+    /// provisional preview) names this call.
+    Provisional,
+    /// Named by an accepted assistant entry; outcome not yet recorded.
+    Accepted,
+    /// An outcome exists, either accepted as a tool entry or settled
+    /// for a child call whose parent outcome is not yet recorded.
+    Settled,
+}
+
+/// One tool call in the active step, including nested calls. `parent`
+/// is the enclosing call ID for a child call, `None` for a top-level
+/// call from an accepted assistant entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallActivity {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub state: CallState,
+    pub preview: Option<String>,
+    pub outcome: Option<Outcome>,
+}
+
+/// Tool activity reported during dispatch via
+/// [`ActiveTurn::report_call`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallReport {
+    Provisional {
+        id: String,
+        name: String,
+        parent: Option<String>,
+        preview: String,
+    },
+    Settled {
+        outcome: Outcome,
+        parent: Option<String>,
+    },
+}
+
+/// Atomic attach snapshot. `through` is the accepted maximum at capture;
+/// paging is bounded by it even as live events advance past it. Steps are
+/// 1-based within a turn and attempts are 1-based within a step; both are
+/// 0 when idle. `partial_reply` and `provisional_tool` hold the latest
+/// preview of the current attempt (previews are cumulative per attempt:
+/// a retry discards the failed attempt's preview).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub session: Option<SessionId>,
+    pub turn: Option<TurnId>,
+    pub phase: Phase,
+    pub step: u64,
+    pub attempt: u64,
+    pub through: Pos,
+    pub confirmed_through: Pos,
+    pub pending_input: Vec<String>,
+    pub partial_reply: String,
+    pub provisional_tool: Option<String>,
+    pub calls: Vec<CallActivity>,
+}
+
+/// Live subscription events, delivered in session order. Reliable
+/// variants are never dropped silently: on overflow the receiver gets
+/// exactly one [`LiveEvent::Overflow`] and then closes. Preview
+/// variants are disposable and coalesced to the latest value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LiveEvent {
+    Accepted {
+        turn: TurnId,
+        record: Record,
+    },
+    Confirmed {
+        turn: TurnId,
+        through: Pos,
+    },
+    Preview {
+        turn: TurnId,
+        step: u64,
+        attempt: u64,
+        preview: Preview,
+    },
+    /// A fresh attempt follows within the same step; the failed
+    /// attempt's preview has been discarded. `attempt` is the new
+    /// attempt number.
+    Retrying {
+        turn: TurnId,
+        step: u64,
+        attempt: u64,
+    },
+    Call {
+        turn: TurnId,
+        step: u64,
+        attempt: u64,
+        call: CallActivity,
+    },
+    Completed {
+        turn: TurnId,
+        through: Pos,
+    },
+    Failed {
+        turn: TurnId,
+        fault: Fault,
+    },
+    /// Queued steering/follow-up input changed. `pending_input` is the
+    /// full queue: steering for the active turn first, then follow-ups
+    /// waiting for a later turn.
+    PendingInput {
+        pending_input: Vec<String>,
+    },
+    /// The turn was interrupted by cancellation, confirmed through
+    /// `through`.
+    Interrupted {
+        turn: TurnId,
+        through: Pos,
+    },
+    /// The bounded channel overflowed; re-acquire snapshot and receiver.
+    Overflow,
+}
+
+/// Latest-value slot for disposable preview events, shared between the
+/// session inbox (producer) and one [`LiveReceiver`] (consumer).
+pub(crate) struct PreviewSlot {
+    value: Mutex<Option<LiveEvent>>,
+    notify: Notify,
+}
+
+impl PreviewSlot {
+    pub(crate) fn new() -> PreviewSlot {
+        PreviewSlot {
+            value: Mutex::new(None),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) fn offer(&self, event: Option<LiveEvent>) {
+        *self.value.lock().expect("preview slot lock poisoned") = event;
+        self.notify.notify_waiters();
+    }
+
+    fn take(&self) -> Option<LiveEvent> {
+        self.value
+            .lock()
+            .expect("preview slot lock poisoned")
+            .take()
+    }
+}
+
+/// Bounded live subscription registered by `Session::attach`.
+pub struct LiveReceiver {
+    reliable: mpsc::Receiver<LiveEvent>,
+    slot: Arc<PreviewSlot>,
+    overflow: Arc<AtomicBool>,
+    done: bool,
+}
+
+impl LiveReceiver {
+    pub(crate) fn new(
+        reliable: mpsc::Receiver<LiveEvent>,
+        slot: Arc<PreviewSlot>,
+        overflow: Arc<AtomicBool>,
+    ) -> LiveReceiver {
+        LiveReceiver {
+            reliable,
+            slot,
+            overflow,
+            done: false,
+        }
+    }
+
+    /// Next live event, or `None` once the session has closed (or an
+    /// overflow has already been reported). Queued reliable events are
+    /// discarded once overflow is signalled, because the re-acquired
+    /// snapshot covers them.
+    pub async fn recv(&mut self) -> Option<LiveEvent> {
+        if self.done {
+            return None;
+        }
+        loop {
+            if self.overflow.load(Ordering::SeqCst) {
+                self.done = true;
+                return Some(LiveEvent::Overflow);
+            }
+            match self.reliable.try_recv() {
+                Ok(event) => return Some(event),
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return match self.slot.take() {
+                        Some(event) => Some(event),
+                        None => {
+                            self.done = true;
+                            None
+                        }
+                    };
+                }
+            }
+            if let Some(event) = self.slot.take() {
+                return Some(event);
+            }
+            let notified = self.slot.notify.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            if self.overflow.load(Ordering::SeqCst) || !self.reliable.is_empty() {
+                continue;
+            }
+            if let Some(event) = self.slot.take() {
+                return Some(event);
+            }
+            if self.reliable.is_closed() {
+                self.done = true;
+                return self.slot.take();
+            }
+            tokio::select! {
+                biased;
+                event = self.reliable.recv() => match event {
+                    Some(event) => return Some(event),
+                    None => match self.slot.take() {
+                        Some(event) => return Some(event),
+                        None => {
+                            self.done = true;
+                            return None;
+                        }
+                    },
+                },
+                _ = &mut notified => {}
+            }
+        }
+    }
+}
+
+/// The result of `Session::attach`: the atomic snapshot plus the live
+/// receiver registered in the same inbox operation.
+pub struct Attachment {
+    pub snapshot: Snapshot,
+    pub receiver: LiveReceiver,
+}
+
+impl std::fmt::Debug for LiveReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveReceiver")
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Result of a named command invocation against the shared registry.
+/// Invocation creates no chat entry and starts no turn by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InvokeOutcome {
+    Handled,
+    /// The command exists but needs arguments the caller did not supply;
+    /// an interactive frontend collects them and retries.
+    MissingArgs,
+    /// No enabled registration for the name, or no registry wired.
+    Unavailable,
+}
+
+/// Reply to a turn-control request (shared vocabulary for the clients;
+/// the semantics are implemented with the turn controls in Phase 3B).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ControlReply {
+    Started(TurnId),
+    Queued(TurnId),
+    QueuedForLater,
+    Stopping(TurnId),
+}
+
+/// A follow-up turn the session has accepted into history and is
+/// handing to the driving loop. Acceptance (the user entry) happens
+/// before handoff, so the loop must run this turn promptly.
+pub struct PendingTurn {
+    pub turn: TurnId,
+    pub through: Pos,
+    pub handle: Arc<dyn ActiveTurn>,
+}
+
+impl std::fmt::Debug for PendingTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingTurn")
+            .field("turn", &self.turn)
+            .field("through", &self.through)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Handler installed on a session to dispatch named command invocations
+/// to the shared registry. Until one is installed, every invocation
+/// reports [`InvokeOutcome::Unavailable`].
+pub trait CommandHandler: Send + Sync {
+    fn invoke(&self, name: &str, arguments: &[String]) -> Pending<'_, ResultOf<InvokeOutcome>>;
+}
 
 // ---------------------------------------------------------------------------
 // Token estimation (shared with Luau via the host bindings).

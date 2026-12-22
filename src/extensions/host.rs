@@ -49,6 +49,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use serde_json::json;
 
+use crate::commands::{
+    BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
+    PluginDispatcher, command_complete_export, command_handler_export, is_valid_command_name,
+    normalize_command_name,
+};
 use crate::contracts::{
     ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest, Entry, ExtensionEntry,
     Fault, Generation, JsonValue, MessageData, OutcomeData, Pending, RecordData, ReplyData,
@@ -200,6 +205,53 @@ impl Loaded {
         &self.tool_defs
     }
 
+    /// Committed `mote.register_command` registrations (live: commands
+    /// registered from later callbacks are included). Command names are
+    /// exclusive roles resolved by `crate::commands::CommandRegistry`,
+    /// not by this host's bundled-aware role resolution, so
+    /// [`Loaded::selected`] does not answer for `command.<name>`.
+    pub fn command_registrations(&self) -> Vec<PluginCommand> {
+        self.shared.commands.lock().unwrap().clone()
+    }
+
+    /// Explicit `mote.use("command.<name>", owner)` choices from
+    /// configuration, keyed by command name (no leading `/`, no role
+    /// prefix).
+    pub fn command_explicit_choices(&self) -> BTreeMap<String, String> {
+        self.shared
+            .explicit
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(role, owner)| {
+                role.strip_prefix("command.")
+                    .map(|name| (name.to_string(), owner.clone()))
+            })
+            .collect()
+    }
+
+    /// Build the shared command registry for this VM generation: the
+    /// committed plugin registrations resolved against the Rust
+    /// built-ins (`/fork`, `/compact`, `/reload`), dispatching plugin
+    /// callbacks through this host with services from `services`.
+    /// The headless owner binds the real life-cycle methods via
+    /// `builtins` and supplies current-session services via the
+    /// factory; rebuild (and reinstall) this registry on every
+    /// (re)open, including after reload.
+    pub fn command_registry(
+        &self,
+        builtins: BuiltinHandlers,
+        services: Arc<dyn Fn() -> HostServices + Send + Sync>,
+    ) -> CommandRegistry {
+        let runner: Arc<dyn PluginCommandRunner> = Arc::new(self.host.clone());
+        CommandRegistry::new(
+            builtins,
+            self.command_registrations(),
+            &self.command_explicit_choices(),
+        )
+        .with_dispatcher(PluginDispatcher::new(runner, services))
+    }
+
     /// Currently committed event listeners (live registrations made
     /// from callbacks are included).
     pub fn listeners(&self) -> Vec<ListenerRef> {
@@ -314,6 +366,17 @@ impl Loaded {
 // state — so nothing can form a reference cycle back into itself.
 // ---------------------------------------------------------------------------
 
+/// One `mote.register_command` registration collected before commit.
+struct PendingCommand {
+    name: String,
+    description: String,
+    target: CommandTarget,
+    required_args: usize,
+    completions: Vec<String>,
+    handler: Value,
+    complete: Option<Value>,
+}
+
 #[derive(Default)]
 struct PendingRegs {
     exports: Vec<(String, Value)>,
@@ -324,6 +387,7 @@ struct PendingRegs {
     tool_checks: Vec<(String, Value)>,
     tool_defs: Vec<(String, String)>,
     explicit: Vec<(String, String)>,
+    commands: Vec<PendingCommand>,
 }
 
 struct ListenerInfo {
@@ -367,6 +431,7 @@ struct Shared {
     committed_owners: Mutex<BTreeSet<String>>,
     tool_checks: Mutex<Vec<ToolCheckRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
+    commands: Mutex<Vec<PluginCommand>>,
     events: Mutex<EventQueue>,
     /// Weak on purpose: the owner task holds this `Shared` (through the
     /// closures in the VM) and the drainer needs the handle, so a
@@ -393,6 +458,7 @@ impl Shared {
             committed_owners: Mutex::new(BTreeSet::new()),
             tool_checks: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
             events: Mutex::new(EventQueue::default()),
             handle: Mutex::new(None),
             counter: AtomicU64::new(0),
@@ -472,6 +538,34 @@ impl Shared {
         }
         for (role, owner) in pending.explicit {
             self.explicit.lock().unwrap().insert(role, owner);
+        }
+        for pending_command in pending.commands {
+            // Handler/completer keys are separate internal namespaces
+            // (see `commands::command_handler_export`): a command named
+            // `foo.complete` must not overwrite `foo`'s completer, and
+            // explicit `mote.provide("command.foo", ...)` exports must
+            // not collide with either.
+            let export = command_handler_export(&pending_command.name);
+            self.insert_function(owner, &export, pending_command.handler);
+            let complete_export = pending_command.complete.map(|value| {
+                let complete_export = command_complete_export(&pending_command.name);
+                self.insert_function(owner, &complete_export, value);
+                complete_export
+            });
+            let mut commands = self.commands.lock().unwrap();
+            commands.retain(|existing| {
+                !(existing.owner == owner && existing.name == pending_command.name)
+            });
+            commands.push(PluginCommand {
+                owner: owner.to_string(),
+                name: pending_command.name,
+                description: pending_command.description,
+                target: pending_command.target,
+                required_args: pending_command.required_args,
+                completions: pending_command.completions,
+                export,
+                complete_export,
+            });
         }
         if !pending.candidates.is_empty() {
             let mut candidates = self.candidates.lock().unwrap();
@@ -667,6 +761,23 @@ impl PluginCtx {
                     &self.owner,
                     PendingRegs {
                         tool_defs: vec![(name, schema)],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_command(&self, command: PendingCommand) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.commands.push(command),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        commands: vec![command],
                         ..PendingRegs::default()
                     },
                 );
@@ -1004,6 +1115,117 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
     }
 }
 
+/// A parsed `mote.register_command` call, before owner attribution.
+struct CommandCall {
+    name: String,
+    handler: Value,
+    complete: Option<Value>,
+    description: String,
+    target: CommandTarget,
+    required_args: usize,
+    completions: Vec<String>,
+}
+
+/// Options shared by the `(name, fn, opts)` and table forms of
+/// `register_command`: description, target, minimum arguments and
+/// completions (a static string table, or a completer function).
+fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<()> {
+    if let Some(description) = table.get::<Option<String>>("description")? {
+        call.description = description;
+    }
+    if let Some(target) = table.get::<Option<String>>("target")? {
+        call.target = CommandTarget::from_name(&target)
+            .map_err(|fault| runtime_err(format!("register_command: {fault:?}")))?;
+    }
+    let required_args = table.get::<Option<usize>>("required_args")?;
+    let min_args = table.get::<Option<usize>>("min_args")?;
+    if let Some(required_args) = required_args.or(min_args) {
+        call.required_args = required_args;
+    }
+    match table.get::<Option<Value>>("completions")? {
+        Some(Value::Function(func)) => call.complete = Some(Value::Function(func)),
+        Some(Value::Table(items)) => {
+            let mut completions = Vec::new();
+            for item in items.sequence_values::<String>() {
+                completions.push(item.map_err(|err| err)?);
+            }
+            call.completions = completions;
+        }
+        Some(other) => {
+            return Err(runtime_err(format!(
+                "register_command completions must be a string table or function, got {}",
+                other.type_name()
+            )));
+        }
+        None => {}
+    }
+    if call.complete.is_none() {
+        for field in ["complete", "completion"] {
+            if let Some(func) = table.get::<Option<Function>>(field)? {
+                call.complete = Some(Value::Function(func));
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
+    let base = |name: String, handler: Value| CommandCall {
+        name,
+        handler,
+        complete: None,
+        description: String::new(),
+        target: CommandTarget::Session,
+        required_args: 0,
+        completions: Vec::new(),
+    };
+    let mut call = match values {
+        [Value::String(name), Value::Function(func)] => {
+            base(name.to_str()?.to_string(), Value::Function(func.clone()))
+        }
+        [
+            Value::String(name),
+            Value::Function(func),
+            Value::Table(opts),
+        ] => {
+            let mut call = base(name.to_str()?.to_string(), Value::Function(func.clone()));
+            apply_command_options(opts, &mut call)?;
+            call
+        }
+        [Value::Table(table)] => {
+            let name = table
+                .get::<Option<String>>("name")?
+                .ok_or_else(|| runtime_err("command table needs a name"))?;
+            let mut handler = None;
+            for field in ["handler", "execute", "run", "call"] {
+                if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
+                    handler = Some(Value::Function(func));
+                    break;
+                }
+            }
+            let handler = handler
+                .ok_or_else(|| runtime_err("command table needs a handler/execute/run function"))?;
+            let mut call = base(name, handler);
+            apply_command_options(table, &mut call)?;
+            call
+        }
+        _ => {
+            return Err(runtime_err(
+                "mote.register_command expects (name, fn[, opts]) or ({name=..., handler=fn, ...})",
+            ));
+        }
+    };
+    call.name = normalize_command_name(&call.name);
+    if !is_valid_command_name(&call.name) {
+        return Err(runtime_err(format!(
+            "register_command: invalid command name '{}'",
+            call.name
+        )));
+    }
+    Ok(call)
+}
+
 fn schema_from_value(value: &Value) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_str()?.to_string()),
@@ -1219,6 +1441,30 @@ fn make_mote_table(
                 Ok(())
             })?,
         )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_command = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, args: MultiValue| {
+                let values: Vec<Value> = args.into_iter().collect();
+                let call = command_call_from_values(&values)?;
+                c.add_command(PendingCommand {
+                    name: call.name,
+                    description: call.description,
+                    target: call.target,
+                    required_args: call.required_args,
+                    completions: call.completions,
+                    handler: call.handler,
+                    complete: call.complete,
+                });
+                Ok(())
+            }
+        };
+        mote.raw_set(
+            "register_command",
+            lua.create_function(make_command(c.clone()))?,
+        )?;
+        mote.raw_set("registerCommand", lua.create_function(make_command(c))?)?;
     }
     {
         let c = ctx.clone();
@@ -5133,5 +5379,350 @@ return {
         };
         let _ = AtomicUsize::new(0);
         let _ = Pos::default();
+    }
+
+    // ---- command registry / dispatch (Phase 3B) ----
+
+    fn command_services(
+        loaded: &Loaded,
+        view: Option<Arc<FakeView>>,
+        appender: Option<Arc<FakeAppender>>,
+    ) -> Arc<dyn Fn() -> HostServices + Send + Sync> {
+        let host = loaded.host.clone();
+        Arc::new(move || {
+            let mut services = HostServices::new(
+                host.generation(),
+                host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.history = view.clone().map(|view| view as Arc<dyn HistoryView>);
+            services.appender = appender
+                .clone()
+                .map(|appender| appender as Arc<dyn Appender>);
+            services
+        })
+    }
+
+    #[tokio::test]
+    async fn plugin_command_runs_luau_with_services_and_no_automatic_history() {
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(
+            None,
+            bundled(&[(
+                "goaler",
+                r#"return { setup = function()
+                    mote.register_command("goal", function(call)
+                        assert(call.name == "goal")
+                        assert(call.arguments[1] == "fix")
+                        local back = mote.record_extension("goal-started", { args = call.arguments })
+                        return back
+                    end, { description = "Set a goal", required_args = 1, completions = { "fix", "test" } })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let registry = loaded.command_registry(
+            BuiltinHandlers::default(),
+            command_services(&loaded, None, Some(appender)),
+        );
+        let definition = registry.definition("goal").expect("goal selected");
+        assert_eq!(definition.owner, "goaler");
+        assert_eq!(definition.description, "Set a goal");
+        assert_eq!(definition.target, CommandTarget::Session);
+        assert_eq!(definition.required_args, 1);
+        assert_eq!(definition.completions, ["fix", "test"]);
+        // Missing args never reach Luau, and nothing is recorded.
+        assert_eq!(
+            registry.invoke("goal", &[]).await.unwrap(),
+            crate::contracts::InvokeOutcome::MissingArgs
+        );
+        assert!(entries.lock().unwrap().is_empty());
+        // Actual async Luau execution with services: exactly the one
+        // entry the handler itself recorded (invocation adds none).
+        assert_eq!(
+            registry
+                .invoke("goal", &["fix".to_string(), "tests".to_string()])
+                .await
+                .unwrap(),
+            crate::contracts::InvokeOutcome::Handled
+        );
+        let recorded = entries.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        match &recorded[0] {
+            Entry::Extension(entry) => {
+                assert_eq!(entry.owner, "goaler");
+                assert_eq!(entry.kind, "goal-started");
+                assert_eq!(entry.payload["args"], json!(["fix", "tests"]));
+            }
+            other => panic!("expected extension entry, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn sole_plugin_replaces_fork_and_dynamic_completions_run() {
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(
+            None,
+            bundled(&[(
+                "forker",
+                r#"return { setup = function()
+                    mote.register_command({ name = "fork", handler = function(call)
+                        mote.record_extension("forked", { at = call.arguments[1] })
+                    end })
+                    mote.register_command({ name = "stash", target = "frontend",
+                        handler = function(_call) end,
+                        complete = function(request)
+                            assert(request.prefix == "po")
+                            return { "pop", "push", "other" }
+                        end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let registry = loaded.command_registry(
+            BuiltinHandlers::default(),
+            command_services(&loaded, None, Some(appender)),
+        );
+        let fork = registry.definition("/fork").expect("fork still defined");
+        assert_eq!(fork.owner, "forker");
+        assert!(!fork.builtin);
+        assert_eq!(
+            registry.invoke("fork", &["2".to_string()]).await.unwrap(),
+            crate::contracts::InvokeOutcome::Handled
+        );
+        assert_eq!(entries.lock().unwrap().len(), 1);
+        // Dynamic completer runs in Luau; results are prefix-filtered.
+        let factory = command_services(&loaded, None, None);
+        assert_eq!(
+            registry
+                .complete_argument("stash", "po", &[], factory())
+                .await
+                .unwrap(),
+            ["pop"]
+        );
+        // Frontend-target commands are not session-invokable.
+        assert_eq!(
+            registry
+                .invoke("stash", &["pop".to_string()])
+                .await
+                .unwrap(),
+            crate::contracts::InvokeOutcome::Unavailable
+        );
+        assert_eq!(entries.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn conflicting_fork_registrations_retain_the_builtin() {
+        let (appender, entries) = FakeAppender::new();
+        let fork_source = |tag: &str| {
+            format!(
+                r#"return {{ setup = function()
+                    mote.register_command("fork", function(_call)
+                        mote.record_extension("{tag}", {{}})
+                    end)
+                end }}"#
+            )
+        };
+        let loaded = load(
+            None,
+            bundled(&[
+                ("zeta", &fork_source("zeta-fork")),
+                ("alpha", &fork_source("alpha-fork")),
+            ]),
+        )
+        .await
+        .unwrap();
+        let builtin_seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let seen = builtin_seen.clone();
+        let builtins =
+            BuiltinHandlers {
+                fork:
+                    Some(
+                        Arc::new(
+                            move |args: Vec<String>| -> Pending<
+                                'static,
+                                ResultOf<crate::contracts::InvokeOutcome>,
+                            > {
+                                seen.lock().unwrap().push(args);
+                                Box::pin(
+                                    async move { Ok(crate::contracts::InvokeOutcome::Handled) },
+                                )
+                            },
+                        ),
+                    ),
+                ..Default::default()
+            };
+        let registry =
+            loaded.command_registry(builtins, command_services(&loaded, None, Some(appender)));
+        let fork = registry.definition("fork").expect("builtin retained");
+        assert!(fork.builtin);
+        assert_eq!(fork.owner, crate::commands::BUILTIN_OWNER);
+        assert_eq!(registry.conflicts().len(), 1);
+        assert_eq!(registry.conflicts()[0].owners, ["alpha", "zeta"]);
+        assert!(registry.conflicts()[0].retained_builtin);
+        assert!(registry.diagnostics()[0].contains("/fork"));
+        assert_eq!(
+            registry.invoke("fork", &["1".to_string()]).await.unwrap(),
+            crate::contracts::InvokeOutcome::Handled
+        );
+        assert_eq!(
+            builtin_seen.lock().unwrap().as_slice(),
+            [vec!["1".to_string()]]
+        );
+        // Neither competing Luau handler ran.
+        assert!(entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn explicit_command_choice_selects_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.luau",
+            r#"mote.use("command.fork", "zeta") return {}"#,
+        );
+        let (appender, entries) = FakeAppender::new();
+        let fork_source = |tag: &str| {
+            format!(
+                r#"return {{ setup = function()
+                    mote.register_command("fork", function(_call)
+                        mote.record_extension("{tag}", {{}})
+                    end)
+                end }}"#
+            )
+        };
+        let loaded = load(
+            Some(&init),
+            bundled(&[
+                ("alpha", &fork_source("alpha-fork")),
+                ("zeta", &fork_source("zeta-fork")),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            loaded
+                .command_explicit_choices()
+                .get("fork")
+                .map(String::as_str),
+            Some("zeta")
+        );
+        let registry = loaded.command_registry(
+            BuiltinHandlers::default(),
+            command_services(&loaded, None, Some(appender)),
+        );
+        assert_eq!(registry.definition("fork").unwrap().owner, "zeta");
+        assert!(registry.conflicts().is_empty());
+        registry.invoke("fork", &["0".to_string()]).await.unwrap();
+        let recorded = entries.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        match &recorded[0] {
+            Entry::Extension(entry) => assert_eq!(entry.kind, "zeta-fork"),
+            other => panic!("expected extension entry, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_command_name_fails_setup_transactionally() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "bad-cmd",
+                r#"return { setup = function()
+                    mote.register_command("goal", function(_call) end)
+                    mote.register_command("bad name", function(_call) end)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.command_registrations().is_empty());
+        assert!(loaded.diagnostics.iter().any(|diagnostic| {
+            diagnostic.owner.as_deref() == Some("bad-cmd")
+                && diagnostic.message.contains("invalid command name")
+        }));
+    }
+
+    #[tokio::test]
+    async fn frontend_command_dispatch_and_dot_complete_name_do_not_collide() {
+        let (appender, entries) = FakeAppender::new();
+        let loaded = load(
+            None,
+            bundled(&[(
+                "stasher",
+                r#"return { setup = function()
+                    mote.register_command({ name = "stash", target = "frontend",
+                        handler = function(call)
+                            mote.record_extension("stash-ran", { draft = call.draft })
+                            return call.draft .. " + popped"
+                        end,
+                        complete = function(_request) return { "pop", "push" } end })
+                    mote.register_command({ name = "stash.complete", target = "frontend",
+                        handler = function(_call)
+                            mote.record_extension("stash-complete-ran", {})
+                            return "replacement"
+                        end })
+                    mote.provide("command.stash", {
+                        complete = function(_request) return { "explicit" } end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let registry = loaded.command_registry(
+            BuiltinHandlers::default(),
+            command_services(&loaded, None, Some(appender)),
+        );
+        assert!(registry.definition("stash").is_some());
+        assert!(registry.definition("stash.complete").is_some());
+        // `stash.complete` (a command) and the explicit
+        // `command.stash.complete` export must not overwrite the
+        // completer registered for `stash`.
+        let factory = command_services(&loaded, None, None);
+        assert_eq!(
+            registry
+                .complete_argument("stash", "", &[], factory())
+                .await
+                .unwrap(),
+            ["pop", "push"]
+        );
+        // Frontend dispatch runs the handler with the draft and returns
+        // its replacement draft.
+        assert_eq!(
+            registry
+                .invoke_frontend("stash.complete", &[], Some("draft"))
+                .await
+                .unwrap(),
+            crate::commands::FrontendInvokeOutcome::Handled {
+                replacement_draft: Some("replacement".to_string()),
+            }
+        );
+        assert_eq!(
+            registry
+                .invoke_frontend("stash", &[], Some("hello"))
+                .await
+                .unwrap(),
+            crate::commands::FrontendInvokeOutcome::Handled {
+                replacement_draft: Some("hello + popped".to_string()),
+            }
+        );
+        // Session invocation of frontend commands stays unavailable and
+        // records nothing further.
+        assert_eq!(
+            registry.invoke("stash", &[]).await.unwrap(),
+            crate::contracts::InvokeOutcome::Unavailable
+        );
+        let recorded = entries.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        match (&recorded[0], &recorded[1]) {
+            (Entry::Extension(first), Entry::Extension(second)) => {
+                assert_eq!(first.kind, "stash-complete-ran");
+                assert_eq!(second.kind, "stash-ran");
+                assert_eq!(second.payload["draft"], json!("hello"));
+            }
+            other => panic!("expected extension entries, got {other:?}"),
+        }
     }
 }

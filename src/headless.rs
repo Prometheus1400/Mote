@@ -25,16 +25,22 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::json;
 
 use crate::agent_loop::{CompletionCheck, LoopHooks};
+use crate::commands::{
+    BuiltinHandlers, CommandConflict, CommandDefinition, CommandRegistry, FrontendInvokeOutcome,
+    LifecycleFn,
+};
 use crate::context::{fn_appender, turn_appender};
 use crate::contracts::{
-    Appender, CancelToken, CharEstimator, DirectModel, DirectRequest, Fault, ForkRequest, Limits,
-    Model, ModelResolver, Observe, OutcomeData, Pending, Pos, ResultOf, Services, SessionBackend,
+    ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
+    DirectModel, DirectRequest, Fault, ForkRequest, InvokeOutcome, Limits, Model, ModelResolver,
+    Observe, OutcomeData, Pending, PendingTurn, Pos, ResultOf, Services, SessionBackend,
     SessionDescriptor, Status, Tools,
 };
 use crate::extensions::host::{
@@ -133,6 +139,16 @@ struct State {
     diagnostics: Vec<Diagnostic>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
+    /// Selected command registry for the current VM generation,
+    /// built at VM open and installed on the session at session
+    /// open. Cleared when the session is shut down or the VM is
+    /// retired, so no stale registry (or its callbacks) outlives
+    /// the generation it was built for.
+    commands: Option<Arc<CommandRegistry>>,
+    /// Set by `shutdown`: the driving loop refuses to start
+    /// follow-up turns once set, so teardown starts no new work
+    /// even when a cancelled turn finishes saving normally.
+    shutting_down: bool,
     /// Confirmed position of the most recently cleared session,
     /// retained so `confirmed_through` stays meaningful after a
     /// failed save retires the session (or a clean shutdown).
@@ -144,18 +160,21 @@ struct State {
 /// serialized by one operation guard; a turn runs holding that guard
 /// plus cloned `Arc`s, so a concurrent lifecycle call is rejected
 /// with `Fault::Busy` instead of deadlocking behind the turn.
+///
+/// The public handle wraps the implementation in an `Arc` so the
+/// command registry's life-cycle closures and services factory can
+/// capture a `Weak` to it: the registry is installed on the session
+/// (`Session -> registry`), so a strong capture back to the headless
+/// (or to the session itself) would form a reference cycle and
+/// `Arc::try_unwrap` in `shutdown_session` could never succeed.
 pub struct PersistentHeadless {
-    cfg: PersistentConfig,
-    state: Mutex<State>,
-    op_lock: Arc<tokio::sync::Mutex<()>>,
-    session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
-    check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    core: Arc<HeadlessCore>,
 }
 
 impl PersistentHeadless {
     pub fn new(cfg: PersistentConfig) -> PersistentHeadless {
         let directory = cfg.directory.clone();
-        PersistentHeadless {
+        let core = Arc::new(HeadlessCore {
             cfg,
             state: Mutex::new(State {
                 loaded: None,
@@ -170,20 +189,192 @@ impl PersistentHeadless {
                 model_name: String::new(),
                 connection: String::new(),
                 diagnostics: Vec::new(),
+                commands: None,
                 last_recovery: Vec::new(),
                 last_preparations: 0,
                 retired_confirmed: 0,
+                shutting_down: false,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             session_cell: Arc::new(Mutex::new(None)),
             check_diagnostics: Arc::new(Mutex::new(Vec::new())),
-        }
+            weak_self: Mutex::new(None),
+        });
+        *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
+        PersistentHeadless { core }
     }
+}
 
+impl std::ops::Deref for PersistentHeadless {
+    type Target = HeadlessCore;
+
+    fn deref(&self) -> &HeadlessCore {
+        &self.core
+    }
+}
+
+/// Implementation core behind [`PersistentHeadless`], reached
+/// through dereference; its fields are not part of the public
+/// contract.
+/// Positions appended through the idle appender during one
+/// command invocation: `(session actually appended to, pos)`.
+type AppendTracker = Arc<Mutex<Vec<(Arc<Session>, Pos)>>>;
+
+// Append log scoped to the registry invocation currently being
+// polled on this task (see `invoke_tracked`). The services
+// factory captures a clone of the tracker when it builds a
+// callback's services — inside dispatch, before the callback
+// hops to the VM — so exactly that invocation's idle appends
+// are settled by it: concurrent invocations, completions, and
+// unrelated callbacks never share a tracker, and dropping an
+// invocation future leaves no registration behind.
+tokio::task_local! {
+    static INVOCATION_APPENDS: AppendTracker;
+}
+
+#[doc(hidden)]
+pub struct HeadlessCore {
+    cfg: PersistentConfig,
+    state: Mutex<State>,
+    op_lock: Arc<tokio::sync::Mutex<()>>,
+    session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
+    check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    /// Weak handle to this core, set once by [`PersistentHeadless::new`]
+    /// after the core is `Arc`-wrapped. Command life-cycle closures and
+    /// the plugin-services factory capture only this weak handle and
+    /// upgrade per call, so the registry installed on a session never
+    /// keeps the headless (or the session) alive.
+    weak_self: Mutex<Option<Weak<HeadlessCore>>>,
+}
+
+impl HeadlessCore {
     fn try_op(&self) -> ResultOf<tokio::sync::OwnedMutexGuard<()>> {
         Arc::clone(&self.op_lock)
             .try_lock_owned()
             .map_err(|_| Fault::Busy)
+    }
+
+    fn weak_self(&self) -> Option<Weak<HeadlessCore>> {
+        self.weak_self.lock().unwrap().clone()
+    }
+
+    /// Services factory for plugin command callbacks. Captures only
+    /// a weak handle to this core; each call upgrades it and reads
+    /// the *current* session/tools from the cells, so a factory
+    /// captured by a registry never keeps a session alive and never
+    /// serves a retired session's view or appender (the idle
+    /// appender is epoch-bound and refuses after a switch).
+    fn command_services(&self) -> Arc<dyn Fn() -> HostServices + Send + Sync> {
+        let weak = self.weak_self();
+        Arc::new(move || {
+            let fallback = || HostServices::new(0, CancelToken::new(), Arc::new(CharEstimator));
+            let Some(core) = weak.as_ref().and_then(|weak| weak.upgrade()) else {
+                return fallback();
+            };
+            let session_info = {
+                let cell = core.session_cell.lock().unwrap();
+                cell.as_ref()
+                    .map(|(epoch, session)| (*epoch, Arc::clone(session)))
+            };
+            let (stamp, tools, direct_model, byte_store) = {
+                let state = core.state.lock().unwrap();
+                let stamp = state
+                    .loaded
+                    .as_ref()
+                    .map(|loaded| (loaded.host.generation(), loaded.host.cancel_token()));
+                (
+                    stamp,
+                    state.tools.clone(),
+                    state.direct_model.clone(),
+                    state.byte_store.clone(),
+                )
+            };
+            let Some((generation, cancel)) = stamp else {
+                return fallback();
+            };
+            let mut services = HostServices::new(generation, cancel, Arc::new(CharEstimator));
+            if let Some((epoch, session)) = session_info {
+                services.history = Some(session.live_view());
+                // Capture this invocation's tracker (if the
+                // factory is running inside one) before the
+                // callback hops to the VM; outside an invocation
+                // (e.g. argument completion) nothing is tracked.
+                let tracker = INVOCATION_APPENDS.try_with(Arc::clone).ok();
+                services.appender = Some(core.idle_appender(epoch, tracker));
+            }
+            services.tools = tools.map(|tools| Arc::new(tools) as Arc<dyn Tools>);
+            services.direct_model = direct_model;
+            services.store_io = byte_store.map(|store| store as Arc<dyn ByteStore>);
+            services
+        })
+    }
+
+    /// Genuine life-cycle bindings for the built-in commands. Each
+    /// closure captures only a weak handle to this core and upgrades
+    /// per call, then runs the real public operation (which takes
+    /// the operation guard itself): no strong reference to the
+    /// headless, its session cell, or the session the registry is
+    /// installed on, so `Arc::try_unwrap` during reload's session
+    /// shutdown can succeed once callers drop their clones.
+    fn builtin_handlers(&self) -> BuiltinHandlers {
+        fn parse_fork_args(args: &[String]) -> ResultOf<(Pos, Option<PathBuf>)> {
+            if args.len() > 2 {
+                return Err(Fault::Invalid("fork takes <pos> [directory]".to_string()));
+            }
+            let raw = args
+                .first()
+                .ok_or_else(|| Fault::Invalid("fork needs a history position".to_string()))?;
+            let pos: Pos = raw
+                .parse()
+                .map_err(|_| Fault::Invalid(format!("invalid fork position '{raw}'")))?;
+            Ok((pos, args.get(1).map(PathBuf::from)))
+        }
+        let upgrade =
+            |weak: &Option<Weak<HeadlessCore>>| weak.as_ref().and_then(|weak| weak.upgrade());
+
+        let fork_weak = self.weak_self();
+        let fork: LifecycleFn = Arc::new(move |args: Vec<String>| {
+            let weak = fork_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                let (pos, directory) = parse_fork_args(&args)?;
+                core.fork(pos, directory).await?;
+                Ok(InvokeOutcome::Handled)
+            })
+        });
+        let compact_weak = self.weak_self();
+        let compact: LifecycleFn = Arc::new(move |_args: Vec<String>| {
+            let weak = compact_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                core.compact().await?;
+                Ok(InvokeOutcome::Handled)
+            })
+        });
+        let reload_weak = self.weak_self();
+        let reload: LifecycleFn = Arc::new(move |_args: Vec<String>| {
+            let weak = reload_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                core.reload().await?;
+                Ok(InvokeOutcome::Handled)
+            })
+        });
+        BuiltinHandlers::new(Some(fork), Some(compact), Some(reload))
+    }
+
+    /// The current generation's registry, if a VM is open. Cloned
+    /// out of state so invocation never holds a session (or the
+    /// state lock) across the handler's await — reload/fork tear
+    /// the session down while an invocation is in flight.
+    fn command_registry(&self) -> Option<Arc<CommandRegistry>> {
+        self.state.lock().unwrap().commands.clone()
     }
 
     // -- accessors ---------------------------------------------------
@@ -328,8 +519,21 @@ impl PersistentHeadless {
             Arc::clone(&direct_model),
         );
         let diagnostics = loaded.diagnostics.clone();
+        // Fresh registry for this VM generation, built from the
+        // committed registrations before the loaded VM is
+        // installed. Resolution diagnostics join the load-time
+        // diagnostics below, attributed to no single owner.
+        let registry =
+            Arc::new(loaded.command_registry(self.builtin_handlers(), self.command_services()));
+        let registry_diagnostics: Vec<String> = registry.diagnostics().to_vec();
         let mut state = self.state.lock().unwrap();
         state.diagnostics = diagnostics;
+        state.diagnostics.extend(
+            registry_diagnostics
+                .into_iter()
+                .map(|message| Diagnostic::new(None, message)),
+        );
+        state.commands = Some(registry);
         state.byte_store = Some(byte_store);
         state.direct_model = Some(direct_model);
         state.backend = Some(backend);
@@ -355,6 +559,10 @@ impl PersistentHeadless {
     fn begin_retirement(&self) {
         let loaded = {
             let mut state = self.state.lock().unwrap();
+            // Drop the generation's registry with the VM: its
+            // dispatcher runs on the retiring host and its
+            // life-cycle closures must not stay reachable.
+            state.commands = None;
             state.loaded.take()
         };
         if let Some(loaded) = loaded {
@@ -374,6 +582,7 @@ impl PersistentHeadless {
 
     fn finish_retirement_state(&self) {
         let mut state = self.state.lock().unwrap();
+        state.commands = None;
         state.backend = None;
         state.byte_store = None;
         state.tools = None;
@@ -393,6 +602,7 @@ impl PersistentHeadless {
         // later can address (or fork/reload) the closed session.
         let session = {
             let mut state = self.state.lock().unwrap();
+            state.commands = None;
             state.session_id = None;
             state.last_recovery = Vec::new();
             let session = state.session.take();
@@ -491,10 +701,18 @@ impl PersistentHeadless {
         *self.session_cell.lock().unwrap() = Some((epoch, Arc::clone(&session)));
         let mut state = self.state.lock().unwrap();
         state.tools = Some(tools);
-        state.session = Some(session);
+        state.session = Some(Arc::clone(&session));
         state.session_id = Some(id.to_string());
         state.directory = descriptor.directory.clone();
         state.last_recovery = recovery;
+        drop(state);
+        // Install this generation's fresh registry on the new
+        // session. The registry captures the headless only weakly,
+        // so this edge cannot keep the session (or the headless)
+        // alive past shutdown.
+        if let Some(registry) = self.command_registry() {
+            session.set_command_handler(registry as Arc<dyn CommandHandler>);
+        }
         Ok(descriptor)
     }
 
@@ -591,7 +809,29 @@ impl PersistentHeadless {
     /// Clean shutdown: session first (flush), then retire the VM.
     /// Best-effort under the operation guard.
     pub async fn shutdown(&self) {
-        let _op = self.try_op().ok();
+        // Settle the active operation instead of abandoning it:
+        // flagging shutdown makes the driving loop refuse
+        // follow-up turns, and interrupting the active turn
+        // fires its cancel token so dispatch stops, pending
+        // operations get their grace, and final saving completes
+        // before the interruption publishes. Acquiring the
+        // operation guard afterwards therefore waits at most for
+        // that grace plus final saving — never for fresh input:
+        // EOF/headless exit reach here after their own loops end,
+        // and an interactive turn still running was just
+        // cancelled above. No new turn is started.
+        self.state.lock().unwrap().shutting_down = true;
+        if let Some(session) = self.session()
+            && session.is_busy()
+            && let Ok(attachment) = session.attach().await
+            && let Some(turn) = attachment.snapshot.turn
+        {
+            // Ignored if the final step is already saving; the
+            // original outcome then publishes normally and the
+            // flag above still prevents any follow-up turn.
+            let _ = session.interrupt(turn).await;
+        }
+        let _op = Arc::clone(&self.op_lock).lock_owned().await;
         self.shutdown_session().await;
         self.retire_vm();
     }
@@ -601,10 +841,11 @@ impl PersistentHeadless {
     /// Idle appender bound to one session epoch: after a switch it
     /// refuses (`Fault::Busy`) rather than appending into the new
     /// session through a stale adapter.
-    fn idle_appender(&self, epoch: u64) -> Arc<dyn Appender> {
+    fn idle_appender(&self, epoch: u64, tracker: Option<AppendTracker>) -> Arc<dyn Appender> {
         let cell = Arc::clone(&self.session_cell);
         fn_appender(move |entry| {
             let cell = Arc::clone(&cell);
+            let tracker = tracker.clone();
             Box::pin(async move {
                 let session = {
                     let guard = cell.lock().unwrap();
@@ -613,7 +854,11 @@ impl PersistentHeadless {
                         _ => return Err(Fault::Busy),
                     }
                 };
-                session.append_entry(entry).await
+                let pos = session.append_entry(entry).await?;
+                if let Some(tracker) = &tracker {
+                    tracker.lock().unwrap().push((Arc::clone(&session), pos));
+                }
+                Ok(pos)
             })
         })
     }
@@ -647,7 +892,7 @@ impl PersistentHeadless {
         let session_for_check = Arc::clone(session);
         adapter
             .with_directory(state.directory.clone())
-            .with_idle_appender(self.idle_appender(epoch))
+            .with_idle_appender(self.idle_appender(epoch, None))
             .with_idle_check(Arc::new(move || !session_for_check.is_busy()))
     }
 
@@ -725,10 +970,13 @@ impl PersistentHeadless {
     /// native / plugin tools, deliver accepted outcomes to listeners
     /// and gate the answer on independent completion checks.
     pub async fn turn(&self, text: String) -> ResultOf<()> {
-        let _op = self.try_op()?;
-        let (loaded, session, tools) = {
+        let op = self.try_op()?;
+        let session = {
             let state = self.state.lock().unwrap();
-            let loaded = state
+            // Validate the full stack before accepting the entry:
+            // `drive_loop` re-reads loaded/tools per turn, but a
+            // missing VM/tools must fail here, not after submit.
+            state
                 .loaded
                 .clone()
                 .ok_or_else(|| Fault::Invalid("no VM is open".into()))?;
@@ -736,14 +984,42 @@ impl PersistentHeadless {
                 .session
                 .clone()
                 .ok_or_else(|| Fault::Invalid("no session is open".into()))?;
-            let tools = state
+            state
                 .tools
                 .clone()
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
-            (loaded, session, tools)
+            session
         };
+        let (turn_id, through, handle) = session.submit(text).await?;
+        let pending = PendingTurn {
+            turn: turn_id,
+            through,
+            handle,
+        };
+        // Same driven chain as the terminal port: follow-ups
+        // queued concurrently (e.g. via `SessionPort::followup`)
+        // during this turn are driven to completion here, under
+        // the guard this call already holds.
+        self.drive_loop(op, session, pending).await
+    }
+
+    /// Drive one already-accepted turn to completion: install the
+    /// turn-bound tools/appender, run preparation hooks and the
+    /// agent loop, and retire the VM/session on a save fault.
+    /// Shared by `drive_loop`, which [`Self::turn`] and the
+    /// terminal-port driver both use under the operation guard.
+    async fn run_driven_turn(
+        &self,
+        loaded: &Arc<Loaded>,
+        session: &Arc<Session>,
+        tools: &CheckedTools,
+        turn: Arc<dyn ActiveTurn>,
+        through: Pos,
+    ) -> ResultOf<()> {
+        let loaded = Arc::clone(loaded);
+        let session = Arc::clone(session);
+        let tools = tools.clone();
         let direct_model = self.state.lock().unwrap().direct_model.clone();
-        let (_, through, turn) = session.submit(text).await?;
         tools.set_history(Some(session.live_view()));
         let turn_appender_arc = turn_appender(Arc::clone(&turn));
         tools.set_appender(Some(Arc::clone(&turn_appender_arc)));
@@ -916,6 +1192,159 @@ impl PersistentHeadless {
         result
     }
 
+    // -- terminal-port driving -------------------------------------------
+    //
+    // The terminal acknowledges a prompt as soon as the session
+    // accepts the user entry; driving the turn (and any queued
+    // follow-up turns) happens in a spawned driver holding the
+    // operation guard for the whole chain. Holding the guard means
+    // life-cycle operations (`fork`/`reload`/`compact`, via the
+    // registry or directly) report `Fault::Busy` while a turn runs
+    // instead of tearing the session down mid-turn or deadlocking
+    // behind it. Plugin/frontend commands do not take the guard and
+    // stay available; the session inbox serializes them with the
+    // turn (an idle append during a turn faults Busy inside the
+    // callback, which is honest).
+
+    fn open_session_arc(&self) -> ResultOf<Arc<Session>> {
+        self.session()
+            .ok_or_else(|| Fault::Invalid("no session is open".to_string()))
+    }
+
+    /// Drive `first` and then every follow-up turn the session
+    /// hands over, until no accepted turn is waiting, returning
+    /// the first error (a save fault has already retired the
+    /// VM/session inside `run_driven_turn`; an interruption
+    /// returns `Fault::Cancelled`). The session identity is
+    /// re-checked per turn: if a switch replaced the session,
+    /// the pending turn belongs to the old one and driving stops
+    /// successfully. On error, follow-ups stay paused in the
+    /// session until resumed: `take_next_turn` is not called, so
+    /// nothing is started prematurely. Shared by `turn()` (which
+    /// surfaces the error) and the spawned port driver (which
+    /// ignores it: the failure was already published live).
+    async fn drive_loop(
+        &self,
+        _op: tokio::sync::OwnedMutexGuard<()>,
+        session: Arc<Session>,
+        mut pending: PendingTurn,
+    ) -> ResultOf<()> {
+        let mut first = true;
+        loop {
+            let (loaded, tools) = {
+                let state = self.state.lock().unwrap();
+                let current = state
+                    .session
+                    .as_ref()
+                    .map(|current| Arc::ptr_eq(current, &session))
+                    .unwrap_or(false);
+                if !current {
+                    return Ok(());
+                }
+                let loaded = state
+                    .loaded
+                    .clone()
+                    .ok_or_else(|| Fault::Invalid("no VM is open".to_string()))?;
+                let tools = state
+                    .tools
+                    .clone()
+                    .ok_or_else(|| Fault::Invalid("no tools are installed".to_string()))?;
+                (loaded, tools)
+            };
+            if !first && self.state.lock().unwrap().shutting_down {
+                return Ok(());
+            }
+            first = false;
+            let handle = Arc::clone(&pending.handle);
+            self.run_driven_turn(&loaded, &session, &tools, handle, pending.through)
+                .await?;
+            if self.state.lock().unwrap().shutting_down {
+                return Ok(());
+            }
+            match session.take_next_turn().await {
+                Ok(Some(next)) => pending = next,
+                Ok(None) => return Ok(()),
+                Err(fault) => return Err(fault),
+            }
+        }
+    }
+
+    /// Spawn the driver for an already-accepted pending turn,
+    /// acquiring the operation guard inside the task so the caller
+    /// is never blocked behind a finishing driver/life-cycle op.
+    /// If only one driver ever waits, any extra kick finds no
+    /// further pending turn when its turn comes.
+    fn kick_driver(&self, session: Arc<Session>, pending: PendingTurn) {
+        let Some(core) = self.weak_self().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            let op = Arc::clone(&core.op_lock).lock_owned().await;
+            let _ = core.drive_loop(op, session, pending).await;
+        });
+    }
+
+    /// Port `prompt`: submit to the session (the acknowledgement is
+    /// the accepted user entry) and spawn the driver. A busy
+    /// session reports `Fault::Busy` without queueing anything.
+    async fn submit_and_drive(&self, text: String) -> ResultOf<ControlReply> {
+        let op = match self.try_op() {
+            Ok(guard) => guard,
+            Err(Fault::Busy) => {
+                // A driver or life-cycle op holds the guard. While
+                // a turn is active the submit could only fail Busy,
+                // so report that now instead of stalling the ack;
+                // between turns the holder is exiting/finishing, so
+                // wait for the guard, bounded by that holder.
+                if self.is_busy() {
+                    return Err(Fault::Busy);
+                }
+                Arc::clone(&self.op_lock).lock_owned().await
+            }
+            Err(fault) => return Err(fault),
+        };
+        let session = self.open_session_arc()?;
+        let (turn_id, through, handle) = session.submit(text).await?;
+        let pending = PendingTurn {
+            turn: turn_id,
+            through,
+            handle,
+        };
+        let Some(core) = self.weak_self().and_then(|weak| weak.upgrade()) else {
+            return Err(Fault::Invalid(
+                "headless is shutting down; accepted turn cannot be driven".to_string(),
+            ));
+        };
+        tokio::spawn(async move {
+            let _ = core.drive_loop(op, session, pending).await;
+        });
+        Ok(ControlReply::Started(turn_id))
+    }
+
+    /// Port `followup`: queue in the session; when the session is
+    /// idle nothing else would drive the queued turn, so kick the
+    /// driver for the first accepted follow-up.
+    async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
+        let session = self.open_session_arc()?;
+        let reply = session.follow_up(text).await?;
+        if !session.is_busy()
+            && let Ok(Some(pending)) = session.take_next_turn().await
+        {
+            self.kick_driver(Arc::clone(&session), pending);
+        }
+        Ok(reply)
+    }
+
+    /// Port `resume_followups`: unpause in the session; if that
+    /// accepted a turn immediately, drive it.
+    async fn port_resume_follow_ups(&self) -> ResultOf<()> {
+        let session = self.open_session_arc()?;
+        if let Some(pending) = session.resume_follow_ups().await? {
+            self.kick_driver(Arc::clone(&session), pending);
+        }
+        Ok(())
+    }
+
     /// Manual compaction at idle: the selected manager summarizes
     /// through the injected direct model, the summary is appended
     /// through the idle appender, and this waits until that append
@@ -942,7 +1371,7 @@ impl PersistentHeadless {
             &loaded,
             &session,
             self.session_epoch(),
-            self.idle_appender(self.session_epoch()),
+            self.idle_appender(self.session_epoch(), None),
         );
         let through = session.confirmed_through();
         // Box-pinned for the same reason as in `turn`: the
@@ -994,6 +1423,295 @@ impl PersistentHeadless {
             }
         }
         Ok(pos)
+    }
+
+    // -- command registry -----------------------------------------------
+    //
+    // Invocation is kept separate from literal turn submission: a
+    // command never submits a chat entry through `turn`. The
+    // registry `Arc` is cloned out of state and neither a session
+    // handle nor the operation guard is held across the handler's
+    // await, so a built-in `fork`/`reload` can tear the session down
+    // (and `Arc::try_unwrap` it) while the invocation is in flight;
+    // the life-cycle bindings take the operation guard themselves.
+
+    /// Selected command definitions for the current VM generation
+    /// (built-ins as resolved, plus committed plugin commands).
+    /// Empty when no VM is open.
+    pub fn command_definitions(&self) -> Vec<CommandDefinition> {
+        self.command_registry()
+            .map(|registry| registry.definitions().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// The selected definition for one command name, if any.
+    pub fn command_definition(&self, name: &str) -> Option<CommandDefinition> {
+        self.command_registry()
+            .and_then(|registry| registry.definition(name).cloned())
+    }
+
+    /// Registry resolution diagnostics (conflicts, unknown explicit
+    /// choices) for the current generation. The same messages are
+    /// routed into [`Self::diagnostics`] at VM open.
+    pub fn command_diagnostics(&self) -> Vec<String> {
+        self.command_registry()
+            .map(|registry| registry.diagnostics().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Registry role conflicts for the current generation.
+    pub fn command_conflicts(&self) -> Vec<CommandConflict> {
+        self.command_registry()
+            .map(|registry| registry.conflicts().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Invoke a session-target command by name. Unknown names,
+    /// frontend-target commands, unbound built-ins, and calls with
+    /// no VM open report [`InvokeOutcome::Unavailable`]; too few
+    /// arguments report [`InvokeOutcome::MissingArgs`].
+    pub async fn invoke_command(
+        &self,
+        name: &str,
+        arguments: Vec<String>,
+    ) -> ResultOf<InvokeOutcome> {
+        match self.command_registry() {
+            Some(registry) => self.invoke_tracked(registry.invoke(name, &arguments)).await,
+            None => Ok(InvokeOutcome::Unavailable),
+        }
+    }
+
+    /// Run one registry invocation while tracking every position
+    /// it appends through the idle appender, then wait for those
+    /// positions to be confirmed before reporting the outcome.
+    /// Acceptance is synchronous but the session writer confirms
+    /// asynchronously, so without this barrier a command that
+    /// appends (a plugin's `record_extension`) can report
+    /// success — and a CLI can exit — before the entry is
+    /// durable. The tracker is scoped to this invocation and
+    /// holds session clones only for sessions actually appended
+    /// to; no session is held across the handler itself, so a
+    /// handler performing fork/reload switches untouched, stale
+    /// appends already refuse on epoch, and pre-switch appends
+    /// settle on the session they were accepted into (kept alive
+    /// by the tracker until settled). A save fault while
+    /// settling propagates (retiring the VM/session when it is
+    /// still the current one, exactly like a failed turn).
+    async fn invoke_tracked<T>(&self, run: impl Future<Output = ResultOf<T>>) -> ResultOf<T> {
+        let tracker: AppendTracker = Arc::new(Mutex::new(Vec::new()));
+        // Scoped to this invocation's polling only: the services
+        // factory captures this tracker when dispatch builds the
+        // callback's services, and no other invocation, completion,
+        // or concurrent caller can observe or inherit it. If this
+        // future is dropped mid-invocation, the scope and tracker
+        // drop with it — nothing is registered anywhere to leak.
+        let outcome = INVOCATION_APPENDS.scope(Arc::clone(&tracker), run).await;
+        let settle = self.settle_tracked_appends(&tracker).await;
+        match (outcome, settle) {
+            (_, Err(fault @ Fault::Save(_))) => Err(fault),
+            (Err(fault), _) => Err(fault),
+            (_, Err(fault)) => Err(fault),
+            (Ok(value), Ok(())) => Ok(value),
+        }
+    }
+
+    /// Wait for every tracked append to confirm. On a save fault
+    /// for the still-current session, retire the VM/session
+    /// first (mirroring turn/compact handling) and propagate;
+    /// a faulted session a fork/reload already replaced is only
+    /// propagated, never allowed to retire its successor.
+    async fn settle_tracked_appends(&self, tracker: &AppendTracker) -> ResultOf<()> {
+        let mut entries = std::mem::take(&mut *tracker.lock().unwrap());
+        while let Some((session, pos)) = entries.pop() {
+            match session.wait_confirmed(pos).await {
+                Ok(()) => {}
+                Err(fault @ Fault::Save(_)) => {
+                    let current = self
+                        .session()
+                        .map(|current| Arc::ptr_eq(&current, &session))
+                        .unwrap_or(false);
+                    if current {
+                        self.begin_retirement();
+                        drop(entries);
+                        drop(session);
+                        self.finish_retirement().await;
+                    }
+                    return Err(fault);
+                }
+                Err(fault) => return Err(fault),
+            }
+        }
+        Ok(())
+    }
+
+    /// Invoke a frontend-target command, handing it the current
+    /// composer draft so the handler may return a replacement.
+    pub async fn invoke_frontend_command(
+        &self,
+        name: &str,
+        arguments: Vec<String>,
+        draft: Option<&str>,
+    ) -> ResultOf<FrontendInvokeOutcome> {
+        match self.command_registry() {
+            Some(registry) => {
+                self.invoke_tracked(registry.invoke_frontend(name, &arguments, draft))
+                    .await
+            }
+            None => Ok(FrontendInvokeOutcome::Unavailable),
+        }
+    }
+
+    /// Argument completions for a command, from the selected
+    /// definition's static list or dynamic completer, run with
+    /// services bound to the current session. Empty when no VM is
+    /// open or the command offers no completions.
+    pub async fn complete_command_argument(
+        &self,
+        name: &str,
+        prefix: &str,
+        preceding: Vec<String>,
+    ) -> ResultOf<Vec<String>> {
+        let Some(registry) = self.command_registry() else {
+            return Ok(Vec::new());
+        };
+        let services = self.command_services()();
+        registry
+            .complete_argument(name, prefix, &preceding, services)
+            .await
+    }
+}
+
+/// Production terminal port over the persistent headless.
+///
+/// `attach`/`page`/`invoke` delegate to the session/registry
+/// without holding the operation guard; `prompt` is acknowledged
+/// on acceptance and driven by a spawned driver (see
+/// `drive_loop`); `steer`/`followup`/`interrupt` are the session's
+/// own inbox controls, so unmatched controls error and the
+/// terminal keeps the draft. `Arc<PersistentHeadless>` is supplied
+/// to `terminal::run_terminal`/`run_real`.
+impl crate::terminal::SessionPort for PersistentHeadless {
+    fn attach(&self) -> crate::contracts::Pending<'_, ResultOf<crate::terminal::Attached>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let session = core.open_session_arc()?;
+            let attachment = session.attach().await?;
+            Ok(crate::terminal::Attached {
+                snapshot: attachment.snapshot,
+                source: Box::new(crate::terminal::ReceiverSource(attachment.receiver)),
+            })
+        })
+    }
+
+    fn page(
+        &self,
+        session: Option<crate::contracts::SessionId>,
+        through: Pos,
+        cursor: Pos,
+        limit: usize,
+    ) -> Pending<'_, ResultOf<crate::contracts::Page>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let handle = core.open_session_arc()?;
+            handle.page(session, through, cursor, limit).await
+        })
+    }
+
+    fn invoke(&self, name: &str, arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
+        let core = Arc::clone(&self.core);
+        let name = name.to_string();
+        Box::pin(async move { core.invoke_command(&name, arguments).await })
+    }
+
+    fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { Ok(core.command_definitions()) })
+    }
+
+    fn complete_argument(
+        &self,
+        name: &str,
+        prefix: &str,
+        preceding: Vec<String>,
+    ) -> Pending<'_, ResultOf<Vec<String>>> {
+        let core = Arc::clone(&self.core);
+        let name = name.to_string();
+        let prefix = prefix.to_string();
+        Box::pin(async move {
+            core.complete_command_argument(&name, &prefix, preceding)
+                .await
+        })
+    }
+
+    fn ui_command(
+        &self,
+        name: &str,
+        arguments: Vec<String>,
+        draft: String,
+    ) -> Pending<'_, ResultOf<Option<String>>> {
+        let core = Arc::clone(&self.core);
+        let name = name.to_string();
+        Box::pin(async move {
+            match core
+                .invoke_frontend_command(&name, arguments, Some(&draft))
+                .await?
+            {
+                FrontendInvokeOutcome::Handled { replacement_draft } => Ok(replacement_draft),
+                FrontendInvokeOutcome::MissingArgs => {
+                    Err(Fault::Invalid(format!("/{name} needs arguments")))
+                }
+                FrontendInvokeOutcome::Unavailable => {
+                    Err(Fault::Invalid(format!("/{name} unavailable")))
+                }
+            }
+        })
+    }
+
+    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.submit_and_drive(text).await })
+    }
+
+    fn steer(
+        &self,
+        turn: crate::contracts::TurnId,
+        text: String,
+    ) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let session = core.open_session_arc()?;
+            session.steer(turn, text).await
+        })
+    }
+
+    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.port_follow_up(text).await })
+    }
+
+    fn interrupt(&self, turn: crate::contracts::TurnId) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let session = core.open_session_arc()?;
+            session.interrupt(turn).await
+        })
+    }
+
+    fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.port_resume_follow_ups().await })
+    }
+
+    fn remove_followup(&self, index: usize) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let session = core.open_session_arc()?;
+            session.remove_follow_up(index).await
+        })
+    }
+
+    fn session_id(&self) -> Option<crate::contracts::SessionId> {
+        HeadlessCore::session_id(&self.core)
     }
 }
 

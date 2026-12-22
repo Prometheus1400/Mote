@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -6,9 +7,11 @@ use tokio::task::{JoinError, JoinHandle};
 
 use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
-    ActiveTurn, Entry, Event, ExtensionEntry, Fault, HistoryView, JsonValue, Next, Observe,
-    OpenedSession, Outcome, Page, Pending, Pos, Preview, Record, ResultOf, SessionBackend,
-    SessionId, Status, StepEnd, Store, TurnId,
+    ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, CommandHandler,
+    ControlReply, Entry, Event, ExtensionEntry, Fault, HistoryView, InvokeOutcome, JsonValue,
+    LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe, OpenedSession,
+    Outcome, Page, Pending, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf,
+    SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, TurnId,
 };
 use crate::store::BackendWriter;
 
@@ -41,6 +44,43 @@ enum Command {
     Retrying {
         turn: TurnId,
     },
+    CallReport {
+        turn: TurnId,
+        report: CallReport,
+    },
+    Steer {
+        turn: TurnId,
+        text: String,
+        reply: oneshot::Sender<ResultOf<ControlReply>>,
+    },
+    FollowUp {
+        text: String,
+        reply: oneshot::Sender<ResultOf<ControlReply>>,
+    },
+    Cancel {
+        turn: TurnId,
+        reply: oneshot::Sender<ResultOf<ControlReply>>,
+    },
+    ResumeFollowUps {
+        reply: oneshot::Sender<ResultOf<Option<PendingTurn>>>,
+    },
+    TakeNextTurn {
+        reply: oneshot::Sender<ResultOf<Option<PendingTurn>>>,
+    },
+    RemoveFollowUp {
+        index: usize,
+        reply: oneshot::Sender<ResultOf<String>>,
+    },
+    ClearFollowUps {
+        reply: oneshot::Sender<ResultOf<usize>>,
+    },
+    SetPhase {
+        turn: TurnId,
+        phase: Phase,
+    },
+    Attach {
+        reply: oneshot::Sender<ResultOf<Attachment>>,
+    },
     ExternalAppend {
         entry: Entry,
         reply: oneshot::Sender<ResultOf<Pos>>,
@@ -65,18 +105,26 @@ enum HeldEnd {
         fault: Fault,
         reply: oneshot::Sender<ResultOf<Next>>,
     },
+    Interrupted {
+        through: Pos,
+        reply: oneshot::Sender<ResultOf<Next>>,
+    },
 }
 
 impl HeldEnd {
     fn through(&self) -> Pos {
         match self {
-            HeldEnd::Answer { through, .. } | HeldEnd::Failed { through, .. } => *through,
+            HeldEnd::Answer { through, .. }
+            | HeldEnd::Failed { through, .. }
+            | HeldEnd::Interrupted { through, .. } => *through,
         }
     }
 
     fn reply(self) -> oneshot::Sender<ResultOf<Next>> {
         match self {
-            HeldEnd::Answer { reply, .. } | HeldEnd::Failed { reply, .. } => reply,
+            HeldEnd::Answer { reply, .. }
+            | HeldEnd::Failed { reply, .. }
+            | HeldEnd::Interrupted { reply, .. } => reply,
         }
     }
 }
@@ -92,6 +140,7 @@ pub struct Session {
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
     active: Arc<AtomicBool>,
+    command_handler: Arc<Mutex<Option<Arc<dyn CommandHandler>>>>,
 }
 
 /// In-memory session: accepted entries stay in the local window and reads
@@ -169,6 +218,9 @@ fn start_inner(
         writer_tx,
         report_rx,
         save_rx.clone(),
+        // Weak: the inbox must not keep its own command channel alive
+        // after the session and every turn handle are dropped.
+        cmd_tx.downgrade(),
     ));
     let writer = tokio::spawn(writer_task(store, writer_rx, report_tx, save_tx));
 
@@ -183,6 +235,7 @@ fn start_inner(
         backend,
         session_id,
         active,
+        command_handler: Arc::new(Mutex::new(None)),
     }
 }
 
@@ -197,6 +250,206 @@ impl Session {
             })
             .map_err(|_| self.closed_fault())?;
         reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Queue corrective input for the active turn's next step
+    /// boundary: steering is held until the current tool batch (or
+    /// workflow feedback, or an answer) ends, then recorded once as a
+    /// user entry before that boundary's continuation. Returns
+    /// [`ControlReply::Queued`]. An unmatched, stopping, or already
+    /// finishing turn is an error and the caller keeps its input.
+    pub async fn steer(&self, turn: TurnId, text: String) -> ResultOf<ControlReply> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Steer {
+                turn,
+                text,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Queue input for a later turn. Follow-ups live only in memory:
+    /// they start, one at a time, after the current turn's completion
+    /// is confirmed — and only while not paused. Returns
+    /// [`ControlReply::QueuedForLater`].
+    pub async fn follow_up(&self, text: String) -> ResultOf<ControlReply> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::FollowUp {
+                text,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Alias for [`Session::follow_up`] matching the frontend port
+    /// vocabulary.
+    pub async fn followup(&self, text: String) -> ResultOf<ControlReply> {
+        self.follow_up(text).await
+    }
+
+    /// Request cancellation of the active turn: dispatch stops, the
+    /// turn's cancel token fires (signalling pending operations), and
+    /// the interruption is published only after the save barrier.
+    /// Follow-ups pause until resumed or removed. Once the final
+    /// step is saving, cancellation is ignored (an error here) and
+    /// the original outcome is published. Returns
+    /// [`ControlReply::Stopping`] when accepted.
+    pub async fn cancel(&self, turn: TurnId) -> ResultOf<ControlReply> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Cancel {
+                turn,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Alias for [`Session::cancel`] matching the frontend port
+    /// vocabulary.
+    pub async fn interrupt(&self, turn: TurnId) -> ResultOf<ControlReply> {
+        self.cancel(turn).await
+    }
+
+    /// Unpause follow-ups. When idle, accepts the first queued
+    /// follow-up into history and returns it ready to run; while a
+    /// turn is active it only clears the pause.
+    pub async fn resume_follow_ups(&self) -> ResultOf<Option<PendingTurn>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::ResumeFollowUps { reply: reply_tx })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Take the next follow-up turn the session has accepted into
+    /// history, if one is ready. The driving loop calls this after a
+    /// turn closes (and once at startup): `None` means no unpaused
+    /// follow-up is waiting. When idle with unpaused follow-ups
+    /// queued, the first is accepted and returned.
+    pub async fn take_next_turn(&self) -> ResultOf<Option<PendingTurn>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::TakeNextTurn { reply: reply_tx })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Remove the follow-up at `index` from the in-memory queue and
+    /// return its text. Follow-ups already accepted as a turn are not
+    /// removable; cancel that turn instead.
+    pub async fn remove_follow_up(&self, index: usize) -> ResultOf<String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::RemoveFollowUp {
+                index,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Drop every queued follow-up, returning how many were removed.
+    pub async fn clear_follow_ups(&self) -> ResultOf<usize> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::ClearFollowUps { reply: reply_tx })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Atomically capture the attach snapshot and register a bounded
+    /// live receiver. Both happen while the inbox handles this one
+    /// command, before any history read is awaited: records accepted
+    /// at or below `snapshot.through` are read back through
+    /// [`Session::page`], later records arrive on the receiver.
+    pub async fn attach(&self) -> ResultOf<Attachment> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Attach { reply: reply_tx })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// One bounded page of accepted history, read off the inbox (the
+    /// inbox never blocks on it). `session` is the identity from the
+    /// attach snapshot and must match this session. `through` is the
+    /// snapshot bound (clamped to the accepted maximum); `cursor` is
+    /// the next unread position (1 initially, then the previous page's
+    /// `next`). Pages include accepted-but-unconfirmed records;
+    /// `limit` is clamped to [`MAX_PAGE_ENTRIES`].
+    pub async fn page(
+        &self,
+        session: Option<SessionId>,
+        through: Pos,
+        cursor: Pos,
+        limit: usize,
+    ) -> ResultOf<Page> {
+        if session != self.session_id {
+            return Err(Fault::Invalid(
+                "page session does not match this session".into(),
+            ));
+        }
+        if limit == 0 {
+            return Err(Fault::Invalid("page limit must be positive".into()));
+        }
+        if cursor == 0 {
+            return Err(Fault::Invalid("page cursor must be positive".into()));
+        }
+        let accepted = self
+            .history
+            .lock()
+            .expect("accepted records lock poisoned")
+            .accepted_max();
+        let through = through.min(accepted);
+        if cursor > through.saturating_add(1) {
+            return Err(Fault::Invalid(format!(
+                "page cursor {cursor} is beyond through {through}"
+            )));
+        }
+        if cursor > through {
+            return Ok(Page {
+                records: Vec::new(),
+                next: None,
+            });
+        }
+        let view = bound_view(
+            Arc::clone(&self.history),
+            Arc::clone(&self.confirmed),
+            self.backend.clone(),
+            self.session_id.clone(),
+            through,
+        );
+        view.read_page(cursor, through, limit.min(MAX_PAGE_ENTRIES))
+            .await
+    }
+
+    /// Install the shared-registry handler that [`Session::invoke`]
+    /// dispatches to. Until one is installed, invocations report
+    /// [`InvokeOutcome::Unavailable`].
+    pub fn set_command_handler(&self, handler: Arc<dyn CommandHandler>) {
+        *self
+            .command_handler
+            .lock()
+            .expect("command handler lock poisoned") = Some(handler);
+    }
+
+    /// Invoke a named command with literal arguments through the
+    /// installed handler. Creates no chat entry and starts no turn.
+    pub async fn invoke(&self, name: &str, arguments: Vec<String>) -> ResultOf<InvokeOutcome> {
+        let handler = self
+            .command_handler
+            .lock()
+            .expect("command handler lock poisoned")
+            .clone();
+        match handler {
+            Some(handler) => handler.invoke(name, &arguments).await,
+            None => Ok(InvokeOutcome::Unavailable),
+        }
     }
 
     /// Fixed read-only view through `through` (clamped to accepted).
@@ -421,6 +674,7 @@ struct TurnHandle {
     confirmed: Arc<AtomicU64>,
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
+    cancel: CancelToken,
 }
 
 impl ActiveTurn for TurnHandle {
@@ -475,6 +729,13 @@ impl ActiveTurn for TurnHandle {
         let _ = self.tx.send(Command::Retrying { turn: self.turn });
     }
 
+    fn report_call(&self, report: CallReport) {
+        let _ = self.tx.send(Command::CallReport {
+            turn: self.turn,
+            report,
+        });
+    }
+
     fn check_active(&self) -> Pending<'_, ResultOf<()>> {
         let tx = self.tx.clone();
         let turn = self.turn;
@@ -487,6 +748,17 @@ impl ActiveTurn for TurnHandle {
             .map_err(|_| Fault::StaleTurn)?;
             reply_rx.await.map_err(|_| Fault::StaleTurn)?
         })
+    }
+
+    fn cancel_token(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        let _ = self.tx.send(Command::SetPhase {
+            turn: self.turn,
+            phase,
+        });
     }
 }
 
@@ -742,6 +1014,32 @@ struct InboxState {
     save_fault: Option<Fault>,
     active_flag: Arc<AtomicBool>,
     confirmed_tx: watch::Sender<Pos>,
+    step: u64,
+    attempt: u64,
+    partial_text: String,
+    provisional_tool: Option<String>,
+    calls: Vec<CallActivity>,
+    phase: Phase,
+    turn_cancel: Option<CancelToken>,
+    cancelling: bool,
+    /// Steering queued for the active turn's next boundary.
+    steering: VecDeque<String>,
+    /// Follow-ups waiting for a later turn (in memory only).
+    follow_ups: VecDeque<String>,
+    follow_ups_paused: bool,
+    /// A resume arrived while this turn was cancelling; the pending
+    /// interruption must not re-pause the queue.
+    resume_requested: bool,
+    /// A follow-up already accepted into history, awaiting handoff
+    /// via `take_next_turn`.
+    ready_turn: Option<PendingTurn>,
+    subscribers: Vec<Subscriber>,
+}
+
+struct Subscriber {
+    reliable: mpsc::Sender<LiveEvent>,
+    slot: Arc<PreviewSlot>,
+    overflow: Arc<AtomicBool>,
 }
 
 impl InboxState {
@@ -772,6 +1070,20 @@ impl InboxState {
             save_fault: None,
             active_flag,
             confirmed_tx,
+            step: 0,
+            attempt: 0,
+            partial_text: String::new(),
+            provisional_tool: None,
+            calls: Vec::new(),
+            phase: Phase::Idle,
+            turn_cancel: None,
+            cancelling: false,
+            steering: VecDeque::new(),
+            follow_ups: VecDeque::new(),
+            follow_ups_paused: false,
+            resume_requested: false,
+            ready_turn: None,
+            subscribers: Vec::new(),
         }
     }
 
@@ -794,6 +1106,215 @@ impl InboxState {
         );
     }
 
+    /// Undelivered input: steering for the active turn, then
+    /// follow-ups waiting for later turns.
+    fn pending_snapshot(&self) -> Vec<String> {
+        self.steering
+            .iter()
+            .chain(self.follow_ups.iter())
+            .cloned()
+            .collect()
+    }
+
+    fn publish_pending(&mut self) {
+        self.broadcast_reliable(LiveEvent::PendingInput {
+            pending_input: self.pending_snapshot(),
+        });
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let running = self.active.is_some() || self.held.is_some();
+        Snapshot {
+            session: self.session_id.clone(),
+            turn: self.active,
+            phase: if self.held.is_some() {
+                Phase::Closing
+            } else if self.active.is_some() {
+                self.phase
+            } else {
+                Phase::Idle
+            },
+            step: if running { self.step } else { 0 },
+            attempt: if running { self.attempt } else { 0 },
+            through: self.accepted_max(),
+            confirmed_through: self.confirmed_through,
+            pending_input: self.pending_snapshot(),
+            partial_reply: self.partial_text.clone(),
+            provisional_tool: self.provisional_tool.clone(),
+            calls: self.calls.clone(),
+        }
+    }
+
+    fn begin_turn(&mut self) {
+        self.step = 1;
+        self.attempt = 1;
+        self.partial_text.clear();
+        self.provisional_tool = None;
+        self.calls.clear();
+        self.phase = Phase::Preparing;
+        self.turn_cancel = Some(CancelToken::new());
+        self.cancelling = false;
+        self.resume_requested = false;
+        self.steering.clear();
+    }
+
+    fn next_step(&mut self) {
+        self.step += 1;
+        self.attempt = 1;
+        self.partial_text.clear();
+        self.provisional_tool = None;
+        self.calls.clear();
+        self.clear_preview_slots();
+    }
+
+    fn clear_finished_turn(&mut self) {
+        self.step = 0;
+        self.attempt = 0;
+        self.partial_text.clear();
+        self.provisional_tool = None;
+        self.calls.clear();
+        self.phase = Phase::Idle;
+        self.turn_cancel = None;
+        self.cancelling = false;
+        self.resume_requested = false;
+        self.steering.clear();
+        self.clear_preview_slots();
+    }
+
+    fn make_handle(&self, turn: TurnId, tx: mpsc::UnboundedSender<Command>) -> Arc<dyn ActiveTurn> {
+        Arc::new(TurnHandle {
+            turn,
+            tx,
+            history: Arc::clone(&self.history),
+            confirmed: Arc::clone(&self.confirmed),
+            backend: self.backend.clone(),
+            session_id: self.session_id.clone(),
+            cancel: self.turn_cancel.clone().unwrap_or_default(),
+        }) as Arc<dyn ActiveTurn>
+    }
+
+    /// Record queued steering for this turn, once each, returning the
+    /// newest accepted position.
+    fn drain_steering(
+        &mut self,
+        turn: TurnId,
+        writer_tx: &mpsc::UnboundedSender<Record>,
+    ) -> ResultOf<Pos> {
+        let mut through = self.accepted_max();
+        let mut drained = false;
+        while let Some(text) = self.steering.pop_front() {
+            through = self.accept(turn, turn, Entry::User(text), writer_tx)?;
+            drained = true;
+        }
+        if drained {
+            self.publish_pending();
+        }
+        Ok(through)
+    }
+
+    /// Accept the first unpaused follow-up as a new turn awaiting
+    /// handoff. Caller guarantees no turn is active or held.
+    fn start_next_followup(
+        &mut self,
+        writer_tx: &mpsc::UnboundedSender<Record>,
+        turn_tx: &mpsc::WeakUnboundedSender<Command>,
+    ) -> bool {
+        if self.active.is_some()
+            || self.held.is_some()
+            || self.follow_ups_paused
+            || self.save_fault.is_some()
+        {
+            return false;
+        }
+        let Some(turn_tx) = turn_tx.upgrade() else {
+            return false;
+        };
+        let Some(text) = self.follow_ups.pop_front() else {
+            return false;
+        };
+        let id = self.next_turn_id;
+        self.next_turn_id += 1;
+        self.last_turn_id = id;
+        self.active = Some(id);
+        self.sync_active_flag();
+        self.begin_turn();
+        match self.accept(id, id, Entry::User(text), writer_tx) {
+            Ok(pos) => {
+                let handle = self.make_handle(id, turn_tx);
+                self.ready_turn = Some(PendingTurn {
+                    turn: id,
+                    through: pos,
+                    handle,
+                });
+                self.publish_pending();
+                true
+            }
+            Err(_) => {
+                self.active = None;
+                self.sync_active_flag();
+                self.clear_finished_turn();
+                false
+            }
+        }
+    }
+
+    fn broadcast_reliable(&mut self, event: LiveEvent) {
+        let mut index = 0;
+        while index < self.subscribers.len() {
+            match self.subscribers[index].reliable.try_send(event.clone()) {
+                Ok(()) => index += 1,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.subscribers[index]
+                        .overflow
+                        .store(true, Ordering::SeqCst);
+                    self.subscribers.remove(index);
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.subscribers.remove(index);
+                }
+            }
+        }
+    }
+
+    fn broadcast_preview(&mut self, event: LiveEvent) {
+        for subscriber in &self.subscribers {
+            subscriber.slot.offer(Some(event.clone()));
+        }
+    }
+
+    fn clear_preview_slots(&mut self) {
+        for subscriber in &self.subscribers {
+            subscriber.slot.offer(None);
+        }
+    }
+
+    fn apply_call_report(&mut self, report: &CallReport) -> CallActivity {
+        let incoming = match report {
+            CallReport::Provisional {
+                id,
+                name,
+                parent,
+                preview,
+            } => CallActivity {
+                id: id.clone(),
+                name: name.clone(),
+                parent: parent.clone(),
+                state: CallState::Provisional,
+                preview: Some(preview.clone()),
+                outcome: None,
+            },
+            CallReport::Settled { outcome, parent } => CallActivity {
+                id: outcome.id.clone(),
+                name: String::new(),
+                parent: parent.clone(),
+                state: CallState::Settled,
+                preview: None,
+                outcome: Some(outcome.clone()),
+            },
+        };
+        merge_call(&mut self.calls, incoming)
+    }
+
     fn sync_save_fault(&mut self, save_rx: &watch::Receiver<Option<Fault>>) {
         if self.save_fault.is_some() {
             return;
@@ -812,15 +1333,71 @@ impl InboxState {
         if let Some(held) = self.held.take() {
             let _ = held.reply().send(Err(fault.clone()));
         }
-        let turn = self.active_turn_id();
-        if turn != 0 {
-            (self.observe)(turn, Event::Failed(fault));
+        // Stop dispatch cleanly: signal pending operations, finish
+        // the turn without starting queued work. The process is
+        // expected to exit on this failure.
+        if let Some(token) = &self.turn_cancel {
+            token.cancel();
         }
+        let had_turn = self.active.is_some();
+        let turn = self.active_turn_id();
+        if had_turn {
+            self.active = None;
+            self.last_turn_id = turn;
+            self.sync_active_flag();
+            self.clear_finished_turn();
+        }
+        // A real turn's failure is observed and broadcast under its
+        // id. An idle failure has no turn to observe against, but
+        // live subscribers still get exactly one terminal Failed
+        // (turn 0 sentinel) instead of hanging.
+        let live_turn = if had_turn { turn } else { 0 };
+        if had_turn {
+            (self.observe)(turn, Event::Failed(fault.clone()));
+        }
+        self.broadcast_reliable(LiveEvent::Failed {
+            turn: live_turn,
+            fault,
+        });
+    }
+
+    /// Record a writer confirmation: advance the confirmed
+    /// position, observe `Confirmed`, and broadcast it live (turn
+    /// 0 sentinel on the live stream when idle). Returns true when
+    /// the ack advanced the confirmed position.
+    fn apply_confirmed(&mut self, ack: Pos) -> bool {
+        if ack <= self.confirmed_through {
+            return false;
+        }
+        self.confirmed_through = ack;
+        self.confirmed.store(ack, Ordering::SeqCst);
+        let _ = self.confirmed_tx.send(ack);
+        if self.release_on_ack {
+            self.history
+                .lock()
+                .expect("accepted records lock poisoned")
+                .drop_through(ack);
+        }
+        let turn = self.active_turn_id();
+        (self.observe)(turn, Event::Confirmed(ack));
+        // Idle confirmations (external appends) use the turn 0 live
+        // sentinel; observe keeps the last turn id.
+        let live_turn = if self.active.is_some() || self.held.is_some() {
+            turn
+        } else {
+            0
+        };
+        self.broadcast_reliable(LiveEvent::Confirmed {
+            turn: live_turn,
+            through: ack,
+        });
+        true
     }
 
     fn accept(
         &mut self,
         turn: TurnId,
+        live_turn: TurnId,
         entry: Entry,
         writer_tx: &mpsc::UnboundedSender<Record>,
     ) -> ResultOf<Pos> {
@@ -833,6 +1410,7 @@ impl InboxState {
             .lock()
             .expect("accepted records lock poisoned")
             .push(record.clone());
+        let accepted_record = record.clone();
         if writer_tx.send(record).is_err() {
             self.history
                 .lock()
@@ -844,10 +1422,18 @@ impl InboxState {
         }
         self.next_pos += 1;
         (self.observe)(turn, Event::Accepted(pos));
+        self.broadcast_reliable(LiveEvent::Accepted {
+            turn: live_turn,
+            record: accepted_record,
+        });
         Ok(pos)
     }
 
-    fn resolve_held(&mut self) {
+    fn resolve_held(
+        &mut self,
+        writer_tx: &mpsc::UnboundedSender<Record>,
+        turn_tx: &mpsc::WeakUnboundedSender<Command>,
+    ) {
         let Some(through) = self.held.as_ref().map(HeldEnd::through) else {
             return;
         };
@@ -856,12 +1442,21 @@ impl InboxState {
         }
         let held = self.held.take().expect("held end present");
         match held {
-            HeldEnd::Answer { through, reply } => self.finish_answer(through, reply),
+            HeldEnd::Answer { through, reply } => {
+                self.finish_answer(through, reply, writer_tx, turn_tx)
+            }
             HeldEnd::Failed { fault, reply, .. } => self.finish_failed(fault, reply),
+            HeldEnd::Interrupted { through, reply } => self.finish_interrupted(through, reply),
         }
     }
 
-    fn finish_answer(&mut self, through: Pos, reply: oneshot::Sender<ResultOf<Next>>) {
+    fn finish_answer(
+        &mut self,
+        through: Pos,
+        reply: oneshot::Sender<ResultOf<Next>>,
+        writer_tx: &mpsc::UnboundedSender<Record>,
+        turn_tx: &mpsc::WeakUnboundedSender<Command>,
+    ) {
         let Some(turn) = self.active.take() else {
             let _ = reply.send(Err(Fault::StaleTurn));
             return;
@@ -869,6 +1464,26 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Completed(through));
+        self.broadcast_reliable(LiveEvent::Completed { turn, through });
+        self.clear_finished_turn();
+        let _ = reply.send(Ok(Next::Closed));
+        // Confirmed completion is the only automatic start: accept
+        // the next follow-up (unless paused) as a ready turn.
+        self.start_next_followup(writer_tx, turn_tx);
+    }
+
+    fn finish_interrupted(&mut self, through: Pos, reply: oneshot::Sender<ResultOf<Next>>) {
+        let Some(turn) = self.active.take() else {
+            let _ = reply.send(Err(Fault::StaleTurn));
+            return;
+        };
+        self.last_turn_id = turn;
+        self.sync_active_flag();
+        (self.observe)(turn, Event::Interrupted(through));
+        self.broadcast_reliable(LiveEvent::Interrupted { turn, through });
+        // Follow-ups pause until an explicit resume or removal.
+        self.follow_ups_paused = !self.resume_requested;
+        self.clear_finished_turn();
         let _ = reply.send(Ok(Next::Closed));
     }
 
@@ -880,8 +1495,46 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Failed(fault.clone()));
+        self.broadcast_reliable(LiveEvent::Failed {
+            turn,
+            fault: fault.clone(),
+        });
+        self.clear_finished_turn();
         let _ = reply.send(Err(fault));
     }
+}
+
+/// Merge one call-activity report into the active step's call list,
+/// returning the merged entry. A settled report always wins; an
+/// accepted report never downgrades a settled call; a provisional
+/// report never downgrades an accepted or settled call.
+fn merge_call(calls: &mut Vec<CallActivity>, incoming: CallActivity) -> CallActivity {
+    let Some(existing) = calls.iter_mut().find(|call| call.id == incoming.id) else {
+        calls.push(incoming.clone());
+        return incoming;
+    };
+    if incoming.parent.is_some() {
+        existing.parent = incoming.parent;
+    }
+    if !incoming.name.is_empty() {
+        existing.name = incoming.name;
+    }
+    if incoming.preview.is_some() {
+        existing.preview = incoming.preview;
+    }
+    match incoming.state {
+        CallState::Settled => {
+            existing.state = CallState::Settled;
+            existing.outcome = incoming.outcome;
+        }
+        CallState::Accepted => {
+            if existing.state != CallState::Settled {
+                existing.state = CallState::Accepted;
+            }
+        }
+        CallState::Provisional => {}
+    }
+    existing.clone()
 }
 
 async fn inbox_task(
@@ -890,6 +1543,7 @@ async fn inbox_task(
     writer_tx: mpsc::UnboundedSender<Record>,
     mut report_rx: mpsc::UnboundedReceiver<Report>,
     save_rx: watch::Receiver<Option<Fault>>,
+    turn_tx: mpsc::WeakUnboundedSender<Command>,
 ) -> ResultOf<()> {
     let mut report_open = true;
 
@@ -901,6 +1555,13 @@ async fn inbox_task(
                         let _ = held.reply().send(Err(Fault::StaleTurn));
                     }
                     drop(writer_tx);
+                    // The last owner may have been dropped precisely
+                    // because it observed a save failure on the watch
+                    // channel, racing this branch against the
+                    // writer's Failed report. Drain the writer's
+                    // remaining reports so a final failure is always
+                    // broadcast before subscribers are dropped.
+                    drain_reports(&mut state, &mut report_rx, &save_rx).await;
                     break;
                 };
                 state.sync_save_fault(&save_rx);
@@ -919,17 +1580,11 @@ async fn inbox_task(
                         state.last_turn_id = id;
                         state.active = Some(id);
                         state.sync_active_flag();
-                        match state.accept(id, Entry::User(text), &writer_tx) {
+                        state.begin_turn();
+                        match state.accept(id, id, Entry::User(text), &writer_tx) {
                             Ok(pos) => {
-                                let handle = Arc::new(TurnHandle {
-                                    turn: id,
-                                    tx: turn_tx,
-                                    history: Arc::clone(&state.history),
-                                    confirmed: Arc::clone(&state.confirmed),
-                                    backend: state.backend.clone(),
-                                    session_id: state.session_id.clone(),
-                                });
-                                let _ = reply.send(Ok((id, pos, handle as Arc<dyn ActiveTurn>)));
+                                let handle = state.make_handle(id, turn_tx);
+                                let _ = reply.send(Ok((id, pos, handle)));
                             }
                             Err(fault) => {
                                 state.active = None;
@@ -938,6 +1593,19 @@ async fn inbox_task(
                         }
                     }
                     Command::Record { turn, entry, reply } => {
+                        let is_assistant = matches!(entry, Entry::Assistant(_));
+                        let accepted_calls: Vec<(String, String)> = match &entry {
+                            Entry::Assistant(reply) => reply
+                                .calls
+                                .iter()
+                                .map(|call| (call.id.clone(), call.name.clone()))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        let settled_outcome: Option<Outcome> = match &entry {
+                            Entry::Tool(outcome) => Some(outcome.clone()),
+                            _ => None,
+                        };
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
                         } else if !state.is_active(turn) {
@@ -945,8 +1613,42 @@ async fn inbox_task(
                         } else if state.held.is_some() {
                             Err(Fault::Busy)
                         } else {
-                            state.accept(turn, entry, &writer_tx)
+                            state.accept(turn, turn, entry, &writer_tx)
                         };
+                        if result.is_ok() {
+                            if is_assistant {
+                                state.partial_text.clear();
+                                state.provisional_tool = None;
+                                state.clear_preview_slots();
+                            }
+                            for (id, name) in accepted_calls {
+                                merge_call(
+                                    &mut state.calls,
+                                    CallActivity {
+                                        id,
+                                        name,
+                                        parent: None,
+                                        state: CallState::Accepted,
+                                        preview: None,
+                                        outcome: None,
+                                    },
+                                );
+                            }
+                            if let Some(outcome) = settled_outcome {
+                                let id = outcome.id.clone();
+                                merge_call(
+                                    &mut state.calls,
+                                    CallActivity {
+                                        id,
+                                        name: String::new(),
+                                        parent: None,
+                                        state: CallState::Settled,
+                                        preview: None,
+                                        outcome: Some(outcome),
+                                    },
+                                );
+                            }
+                        }
                         let _ = reply.send(result);
                     }
                     Command::EndStep { turn, reason, reply } => {
@@ -962,17 +1664,65 @@ async fn inbox_task(
                             let _ = reply.send(Err(Fault::Busy));
                             continue;
                         }
+                        // Cancellation requested before this boundary
+                        // converts it: no further continuation is
+                        // honoured, and the interruption waits for the
+                        // same save barrier as a normal ending.
+                        if state.cancelling
+                            && matches!(
+                                reason,
+                                StepEnd::Tools | StepEnd::Answer | StepEnd::Workflow(_)
+                            )
+                        {
+                            let through = state.accepted_max();
+                            if state.confirmed_through >= through {
+                                state.finish_interrupted(through, reply);
+                            } else {
+                                state.held = Some(HeldEnd::Interrupted { through, reply });
+                            }
+                            continue;
+                        }
                         match reason {
                             StepEnd::Tools => {
-                                let through = state.accepted_max();
-                                let _ = reply.send(Ok(Next::Continue(through)));
+                                match state.drain_steering(turn, &writer_tx) {
+                                    Ok(through) => {
+                                        state.next_step();
+                                        let _ = reply.send(Ok(Next::Continue(through)));
+                                    }
+                                    Err(fault) => {
+                                        let _ = reply.send(Err(fault));
+                                    }
+                                }
                             }
                             StepEnd::Answer => {
+                                if !state.steering.is_empty() {
+                                    // Steering pending at the answer
+                                    // boundary: record it once and
+                                    // continue the turn.
+                                    match state.drain_steering(turn, &writer_tx) {
+                                        Ok(through) => {
+                                            state.next_step();
+                                            let _ = reply.send(Ok(Next::Continue(through)));
+                                        }
+                                        Err(fault) => {
+                                            let _ = reply.send(Err(fault));
+                                        }
+                                    }
+                                } else {
+                                    let through = state.accepted_max();
+                                    if state.confirmed_through >= through {
+                                        state.finish_answer(through, reply, &writer_tx, &turn_tx);
+                                    } else {
+                                        state.held = Some(HeldEnd::Answer { through, reply });
+                                    }
+                                }
+                            }
+                            StepEnd::Interrupted => {
                                 let through = state.accepted_max();
                                 if state.confirmed_through >= through {
-                                    state.finish_answer(through, reply);
+                                    state.finish_interrupted(through, reply);
                                 } else {
-                                    state.held = Some(HeldEnd::Answer { through, reply });
+                                    state.held = Some(HeldEnd::Interrupted { through, reply });
                                 }
                             }
                             StepEnd::Workflow(feedback) => {
@@ -986,7 +1736,7 @@ async fn inbox_task(
                                             "text": fb.text,
                                         }),
                                     });
-                                    match state.accept(turn, entry, &writer_tx) {
+                                    match state.accept(turn, turn, entry, &writer_tx) {
                                         Ok(_) => result = Ok(Next::Continue(state.accepted_max())),
                                         Err(fault) => {
                                             result = Err(fault);
@@ -995,9 +1745,15 @@ async fn inbox_task(
                                     }
                                 }
                                 match result {
-                                    Ok(next) => {
-                                        let _ = reply.send(Ok(next));
-                                    }
+                                    Ok(_) => match state.drain_steering(turn, &writer_tx) {
+                                        Ok(through) => {
+                                            state.next_step();
+                                            let _ = reply.send(Ok(Next::Continue(through)));
+                                        }
+                                        Err(fault) => {
+                                            let _ = reply.send(Err(fault));
+                                        }
+                                    },
                                     Err(fault) => {
                                         let _ = reply.send(Err(fault));
                                     }
@@ -1020,6 +1776,8 @@ async fn inbox_task(
                     Command::CheckActive { turn, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
+                        } else if state.is_active(turn) && state.cancelling {
+                            Err(Fault::Cancelled)
                         } else if state.is_active(turn) {
                             Ok(())
                         } else {
@@ -1034,6 +1792,16 @@ async fn inbox_task(
                         {
                             continue;
                         }
+                        match &preview {
+                            Preview::Text(text) => state.partial_text = text.clone(),
+                            Preview::Tool(text) => state.provisional_tool = Some(text.clone()),
+                        }
+                        state.broadcast_preview(LiveEvent::Preview {
+                            turn,
+                            step: state.step,
+                            attempt: state.attempt,
+                            preview: preview.clone(),
+                        });
                         (state.observe)(turn, Event::Preview(preview));
                     }
                     Command::Retrying { turn } => {
@@ -1043,7 +1811,167 @@ async fn inbox_task(
                         {
                             continue;
                         }
+                        state.attempt += 1;
+                        state.partial_text.clear();
+                        state.provisional_tool = None;
+                        state.clear_preview_slots();
+                        state.broadcast_reliable(LiveEvent::Retrying {
+                            turn,
+                            step: state.step,
+                            attempt: state.attempt,
+                        });
                         (state.observe)(turn, Event::Retrying);
+                    }
+                    Command::CallReport { turn, report } => {
+                        if state.save_fault.is_some()
+                            || state.held.is_some()
+                            || !state.is_active(turn)
+                        {
+                            continue;
+                        }
+                        let call = state.apply_call_report(&report);
+                        state.broadcast_reliable(LiveEvent::Call {
+                            turn,
+                            step: state.step,
+                            attempt: state.attempt,
+                            call,
+                        });
+                    }
+                    Command::Steer { turn, text, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if state.active == Some(turn) && state.held.is_some() {
+                            Err(Fault::Invalid(format!(
+                                "turn {turn} is already finishing; steering is not accepted"
+                            )))
+                        } else if state.active == Some(turn) && state.cancelling {
+                            Err(Fault::Invalid(format!(
+                                "turn {turn} is stopping; steering is not accepted"
+                            )))
+                        } else if state.active == Some(turn) {
+                            state.steering.push_back(text);
+                            state.publish_pending();
+                            Ok(ControlReply::Queued(turn))
+                        } else {
+                            Err(Fault::Invalid(format!("unmatched turn {turn}")))
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::FollowUp { text, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else {
+                            state.follow_ups.push_back(text);
+                            state.publish_pending();
+                            Ok(ControlReply::QueuedForLater)
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::Cancel { turn, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if state.active != Some(turn) {
+                            Err(Fault::Invalid(format!("unmatched turn {turn}")))
+                        } else if state.held.is_some() {
+                            // Final saving has begun: the original
+                            // outcome stands and the token is not fired.
+                            Err(Fault::Invalid(format!(
+                                "turn {turn} is already finishing; cancellation is ignored"
+                            )))
+                        } else {
+                            state.cancelling = true;
+                            state.phase = Phase::Cancelling;
+                            if let Some(token) = &state.turn_cancel {
+                                token.cancel();
+                            }
+                            Ok(ControlReply::Stopping(turn))
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::ResumeFollowUps { reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else {
+                            state.follow_ups_paused = false;
+                            if state.cancelling {
+                                state.resume_requested = true;
+                            }
+                            if state.active.is_none() {
+                                state.start_next_followup(&writer_tx, &turn_tx);
+                            }
+                            Ok(state.ready_turn.take())
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::TakeNextTurn { reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else {
+                            if state.ready_turn.is_none() && state.active.is_none() {
+                                state.start_next_followup(&writer_tx, &turn_tx);
+                            }
+                            Ok(state.ready_turn.take())
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::RemoveFollowUp { index, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if index >= state.follow_ups.len() {
+                            Err(Fault::Invalid(format!(
+                                "no follow-up at index {index}"
+                            )))
+                        } else {
+                            let text = state.follow_ups.remove(index).expect("index checked");
+                            state.publish_pending();
+                            Ok(text)
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::ClearFollowUps { reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else {
+                            let removed = state.follow_ups.len();
+                            state.follow_ups.clear();
+                            if removed > 0 {
+                                state.publish_pending();
+                            }
+                            Ok(removed)
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::SetPhase { turn, phase } => {
+                        if state.is_active(turn)
+                            && state.held.is_none()
+                            && !state.cancelling
+                            && matches!(phase, Phase::Preparing | Phase::Executing)
+                        {
+                            state.phase = phase;
+                        }
+                    }
+                    Command::Attach { reply } => {
+                        if let Some(fault) = state.save_fault.clone() {
+                            // After a fatal save failure a new
+                            // subscriber would miss the terminal
+                            // Failed event and could overflow-hide
+                            // it on reattach; surface the fault here.
+                            let _ = reply.send(Err(fault));
+                            continue;
+                        }
+                        let (reliable_tx, reliable_rx) = mpsc::channel(LIVE_CAPACITY);
+                        let slot = Arc::new(PreviewSlot::new());
+                        let overflow = Arc::new(AtomicBool::new(false));
+                        state.subscribers.push(Subscriber {
+                            reliable: reliable_tx,
+                            slot: Arc::clone(&slot),
+                            overflow: Arc::clone(&overflow),
+                        });
+                        let attachment = Attachment {
+                            snapshot: state.snapshot(),
+                            receiver: LiveReceiver::new(reliable_rx, slot, overflow),
+                        };
+                        let _ = reply.send(Ok(attachment));
                     }
                     Command::ExternalAppend { entry, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
@@ -1051,18 +1979,28 @@ async fn inbox_task(
                         } else if state.active.is_some() || state.held.is_some() {
                             Err(Fault::Busy)
                         } else {
+                            // Idle appends belong to no turn: on the
+                            // live stream they carry the turn 0
+                            // sentinel so they never light up a
+                            // finished turn's spinner. The reliable
+                            // observe stream keeps the last turn id.
                             let turn = state.active_turn_id();
-                            state.accept(turn, entry, &writer_tx)
+                            state.accept(turn, 0, entry, &writer_tx)
                         };
                         let _ = reply.send(result);
                     }
                     Command::Shutdown { reply } => {
+                        state.sync_save_fault(&save_rx);
                         if state.save_fault.is_none()
                             && let Some(held) = state.held.take()
                         {
                             let _ = held.reply().send(Err(Fault::StaleTurn));
                         }
                         drop(writer_tx);
+                        // A failure persisted by a still-running
+                        // writer must reach live subscribers before
+                        // this receiver closes.
+                        drain_reports(&mut state, &mut report_rx, &save_rx).await;
                         let result = match state.save_fault.clone() {
                             Some(fault) => Err(fault),
                             None => Ok(()),
@@ -1086,20 +2024,8 @@ async fn inbox_task(
                         if state.save_fault.is_some() {
                             continue;
                         }
-                        if ack > state.confirmed_through {
-                            state.confirmed_through = ack;
-                            state.confirmed.store(ack, Ordering::SeqCst);
-                            let _ = state.confirmed_tx.send(ack);
-                            if state.release_on_ack {
-                                state
-                                    .history
-                                    .lock()
-                                    .expect("accepted records lock poisoned")
-                                    .drop_through(ack);
-                            }
-                            let turn = state.active_turn_id();
-                            (state.observe)(turn, Event::Confirmed(ack));
-                            state.resolve_held();
+                        if state.apply_confirmed(ack) {
+                            state.resolve_held(&writer_tx, &turn_tx);
                         }
                     }
                     Report::Failed(fault) => {
@@ -1114,6 +2040,44 @@ async fn inbox_task(
         Some(fault) => Err(fault),
         None => Ok(()),
     }
+}
+
+/// Consume writer reports until the writer exits or a save fault
+/// has been handled, so the final failure is broadcast to live
+/// subscribers before the inbox state (and with it every
+/// subscriber sender) is dropped. The watch channel is synced
+/// first and after every report: the writer publishes the fault
+/// there before sending its Failed report, so either racing exit
+/// path of the inbox loop observes it. The caller has already
+/// dropped the writer sender, so the writer finishes its queued
+/// records and then closes the report channel.
+async fn drain_reports(
+    state: &mut InboxState,
+    report_rx: &mut mpsc::UnboundedReceiver<Report>,
+    save_rx: &watch::Receiver<Option<Fault>>,
+) {
+    state.sync_save_fault(save_rx);
+    if state.save_fault.is_some() {
+        return;
+    }
+    while let Some(report) = report_rx.recv().await {
+        state.sync_save_fault(save_rx);
+        match report {
+            Report::Confirmed(ack) => {
+                if state.save_fault.is_none() {
+                    state.apply_confirmed(ack);
+                }
+            }
+            Report::Failed(fault) => {
+                state.handle_save_fault(fault);
+                break;
+            }
+        }
+        if state.save_fault.is_some() {
+            break;
+        }
+    }
+    state.sync_save_fault(save_rx);
 }
 
 async fn writer_task(
@@ -1951,10 +2915,32 @@ mod tests {
         assert_eq!(session.shutdown().await, Ok(()));
     }
 
+    struct ReadGate {
+        entered: watch::Sender<bool>,
+        release: watch::Sender<bool>,
+        release_rx: Mutex<watch::Receiver<bool>>,
+    }
+
+    impl ReadGate {
+        fn new() -> (Arc<ReadGate>, watch::Receiver<bool>) {
+            let (entered_tx, entered_rx) = watch::channel(false);
+            let (release_tx, release_rx) = watch::channel(false);
+            (
+                Arc::new(ReadGate {
+                    entered: entered_tx,
+                    release: release_tx,
+                    release_rx: Mutex::new(release_rx),
+                }),
+                entered_rx,
+            )
+        }
+    }
+
     struct FakeBackend {
         records: Arc<Mutex<Vec<Record>>>,
         reads: Arc<Mutex<Vec<(Pos, Pos)>>>,
         append_tx: mpsc::UnboundedSender<AppendRequest>,
+        read_gate: Option<Arc<ReadGate>>,
     }
 
     impl FakeBackend {
@@ -2001,15 +2987,21 @@ mod tests {
 
         fn read(&self, _id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
             self.reads.lock().unwrap().push((first, last));
-            let records = self
-                .records
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|record| record.pos >= first && record.pos <= last)
-                .cloned()
-                .collect();
+            let stored = Arc::clone(&self.records);
+            let gate = self.read_gate.clone();
             Box::pin(async move {
+                if let Some(gate) = &gate {
+                    gate.entered.send_replace(true);
+                    let mut release_rx = gate.release_rx.lock().unwrap().clone();
+                    let _ = release_rx.wait_for(|value| *value).await;
+                }
+                let records = stored
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|record| record.pos >= first && record.pos <= last)
+                    .cloned()
+                    .collect();
                 Ok(Page {
                     records,
                     next: None,
@@ -2064,6 +3056,7 @@ mod tests {
             records: Arc::new(Mutex::new(persisted)),
             reads: reads.clone(),
             append_tx,
+            read_gate: None,
         });
         let opened = backend.open("s1").await.unwrap();
         assert_eq!(opened.descriptor.confirmed, 2);
@@ -2149,6 +3142,629 @@ mod tests {
         assert_eq!(session.shutdown().await, Ok(()));
     }
 
+    async fn next_live(receiver: &mut LiveReceiver) -> LiveEvent {
+        tokio::time::timeout(WAIT, receiver.recv())
+            .await
+            .expect("timed out waiting for live event")
+            .expect("live receiver closed")
+    }
+
+    #[tokio::test]
+    async fn attach_snapshot_tracks_previews_retry_and_child_calls() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, _, turn) = session.submit("fix it".into()).await.unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(1))
+        );
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(1)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(1))
+        );
+
+        let mut attached = session.attach().await.unwrap();
+        let snapshot = &attached.snapshot;
+        assert_eq!(snapshot.session, None);
+        assert_eq!(snapshot.turn, Some(turn_id));
+        assert_eq!(snapshot.phase, Phase::Preparing);
+        assert_eq!((snapshot.step, snapshot.attempt), (1, 1));
+        assert_eq!((snapshot.through, snapshot.confirmed_through), (1, 1));
+        assert!(snapshot.pending_input.is_empty());
+        assert_eq!(snapshot.partial_reply, "");
+        assert_eq!(snapshot.provisional_tool, None);
+        assert!(snapshot.calls.is_empty());
+
+        turn.progress(Preview::Text("draft one".into()));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Preview(Preview::Text("draft one".into())))
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Preview {
+                turn: turn_id,
+                step: 1,
+                attempt: 1,
+                preview: Preview::Text("draft one".into()),
+            }
+        );
+        turn.progress(Preview::Tool("edit e1".into()));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Preview(Preview::Tool("edit e1".into())))
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Preview {
+                turn: turn_id,
+                step: 1,
+                attempt: 1,
+                preview: Preview::Tool("edit e1".into()),
+            }
+        );
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.partial_reply, "draft one");
+        assert_eq!(snapshot.provisional_tool.as_deref(), Some("edit e1"));
+
+        // A retry discards the failed attempt's preview and advances
+        // the attempt within the same step.
+        turn.retrying();
+        assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Retrying {
+                turn: turn_id,
+                step: 1,
+                attempt: 2,
+            }
+        );
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!((snapshot.step, snapshot.attempt), (1, 2));
+        assert_eq!(snapshot.partial_reply, "");
+        assert_eq!(snapshot.provisional_tool, None);
+
+        turn.progress(Preview::Text("draft two".into()));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Preview(Preview::Text("draft two".into())))
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Preview {
+                turn: turn_id,
+                step: 1,
+                attempt: 2,
+                preview: Preview::Text("draft two".into()),
+            }
+        );
+
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            assistant_call("e1", "edit"),
+            2,
+        )
+        .await;
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Accepted {
+                turn: turn_id,
+                record: Record {
+                    pos: 2,
+                    entry: assistant_call("e1", "edit"),
+                },
+            }
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Confirmed {
+                turn: turn_id,
+                through: 2,
+            }
+        );
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.partial_reply, "");
+        assert_eq!(snapshot.provisional_tool, None);
+        assert_eq!(
+            snapshot.calls,
+            vec![CallActivity {
+                id: "e1".into(),
+                name: "edit".into(),
+                parent: None,
+                state: CallState::Accepted,
+                preview: None,
+                outcome: None,
+            }]
+        );
+
+        turn.report_call(CallReport::Provisional {
+            id: "c1".into(),
+            name: "read".into(),
+            parent: Some("e1".into()),
+            preview: "reading".into(),
+        });
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Call {
+                turn: turn_id,
+                step: 1,
+                attempt: 2,
+                call: CallActivity {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    parent: Some("e1".into()),
+                    state: CallState::Provisional,
+                    preview: Some("reading".into()),
+                    outcome: None,
+                },
+            }
+        );
+        turn.report_call(CallReport::Settled {
+            outcome: Outcome {
+                id: "c1".into(),
+                status: Status::Succeeded,
+                content: "child done".into(),
+            },
+            parent: Some("e1".into()),
+        });
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Call {
+                turn: turn_id,
+                step: 1,
+                attempt: 2,
+                call: CallActivity {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    parent: Some("e1".into()),
+                    state: CallState::Settled,
+                    preview: Some("reading".into()),
+                    outcome: Some(Outcome {
+                        id: "c1".into(),
+                        status: Status::Succeeded,
+                        content: "child done".into(),
+                    }),
+                },
+            }
+        );
+
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("e1"),
+            3,
+        )
+        .await;
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Accepted {
+                turn: turn_id,
+                record: Record {
+                    pos: 3,
+                    entry: tool_outcome("e1"),
+                },
+            }
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Confirmed {
+                turn: turn_id,
+                through: 3,
+            }
+        );
+        // The settled parent outcome lands on e1; the settled child
+        // outcome is retained until the step ends.
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.calls.len(), 2);
+        assert_eq!(snapshot.calls[0].id, "e1");
+        assert_eq!(snapshot.calls[0].state, CallState::Settled);
+        assert_eq!(
+            snapshot.calls[0]
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.content.as_str()),
+            Some("ok")
+        );
+        assert_eq!(snapshot.calls[1].id, "c1");
+        assert_eq!(snapshot.calls[1].parent.as_deref(), Some("e1"));
+        assert_eq!(snapshot.calls[1].state, CallState::Settled);
+        assert_eq!(
+            snapshot.calls[1]
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.content.as_str()),
+            Some("child done")
+        );
+
+        assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(3)));
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!((snapshot.step, snapshot.attempt), (2, 1));
+        assert!(snapshot.calls.is_empty());
+
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(3))
+        );
+        assert_eq!(
+            next_live(&mut attached.receiver).await,
+            LiveEvent::Completed {
+                turn: turn_id,
+                through: 3,
+            }
+        );
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.phase, Phase::Idle);
+        assert_eq!(snapshot.turn, None);
+        assert_eq!((snapshot.step, snapshot.attempt), (0, 0));
+        assert_eq!(snapshot.through, 3);
+
+        drop(attached);
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn held_page_read_does_not_block_inbox_and_result_arrives_once() {
+        let (gate, mut entered_rx) = ReadGate::new();
+        let (append_tx, mut store_rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(FakeBackend {
+            records: Arc::new(Mutex::new(vec![Record {
+                pos: 1,
+                entry: Entry::User("fix the typo".into()),
+            }])),
+            reads: Arc::new(Mutex::new(Vec::new())),
+            append_tx,
+            read_gate: Some(Arc::clone(&gate)),
+        });
+        let opened = backend.open("s1").await.unwrap();
+        assert_eq!(opened.descriptor.confirmed, 1);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let observe: Observe = Arc::new(move |turn, event| {
+            let _ = event_tx.send((turn, event));
+        });
+        let session = Arc::new(start_backend(backend, "s1", opened, observe));
+
+        let (turn_id, submit_pos, turn) = session.submit("fix it".into()).await.unwrap();
+        assert_eq!((turn_id, submit_pos), (1, 2));
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(2)));
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(2)));
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            assistant_call("e1", "edit"),
+            3,
+        )
+        .await;
+
+        let mut attached = session.attach().await.unwrap();
+        assert_eq!(attached.snapshot.session.as_deref(), Some("s1"));
+        assert_eq!(attached.snapshot.through, 3);
+        assert_eq!(attached.snapshot.phase, Phase::Preparing);
+        assert_eq!(attached.snapshot.calls.len(), 1);
+        assert_eq!(attached.snapshot.calls[0].id, "e1");
+        assert_eq!(attached.snapshot.calls[0].state, CallState::Accepted);
+        assert_eq!(attached.snapshot.calls[0].outcome, None);
+
+        // Hold the history read bounded by the snapshot. The read runs
+        // off the inbox, so finishing the edit proceeds behind it.
+        let page_session = Arc::clone(&session);
+        let mut page_task =
+            tokio::spawn(async move { page_session.page(Some("s1".into()), 3, 1, 10).await });
+        tokio::time::timeout(WAIT, entered_rx.wait_for(|value| *value))
+            .await
+            .expect("backend read was not entered")
+            .expect("entered watcher dropped");
+
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("e1"),
+            4,
+        )
+        .await;
+        tokio::select! {
+            biased;
+            result = &mut page_task => panic!("page finished while its read was held: {result:?}"),
+            result = turn.check_active() => assert_eq!(result, Ok(())),
+        }
+
+        gate.release.send_replace(true);
+        let page = tokio::time::timeout(WAIT, &mut page_task)
+            .await
+            .expect("page timed out")
+            .expect("page task panicked")
+            .unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .map(|record| record.pos)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(page.next, None);
+
+        // The accepted edit result arrives on the subscription exactly
+        // once across the snapshot page and the live stream.
+        let mut live_records = Vec::new();
+        loop {
+            match next_live(&mut attached.receiver).await {
+                LiveEvent::Accepted { record, .. } => {
+                    let pos = record.pos;
+                    live_records.push(record);
+                    if pos == 4 {
+                        break;
+                    }
+                }
+                other => panic!("unexpected live event before the edit result: {other:?}"),
+            }
+        }
+        let results = page
+            .records
+            .iter()
+            .chain(&live_records)
+            .filter(|record| matches!(&record.entry, Entry::Tool(outcome) if outcome.id == "e1"))
+            .count();
+        assert_eq!(results, 1);
+        assert_eq!(live_records.len(), 1);
+        assert_eq!(live_records[0].entry, tool_outcome("e1"));
+
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.calls[0].state, CallState::Settled);
+        assert_eq!(
+            snapshot.calls[0]
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.content.as_str()),
+            Some("ok")
+        );
+
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(4))
+        );
+        drop(attached);
+        let session = Arc::try_unwrap(session).ok().expect("session still shared");
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn live_receiver_signals_overflow_and_reattach_recovers() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, _, turn) = session.submit("flood".into()).await.unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(1))
+        );
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(1)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(1))
+        );
+
+        let mut attached = session.attach().await.unwrap();
+        let flood = LIVE_CAPACITY + 16;
+        for index in 0..flood {
+            let entry = Entry::Extension(ExtensionEntry {
+                owner: "test".into(),
+                kind: "flood".into(),
+                payload: serde_json::json!({ "index": index }),
+            });
+            assert_eq!(turn.record(entry).await, Ok(2 + index as u64));
+        }
+        assert_eq!(next_live(&mut attached.receiver).await, LiveEvent::Overflow);
+        assert_eq!(
+            tokio::time::timeout(WAIT, attached.receiver.recv())
+                .await
+                .expect("receiver close timed out"),
+            None
+        );
+        drop(attached);
+
+        // Re-acquiring snapshot and receiver together recovers: the new
+        // snapshot covers every record the overflow discarded.
+        let rearmed = session.attach().await.unwrap();
+        assert_eq!(rearmed.snapshot.through, 1 + flood as u64);
+        assert_eq!(rearmed.snapshot.phase, Phase::Preparing);
+        drop(rearmed);
+
+        for _ in 0..flood {
+            let request = next_append(&mut store_rx).await;
+            let pos = request.record.pos;
+            request.reply.send(Ok(pos)).unwrap();
+        }
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn page_validates_session_cursor_and_limit_and_includes_pending() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, _, turn) = session.submit("page me".into()).await.unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(1))
+        );
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(1)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(1))
+        );
+        for pos in [2, 3] {
+            record_confirmed(
+                &turn,
+                &mut store_rx,
+                &mut event_rx,
+                turn_id,
+                Entry::Extension(ExtensionEntry {
+                    owner: "test".into(),
+                    kind: "note".into(),
+                    payload: serde_json::json!({ "pos": pos }),
+                }),
+                pos,
+            )
+            .await;
+        }
+
+        let page = session.page(None, 3, 1, 2).await.unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .map(|record| record.pos)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(page.next, Some(3));
+        let page = session.page(None, 3, 3, 2).await.unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].pos, 3);
+        assert_eq!(page.next, None);
+        let page = session.page(None, 3, 4, 2).await.unwrap();
+        assert!(page.records.is_empty());
+        assert_eq!(page.next, None);
+        assert!(matches!(
+            session.page(None, 3, 5, 2).await,
+            Err(Fault::Invalid(_))
+        ));
+        assert!(matches!(
+            session.page(None, 3, 0, 2).await,
+            Err(Fault::Invalid(_))
+        ));
+        assert!(matches!(
+            session.page(None, 3, 1, 0).await,
+            Err(Fault::Invalid(_))
+        ));
+        assert!(matches!(
+            session.page(Some("other-session".into()), 3, 1, 2).await,
+            Err(Fault::Invalid(_))
+        ));
+        // Through clamps to the accepted maximum and the limit clamps
+        // to the page bound.
+        let page = session.page(None, 999, 1, 1000).await.unwrap();
+        assert_eq!(page.records.len(), 3);
+        assert_eq!(page.next, None);
+
+        // An accepted but unconfirmed record is part of the page.
+        let pending = Entry::Extension(ExtensionEntry {
+            owner: "test".into(),
+            kind: "note".into(),
+            payload: serde_json::json!({ "pos": 4 }),
+        });
+        assert_eq!(turn.record(pending.clone()).await, Ok(4));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(4))
+        );
+        let page = session.page(None, 4, 4, 10).await.unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].entry, pending);
+
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(4)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(4))
+        );
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
+    struct RecordingHandler {
+        calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    }
+
+    impl CommandHandler for RecordingHandler {
+        fn invoke(&self, name: &str, arguments: &[String]) -> Pending<'_, ResultOf<InvokeOutcome>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_string(), arguments.to_vec()));
+            let outcome = match name {
+                "need-args" => Ok(InvokeOutcome::MissingArgs),
+                "boom" => Err(Fault::Invalid("handler failed".into())),
+                _ => Ok(InvokeOutcome::Handled),
+            };
+            Box::pin(async move { outcome })
+        }
+    }
+
+    #[tokio::test]
+    async fn invoke_defaults_unavailable_and_delegates_to_installed_handler() {
+        let (store, _store_rx) = controlled_store();
+        let (session, _event_rx) = test_session(store);
+        assert_eq!(
+            session.invoke("compact", Vec::new()).await,
+            Ok(InvokeOutcome::Unavailable)
+        );
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        session.set_command_handler(Arc::new(RecordingHandler {
+            calls: Arc::clone(&calls),
+        }));
+        assert_eq!(
+            session.invoke("compact", vec!["2".into()]).await,
+            Ok(InvokeOutcome::Handled)
+        );
+        assert_eq!(
+            session.invoke("need-args", Vec::new()).await,
+            Ok(InvokeOutcome::MissingArgs)
+        );
+        assert_eq!(
+            session.invoke("boom", Vec::new()).await,
+            Err(Fault::Invalid("handler failed".into()))
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                ("compact".to_string(), vec!["2".to_string()]),
+                ("need-args".to_string(), Vec::new()),
+                ("boom".to_string(), Vec::new()),
+            ]
+        );
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.shutdown())
+                .await
+                .expect("shutdown timed out"),
+            Ok(())
+        );
+    }
+
     struct PanicStore;
 
     impl Store for PanicStore {
@@ -2185,5 +3801,743 @@ mod tests {
                 .expect("shutdown timed out"),
             Err(Fault::Save(_))
         ));
+    }
+
+    async fn submit_confirmed(
+        session: &Session,
+        store_rx: &mut mpsc::UnboundedReceiver<AppendRequest>,
+        event_rx: &mut mpsc::UnboundedReceiver<TurnEvent>,
+        text: &str,
+    ) -> (TurnId, Arc<dyn ActiveTurn>) {
+        let (turn_id, pos, turn) = session.submit(text.to_string()).await.unwrap();
+        assert_eq!(pos, 1);
+        assert_eq!(next_event(event_rx).await, (turn_id, Event::Accepted(1)));
+        let request = next_append(store_rx).await;
+        request.reply.send(Ok(1)).unwrap();
+        assert_eq!(next_event(event_rx).await, (turn_id, Event::Confirmed(1)));
+        (turn_id, turn)
+    }
+
+    fn answer(text: &str) -> Entry {
+        Entry::Assistant(Reply {
+            text: text.to_string(),
+            calls: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn steering_held_until_batch_end_delivered_once() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fix it").await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            assistant_call("e1", "edit"),
+            2,
+        )
+        .await;
+
+        assert_eq!(
+            session.steer(turn_id, "use the other file".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        // Nothing is appended for the steering while the batch runs.
+        assert!(matches!(
+            store_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("e1"),
+            3,
+        )
+        .await;
+        let mut attachment = session.attach().await.unwrap();
+        assert_eq!(
+            attachment.snapshot.pending_input,
+            vec!["use the other file".to_string()]
+        );
+        assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(4)));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(4))
+        );
+        assert_eq!(
+            next_live(&mut attachment.receiver).await,
+            LiveEvent::Accepted {
+                turn: turn_id,
+                record: Record {
+                    pos: 4,
+                    entry: Entry::User("use the other file".into()),
+                },
+            }
+        );
+        assert_eq!(
+            next_live(&mut attachment.receiver).await,
+            LiveEvent::PendingInput {
+                pending_input: Vec::new()
+            }
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(
+            request.record.entry,
+            Entry::User("use the other file".into())
+        );
+        request.reply.send(Ok(4)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(4))
+        );
+        // No duplicate delivery at the following (answer) boundary.
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            answer("done"),
+            5,
+        )
+        .await;
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(5))
+        );
+        assert!(matches!(
+            store_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn follow_up_starts_next_turn_only_after_confirmed_completion() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        assert_eq!(
+            session.follow_up("later".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut end = Box::pin(turn.end_step(StepEnd::Answer));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("end step completed before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+        // Held final saving: the follow-up turn is not started yet.
+        assert!(matches!(session.take_next_turn().await, Ok(None)));
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(end.await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+        // The follow-up was accepted as the next turn's user entry.
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Accepted(3)));
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("later".into()));
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Confirmed(3)));
+
+        let pending = session
+            .take_next_turn()
+            .await
+            .unwrap()
+            .expect("next turn ready");
+        assert_eq!((pending.turn, pending.through), (2, 3));
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.turn, Some(2));
+        assert_eq!(snapshot.phase, Phase::Preparing);
+        assert!(snapshot.pending_input.is_empty());
+        assert_eq!(turn.check_active().await, Err(Fault::StaleTurn));
+
+        record_confirmed(
+            &pending.handle,
+            &mut store_rx,
+            &mut event_rx,
+            2,
+            answer("second done"),
+            4,
+        )
+        .await;
+        assert_eq!(
+            pending.handle.end_step(StepEnd::Answer).await,
+            Ok(Next::Closed)
+        );
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Completed(4)));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn cancel_between_edits_interrupted_after_save_confirm_pauses_followups() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "edit both").await;
+        let two_edits = Entry::Assistant(Reply {
+            text: String::new(),
+            calls: vec![
+                Call {
+                    id: "e1".into(),
+                    name: "edit".into(),
+                    args: "{}".into(),
+                },
+                Call {
+                    id: "e2".into(),
+                    name: "edit".into(),
+                    args: "{}".into(),
+                },
+            ],
+        });
+        record_confirmed(&turn, &mut store_rx, &mut event_rx, turn_id, two_edits, 2).await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("e1"),
+            3,
+        )
+        .await;
+        assert_eq!(
+            session.follow_up("later".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert!(turn.cancel_token().is_cancelled());
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.phase, Phase::Cancelling);
+        assert_eq!(snapshot.pending_input, vec!["later".to_string()]);
+        assert_eq!(turn.check_active().await, Err(Fault::Cancelled));
+
+        // The undispatched second edit gets its single synthetic
+        // outcome, recorded before the interruption is published.
+        let skipped = Entry::Tool(Outcome {
+            id: "e2".into(),
+            status: Status::Cancelled,
+            content: "cancelled before dispatch: the tool did not run".into(),
+        });
+        assert_eq!(turn.record(skipped.clone()).await, Ok(4));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(4))
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, skipped);
+        let mut end = Box::pin(turn.end_step(StepEnd::Interrupted));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("interruption published before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let mut attachment = session.attach().await.unwrap();
+        request.reply.send(Ok(4)).unwrap();
+        assert_eq!(end.await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(4))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Interrupted(4))
+        );
+        assert_eq!(
+            next_live(&mut attachment.receiver).await,
+            LiveEvent::Confirmed {
+                turn: turn_id,
+                through: 4
+            }
+        );
+        assert_eq!(
+            next_live(&mut attachment.receiver).await,
+            LiveEvent::Interrupted {
+                turn: turn_id,
+                through: 4
+            }
+        );
+        // Late records from the interrupted turn never land.
+        assert_eq!(turn.record(tool_outcome("e2")).await, Err(Fault::StaleTurn));
+        assert_eq!(turn.end_step(StepEnd::Tools).await, Err(Fault::StaleTurn));
+        // Follow-ups are paused: no automatic next turn.
+        assert!(matches!(session.take_next_turn().await, Ok(None)));
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.pending_input, vec!["later".to_string()]);
+        let pending = session
+            .resume_follow_ups()
+            .await
+            .unwrap()
+            .expect("resumed follow-up turn");
+        assert_eq!((pending.turn, pending.through), (2, 5));
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Accepted(5)));
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("later".into()));
+        request.reply.send(Ok(5)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Confirmed(5)));
+        assert_eq!(turn.record(tool_outcome("e2")).await, Err(Fault::StaleTurn));
+        record_confirmed(
+            &pending.handle,
+            &mut store_rx,
+            &mut event_rx,
+            2,
+            answer("resumed done"),
+            6,
+        )
+        .await;
+        assert_eq!(
+            pending.handle.end_step(StepEnd::Answer).await,
+            Ok(Next::Closed)
+        );
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Completed(6)));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn cancel_ignored_once_final_saving_begins() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "keep").await;
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut end = Box::pin(turn.end_step(StepEnd::Answer));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("end step completed before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+        match session.cancel(turn_id).await {
+            Err(Fault::Invalid(message)) => {
+                assert!(message.contains("already finishing"), "{message}");
+            }
+            other => panic!("expected ignored cancellation, got {other:?}"),
+        }
+        assert!(!turn.cancel_token().is_cancelled());
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(end.await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn failed_save_with_queued_followup_starts_no_next_turn() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        assert_eq!(
+            session.follow_up("later".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut end = Box::pin(turn.end_step(StepEnd::Answer));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("end step completed before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+        let fault = Fault::Save("disk full".into());
+        request.reply.send(Err(fault.clone())).unwrap();
+        assert_eq!(end.await, Err(fault.clone()));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Failed(fault.clone()))
+        );
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(session.take_next_turn().await.err(), Some(fault.clone()));
+        assert_eq!(
+            session.submit("again".into()).await.err(),
+            Some(fault.clone())
+        );
+        // Attach is rejected after a fatal save failure.
+        assert_eq!(session.attach().await.err(), Some(fault.clone()));
+        assert_eq!(session.shutdown().await, Err(fault));
+    }
+
+    #[tokio::test]
+    async fn unmatched_controls_error_and_followup_removal() {
+        let (store, _store_rx) = controlled_store();
+        let (session, _event_rx) = test_session(store);
+        match session.steer(99, "x".into()).await {
+            Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
+            other => panic!("expected unmatched steer error, got {other:?}"),
+        }
+        match session.cancel(99).await {
+            Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
+            other => panic!("expected unmatched cancel error, got {other:?}"),
+        }
+        assert_eq!(
+            session.follow_up("a".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(
+            session.followup("b".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(
+            session.attach().await.unwrap().snapshot.pending_input,
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(session.remove_follow_up(0).await, Ok("a".to_string()));
+        assert_eq!(
+            session.attach().await.unwrap().snapshot.pending_input,
+            vec!["b".to_string()]
+        );
+        assert!(matches!(
+            session.remove_follow_up(5).await,
+            Err(Fault::Invalid(_))
+        ));
+        assert_eq!(session.clear_follow_ups().await, Ok(1));
+        assert_eq!(session.clear_follow_ups().await, Ok(0));
+        assert!(
+            session
+                .attach()
+                .await
+                .unwrap()
+                .snapshot
+                .pending_input
+                .is_empty()
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn backend_persisted_followup_hands_off_next_turn() {
+        let (append_tx, mut store_rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(FakeBackend {
+            records: Arc::new(Mutex::new(Vec::new())),
+            reads: Arc::new(Mutex::new(Vec::new())),
+            append_tx,
+            read_gate: None,
+        });
+        let opened = backend.open("s1").await.unwrap();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let observe: Observe = Arc::new(move |turn, event| {
+            let _ = event_tx.send((turn, event));
+        });
+        let session = start_backend(backend.clone(), "s1", opened, observe);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "persist me").await;
+        assert_eq!(
+            session.follow_up("next persisted".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut end = Box::pin(turn.end_step(StepEnd::Answer));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("end step completed before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(end.await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Accepted(3)));
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("next persisted".into()));
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Confirmed(3)));
+        // The follow-up entry is persisted in the backend by handoff.
+        {
+            let records = backend.records.lock().unwrap();
+            assert_eq!(records.len(), 3);
+            assert_eq!(records[2].entry, Entry::User("next persisted".into()));
+        }
+        let pending = session
+            .take_next_turn()
+            .await
+            .unwrap()
+            .expect("next turn ready");
+        assert_eq!((pending.turn, pending.through), (2, 3));
+        record_confirmed(
+            &pending.handle,
+            &mut store_rx,
+            &mut event_rx,
+            2,
+            answer("persisted done"),
+            4,
+        )
+        .await;
+        assert_eq!(
+            pending.handle.end_step(StepEnd::Answer).await,
+            Ok(Next::Closed)
+        );
+        assert_eq!(next_event(&mut event_rx).await, (2, Event::Completed(4)));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn idle_external_append_uses_turn_zero_on_live_stream() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            answer("done"),
+            2,
+        )
+        .await;
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+
+        let mut attached = session.attach().await.unwrap();
+        assert_eq!(attached.snapshot.turn, None);
+        assert_eq!(attached.snapshot.phase, Phase::Idle);
+
+        let pos = session
+            .append_entry(Entry::User("manual compaction note".into()))
+            .await
+            .unwrap();
+        assert_eq!(pos, 3);
+        // Reliable observe stream keeps the last turn id.
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        // Live stream uses the turn 0 sentinel for idle appends.
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Accepted { turn, record } => {
+                assert_eq!(turn, 0);
+                assert_eq!(record.pos, 3);
+                assert!(matches!(record.entry, Entry::User(_)));
+            }
+            other => panic!("expected idle Accepted, got {other:?}"),
+        }
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.pos, 3);
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Confirmed { turn, through } => {
+                assert_eq!(turn, 0);
+                assert_eq!(through, 3);
+            }
+            other => panic!("expected idle Confirmed, got {other:?}"),
+        }
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn idle_save_failure_broadcasts_failed_turn_zero_and_rejects_attach() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            answer("done"),
+            2,
+        )
+        .await;
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+
+        let mut attached = session.attach().await.unwrap();
+        let pos = session
+            .append_entry(Entry::User("manual note".into()))
+            .await
+            .unwrap();
+        assert_eq!(pos, 3);
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Accepted { turn, .. } => assert_eq!(turn, 0),
+            other => panic!("expected idle Accepted, got {other:?}"),
+        }
+        let request = next_append(&mut store_rx).await;
+        let fault = Fault::Save("disk full".into());
+        request.reply.send(Err(fault.clone())).unwrap();
+        // Idle save failure: exactly one live Failed under turn 0,
+        // and no observe Failed against the finished turn.
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Failed { turn, fault: got } => {
+                assert_eq!(turn, 0);
+                assert_eq!(got, fault);
+            }
+            other => panic!("expected idle Failed, got {other:?}"),
+        }
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        // Attach after the fatal save is rejected with the fault.
+        assert_eq!(session.attach().await.err(), Some(fault.clone()));
+        assert_eq!(
+            session
+                .append_entry(Entry::User("late note".into()))
+                .await
+                .err(),
+            Some(fault.clone())
+        );
+        assert_eq!(session.shutdown().await, Err(fault));
+    }
+
+    #[tokio::test]
+    async fn dropping_last_owner_on_failed_save_delivers_failed_before_close() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        let mut attached = session.attach().await.unwrap();
+        assert_eq!(turn.record(answer("unsaveable")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        // The writer is now blocked inside the store append for
+        // pos 2: still running, outcome unknown.
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.pos, 2);
+        // Drop the last owners (session + turn handle) while the
+        // writer is still running, as a caller that observed the
+        // failure on the watch channel would.
+        drop(turn);
+        drop(session);
+        let fault = Fault::Save("disk full".into());
+        request.reply.send(Err(fault.clone())).unwrap();
+        // The failure is broadcast reliably before the receiver
+        // closes, even though every command sender is gone.
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Accepted { turn, record } => {
+                assert_eq!(turn, turn_id);
+                assert_eq!(record.pos, 2);
+            }
+            other => panic!("expected Accepted for pos 2, got {other:?}"),
+        }
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Failed { turn, fault: got } => {
+                assert_eq!(turn, turn_id);
+                assert_eq!(got, fault);
+            }
+            other => panic!("expected Failed after owner drop, got {other:?}"),
+        }
+        assert_eq!(
+            tokio::time::timeout(WAIT, attached.receiver.recv()).await,
+            Ok(None)
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Failed(fault))
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_with_save_failing_in_running_writer_delivers_failed() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        let mut attached = session.attach().await.unwrap();
+        assert_eq!(turn.record(answer("unsaveable")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.pos, 2);
+        // Shut down while the writer is blocked in the pos 2
+        // append; the failure lands afterwards.
+        let shutdown = tokio::spawn(async move { session.shutdown().await });
+        let fault = Fault::Save("disk full".into());
+        request.reply.send(Err(fault.clone())).unwrap();
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Accepted { turn, record } => {
+                assert_eq!(turn, turn_id);
+                assert_eq!(record.pos, 2);
+            }
+            other => panic!("expected Accepted for pos 2, got {other:?}"),
+        }
+        match next_live(&mut attached.receiver).await {
+            LiveEvent::Failed { turn, fault: got } => {
+                assert_eq!(turn, turn_id);
+                assert_eq!(got, fault);
+            }
+            other => panic!("expected Failed during shutdown, got {other:?}"),
+        }
+        let joined = tokio::time::timeout(WAIT, shutdown)
+            .await
+            .expect("shutdown timed out")
+            .expect("shutdown task panicked");
+        assert_eq!(joined, Err(fault));
+        drop(turn);
     }
 }

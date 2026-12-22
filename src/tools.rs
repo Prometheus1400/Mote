@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use crate::contracts::{
-    Appender, Call, CancelToken, Definition, DirectModel, Fault, Generation, HistoryView,
-    JsonValue, Outcome, OutcomeData, Pending, Status, TokenEstimator, ToolContext, Tools,
+    Appender, Call, CallReport, CancelToken, Definition, DirectModel, Fault, Generation,
+    HistoryView, JsonValue, Outcome, OutcomeData, Pending, Status, TokenEstimator, ToolContext,
+    Tools,
 };
 use crate::extensions::host::{ToolCheckRef, ToolDef};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
@@ -167,6 +168,7 @@ struct CheckedShared {
     appender: Mutex<Option<Arc<dyn Appender>>>,
     direct_model: Option<Arc<dyn DirectModel>>,
     estimator: Arc<dyn TokenEstimator>,
+    report_sink: Mutex<Option<Arc<dyn Fn(CallReport) + Send + Sync>>>,
 }
 
 impl CheckedTools {
@@ -192,6 +194,7 @@ impl CheckedTools {
                 appender: Mutex::new(None),
                 direct_model: None,
                 estimator: Arc::new(crate::contracts::CharEstimator),
+                report_sink: Mutex::new(None),
             }),
         }
     }
@@ -385,60 +388,105 @@ impl Tools for CheckedTools {
             shared: Arc::clone(&self.shared),
         };
         Box::pin(async move {
-            // A retired generation (top-level stale handle or a
-            // nested call from a stale callback) refuses before any
-            // check runs and before native or plugin dispatch.
-            if this.retired(ctx.generation, &ctx.cancel) {
-                return Outcome {
+            // Nested calls report provisional then settled activity
+            // to the active turn; top-level calls are already named
+            // by the accepted assistant entry, so only their settled
+            // outcome is reported.
+            let parent = ctx.parent.clone();
+            if parent.is_some() {
+                this.report(CallReport::Provisional {
                     id: call.id.clone(),
-                    status: Status::Cancelled,
-                    content: "cancelled".to_string(),
-                };
+                    name: call.name.clone(),
+                    parent: parent.clone(),
+                    preview: String::new(),
+                });
             }
-            // Independent checks first: exact-name checks in
-            // registration order, then wildcard checks.
-            let mut refs: Vec<&ToolCheckRef> = this
-                .shared
-                .checks
-                .iter()
-                .filter(|check| check.tool == call.name)
-                .collect();
-            refs.extend(this.shared.checks.iter().filter(|check| check.tool == "*"));
-            for check in refs {
-                match this.invoke_check(check, &call, &ctx).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return Outcome {
-                            id: call.id.clone(),
-                            status: Status::Rejected,
-                            content: format!(
-                                "rejected by tool check {}.{}",
-                                check.owner, check.export
-                            ),
-                        };
-                    }
-                    Err(outcome) => return outcome,
-                }
-            }
-
-            // Re-check after the checks: retirement may have landed
-            // while a check callback was running.
-            if this.retired(ctx.generation, &ctx.cancel) {
-                return Outcome {
-                    id: call.id.clone(),
-                    status: Status::Cancelled,
-                    content: "cancelled".to_string(),
-                };
-            }
-            if let Some(def) = this.plugin_def(&call.name).cloned() {
-                return this.run_plugin_tool(&def, &call, &ctx).await;
-            }
-            this.shared.inner.run_ctx(call, ctx).await
+            let outcome = this.dispatch_checked(call, ctx).await;
+            this.report(CallReport::Settled {
+                outcome: outcome.clone(),
+                parent,
+            });
+            outcome
         })
+    }
+
+    fn context_for(&self, call_id: &str, cancel: CancelToken) -> ToolContext {
+        // Link the turn token with the host retirement token so one
+        // cancellation signal reaches this dispatch and every nested
+        // callback below it, while retirement is still honoured.
+        let linked = match &self.shared.cancel {
+            Some(host_token) => CancelToken::linked([host_token.clone(), cancel]),
+            None => cancel,
+        };
+        ToolContext {
+            call_id: call_id.to_string(),
+            generation: self.shared.generation.unwrap_or(0),
+            cancel: linked,
+            parent: None,
+        }
+    }
+
+    fn set_report_sink(&self, sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {
+        *self.shared.report_sink.lock().unwrap() = sink;
     }
 }
 
 impl CheckedTools {
+    fn report(&self, report: CallReport) {
+        if let Some(sink) = self.shared.report_sink.lock().unwrap().clone() {
+            sink(report);
+        }
+    }
+
+    async fn dispatch_checked(&self, call: Call, ctx: ToolContext) -> Outcome {
+        // A retired generation (top-level stale handle or a nested
+        // call from a stale callback) refuses before any check runs
+        // and before native or plugin dispatch.
+        if self.retired(ctx.generation, &ctx.cancel) {
+            return Outcome {
+                id: call.id.clone(),
+                status: Status::Cancelled,
+                content: "cancelled".to_string(),
+            };
+        }
+        // Independent checks first: exact-name checks in registration
+        // order, then wildcard checks.
+        let mut refs: Vec<&ToolCheckRef> = self
+            .shared
+            .checks
+            .iter()
+            .filter(|check| check.tool == call.name)
+            .collect();
+        refs.extend(self.shared.checks.iter().filter(|check| check.tool == "*"));
+        for check in refs {
+            match self.invoke_check(check, &call, &ctx).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Outcome {
+                        id: call.id.clone(),
+                        status: Status::Rejected,
+                        content: format!("rejected by tool check {}.{}", check.owner, check.export),
+                    };
+                }
+                Err(outcome) => return outcome,
+            }
+        }
+
+        // Re-check after the checks: retirement may have landed while
+        // a check callback was running.
+        if self.retired(ctx.generation, &ctx.cancel) {
+            return Outcome {
+                id: call.id.clone(),
+                status: Status::Cancelled,
+                content: "cancelled".to_string(),
+            };
+        }
+        if let Some(def) = self.plugin_def(&call.name).cloned() {
+            return self.run_plugin_tool(&def, &call, &ctx).await;
+        }
+        self.shared.inner.run_ctx(call, ctx).await
+    }
+
     fn plugin_def(&self, name: &str) -> Option<&ToolDef> {
         let selected_owner = self
             .shared
@@ -450,6 +498,22 @@ impl CheckedTools {
             .plugin_tools
             .iter()
             .find(|def| def.name == name && Some(&def.owner) == selected_owner)
+    }
+
+    /// True when the VM generation a context belongs to has been
+    /// retired (host moved past it, or its retirement token fired),
+    /// regardless of any turn-level cancellation linked into `ctx`.
+    fn vm_retired(&self, generation: Generation) -> bool {
+        let Some(host) = &self.shared.host else {
+            return false;
+        };
+        host.generation() != generation
+            || self.shared.generation != Some(generation)
+            || self
+                .shared
+                .cancel
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled())
     }
 
     async fn run_plugin_tool(&self, def: &ToolDef, call: &Call, ctx: &ToolContext) -> Outcome {
@@ -496,10 +560,21 @@ impl CheckedTools {
                     content: value.to_string(),
                 },
             },
-            Err(Fault::Cancelled) => Outcome {
+            Err(Fault::Cancelled) if self.vm_retired(ctx.generation) => Outcome {
+                // Stale VM generation: the callback belonged to a
+                // retired generation, so its cancellation is a plain
+                // cancellation, as for any refused stale dispatch.
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
+            },
+            Err(Fault::Cancelled) => Outcome {
+                // The callback was in flight when cancellation landed
+                // (the turn token). It may already have taken effect;
+                // never report it as simply cancelled or rolled back.
+                id: call.id.clone(),
+                status: Status::Unresolved,
+                content: "outcome unknown: plugin tool cancelled in flight; the operation may have taken effect".to_string(),
             },
             Err(fault) => Outcome {
                 id: call.id.clone(),
@@ -1031,6 +1106,118 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("secret.txt")).unwrap(),
             "shh\n"
+        );
+    }
+
+    /// Owner whose plugin callback always reports cancellation, as a
+    /// callback interrupted mid-flight by the turn token does.
+    struct CancelledOwner;
+
+    impl crate::runtime::VmOwner for CancelledOwner {
+        fn invoke(
+            &mut self,
+            _req: InvokeRequest,
+        ) -> Pending<'static, crate::contracts::ResultOf<JsonValue>> {
+            Box::pin(async move { Err(Fault::Cancelled) })
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_cancelled_in_flight_is_unresolved_not_cancelled() {
+        let dir = tempdir().unwrap();
+        let host = crate::runtime::spawn_owner(CancelledOwner);
+        let tools = CheckedTools::new(
+            Arc::new(NativeTools::new(dir.path().to_path_buf())) as Arc<dyn Tools>,
+            Some(host.clone()),
+            vec![],
+            vec![ToolDef {
+                owner: "plug".to_string(),
+                name: "write".to_string(),
+                schema: "{}".to_string(),
+            }],
+            vec![("write".to_string(), "plug".to_string())],
+        );
+
+        // In-flight cancellation in the current generation: the
+        // callback may have taken effect, so the outcome is
+        // unresolved rather than cancelled.
+        let outcome = tools
+            .run(call("w1", "write", json!({"path": "x.txt"})))
+            .await;
+        assert_eq!(
+            outcome.status,
+            Status::Unresolved,
+            "content: {} (host generation {})",
+            outcome.content,
+            host.generation()
+        );
+        assert!(
+            outcome.content.contains("may have taken effect"),
+            "{}",
+            outcome.content
+        );
+
+        // A retired generation is refused before dispatch as a plain
+        // cancellation, exactly as stale native dispatches are.
+        host.bump_generation();
+        let stale = tools
+            .run(call("w2", "write", json!({"path": "x.txt"})))
+            .await;
+        assert_eq!(stale.status, Status::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn nested_call_reports_provisional_and_settled_to_sink() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("README.md"), "alpha\n").unwrap();
+        let tools = checked_native(&dir, None, vec![]);
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        tools.set_report_sink(Some({
+            let reports = Arc::clone(&reports);
+            Arc::new(move |report| reports.lock().unwrap().push(report))
+        }));
+
+        // Nested calls (parent set, as `mote.tools.call` builds them
+        // through the shared services tools) report provisional then
+        // settled activity to the turn's sink.
+        let ctx = ToolContext {
+            call_id: "n1".to_string(),
+            generation: 0,
+            cancel: CancelToken::new(),
+            parent: Some("parent-1".to_string()),
+        };
+        let outcome = tools
+            .run_ctx(call("n1", "read", json!({"path": "README.md"})), ctx)
+            .await;
+        assert_eq!(outcome.status, Status::Succeeded);
+        assert_eq!(
+            *reports.lock().unwrap(),
+            vec![
+                CallReport::Provisional {
+                    id: "n1".to_string(),
+                    name: "read".to_string(),
+                    parent: Some("parent-1".to_string()),
+                    preview: String::new(),
+                },
+                CallReport::Settled {
+                    outcome: outcome.clone(),
+                    parent: Some("parent-1".to_string()),
+                },
+            ]
+        );
+
+        // Top-level calls report only their settled outcome.
+        reports.lock().unwrap().clear();
+        let top = tools
+            .run(call("t1", "read", json!({"path": "README.md"})))
+            .await;
+        assert_eq!(top.status, Status::Succeeded);
+        assert_eq!(
+            *reports.lock().unwrap(),
+            vec![CallReport::Settled {
+                outcome: top,
+                parent: None,
+            }]
         );
     }
 }
