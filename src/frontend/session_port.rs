@@ -19,6 +19,10 @@ use crate::contracts::{
     Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
+use crate::providers::catalog::management::ModelKey;
+use crate::terminal::frontend::picker::{
+    ProviderActionReply, ProviderOverview, provider_unavailable,
+};
 
 /// A live-event stream independent of the concrete receiver type, so
 /// test doubles can feed scripted events (including `PendingInput`
@@ -107,5 +111,49 @@ pub trait SessionPort: Send + Sync {
     /// `Arc` and never hold their lock across the call.
     fn ui_host(&self) -> Option<Arc<Loaded>> {
         None
+    }
+
+    /// Catalog and preference snapshot for the model picker.
+    /// `refresh` asks for the background catalog refresh to settle;
+    /// the picker opens from the local snapshot first.
+    fn provider_overview(&self, _refresh: bool) -> Pending<'_, ResultOf<ProviderOverview>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Select an exact catalog entry for this session. With
+    /// `save_default` the same choice also becomes the default for
+    /// new sessions.
+    fn provider_select(
+        &self,
+        _key: ModelKey,
+        _save_default: bool,
+    ) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Cycle to the next preferred model.
+    fn provider_cycle(&self) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Resolve `/model <id>` directly, requiring an unambiguous entry.
+    fn provider_model(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Start or continue `/login` through Rust-owned provider actions.
+    fn provider_login(
+        &self,
+        _arguments: Vec<String>,
+    ) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Submit one masked secret answer; never routed through the draft.
+    fn provider_secret(&self, _secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { provider_unavailable() })
+    }
+    /// Cancel an in-progress masked login without restoring a secret.
+    fn provider_cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Remove stored access for `/logout`.
+    fn provider_logout(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { provider_unavailable() })
     }
 }

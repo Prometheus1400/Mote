@@ -16,6 +16,9 @@ pub use frontend::clock::{Clock, ManualClock, SystemClock};
 pub use frontend::core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
 pub use frontend::input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
 pub use frontend::loop_::{LoopConfig, run_terminal};
+pub use frontend::picker::{
+    MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
+};
 pub use frontend::session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
 pub use frontend::writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};
 

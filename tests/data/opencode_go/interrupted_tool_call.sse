@@ -1,0 +1,2 @@
+data: {"id":"chatcmpl_go_2","object":"chat.completion.chunk","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_read_7","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\""}}]},"finish_reason":null}]}
+

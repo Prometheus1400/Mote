@@ -32,6 +32,9 @@ use mote::providers::{
 };
 use tokio::sync::watch;
 
+#[path = "launcher/runtime.rs"]
+pub mod runtime;
+
 /// Limits stamped on production catalog entries. The loop's budget
 /// runs off the resolved model's limits, so both modes (scripted and
 /// production) configure the same [`PersistentConfig`] shape with the
@@ -53,6 +56,7 @@ pub struct BuiltLauncher {
     pub catalog: Arc<ConfiguredCatalog>,
     pub model: Arc<dyn Model>,
     pub resolver: Arc<dyn ModelResolver>,
+    #[allow(dead_code)]
     pub alias: String,
     pub limits: Limits,
 }
@@ -104,6 +108,7 @@ pub(crate) fn auth_message(failure: &AuthFailure) -> String {
 /// `api-key` connection. `key` must come from the caller, which reads
 /// `OPENAI_API_KEY` only when this route was explicitly chosen; this
 /// builder never reads the environment itself.
+#[allow(dead_code)]
 pub fn build_api_key_launcher(
     model_id: &str,
     key: String,
@@ -138,6 +143,7 @@ pub fn build_api_key_launcher(
 /// The model is the genai-backed adapter (direct requests reach it
 /// through the same injected-direct-model path as the OpenAI
 /// routes: catalog alias resolution, then `Model::attempt`).
+#[allow(dead_code)]
 pub fn build_anthropic_launcher(
     model_id: &str,
     key: String,
@@ -330,6 +336,7 @@ async fn prepare_chatgpt_launcher(
     Ok(finish(catalog, credentials, deps))
 }
 
+#[allow(dead_code)]
 pub async fn build_chatgpt_launcher(
     model_id: &str,
     account: Option<&str>,
@@ -453,6 +460,10 @@ pub struct LauncherTask {
 }
 
 impl LauncherTask {
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
     pub async fn shutdown(mut self) {
         self.cancel.cancel();
         if let Some(handle) = self.handle.take() {

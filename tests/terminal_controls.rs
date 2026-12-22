@@ -27,6 +27,8 @@ use tempfile::TempDir;
 
 #[path = "terminal_controls/acceptance.rs"]
 mod acceptance;
+#[path = "terminal_controls/picker.rs"]
+mod picker;
 
 const DEADLOCK: Duration = Duration::from_secs(15);
 

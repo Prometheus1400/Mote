@@ -1,0 +1,1513 @@
+//! Runtime provider-management wiring for Phase 7E.
+//!
+//! Owns the per-user `ProviderSettings`, federates account/discovery
+//! work through one cancellable single-flight coordinator, builds
+//! guarded routes (no fallback), and implements the frontend's
+//! `ProviderActions` seam. All network/credential seams are injected;
+//! tests construct this runtime with ADR 0080 fakes.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::watch;
+
+use mote::contracts::{
+    CancelToken, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
+    ResultOf, Stop,
+};
+use mote::headless::{PreparedRoute, ProviderActions};
+use mote::providers::auth::{
+    AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
+};
+use mote::providers::catalog::management::{ModelEntry, ModelKey, ProviderSettings, SettingsError};
+use mote::providers::catalog::{
+    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, ConfiguredCatalog, OPENAI_PROVIDER,
+};
+use mote::providers::opencode_go::{
+    CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, OpenCodeGoDecoder,
+    PROVIDER as OPENCODE_GO_PROVIDER, SUPPORTED_MODEL_IDS,
+};
+use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
+use mote::providers::{
+    ANTHROPIC_CONNECTION_ID, AuthError, ConnectionKind, Credential, CredentialSource,
+    DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, Transport,
+};
+use mote::terminal::frontend::picker::ProviderActionReply;
+
+use super::{ClientDeps, PRODUCTION_LIMITS, auth_message, finish};
+
+/// Browser sign-in seam. Production adapts the siwc flow; tests inject
+/// an offline fake. Returns the local account id, never a token.
+pub trait BrowserLogin: Send + Sync {
+    fn login<'a>(
+        &'a self,
+        account: Option<&'a str>,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<String, AuthFailure>>;
+}
+
+/// Production-seam factory for the Anthropic adapter HTTP client.
+pub type AnthropicHttpFactory = Arc<dyn Fn() -> Result<reqwest::Client, String> + Send + Sync>;
+
+/// Everything injected into a runtime instance.
+pub struct RuntimeDeps {
+    pub accounts: Arc<dyn AccountSource>,
+    pub discovery: Arc<dyn ModelDiscovery>,
+    pub sign_out: Arc<dyn AccountSignOut>,
+    pub refresher: Arc<dyn TokenRefresher>,
+    pub env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub client: ClientDeps,
+    pub anthropic_http: AnthropicHttpFactory,
+    pub browser: Arc<dyn BrowserLogin>,
+}
+
+type SharedResult<T> = Result<T, AuthFailure>;
+
+#[derive(Clone)]
+struct Flight<T> {
+    id: u64,
+    result: watch::Receiver<Option<SharedResult<T>>>,
+}
+
+/// In-flight coalescing only: concurrent callers share one operation,
+/// and a fresh call after completion starts a new operation (so an
+/// explicit refresh can observe changed upstream state).
+struct SingleFlight<T> {
+    next_id: AtomicU64,
+    active: Mutex<HashMap<String, Flight<T>>>,
+}
+
+impl<T> SingleFlight<T> {
+    fn new() -> Self {
+        SingleFlight {
+            next_id: AtomicU64::new(0),
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+struct AuthCoordinator {
+    epoch: Arc<AtomicU64>,
+    epoch_cancel: Mutex<CancelToken>,
+    shutdown: CancelToken,
+    accounts_gate: SingleFlight<Vec<AccountRecord>>,
+    discovery_gate: SingleFlight<Vec<String>>,
+    inner_accounts: Arc<dyn AccountSource>,
+    inner_discovery: Arc<dyn ModelDiscovery>,
+}
+
+impl AuthCoordinator {
+    fn new(accounts: Arc<dyn AccountSource>, discovery: Arc<dyn ModelDiscovery>) -> Arc<Self> {
+        Arc::new(AuthCoordinator {
+            epoch: Arc::new(AtomicU64::new(0)),
+            epoch_cancel: Mutex::new(CancelToken::new()),
+            shutdown: CancelToken::new(),
+            accounts_gate: SingleFlight::new(),
+            discovery_gate: SingleFlight::new(),
+            inner_accounts: accounts,
+            inner_discovery: discovery,
+        })
+    }
+
+    fn invalidate(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        let mut token = self.epoch_cancel.lock().unwrap();
+        token.cancel();
+        *token = CancelToken::new();
+    }
+
+    fn shutdown(&self) {
+        self.shutdown.cancel();
+        let mut token = self.epoch_cancel.lock().unwrap();
+        token.cancel();
+        *token = CancelToken::new();
+    }
+
+    async fn single<T, F, Fut>(
+        gate_store: &SingleFlight<T>,
+        key: &str,
+        cancel: CancelToken,
+        shutdown: CancelToken,
+        epoch_token: CancelToken,
+        op: F,
+    ) -> SharedResult<T>
+    where
+        T: Clone + Send + 'static,
+        F: FnOnce(CancelToken) -> Fut,
+        Fut: std::future::Future<Output = SharedResult<T>>,
+    {
+        loop {
+            if cancel.is_cancelled() || shutdown.is_cancelled() || epoch_token.is_cancelled() {
+                return Err(AuthFailure::cancelled());
+            }
+            let (existing, own) = {
+                let mut gate = gate_store.active.lock().unwrap();
+                match gate.entry(key.to_string()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        (Some(entry.get().clone()), None)
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let id = gate_store.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+                        let (sender, receiver) = watch::channel(None);
+                        entry.insert(Flight {
+                            id,
+                            result: receiver.clone(),
+                        });
+                        (None, Some((id, sender)))
+                    }
+                }
+            };
+            if let Some(flight) = existing {
+                let mut receiver = flight.result.clone();
+                let outcome = loop {
+                    if let Some(result) = receiver.borrow_and_update().clone() {
+                        break Some(result);
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(AuthFailure::cancelled()),
+                        _ = shutdown.cancelled() => return Err(AuthFailure::cancelled()),
+                        _ = epoch_token.cancelled() => return Err(AuthFailure::cancelled()),
+                        changed = receiver.changed() => {
+                            if changed.is_err() {
+                                break None;
+                            }
+                        }
+                    }
+                };
+                match outcome {
+                    Some(Err(failure))
+                        if failure.class == mote::providers::auth::FailureClass::Cancelled
+                            && !cancel.is_cancelled()
+                            && !shutdown.is_cancelled()
+                            && !epoch_token.is_cancelled() =>
+                    {
+                        // The waiter that drove the operation was
+                        // cancelled; retry for still-live callers.
+                        let mut map = gate_store.active.lock().unwrap();
+                        if map.get(key).is_some_and(|entry| entry.id == flight.id) {
+                            map.remove(key);
+                        }
+                        continue;
+                    }
+                    Some(result) => return result,
+                    None => {
+                        let mut map = gate_store.active.lock().unwrap();
+                        if map.get(key).is_some_and(|entry| entry.id == flight.id) {
+                            map.remove(key);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let (id, sender) = own.expect("flight registration is atomic");
+            let op_cancel = CancelToken::linked([shutdown.clone(), epoch_token.clone()]);
+            let result = {
+                let operation = op(op_cancel);
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(AuthFailure::cancelled()),
+                    _ = shutdown.cancelled() => Err(AuthFailure::cancelled()),
+                    _ = epoch_token.cancelled() => Err(AuthFailure::cancelled()),
+                    result = operation => result,
+                }
+            };
+            {
+                let mut map = gate_store.active.lock().unwrap();
+                if map.get(key).is_some_and(|entry| entry.id == id) {
+                    map.remove(key);
+                }
+            }
+            // Waiters already hold receivers and still observe this.
+            let _ = sender.send(Some(result.clone()));
+            return result;
+        }
+    }
+
+    async fn accounts(&self, cancel: CancelToken) -> Result<Vec<AccountRecord>, AuthFailure> {
+        let epoch_token = self.epoch_cancel.lock().unwrap().clone();
+        let inner = self.inner_accounts.clone();
+        Self::single(
+            &self.accounts_gate,
+            "accounts",
+            cancel,
+            self.shutdown.clone(),
+            epoch_token,
+            move |token| async move { inner.accounts(token).await },
+        )
+        .await
+    }
+
+    async fn discovery(
+        &self,
+        account_id: String,
+        cancel: CancelToken,
+    ) -> Result<Vec<String>, AuthFailure> {
+        let epoch_token = self.epoch_cancel.lock().unwrap().clone();
+        let inner = self.inner_discovery.clone();
+        let key = account_id.clone();
+        Self::single(
+            &self.discovery_gate,
+            &key,
+            cancel,
+            self.shutdown.clone(),
+            epoch_token,
+            move |token| async move { inner.models(&account_id, token).await },
+        )
+        .await
+    }
+}
+
+struct CoordinatedAccounts {
+    inner: Arc<dyn AccountSource>,
+    coordinator: Arc<AuthCoordinator>,
+}
+
+impl AccountSource for CoordinatedAccounts {
+    fn accounts<'a>(
+        &'a self,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Vec<AccountRecord>, AuthFailure>> {
+        let inner = self.inner.clone();
+        let coordinator = self.coordinator.clone();
+        Box::pin(async move {
+            let _ = inner;
+            coordinator.accounts(cancel).await
+        })
+    }
+}
+
+struct CoordinatedDiscovery {
+    coordinator: Arc<AuthCoordinator>,
+}
+
+impl ModelDiscovery for CoordinatedDiscovery {
+    fn models<'a>(
+        &'a self,
+        account_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Vec<String>, AuthFailure>> {
+        let coordinator = self.coordinator.clone();
+        let account = account_id.to_string();
+        Box::pin(async move { coordinator.discovery(account, cancel).await })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LogoutMark {
+    connection: String,
+    account: Option<String>,
+    sequence: u64,
+}
+
+struct RuntimeState {
+    settings: Arc<ProviderSettings>,
+    session_root: PathBuf,
+    headless: bool,
+    coordinator: Arc<AuthCoordinator>,
+    accounts: Arc<dyn AccountSource>,
+    refresher: Arc<dyn TokenRefresher>,
+    transport: Arc<dyn Transport>,
+    openai_decoder: Arc<dyn ProviderDecoder>,
+    conversation: Arc<RwLock<String>>,
+    anthropic_http: AnthropicHttpFactory,
+    browser: Arc<dyn BrowserLogin>,
+    logout_seq: AtomicU64,
+    logout_marks: Mutex<Vec<LogoutMark>>,
+    remembered: Mutex<Vec<ModelKey>>,
+    pending_secret: Mutex<Option<String>>,
+    login_inflight: AtomicBool,
+    launch_override: AtomicBool,
+    shutdown: CancelToken,
+}
+
+impl RuntimeState {
+    fn provider_for(connection: &str) -> &'static str {
+        match connection {
+            CHATGPT_CONNECTION_ID | API_KEY_CONNECTION_ID => OPENAI_PROVIDER,
+            ANTHROPIC_CONNECTION_ID => ANTHROPIC_PROVIDER,
+            OPENCODE_GO_CONNECTION_ID => OPENCODE_GO_PROVIDER,
+            _ => "unknown",
+        }
+    }
+
+    fn key_error(
+        &self,
+        key: &ModelKey,
+        stop: Stop,
+        code: &str,
+        message: impl Into<String>,
+    ) -> ModelError {
+        ModelError::with_code(stop, code, message)
+            .with_provider(Self::provider_for(&key.connection))
+            .with_connection(key.connection.clone())
+    }
+
+    fn revoked_since(&self, key: &ModelKey, snapshot: u64) -> bool {
+        let marks = self.logout_marks.lock().unwrap();
+        marks.iter().any(|mark| {
+            mark.sequence > snapshot
+                && mark.connection == key.connection
+                && match &mark.account {
+                    Some(account) => match &key.account {
+                        Some(key_account) => key_account == account,
+                        None => true,
+                    },
+                    None => true,
+                }
+        })
+    }
+
+    fn revocation_error(&self, key: &ModelKey, snapshot: u64) -> Option<ModelError> {
+        if self.revoked_since(key, snapshot) {
+            return Some(self.key_error(
+                key,
+                Stop::AuthDenied,
+                "route_revoked",
+                format!(
+                    "{} access was logged out; use /login or /models",
+                    key.connection
+                ),
+            ));
+        }
+        None
+    }
+
+    fn revocation_auth_error(&self, key: &ModelKey, snapshot: u64) -> Option<AuthError> {
+        if self.revoked_since(key, snapshot) {
+            return Some(AuthError::Denied {
+                connection_id: key.connection.clone(),
+                code: "route_revoked".to_string(),
+                message: format!(
+                    "{} access was logged out; use /login or /models",
+                    key.connection
+                ),
+            });
+        }
+        None
+    }
+
+    fn remember(&self, key: &ModelKey) {
+        let mut remembered = self.remembered.lock().unwrap();
+        if !remembered.contains(key) {
+            remembered.push(key.clone());
+        }
+    }
+
+    fn apply_recovery_hint(error: ModelError) -> ModelError {
+        let message = error.message.clone().unwrap_or_default();
+        let needs_login = error.stop == Stop::AuthDenied
+            || matches!(
+                error.code.as_deref(),
+                Some(
+                    "model_not_available"
+                        | "unsupported_model"
+                        | "invalid_configuration"
+                        | "account_unavailable"
+                        | "no_signed_in_account"
+                        | "account_selection_required"
+                )
+            );
+        if needs_login && !message.contains("/login") {
+            ModelError {
+                message: Some(format!("{message}; use /login or /models")),
+                ..error
+            }
+        } else {
+            error
+        }
+    }
+
+    fn setting_fault(error: SettingsError) -> Fault {
+        match error {
+            SettingsError::Auth(failure) => {
+                let stop = auth_failure_stop(&failure);
+                Fault::Model(ModelError::with_code(
+                    stop,
+                    &failure.code,
+                    auth_message(&failure),
+                ))
+            }
+            error => Fault::Model(ModelError::with_code(
+                Stop::Failed,
+                "settings_error",
+                error.to_string(),
+            )),
+        }
+    }
+
+    fn model_fault(error: ModelError) -> Fault {
+        Fault::Model(error)
+    }
+
+    fn composite_deps(&self) -> ClientDeps {
+        ClientDeps {
+            transport: self.transport.clone(),
+            decoder: Arc::new(CompositeDecoder {
+                openai: self.openai_decoder.clone(),
+                conversation: self.conversation.clone(),
+            }),
+        }
+    }
+
+    fn local_entry(&self, key: ModelKey) -> ModelEntry {
+        ModelEntry {
+            provider: Self::provider_for(&key.connection).to_string(),
+            key,
+            account_label: None,
+            available: true,
+        }
+    }
+
+    fn merged_models(&self) -> Result<Vec<ModelEntry>, SettingsError> {
+        let mut entries = self.settings.models();
+        let remembered = self.remembered.lock().unwrap().clone();
+        let preferred = self.settings.preferred();
+        let default = self.settings.default_model();
+        let mut candidates: Vec<ModelKey> = Vec::new();
+        if let Some(key) = default {
+            candidates.push(key);
+        }
+        for key in preferred.into_iter().chain(remembered.iter().cloned()) {
+            if !candidates.contains(&key) {
+                candidates.push(key);
+            }
+        }
+        for connection in [
+            API_KEY_CONNECTION_ID,
+            ANTHROPIC_CONNECTION_ID,
+            OPENCODE_GO_CONNECTION_ID,
+        ] {
+            let present = self
+                .settings
+                .key(connection)?
+                .is_some_and(|key| !key.trim().is_empty());
+            if !present {
+                continue;
+            }
+            if connection == OPENCODE_GO_CONNECTION_ID {
+                for model in SUPPORTED_MODEL_IDS {
+                    let key = ModelKey::new(connection, None, *model);
+                    if !entries.iter().any(|entry| entry.key == key) {
+                        entries.push(self.local_entry(key));
+                    }
+                }
+            }
+            for key in &candidates {
+                if key.connection == connection && !entries.iter().any(|entry| entry.key == *key) {
+                    entries.push(self.local_entry(key.clone()));
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    fn stub_route(&self, key: &ModelKey, snapshot: u64) -> PreparedRoute {
+        let error = self.revocation_error(key, snapshot).unwrap_or_else(|| {
+            self.key_error(
+                key,
+                Stop::AuthDenied,
+                "credential_unavailable",
+                format!(
+                    "{} is not configured; use /login or /models",
+                    key.connection
+                ),
+            )
+        });
+        self.stub_route_with(key, error)
+    }
+
+    fn stub_route_with(&self, _key: &ModelKey, error: ModelError) -> PreparedRoute {
+        let error = Self::apply_recovery_hint(error);
+        PreparedRoute {
+            model: Arc::new(UnavailableModel {
+                error: error.clone(),
+            }),
+            resolver: Arc::new(UnavailableResolver { error }),
+            limits: PRODUCTION_LIMITS,
+        }
+    }
+}
+
+/// Per-attempt model guard: rejects revoked routes before and after
+/// the inner attempt, and appends the recovery hint to auth failures.
+struct GuardedModel {
+    inner: Arc<dyn Model>,
+    state: Arc<RuntimeState>,
+    key: ModelKey,
+    snapshot: u64,
+}
+
+impl Model for GuardedModel {
+    fn attempt(
+        &self,
+        req: Arc<Request>,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
+    ) -> Pending<'_, Result<Reply, ModelError>> {
+        let state = self.state.clone();
+        let key = self.key.clone();
+        let snapshot = self.snapshot;
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if let Some(error) = state.revocation_error(&key, snapshot) {
+                return Err(error);
+            }
+            let result = inner.attempt(req, cancel, emit).await;
+            if let Some(error) = state.revocation_error(&key, snapshot) {
+                return Err(error);
+            }
+            result.map_err(RuntimeState::apply_recovery_hint)
+        })
+    }
+}
+
+/// Guarded alias resolver. Revoked routes fail closed for every alias.
+struct GuardedResolver {
+    inner: Arc<dyn ModelResolver>,
+    state: Arc<RuntimeState>,
+    key: ModelKey,
+    snapshot: u64,
+}
+
+impl ModelResolver for GuardedResolver {
+    fn resolve(&self, alias: Option<&str>) -> ResultOf<ModelAddress> {
+        if let Some(error) = self.state.revocation_error(&self.key, self.snapshot) {
+            return Err(Fault::Model(error));
+        }
+        self.inner.resolve(alias)
+    }
+}
+
+struct GuardedCredentials {
+    inner: Arc<dyn CredentialSource>,
+    state: Arc<RuntimeState>,
+    key: ModelKey,
+    snapshot: u64,
+}
+
+impl CredentialSource for GuardedCredentials {
+    fn credential<'a>(
+        &'a self,
+        connection_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Credential, AuthError>> {
+        let state = self.state.clone();
+        let key = self.key.clone();
+        let snapshot = self.snapshot;
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if let Some(error) = state.revocation_auth_error(&key, snapshot) {
+                return Err(error);
+            }
+            let result = inner.credential(connection_id, cancel).await;
+            if let Some(error) = state.revocation_auth_error(&key, snapshot) {
+                return Err(error);
+            }
+            result
+        })
+    }
+}
+
+/// Key source that reads the live provider setting on every attempt,
+/// so a cleared/replaced key is never served stale.
+struct DynamicKeySource {
+    connection: String,
+    state: Arc<RuntimeState>,
+    key: ModelKey,
+    snapshot: u64,
+}
+
+impl CredentialSource for DynamicKeySource {
+    fn credential<'a>(
+        &'a self,
+        connection_id: &'a str,
+        _cancel: CancelToken,
+    ) -> Pending<'a, Result<Credential, AuthError>> {
+        let _ = connection_id;
+        let state = self.state.clone();
+        let key = self.key.clone();
+        let snapshot = self.snapshot;
+        let connection = self.connection.clone();
+        Box::pin(async move {
+            if let Some(error) = state.revocation_auth_error(&key, snapshot) {
+                return Err(error);
+            }
+            let stored = state
+                .settings
+                .key(&connection)
+                .map_err(|error| AuthError::Denied {
+                    connection_id: connection.clone(),
+                    code: "settings_error".to_string(),
+                    message: error.to_string(),
+                })?;
+            let secret = match stored {
+                Some(secret) if !secret.trim().is_empty() => secret,
+                _ => {
+                    return Err(AuthError::Denied {
+                        connection_id: connection,
+                        code: "credential_unavailable".to_string(),
+                        message:
+                            "no credential is stored for this connection; use /login or /models"
+                                .to_string(),
+                    });
+                }
+            };
+            if let Some(error) = state.revocation_auth_error(&key, snapshot) {
+                return Err(error);
+            }
+            Ok(Credential::api_key(&connection, secret))
+        })
+    }
+}
+
+struct CompositeDecoder {
+    openai: Arc<dyn ProviderDecoder>,
+    conversation: Arc<RwLock<String>>,
+}
+
+impl CompositeDecoder {
+    fn is_go(resolved: &ResolvedModel) -> bool {
+        resolved.connection_id == OPENCODE_GO_CONNECTION_ID
+    }
+
+    fn conversation_id(&self) -> String {
+        self.conversation.read().unwrap().clone()
+    }
+}
+
+impl ProviderDecoder for CompositeDecoder {
+    fn encode(
+        &self,
+        resolved: &ResolvedModel,
+        req: &Request,
+    ) -> Result<EncodedRequest, ModelError> {
+        if Self::is_go(resolved) {
+            OpenCodeGoDecoder::new(self.conversation_id()).encode(resolved, req)
+        } else {
+            self.openai.encode(resolved, req)
+        }
+    }
+
+    fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+        if Self::is_go(resolved) {
+            OpenCodeGoDecoder::new(self.conversation_id()).session(resolved)
+        } else {
+            self.openai.session(resolved)
+        }
+    }
+}
+
+struct UnavailableModel {
+    error: ModelError,
+}
+
+impl Model for UnavailableModel {
+    fn attempt(
+        &self,
+        _req: Arc<Request>,
+        cancel: CancelToken,
+        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
+    ) -> Pending<'_, Result<Reply, ModelError>> {
+        let error = self.error.clone();
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(ModelError::new(Stop::Cancelled));
+            }
+            Err(error)
+        })
+    }
+}
+
+struct UnavailableResolver {
+    error: ModelError,
+}
+
+impl ModelResolver for UnavailableResolver {
+    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
+        Err(Fault::Model(self.error.clone()))
+    }
+}
+
+pub struct Runtime {
+    state: Arc<RuntimeState>,
+    settings: Arc<ProviderSettings>,
+    tasks: Mutex<Vec<(ModelKey, super::LauncherTask)>>,
+    refresh_task: Mutex<Option<tokio::task::JoinHandle<Result<(), SettingsError>>>>,
+    background_started: AtomicBool,
+}
+
+impl Runtime {
+    pub fn open(
+        settings_root: PathBuf,
+        session_root: PathBuf,
+        conversation: String,
+        headless: bool,
+        deps: RuntimeDeps,
+    ) -> Result<Arc<Runtime>, SettingsError> {
+        let coordinator = AuthCoordinator::new(
+            Arc::new(RawAccounts(deps.accounts.clone())),
+            Arc::new(RawDiscovery(deps.discovery.clone())),
+        );
+        let accounts: Arc<dyn AccountSource> = Arc::new(CoordinatedAccounts {
+            inner: deps.accounts,
+            coordinator: coordinator.clone(),
+        });
+        let discovery: Arc<dyn ModelDiscovery> = Arc::new(CoordinatedDiscovery {
+            coordinator: coordinator.clone(),
+        });
+        let settings = Arc::new(ProviderSettings::open_with(
+            settings_root,
+            accounts.clone(),
+            discovery,
+            deps.sign_out,
+            deps.env,
+        )?);
+        let state = Arc::new(RuntimeState {
+            settings: settings.clone(),
+            session_root,
+            headless,
+            coordinator,
+            accounts,
+            refresher: deps.refresher,
+            transport: deps.client.transport,
+            openai_decoder: deps.client.decoder,
+            conversation: Arc::new(RwLock::new(conversation)),
+            anthropic_http: deps.anthropic_http,
+            browser: deps.browser,
+            logout_seq: AtomicU64::new(0),
+            logout_marks: Mutex::new(Vec::new()),
+            remembered: Mutex::new(Vec::new()),
+            pending_secret: Mutex::new(None),
+            login_inflight: AtomicBool::new(false),
+            launch_override: AtomicBool::new(false),
+            shutdown: CancelToken::new(),
+        });
+        Ok(Arc::new(Runtime {
+            state,
+            settings,
+            tasks: Mutex::new(Vec::new()),
+            refresh_task: Mutex::new(None),
+            background_started: AtomicBool::new(false),
+        }))
+    }
+
+    /// Kick off the shared account validation + discovery refresh in
+    /// the background (interactive startup). Safe to call repeatedly.
+    /// Mark that startup pinned an explicit/resumed/default route so
+    /// PersistentHeadless resume restoration does not replace it.
+    pub fn set_launch_override(&self, active: bool) {
+        self.state.launch_override.store(active, Ordering::SeqCst);
+    }
+
+    /// Resolve the route used to launch a session without rewriting any
+    /// stored preference or process launch state: explicit CLI key, then a
+    /// resumed session's saved choice, then the saved default.
+    #[allow(dead_code)]
+    pub fn launch_key(
+        &self,
+        explicit: Option<ModelKey>,
+        resumed_session: Option<&str>,
+    ) -> ResultOf<Option<ModelKey>> {
+        let selected = match explicit {
+            Some(key) => Some(key),
+            None => match resumed_session {
+                Some(session_id) => self.session_model(session_id)?,
+                None => None,
+            },
+        };
+        match selected {
+            Some(key) => Ok(Some(key)),
+            None => self.default_model(),
+        }
+    }
+
+    /// Stable conversation header for OpenCode Go: same project and
+    /// session yield the same visible-ASCII token across restarts;
+    /// different projects (or sessions) get different tokens.
+    pub fn conversation_id(directory: &std::path::Path, session_id: &str) -> String {
+        fn fnv(bytes: &[u8]) -> u64 {
+            let mut hash = 0xcbf29ce484222325u64;
+            for byte in bytes {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash
+        }
+        let dir = directory.to_string_lossy();
+        format!(
+            "ses_{:016x}-{:016x}",
+            fnv(dir.as_bytes()),
+            fnv(session_id.as_bytes())
+        )
+    }
+
+    pub fn start_background_refresh(&self) {
+        if self.state.headless || self.background_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let handle = self.settings.refresh_in_background();
+        *self.refresh_task.lock().unwrap() = Some(handle);
+    }
+
+    pub fn shutdown(&self) {
+        self.state.shutdown.cancel();
+        self.state.coordinator.shutdown();
+        *self.state.pending_secret.lock().unwrap() = None;
+        let guard = self.tasks.lock().unwrap();
+        for (_, task) in guard.iter() {
+            task.cancel();
+        }
+    }
+
+    /// Cancel and await all background launcher tasks. Call after
+    /// headless shutdown so no task outlives the process wiring.
+    pub async fn close(&self) {
+        self.shutdown();
+        let tasks: Vec<_> = {
+            let mut guard = self.tasks.lock().unwrap();
+            guard.drain(..).map(|(_, task)| task).collect()
+        };
+        for task in tasks {
+            task.shutdown().await;
+        }
+        let refresh = self.refresh_task.lock().unwrap().take();
+        if let Some(handle) = refresh {
+            let _ = handle.await;
+        }
+    }
+
+    async fn prepare_key_route(
+        &self,
+        key: &ModelKey,
+        snapshot: u64,
+    ) -> Result<PreparedRoute, ModelError> {
+        if let Some(error) = self.state.revocation_error(key, snapshot) {
+            return Err(error);
+        }
+        let present = self
+            .settings
+            .key(&key.connection)
+            .map(|value| value.is_some_and(|value| !value.trim().is_empty()))
+            .map_err(|error| {
+                self.state
+                    .key_error(key, Stop::Failed, "settings_error", error.to_string())
+            })?;
+        if !present {
+            if self.state.headless {
+                return Err(self.state.key_error(
+                    key,
+                    Stop::AuthDenied,
+                    "credential_unavailable",
+                    format!(
+                        "no credential is stored for {}; use /login or /models",
+                        key.connection
+                    ),
+                ));
+            }
+            return Ok(self.state.stub_route(key, snapshot));
+        }
+        let deps = self.state.composite_deps();
+        let credentials: Arc<dyn CredentialSource> = Arc::new(DynamicKeySource {
+            connection: key.connection.clone(),
+            state: self.state.clone(),
+            key: key.clone(),
+            snapshot,
+        });
+        let (inner_model, inner_resolver, limits) = match key.connection.as_str() {
+            ANTHROPIC_CONNECTION_ID => {
+                let mut catalog = ConfiguredCatalog::new();
+                catalog
+                    .add_connection(
+                        ANTHROPIC_CONNECTION_ID,
+                        ConnectionKind::ApiKey,
+                        ANTHROPIC_PROVIDER,
+                    )
+                    .map_err(|error| self.catalog_error(key, error))?;
+                catalog
+                    .add_model(
+                        ANTHROPIC_CONNECTION_ID,
+                        key.model.clone(),
+                        key.model.clone(),
+                        PRODUCTION_LIMITS,
+                    )
+                    .map_err(|error| self.catalog_error(key, error))?;
+                catalog
+                    .set_default_alias(&key.model)
+                    .map_err(|error| self.catalog_error(key, error))?;
+                let resolved = catalog.entries()[0].clone();
+                let http = (self.state.anthropic_http)().map_err(|message| {
+                    self.state
+                        .key_error(key, Stop::Failed, "http_client_failed", message)
+                })?;
+                let adapter = AnthropicGenaiModel::with_http_client(resolved, credentials, http)
+                    .map_err(|error| self.catalog_error(key, error))?;
+                let limits = catalog.entries()[0].limits.clone();
+                let catalog = Arc::new(catalog);
+                let resolver: Arc<dyn ModelResolver> = catalog as Arc<dyn ModelResolver>;
+                (Arc::new(adapter) as Arc<dyn Model>, resolver, limits)
+            }
+            API_KEY_CONNECTION_ID | OPENCODE_GO_CONNECTION_ID => {
+                let provider = RuntimeState::provider_for(&key.connection);
+                if key.connection == OPENCODE_GO_CONNECTION_ID
+                    && !SUPPORTED_MODEL_IDS.contains(&key.model.as_str())
+                {
+                    return Err(self.state.key_error(
+                        key,
+                        Stop::Failed,
+                        "unsupported_model",
+                        "model id is not a verified OpenCode Go model",
+                    ));
+                }
+                let mut catalog = ConfiguredCatalog::new();
+                catalog
+                    .add_connection(&key.connection, ConnectionKind::ApiKey, provider)
+                    .map_err(|error| self.catalog_error(key, error))?;
+                catalog
+                    .add_model(
+                        &key.connection,
+                        key.model.clone(),
+                        key.model.clone(),
+                        PRODUCTION_LIMITS,
+                    )
+                    .map_err(|error| self.catalog_error(key, error))?;
+                catalog
+                    .set_default_alias(&key.model)
+                    .map_err(|error| self.catalog_error(key, error))?;
+                let built = finish(catalog, credentials, deps);
+                (built.model, built.resolver, built.limits)
+            }
+            _ => {
+                return Err(self.state.key_error(
+                    key,
+                    Stop::Failed,
+                    "unknown_connection",
+                    format!("unknown provider connection {}", key.connection),
+                ));
+            }
+        };
+        let model: Arc<dyn Model> = Arc::new(GuardedModel {
+            inner: inner_model,
+            state: self.state.clone(),
+            key: key.clone(),
+            snapshot,
+        });
+        let resolver: Arc<dyn ModelResolver> = Arc::new(GuardedResolver {
+            inner: inner_resolver,
+            state: self.state.clone(),
+            key: key.clone(),
+            snapshot,
+        });
+        self.state.remember(key);
+        Ok(PreparedRoute {
+            model,
+            resolver,
+            limits,
+        })
+    }
+
+    fn catalog_error(&self, key: &ModelKey, error: impl std::fmt::Debug) -> ModelError {
+        self.state.key_error(
+            key,
+            Stop::Failed,
+            "invalid_configuration",
+            format!("invalid model configuration: {error:?}"),
+        )
+    }
+
+    async fn prepare_chatgpt_route(
+        &self,
+        key: &ModelKey,
+        snapshot: u64,
+    ) -> Result<PreparedRoute, Fault> {
+        if let Some(error) = self.state.revocation_error(key, snapshot) {
+            return Err(RuntimeState::model_fault(error));
+        }
+        let state = self.state.clone();
+        let key_for_factory = key.clone();
+        let accounts = self.state.accounts.clone();
+        let discovery: Arc<dyn ModelDiscovery> = Arc::new(CoordinatedDiscovery {
+            coordinator: self.state.coordinator.clone(),
+        });
+        let deps = self.state.composite_deps();
+        if self.state.headless {
+            let result = super::prepare_chatgpt_launcher(
+                &key.model,
+                key.account.as_deref(),
+                &*accounts,
+                &*discovery,
+                move |account_id| {
+                    guarded_chatgpt_source(&state, &key_for_factory, snapshot, account_id)
+                },
+                deps,
+                CancelToken::new(),
+            )
+            .await
+            .map_err(RuntimeState::model_fault)?;
+            let model: Arc<dyn Model> = Arc::new(GuardedModel {
+                inner: result.model,
+                state: self.state.clone(),
+                key: key.clone(),
+                snapshot,
+            });
+            let resolver: Arc<dyn ModelResolver> = Arc::new(GuardedResolver {
+                inner: result.resolver,
+                state: self.state.clone(),
+                key: key.clone(),
+                snapshot,
+            });
+            self.state.remember(key);
+            return Ok(PreparedRoute {
+                model,
+                resolver,
+                limits: result.limits,
+            });
+        }
+        let state_for_factory = self.state.clone();
+        let key_for_factory = key.clone();
+        let result = super::build_pending_chatgpt_launcher(
+            &key.model,
+            key.account.as_deref(),
+            accounts,
+            discovery,
+            move |account_id| {
+                guarded_chatgpt_source(&state_for_factory, &key_for_factory, snapshot, account_id)
+            },
+            deps,
+        )
+        .map_err(|message| {
+            RuntimeState::model_fault(self.state.key_error(
+                key,
+                Stop::Failed,
+                "model_not_available",
+                message,
+            ))
+        })?;
+        let super::BackgroundLauncher { route, task } = result;
+        let model: Arc<dyn Model> = Arc::new(GuardedModel {
+            inner: route.model,
+            state: self.state.clone(),
+            key: key.clone(),
+            snapshot,
+        });
+        let resolver: Arc<dyn ModelResolver> = Arc::new(GuardedResolver {
+            inner: route.resolver,
+            state: self.state.clone(),
+            key: key.clone(),
+            snapshot,
+        });
+        self.tasks.lock().unwrap().push((key.clone(), task));
+        self.state.remember(key);
+        Ok(PreparedRoute {
+            model,
+            resolver,
+            limits: route.limits,
+        })
+    }
+
+    async fn logout_inner(&self, arguments: Vec<String>) -> Result<String, Fault> {
+        let Some(provider_arg) = arguments.first() else {
+            return Ok(
+                "usage: /logout chatgpt|api-key|anthropic|opencode-go [account]".to_string(),
+            );
+        };
+        if arguments.len() > 2 {
+            return Err(Fault::Invalid(
+                "usage: /logout chatgpt|api-key|anthropic|opencode-go [account]".to_string(),
+            ));
+        }
+        let provider = normalize_provider(provider_arg).map_err(Fault::Invalid)?;
+        let account = arguments.get(1).cloned();
+        if let Some(account) = account.as_deref()
+            && account.trim().is_empty()
+        {
+            return Err(Fault::Invalid("account id must not be empty".to_string()));
+        }
+        if account.is_some() && provider != CHATGPT_CONNECTION_ID {
+            return Err(Fault::Invalid(
+                "an account argument is only valid for chatgpt".to_string(),
+            ));
+        }
+        *self.state.pending_secret.lock().unwrap() = None;
+
+        let logout_account: Option<&str> = if provider == CHATGPT_CONNECTION_ID {
+            account.as_deref()
+        } else {
+            None
+        };
+        let outcome = self
+            .settings
+            .logout(&provider, logout_account)
+            .await
+            .map_err(RuntimeState::setting_fault)?;
+        let sequence = self.state.logout_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.state.logout_marks.lock().unwrap().push(LogoutMark {
+            connection: outcome.connection.clone(),
+            account: outcome.account.clone(),
+            sequence,
+        });
+        let cancelled: Vec<_> = {
+            let mut guard = self.tasks.lock().unwrap();
+            let mut keep = Vec::new();
+            let mut cancelled = Vec::new();
+            for (key, task) in guard.drain(..) {
+                let matches = key.connection == outcome.connection
+                    && match &outcome.account {
+                        Some(account) => match &key.account {
+                            Some(key_account) => key_account == account,
+                            None => true,
+                        },
+                        None => true,
+                    };
+                if matches {
+                    cancelled.push(task);
+                } else {
+                    keep.push((key, task));
+                }
+            }
+            *guard = keep;
+            cancelled
+        };
+        for task in cancelled {
+            task.shutdown().await;
+        }
+        self.state.coordinator.invalidate();
+        let message = match &outcome.account {
+            Some(account) => format!("signed out {} account {}", outcome.connection, account),
+            None => format!("signed out {}", outcome.connection),
+        };
+        if outcome.environment_key_present {
+            let env = env_name_for(&outcome.connection);
+            Ok(format!(
+                "{message}; {env} is still set in the environment and will continue to supply credentials"
+            ))
+        } else {
+            Ok(message)
+        }
+    }
+
+    async fn login_inner(&self, arguments: Vec<String>) -> Result<ProviderActionReply, Fault> {
+        let Some(provider_arg) = arguments.first() else {
+            return Ok(ProviderActionReply::Message(
+                "usage: /login chatgpt|api-key|anthropic|opencode-go".to_string(),
+            ));
+        };
+        let provider = normalize_provider(provider_arg).map_err(Fault::Invalid)?;
+        if provider != CHATGPT_CONNECTION_ID && arguments.len() > 1 {
+            return Err(Fault::Invalid(format!(
+                "/login {provider_arg} does not take extra arguments"
+            )));
+        }
+        if provider == CHATGPT_CONNECTION_ID {
+            let account = arguments.get(1).map(String::as_str);
+            if self.state.pending_secret.lock().unwrap().is_some() {
+                return Err(Fault::Model(ModelError::with_code(
+                    Stop::Failed,
+                    "login_in_progress",
+                    "finish or cancel the current login secret first",
+                )));
+            }
+            if self.state.login_inflight.swap(true, Ordering::SeqCst) {
+                return Err(Fault::Model(ModelError::with_code(
+                    Stop::Failed,
+                    "login_in_progress",
+                    "a ChatGPT login is already in progress",
+                )));
+            }
+            struct Reset(Arc<RuntimeState>);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    self.0.login_inflight.store(false, Ordering::SeqCst);
+                }
+            }
+            let _reset = Reset(self.state.clone());
+            let cancel = CancelToken::linked([
+                self.state.shutdown.clone(),
+                self.state.coordinator.epoch_cancel.lock().unwrap().clone(),
+            ]);
+            let account_id = self
+                .state
+                .browser
+                .login(account, cancel.clone())
+                .await
+                .map_err(|failure| {
+                    let stop = auth_failure_stop(&failure);
+                    RuntimeState::model_fault(
+                        ModelError::with_code(stop, &failure.code, auth_message(&failure))
+                            .with_provider(OPENAI_PROVIDER)
+                            .with_connection(CHATGPT_CONNECTION_ID),
+                    )
+                })?;
+            self.state.coordinator.invalidate();
+            let _ = self.settings.invalidate();
+            match self.settings.refresh_in_background().await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return Err(RuntimeState::setting_fault(error)),
+                Err(_) => {
+                    return Err(Fault::Model(ModelError::with_code(
+                        Stop::Failed,
+                        "refresh_task_failed",
+                        "provider refresh task did not complete",
+                    )));
+                }
+            }
+            return Ok(ProviderActionReply::Message(format!(
+                "signed in to ChatGPT account {account_id}"
+            )));
+        }
+        if self.state.login_inflight.load(Ordering::SeqCst) {
+            return Err(Fault::Model(ModelError::with_code(
+                Stop::Failed,
+                "login_in_progress",
+                "finish or cancel the current ChatGPT login first",
+            )));
+        }
+        let mut pending = self.state.pending_secret.lock().unwrap();
+        if pending.is_some() {
+            return Err(Fault::Model(ModelError::with_code(
+                Stop::Failed,
+                "login_in_progress",
+                "finish or cancel the current login secret first",
+            )));
+        }
+        *pending = Some(provider.clone());
+        Ok(ProviderActionReply::Secret {
+            prompt: format!("Enter API key for {provider}"),
+        })
+    }
+}
+
+fn auth_failure_stop(failure: &AuthFailure) -> Stop {
+    match failure.class {
+        mote::providers::auth::FailureClass::Denied
+        | mote::providers::auth::FailureClass::Unavailable => Stop::AuthDenied,
+        mote::providers::auth::FailureClass::Transient => Stop::Transient,
+        mote::providers::auth::FailureClass::Cancelled => Stop::Cancelled,
+    }
+}
+
+fn guarded_chatgpt_source(
+    state: &Arc<RuntimeState>,
+    key: &ModelKey,
+    snapshot: u64,
+    account_id: String,
+) -> Arc<dyn CredentialSource> {
+    let source = Arc::new(
+        mote::providers::auth::ChatGptCredentialSource::new(
+            CHATGPT_CONNECTION_ID,
+            state.accounts.clone(),
+            state.refresher.clone(),
+        )
+        .with_account(account_id),
+    );
+    Arc::new(GuardedCredentials {
+        inner: source,
+        state: state.clone(),
+        key: key.clone(),
+        snapshot,
+    })
+}
+
+struct RawAccounts(Arc<dyn AccountSource>);
+impl AccountSource for RawAccounts {
+    fn accounts<'a>(
+        &'a self,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Vec<AccountRecord>, AuthFailure>> {
+        self.0.accounts(cancel)
+    }
+}
+
+struct RawDiscovery(Arc<dyn ModelDiscovery>);
+impl ModelDiscovery for RawDiscovery {
+    fn models<'a>(
+        &'a self,
+        account_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<Vec<String>, AuthFailure>> {
+        self.0.models(account_id, cancel)
+    }
+}
+
+fn normalize_provider(value: &str) -> Result<String, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "chatgpt" | "openai-chatgpt" => Ok(CHATGPT_CONNECTION_ID.to_string()),
+        "api-key" | "api_key" | "openai" | "openai-api-key" => {
+            Ok(API_KEY_CONNECTION_ID.to_string())
+        }
+        "anthropic" | "claude" => Ok(ANTHROPIC_CONNECTION_ID.to_string()),
+        "opencode-go" | "opencode_go" | "opencode" | "go" => {
+            Ok(OPENCODE_GO_CONNECTION_ID.to_string())
+        }
+        other => Err(format!(
+            "unknown provider {other}; choose chatgpt, api-key, anthropic, or opencode-go"
+        )),
+    }
+}
+
+fn env_name_for(connection: &str) -> &'static str {
+    match connection {
+        API_KEY_CONNECTION_ID => "OPENAI_API_KEY",
+        ANTHROPIC_CONNECTION_ID => "ANTHROPIC_API_KEY",
+        OPENCODE_GO_CONNECTION_ID => "OPENCODE_GO_API_KEY",
+        _ => "the provider environment variable",
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl ProviderActions for Runtime {
+    fn list_models(&self, refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
+        let settings = self.settings.clone();
+        let state = self.state.clone();
+        Box::pin(async move {
+            if refresh && !state.shutdown.is_cancelled() {
+                let handle = settings.refresh_in_background();
+                let join = tokio::select! {
+                    biased;
+                    _ = state.shutdown.cancelled() => {
+                        return state.merged_models().map_err(RuntimeState::setting_fault);
+                    }
+                    join = handle => join,
+                };
+                match join {
+                    Ok(Ok(())) => {}
+                    Ok(Err(SettingsError::Auth(failure))) if failure.code == "cancelled" => {}
+                    Ok(Err(error)) => return Err(RuntimeState::setting_fault(error)),
+                    Err(_) => {}
+                }
+            }
+            state.merged_models().map_err(RuntimeState::setting_fault)
+        })
+    }
+
+    fn default_model(&self) -> ResultOf<Option<ModelKey>> {
+        Ok(self.settings.default_model())
+    }
+
+    fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
+        let entries = self
+            .state
+            .merged_models()
+            .map_err(RuntimeState::setting_fault)?;
+        let available: Vec<ModelKey> = entries.into_iter().map(|entry| entry.key).collect();
+        let models = self.settings.models();
+        let cache_fallback: Vec<ModelKey> = {
+            let mut list = Vec::new();
+            if let Some(default) = self.settings.default_model() {
+                list.push(default);
+            }
+            for entry in &models {
+                if entry.available && !list.contains(&entry.key) {
+                    list.push(entry.key.clone());
+                }
+            }
+            list
+        };
+        let stored = self.settings.preferred();
+        if stored == cache_fallback {
+            let mut out = Vec::new();
+            if let Some(default) = self.settings.default_model()
+                && available.contains(&default)
+            {
+                out.push(default);
+            }
+            for key in available {
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+            Ok(out)
+        } else {
+            Ok(stored
+                .into_iter()
+                .filter(|key| available.contains(key))
+                .collect())
+        }
+    }
+
+    fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()> {
+        if let Some(key) = key {
+            self.state.remember(key);
+        }
+        self.settings
+            .save_default(key)
+            .map_err(RuntimeState::setting_fault)
+    }
+
+    fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
+        let key = key.clone();
+        Box::pin(async move {
+            let snapshot = self.state.logout_seq.load(Ordering::SeqCst);
+            if key.connection == CHATGPT_CONNECTION_ID {
+                self.prepare_chatgpt_route(&key, snapshot).await
+            } else {
+                match self.prepare_key_route(&key, snapshot).await {
+                    Ok(route) => Ok(route),
+                    Err(error) if !self.state.headless => {
+                        Ok(self.state.stub_route_with(&key, error))
+                    }
+                    Err(error) => Err(RuntimeState::model_fault(error)),
+                }
+            }
+        })
+    }
+
+    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()> {
+        self.state.remember(key);
+        self.settings
+            .save_session_model(&self.state.session_root, session_id, Some(key))
+            .map_err(RuntimeState::setting_fault)
+    }
+
+    fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
+        if self.state.launch_override.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(self
+            .settings
+            .session_model(&self.state.session_root, session_id))
+    }
+
+    fn login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async move { self.login_inner(arguments).await })
+    }
+
+    fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async move {
+            let connection = self
+                .state
+                .pending_secret
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| Fault::Invalid("no login is waiting for a secret".to_string()))?;
+            if secret.trim().is_empty() {
+                return Err(Fault::Invalid("API key must not be empty".to_string()));
+            }
+            self.settings
+                .save_key(&connection, &secret)
+                .map_err(RuntimeState::setting_fault)?;
+            *self.state.pending_secret.lock().unwrap() = None;
+            Ok(ProviderActionReply::Message(format!(
+                "stored API key for {connection}"
+            )))
+        })
+    }
+
+    fn cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async move {
+            *self.state.pending_secret.lock().unwrap() = None;
+            Ok(())
+        })
+    }
+
+    fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async move { self.logout_inner(arguments).await })
+    }
+}

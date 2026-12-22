@@ -46,6 +46,10 @@ pub const BUILTIN_OWNER: &str = "builtin";
 pub const COMMAND_FORK: &str = "fork";
 pub const COMMAND_COMPACT: &str = "compact";
 pub const COMMAND_RELOAD: &str = "reload";
+pub const COMMAND_MODELS: &str = "models";
+pub const COMMAND_MODEL: &str = "model";
+pub const COMMAND_LOGIN: &str = "login";
+pub const COMMAND_LOGOUT: &str = "logout";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.use("command.fork", "<owner>")`.
@@ -177,26 +181,65 @@ impl PluginCommand {
     }
 }
 
-/// The three built-in definitions, before any plugin replacement.
+/// Built-in definitions, before any plugin replacement.
 pub fn builtin_definitions() -> Vec<CommandDefinition> {
-    let builtin = |name: &str, description: &str, required_args: usize| CommandDefinition {
-        name: name.to_string(),
-        description: description.to_string(),
-        target: CommandTarget::Session,
-        owner: BUILTIN_OWNER.to_string(),
-        required_args,
-        completions: Vec::new(),
-        builtin: true,
+    let builtin = |name: &str, description: &str, target: CommandTarget, required_args: usize| {
+        CommandDefinition {
+            name: name.to_string(),
+            description: description.to_string(),
+            target,
+            owner: BUILTIN_OWNER.to_string(),
+            required_args,
+            completions: Vec::new(),
+            builtin: true,
+        }
     };
-    vec![
-        builtin(COMMAND_FORK, "Fork the session at a history position", 1),
-        builtin(COMMAND_COMPACT, "Compact the session history", 0),
+    let mut definitions = vec![
+        builtin(
+            COMMAND_FORK,
+            "Fork the session at a history position",
+            CommandTarget::Session,
+            1,
+        ),
+        builtin(
+            COMMAND_COMPACT,
+            "Compact the session history",
+            CommandTarget::Session,
+            0,
+        ),
         builtin(
             COMMAND_RELOAD,
             "Reload extensions and reopen the session",
+            CommandTarget::Session,
             0,
         ),
-    ]
+        builtin(
+            COMMAND_MODELS,
+            "Choose a model from connected providers",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_MODEL,
+            "Choose a model or switch by model ID",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_LOGIN,
+            "Connect a provider account",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_LOGOUT,
+            "Remove a provider account's stored access",
+            CommandTarget::Frontend,
+            0,
+        ),
+    ];
+    definitions.sort_by(|a, b| a.name.cmp(&b.name));
+    definitions
 }
 
 /// A bound life-cycle handler for one built-in. The headless owner binds
@@ -581,6 +624,11 @@ impl CommandRegistry {
         if arguments.len() < definition.required_args {
             return Ok(FrontendInvokeOutcome::MissingArgs);
         }
+        if definition.builtin {
+            return Ok(FrontendInvokeOutcome::Handled {
+                replacement_draft: None,
+            });
+        }
         let Some(plugin) = self.plugins.get(&name) else {
             return Ok(FrontendInvokeOutcome::Unavailable);
         };
@@ -793,7 +841,12 @@ mod tests {
     #[test]
     fn builtins_are_discoverable_with_target_description_and_args() {
         let registry = CommandRegistry::new(BuiltinHandlers::default(), vec![], &BTreeMap::new());
-        assert_eq!(names(&registry), ["compact", "fork", "reload"]);
+        assert_eq!(
+            names(&registry),
+            [
+                "compact", "fork", "login", "logout", "model", "models", "reload"
+            ]
+        );
         let fork = registry.definition("/fork").expect("fork defined");
         assert_eq!(fork.owner, BUILTIN_OWNER);
         assert!(fork.builtin);

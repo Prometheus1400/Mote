@@ -17,12 +17,18 @@ use crate::contracts::{Fault, Limits, ModelAddress, ModelError, ModelResolver, R
 
 use super::{AliasResolver, ConnectionKind, ResolvedModel};
 
+pub mod management;
+
 /// Connection id for the ChatGPT subscription route on the CLI
 /// (`--connection chatgpt`).
 pub const CHATGPT_CONNECTION_ID: &str = "chatgpt";
 /// Connection id for the API-key route on the CLI
 /// (`--connection api-key`).
 pub const API_KEY_CONNECTION_ID: &str = "api-key";
+/// Connection id for the OpenCode Go API-key route.
+pub const OPENCODE_GO_CONNECTION_ID: &str = "opencode-go";
+/// Provider tag for OpenCode Go models.
+pub const OPENCODE_GO_PROVIDER: &str = "opencode-go";
 /// Provider tag stamped on resolved models for both OpenAI routes.
 pub const OPENAI_PROVIDER: &str = "openai";
 /// Alias name that always denotes the configured default entry.

@@ -1,0 +1,789 @@
+//! Focused 7C provider-management coverage: real keyboard/focus through
+//! the terminal loop, shared catalog entries with duplicate model ids,
+//! temporary vs default selection, session resume, unavailable rows,
+//! refresh reordering, busy rejection, and async login draft safety.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use mote::contracts::{Fault, Limits, Model, ModelResolver, Pending, ResultOf};
+use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions};
+use mote::providers::catalog::management::{ModelEntry, ModelKey};
+use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::{
+    CaptureSink, Clock, InputEvent, ManualClock, ProviderActionReply, SharedQueueInput, TraceEntry,
+    WriteKind, run_terminal,
+};
+use tokio::sync::watch;
+
+use super::{Fixture, QueueModel, TestResolver, session_records, turn_ok, within};
+
+fn key(connection: &str, account: Option<&str>, model: &str) -> ModelKey {
+    ModelKey::new(connection, account.map(str::to_string), model)
+}
+
+fn entry(
+    connection: &str,
+    account: Option<&str>,
+    label: Option<&str>,
+    model: &str,
+    available: bool,
+) -> ModelEntry {
+    ModelEntry {
+        key: key(connection, account, model),
+        provider: "openai".to_string(),
+        account_label: label.map(str::to_string),
+        available,
+    }
+}
+
+struct ActionState {
+    entries: Vec<ModelEntry>,
+    default: Option<ModelKey>,
+    preferred: Vec<ModelKey>,
+    sessions: HashMap<String, ModelKey>,
+    saved_defaults: Vec<Option<ModelKey>>,
+    persisted: Vec<(String, ModelKey)>,
+    prepare_calls: Vec<ModelKey>,
+}
+
+struct ScriptedActions {
+    state: Arc<Mutex<ActionState>>,
+    routes: Mutex<HashMap<ModelKey, Arc<QueueModel>>>,
+    limits: Limits,
+    refresh_rx: watch::Receiver<bool>,
+    refresh_tx: watch::Sender<bool>,
+    hold_refresh: bool,
+    refresh_completed: AtomicBool,
+    login_plan: Mutex<Option<(watch::Receiver<bool>, Option<String>)>>,
+    login_secret: Mutex<Option<String>>,
+    login_started: AtomicBool,
+    secret_received: Mutex<Option<String>>,
+}
+
+impl ScriptedActions {
+    fn new(
+        entries: Vec<ModelEntry>,
+        routes: Vec<(ModelKey, Arc<QueueModel>)>,
+        default: Option<ModelKey>,
+    ) -> Arc<ScriptedActions> {
+        let (refresh_tx, refresh_rx) = watch::channel(false);
+        Arc::new(ScriptedActions {
+            state: Arc::new(Mutex::new(ActionState {
+                entries,
+                default,
+                preferred: Vec::new(),
+                sessions: HashMap::new(),
+                saved_defaults: Vec::new(),
+                persisted: Vec::new(),
+                prepare_calls: Vec::new(),
+            })),
+            routes: Mutex::new(routes.into_iter().collect()),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            refresh_rx,
+            refresh_tx,
+            hold_refresh: false,
+            refresh_completed: AtomicBool::new(false),
+            login_plan: Mutex::new(None),
+            login_secret: Mutex::new(None),
+            login_started: AtomicBool::new(false),
+            secret_received: Mutex::new(None),
+        })
+    }
+
+    fn with_hold_refresh(
+        entries: Vec<ModelEntry>,
+        routes: Vec<(ModelKey, Arc<QueueModel>)>,
+    ) -> Arc<ScriptedActions> {
+        let (tx, rx) = watch::channel(false);
+        Arc::new(ScriptedActions {
+            state: Arc::new(Mutex::new(ActionState {
+                entries,
+                default: None,
+                preferred: Vec::new(),
+                sessions: HashMap::new(),
+                saved_defaults: Vec::new(),
+                persisted: Vec::new(),
+                prepare_calls: Vec::new(),
+            })),
+            routes: Mutex::new(routes.into_iter().collect()),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            refresh_rx: rx,
+            refresh_tx: tx,
+            hold_refresh: true,
+            refresh_completed: AtomicBool::new(false),
+            login_plan: Mutex::new(None),
+            login_secret: Mutex::new(None),
+            login_started: AtomicBool::new(false),
+            secret_received: Mutex::new(None),
+        })
+    }
+
+    fn persisted(&self) -> Vec<(String, ModelKey)> {
+        self.state.lock().unwrap().persisted.clone()
+    }
+
+    fn default_model(&self) -> Option<ModelKey> {
+        self.state.lock().unwrap().default.clone()
+    }
+
+    fn prepare_calls(&self) -> Vec<ModelKey> {
+        self.state.lock().unwrap().prepare_calls.clone()
+    }
+
+    fn reorder_and_release_refresh(&self, entries: Vec<ModelEntry>) {
+        self.state.lock().unwrap().entries = entries;
+        let _ = self.refresh_tx.send(true);
+    }
+
+    fn set_login_plan(&self, rx: watch::Receiver<bool>, failure: Option<String>) {
+        *self.login_plan.lock().unwrap() = Some((rx, failure));
+    }
+
+    fn set_login_secret(&self, prompt: Option<String>) {
+        *self.login_secret.lock().unwrap() = prompt;
+    }
+
+    fn login_started(&self) -> bool {
+        self.login_started.load(Ordering::SeqCst)
+    }
+
+    fn secret_received(&self) -> Option<String> {
+        self.secret_received.lock().unwrap().clone()
+    }
+
+    fn prepared_count(&self) -> usize {
+        self.state.lock().unwrap().prepare_calls.len()
+    }
+}
+
+impl ProviderActions for ScriptedActions {
+    fn list_models(&self, refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
+        let state = Arc::clone(&self.state);
+        let mut rx = self.refresh_rx.clone();
+        let hold = self.hold_refresh;
+        let completed = &self.refresh_completed;
+        Box::pin(async move {
+            if refresh && hold {
+                let _ = rx.wait_for(|open| *open).await;
+                completed.store(true, Ordering::SeqCst);
+            }
+            Ok(state.lock().unwrap().entries.clone())
+        })
+    }
+
+    fn default_model(&self) -> ResultOf<Option<ModelKey>> {
+        Ok(self.state.lock().unwrap().default.clone())
+    }
+
+    fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
+        Ok(self.state.lock().unwrap().preferred.clone())
+    }
+
+    fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()> {
+        let mut state = self.state.lock().unwrap();
+        state.default = key.cloned();
+        state.saved_defaults.push(key.cloned());
+        Ok(())
+    }
+
+    fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
+        let state = Arc::clone(&self.state);
+        let model = self.routes.lock().unwrap().get(key).cloned();
+        let limits = self.limits.clone();
+        let key = key.clone();
+        Box::pin(async move {
+            state.lock().unwrap().prepare_calls.push(key.clone());
+            let model =
+                model.ok_or_else(|| Fault::Invalid(format!("model route unavailable: {key:?}")))?;
+            Ok(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                limits,
+            })
+        })
+    }
+
+    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()> {
+        let mut state = self.state.lock().unwrap();
+        state.sessions.insert(session_id.to_string(), key.clone());
+        state.persisted.push((session_id.to_string(), key.clone()));
+        Ok(())
+    }
+
+    fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
+        Ok(self.state.lock().unwrap().sessions.get(session_id).cloned())
+    }
+
+    fn login(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        self.login_started.store(true, Ordering::SeqCst);
+        let plan = self.login_plan.lock().unwrap().take();
+        let secret_prompt = self.login_secret.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some((mut rx, failure)) = plan {
+                let _ = rx.wait_for(|open| *open).await;
+                if let Some(message) = failure {
+                    return Err(Fault::Invalid(message));
+                }
+            }
+            if let Some(prompt) = secret_prompt {
+                Ok(ProviderActionReply::Secret { prompt })
+            } else {
+                Ok(ProviderActionReply::Message("logged in".to_string()))
+            }
+        })
+    }
+
+    fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        *self.secret_received.lock().unwrap() = Some(secret);
+        Box::pin(async { Ok(ProviderActionReply::Message("signed in".to_string())) })
+    }
+
+    fn cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn logout(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { Ok("logged out".to_string()) })
+    }
+}
+
+fn headless_with_actions(
+    fx: &Fixture,
+    launch: Arc<QueueModel>,
+    actions: Arc<dyn ProviderActions>,
+) -> Arc<PersistentHeadless> {
+    let observe: mote::contracts::Observe = Arc::new(|_, _| {});
+    let headless = PersistentHeadless::new(PersistentConfig {
+        init: None,
+        home: Some(fx.home.clone()),
+        store_root: fx.store_root.clone(),
+        directory: fx.work.clone(),
+        model: launch as Arc<dyn Model>,
+        resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+        model_alias: None,
+        limits: Limits {
+            window: 100_000,
+            reserve: 1_000,
+            framing: 100,
+        },
+        observe,
+    })
+    .with_provider_actions(actions);
+    Arc::new(headless)
+}
+
+fn prompt_events(text: &str) -> Vec<InputEvent> {
+    let mut events: Vec<InputEvent> = text.chars().map(InputEvent::Char).collect();
+    events.push(InputEvent::Enter);
+    events
+}
+
+fn typed_events(text: &str) -> Vec<InputEvent> {
+    text.chars().map(InputEvent::Char).collect()
+}
+
+fn loop_config() -> mote::terminal::LoopConfig {
+    mote::terminal::LoopConfig {
+        width: 100,
+        height: 24,
+        tick_interval: std::time::Duration::from_millis(1),
+    }
+}
+
+async fn wait_for<F: Fn() -> bool>(condition: F) {
+    within(async move {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+
+fn latest_live_lines(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live)
+        .map(|entry| entry.lines.clone())
+        .unwrap_or_default()
+}
+
+fn latest_live_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+    latest_live_lines(trace)
+        .iter()
+        .any(|line| line.contains(needle))
+}
+
+fn trace_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.lines.iter().any(|line| line.contains(needle)))
+}
+
+fn live_write_count(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> usize {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.kind == WriteKind::Live)
+        .count()
+}
+
+async fn finish_terminal(
+    input: SharedQueueInput,
+    handle: tokio::task::JoinHandle<ResultOf<()>>,
+) -> ResultOf<()> {
+    input.push(InputEvent::InterruptKey);
+    let mut presses = 0usize;
+    while !handle.is_finished() {
+        tokio::task::yield_now().await;
+        presses += 1;
+        if presses % 1_000 == 0 {
+            input.push(InputEvent::InterruptKey);
+        }
+    }
+    handle.await.expect("terminal task panicked")
+}
+
+fn start_terminal(
+    hl: &Arc<PersistentHeadless>,
+) -> (
+    SharedQueueInput,
+    Arc<Mutex<Vec<TraceEntry>>>,
+    tokio::task::JoinHandle<ResultOf<()>>,
+) {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let sink = CaptureSink::new(clock.clone());
+    let trace = sink.trace_handle();
+    let input = SharedQueueInput::new();
+    let handle = tokio::spawn(run_terminal(
+        Arc::clone(hl),
+        input.clone(),
+        sink,
+        clock,
+        loop_config(),
+    ));
+    (input, trace, handle)
+}
+
+#[tokio::test]
+async fn real_terminal_picker_filters_duplicate_ids_selects_temporary_and_resumes() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let a = QueueModel::new();
+    let b = QueueModel::new();
+    let c = QueueModel::new();
+    b.reply("from selected model", vec![]);
+    let shared_a = key("chatgpt", Some("acct-a"), "gpt-shared");
+    let shared_b = key("chatgpt", Some("acct-b"), "gpt-shared");
+    let mini = key("api-key", None, "gpt-mini");
+    let actions = ScriptedActions::new(
+        vec![
+            entry("chatgpt", Some("acct-a"), Some("Work"), "gpt-shared", true),
+            entry(
+                "chatgpt",
+                Some("acct-b"),
+                Some("Personal"),
+                "gpt-shared",
+                true,
+            ),
+            entry("api-key", None, None, "gpt-mini", true),
+        ],
+        vec![
+            (shared_a.clone(), Arc::clone(&a)),
+            (shared_b.clone(), Arc::clone(&b)),
+            (mini, Arc::clone(&c)),
+        ],
+        None,
+    );
+    let hl = headless_with_actions(
+        &fx,
+        Arc::clone(&launch),
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+
+    let (input, trace, handle) = start_terminal(&hl);
+    for event in prompt_events("/models") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>")).await;
+    for event in typed_events("acct-b") {
+        input.push(event);
+    }
+    wait_for(|| {
+        latest_live_contains(&trace, "models> acct-b")
+            && latest_live_contains(&trace, "gpt-shared")
+            && latest_live_contains(&trace, "Personal")
+    })
+    .await;
+    assert!(
+        !latest_live_contains(&trace, "Work"),
+        "filter hides other duplicate-id account: {:?}",
+        latest_live_lines(&trace)
+    );
+    input.push(InputEvent::Enter);
+    wait_for(|| actions.persisted().len() == 1).await;
+    wait_for(|| latest_live_contains(&trace, "selected for this session")).await;
+    assert_eq!(
+        actions.persisted(),
+        vec![("s1".to_string(), shared_b.clone())]
+    );
+    assert_eq!(
+        actions.default_model(),
+        None,
+        "temporary selection leaves default"
+    );
+
+    for event in prompt_events("hello") {
+        input.push(event);
+    }
+    wait_for(|| hl.confirmed_through() == 2 && !hl.is_busy()).await;
+    let requests = b.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].model, "gpt-shared");
+    assert_eq!(requests[0].connection, "chatgpt");
+    assert_eq!(a.requests().len(), 0);
+    assert_eq!(c.requests().len(), 0);
+    assert_eq!(launch.requests().len(), 0);
+
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+
+    // Resume on a fresh headless: the persisted choice (not the launch
+    // model) routes the next turn, without a credentials file.
+    b.reply("resumed on selected", vec![]);
+    let launch2 = QueueModel::new();
+    let hl2 = headless_with_actions(
+        &fx,
+        launch2.clone(),
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl2.resume("s1")).await.unwrap();
+    turn_ok(&hl2, "again").await;
+    let requests = b.requests();
+    assert_eq!(requests.len(), 2, "resumed turn used selected model");
+    assert_eq!(requests[1].model, "gpt-shared");
+    assert_eq!(requests[1].connection, "chatgpt");
+    assert_eq!(launch2.requests().len(), 0);
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    assert!(records.len() >= 4, "resumed history persisted: {records:?}");
+    within(hl2.shutdown()).await;
+}
+
+#[tokio::test]
+async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let a = QueueModel::new();
+    let b = QueueModel::new();
+    let off = QueueModel::new();
+    let key_a = key("chatgpt", Some("acct-a"), "gpt-shared");
+    let key_b = key("chatgpt", Some("acct-b"), "gpt-shared");
+    let key_off = key("api-key", None, "gpt-off");
+    let actions = ScriptedActions::new(
+        vec![
+            entry("chatgpt", Some("acct-a"), Some("Work"), "gpt-shared", true),
+            entry(
+                "chatgpt",
+                Some("acct-b"),
+                Some("Personal"),
+                "gpt-shared",
+                true,
+            ),
+            entry("api-key", None, None, "gpt-off", false),
+        ],
+        vec![
+            (key_a.clone(), a),
+            (key_b.clone(), b),
+            (key_off.clone(), off),
+        ],
+        None,
+    );
+    let hl = headless_with_actions(
+        &fx,
+        launch,
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+    let (input, trace, handle) = start_terminal(&hl);
+
+    // `/model` opens the same picker; Down then Enter selects the
+    // second duplicate-id account temporarily.
+    for event in prompt_events("/model") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>")).await;
+    input.push(InputEvent::Down);
+    wait_for(|| {
+        latest_live_contains(&trace, "▌ gpt-shared") && latest_live_contains(&trace, "Personal")
+    })
+    .await;
+    input.push(InputEvent::Enter);
+    wait_for(|| actions.persisted().len() == 1).await;
+    wait_for(|| latest_live_contains(&trace, "selected for this session")).await;
+    assert_eq!(actions.persisted()[0].1, key_b);
+    assert_eq!(actions.default_model(), None);
+
+    // Ctrl+S saves the highlighted model as default for new sessions.
+    for event in prompt_events("/models") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>")).await;
+    for event in typed_events("personal") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "▌ gpt-shared")).await;
+    input.push(InputEvent::Key(KeyStroke::new("ctrl+s")));
+    wait_for(|| actions.default_model() == Some(key_b.clone())).await;
+    wait_for(|| latest_live_contains(&trace, "saved as default")).await;
+    assert_eq!(actions.persisted().len(), 2);
+    assert!(actions.prepare_calls().contains(&key_b));
+
+    // Unavailable row stays open, reports `/login`/`/models`, and does
+    // not spend an attempt or persist a switch.
+    for event in prompt_events("/models") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>")).await;
+    for event in typed_events("off") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "gpt-off")).await;
+    input.push(InputEvent::Enter);
+    wait_for(|| latest_live_contains(&trace, "unavailable — use /login or /models")).await;
+    assert_eq!(
+        actions.persisted().len(),
+        2,
+        "unavailable row did not persist"
+    );
+    assert_eq!(actions.default_model(), Some(key_b.clone()));
+    assert!(latest_live_contains(&trace, "models>"));
+
+    // Escape dismisses and restores the submitted command as a draft.
+    input.push(InputEvent::Escape);
+    wait_for(|| {
+        !latest_live_contains(&trace, "models>") && latest_live_contains(&trace, "/models")
+    })
+    .await;
+    assert!(hl.provider_overview(false).await.is_ok());
+
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn real_terminal_refresh_reordering_keeps_highlighted_key() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let key_a = key("chatgpt", None, "gpt-a");
+    let key_b = key("chatgpt", None, "gpt-b");
+    let key_c = key("chatgpt", None, "gpt-c");
+    let entries = vec![
+        entry("chatgpt", None, None, "gpt-a", true),
+        entry("chatgpt", None, None, "gpt-b", true),
+        entry("chatgpt", None, None, "gpt-c", true),
+    ];
+    let actions = ScriptedActions::with_hold_refresh(
+        entries.clone(),
+        vec![
+            (key_a.clone(), QueueModel::new()),
+            (key_b.clone(), QueueModel::new()),
+            (key_c.clone(), QueueModel::new()),
+        ],
+    );
+    let hl = headless_with_actions(
+        &fx,
+        launch,
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+    let (input, trace, handle) = start_terminal(&hl);
+    for event in prompt_events("/models") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>") && latest_live_contains(&trace, "gpt-a"))
+        .await;
+    input.push(InputEvent::Down);
+    input.push(InputEvent::Down);
+    wait_for(|| latest_live_contains(&trace, "▌ gpt-c")).await;
+
+    let reordered = vec![entries[0].clone(), entries[2].clone(), entries[1].clone()];
+    let before = live_write_count(&trace);
+    actions.reorder_and_release_refresh(reordered);
+    wait_for(|| {
+        actions.refresh_completed.load(Ordering::SeqCst) && live_write_count(&trace) > before
+    })
+    .await;
+    let lines = latest_live_lines(&trace);
+    assert!(
+        lines.iter().any(|line| line.contains("▌ gpt-c")),
+        "refresh reordering kept key C highlighted: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("▌ gpt-b")),
+        "highlight did not fall back to old index: {lines:?}"
+    );
+
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let a = QueueModel::new();
+    let b = QueueModel::new();
+    let key_a = key("chatgpt", Some("acct-a"), "gpt-shared");
+    let key_b = key("chatgpt", Some("acct-b"), "gpt-shared");
+    let mini = key("api-key", None, "gpt-mini");
+    let mini_model = QueueModel::new();
+    let actions = ScriptedActions::new(
+        vec![
+            entry("chatgpt", Some("acct-a"), Some("Work"), "gpt-shared", true),
+            entry(
+                "chatgpt",
+                Some("acct-b"),
+                Some("Personal"),
+                "gpt-shared",
+                true,
+            ),
+            entry("api-key", None, None, "gpt-mini", true),
+        ],
+        vec![
+            (key_a.clone(), Arc::clone(&a)),
+            (key_b.clone(), Arc::clone(&b)),
+            (mini.clone(), Arc::clone(&mini_model)),
+        ],
+        None,
+    );
+    let hl = headless_with_actions(
+        &fx,
+        Arc::clone(&launch),
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+
+    let ambiguous = hl.provider_model(vec!["gpt-shared".to_string()]).await;
+    let message = format!("{ambiguous:?}");
+    assert!(message.contains("ambiguous"), "{message}");
+    assert!(message.contains("chatgpt:acct-a:gpt-shared"), "{message}");
+    assert!(message.contains("chatgpt:acct-b:gpt-shared"), "{message}");
+    assert_eq!(actions.persisted().len(), 0);
+
+    let selected = hl
+        .provider_model(vec!["chatgpt:acct-b:gpt-shared".to_string()])
+        .await
+        .unwrap();
+    assert!(selected.contains("chatgpt:acct-b:gpt-shared"));
+    assert_eq!(actions.persisted()[0].1, key_b);
+
+    let unique = hl
+        .provider_model(vec!["gpt-mini".to_string()])
+        .await
+        .unwrap();
+    assert!(unique.contains("api-key:gpt-mini"));
+    assert_eq!(actions.persisted()[1].1, mini);
+
+    // Busy session rejects a switch before persistence/prepare/swap.
+    let (gate_tx, gate_rx) = watch::channel(false);
+    mini_model.reply_gated("busy turn", gate_rx);
+    let hl_task = Arc::clone(&hl);
+    let turn = tokio::spawn(async move { hl_task.turn("hold".to_string()).await });
+    wait_for(|| mini_model.requests().len() == 1).await;
+    let before_prepare = actions.prepare_calls().len();
+    let rejected = hl.provider_select(key_a.clone(), true).await;
+    assert!(
+        matches!(rejected, Err(Fault::Busy)),
+        "busy switch rejected: {rejected:?}"
+    );
+    assert_eq!(actions.prepared_count(), before_prepare);
+    assert_eq!(actions.persisted().len(), 2);
+    assert_eq!(actions.default_model(), None);
+    gate_tx.send(true).unwrap();
+    within(turn).await.unwrap().unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn async_provider_login_keeps_input_responsive_and_preserves_later_draft_on_failure() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let actions = ScriptedActions::new(vec![], vec![], None);
+    let (gate_tx, gate_rx) = watch::channel(false);
+    actions.set_login_plan(gate_rx, Some("login failed".to_string()));
+    let hl = headless_with_actions(
+        &fx,
+        launch,
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+    let (input, trace, handle) = start_terminal(&hl);
+    for event in prompt_events("/login") {
+        input.push(event);
+    }
+    wait_for(|| actions.login_started()).await;
+    // Input is still accepted while login is in flight.
+    for event in typed_events("later draft") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "later draft")).await;
+    gate_tx.send(true).unwrap();
+    wait_for(|| latest_live_contains(&trace, "login failed")).await;
+    assert!(
+        latest_live_contains(&trace, "later draft"),
+        "async failure did not erase later draft: {:?}",
+        latest_live_lines(&trace)
+    );
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn masked_secret_entry_stays_out_of_draft_and_trace() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let actions = ScriptedActions::new(vec![], vec![], None);
+    actions.set_login_secret(Some("API key".to_string()));
+    let hl = headless_with_actions(
+        &fx,
+        launch,
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+    let (input, trace, handle) = start_terminal(&hl);
+    for event in prompt_events("/login") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "API key:")).await;
+    for event in typed_events("sk-visible-secret") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "••••")).await;
+    assert!(!trace_contains(&trace, "sk-visible-secret"));
+    input.push(InputEvent::Enter);
+    wait_for(|| actions.secret_received().as_deref() == Some("sk-visible-secret")).await;
+    wait_for(|| latest_live_contains(&trace, "signed in")).await;
+    assert!(!trace_contains(&trace, "sk-visible-secret"));
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}

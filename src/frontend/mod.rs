@@ -11,6 +11,7 @@ pub mod core;
 pub mod input;
 #[path = "loop.rs"]
 pub mod loop_;
+pub mod picker;
 pub mod render;
 pub mod session_port;
 pub mod ui;
@@ -21,6 +22,9 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
 pub use input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
 pub use loop_::{LoopConfig, run_terminal};
+pub use picker::{
+    MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
+};
 pub use session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
 pub use ui::UiBridge;
 pub use writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};

@@ -23,6 +23,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod openai;
+pub mod opencode_go;
 pub mod shared_crate;
 pub mod transport;
 

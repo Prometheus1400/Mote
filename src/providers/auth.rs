@@ -33,6 +33,8 @@ use std::time::Duration;
 
 use crate::contracts::{CancelToken, Pending};
 
+use siwc::store::{EntryName, Store as _};
+
 use super::{AuthError, ConnectionKind, Credential, CredentialSource};
 
 // ---------------------------------------------------------------------------
@@ -278,6 +280,16 @@ pub trait ModelDiscovery: Send + Sync {
     ) -> Pending<'a, Result<Vec<String>, AuthFailure>>;
 }
 
+/// Revoking one ChatGPT account's stored sign-in (production: siwc
+/// `sign_out`). The account registration remains for a later sign-in.
+pub trait AccountSignOut: Send + Sync {
+    fn sign_out<'a>(
+        &'a self,
+        account_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<(), AuthFailure>>;
+}
+
 async fn race_cancel<T>(
     cancel: &CancelToken,
     work: impl std::future::Future<Output = T>,
@@ -365,6 +377,68 @@ impl CredentialSource for ApiKeyCredentialSource {
                 }),
             }
         })
+    }
+}
+
+/// API keys persisted in a dedicated `siwc::store::PrivateFiles`
+/// directory (owner-only directory and 0600 entries). The directory is
+/// separate from the ChatGPT account store and from user settings, and
+/// this store never reads a project-local file. Entry contents are
+/// private to siwc; callers receive a key only through [`get`].
+///
+/// [`get`]: PrivateApiKeyStore::get
+#[derive(Clone)]
+pub struct PrivateApiKeyStore {
+    store: siwc::store::PrivateFiles,
+}
+
+impl PrivateApiKeyStore {
+    /// Open (creating if missing) the dedicated private credential
+    /// directory. The path must be absolute, contain no `..`, and name
+    /// a directory private to this user.
+    pub fn open(dir: &Path) -> Result<PrivateApiKeyStore, AuthFailure> {
+        let store = siwc::store::PrivateFiles::open(dir).map_err(|e| classify_siwc(&e))?;
+        Ok(PrivateApiKeyStore { store })
+    }
+
+    fn entry(connection_id: &str) -> Result<EntryName, AuthFailure> {
+        EntryName::new(connection_id).map_err(|_| {
+            AuthFailure::denied("invalid_connection", "unsupported credential connection")
+        })
+    }
+
+    pub fn get(&self, connection_id: &str) -> Result<Option<String>, AuthFailure> {
+        let entry = Self::entry(connection_id)?;
+        let stored = self.store.read(&entry).map_err(|e| classify_siwc(&e))?;
+        match stored {
+            None => Ok(None),
+            Some(stored) => match std::str::from_utf8(stored.expose()) {
+                Ok(text) if !text.trim().is_empty() => Ok(Some(text.to_string())),
+                Ok(_) => Ok(None),
+                Err(_) => Err(AuthFailure::denied(
+                    "credential_corrupt",
+                    "the stored API key is corrupt; save it again",
+                )),
+            },
+        }
+    }
+
+    pub fn save(&self, connection_id: &str, key: &str) -> Result<(), AuthFailure> {
+        let entry = Self::entry(connection_id)?;
+        if key.trim().is_empty() {
+            return Err(AuthFailure::denied(
+                "invalid_credential",
+                "the API key is empty",
+            ));
+        }
+        self.store
+            .write(&entry, key.as_bytes())
+            .map_err(|e| classify_siwc(&e))
+    }
+
+    pub fn remove(&self, connection_id: &str) -> Result<(), AuthFailure> {
+        let entry = Self::entry(connection_id)?;
+        self.store.remove(&entry).map_err(|e| classify_siwc(&e))
     }
 }
 
@@ -661,6 +735,21 @@ impl SiwcBackend {
         Ok(LoginAttempt { sign_in })
     }
 
+    /// Revoke and delete the account's stored access token, keeping
+    /// its registration for a later returning sign-in.
+    pub async fn sign_out(&self, account_id: &str, cancel: CancelToken) -> Result<(), AuthFailure> {
+        if cancel.is_cancelled() {
+            return Err(AuthFailure::cancelled());
+        }
+        let parsed = siwc::AccountId::parse(account_id).map_err(|e| classify_siwc(&e))?;
+        let sign_out = race_cancel(&cancel, self.client.sign_out_async(&parsed)).await??;
+        // Local tokens are removed whether or not revocation was confirmed.
+        // The caller still gets a successful local sign-out; expose the
+        // confirmation when the UI has a place to show it.
+        let _ = sign_out.revocation_confirmed();
+        Ok(())
+    }
+
     /// Full browser sign-in for the CLI (`--login chatgpt`): reuses
     /// the selected returning account when no explicit id is given
     /// and one is selected, else registers a new account. Opens the
@@ -726,6 +815,16 @@ impl ModelDiscovery for SiwcBackend {
             let models = race_cancel(&cancel, self.client.models_async(&parsed)).await??;
             Ok(models.iter().map(|m| m.id().to_string()).collect())
         })
+    }
+}
+
+impl AccountSignOut for SiwcBackend {
+    fn sign_out<'a>(
+        &'a self,
+        account_id: &'a str,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<(), AuthFailure>> {
+        Box::pin(async move { self.sign_out(account_id, cancel).await })
     }
 }
 
@@ -817,7 +916,9 @@ impl CredentialSource for SiwcCredentialSource {
 pub fn kind_for_connection(connection_id: &str) -> Option<ConnectionKind> {
     match connection_id {
         super::catalog::CHATGPT_CONNECTION_ID => Some(ConnectionKind::ChatGptSubscription),
-        super::catalog::API_KEY_CONNECTION_ID => Some(ConnectionKind::ApiKey),
+        super::catalog::API_KEY_CONNECTION_ID
+        | super::ANTHROPIC_CONNECTION_ID
+        | super::catalog::OPENCODE_GO_CONNECTION_ID => Some(ConnectionKind::ApiKey),
         _ => None,
     }
 }
@@ -1406,5 +1507,47 @@ mod tests {
         let backend = SiwcBackend::private_files("Mote", &store_dir).unwrap();
         let accounts = backend.accounts(CancelToken::new()).await.unwrap();
         assert!(accounts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn siwc_sign_out_reuses_client_and_classifies_unknown_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().join("siwc");
+        let backend = SiwcBackend::private_files("Mote", &store_dir).unwrap();
+        let failure = backend
+            .sign_out("acct-missing", CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.class, FailureClass::Denied);
+        let invalid = backend
+            .sign_out("not an id", CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.class, FailureClass::Denied);
+    }
+
+    #[test]
+    fn private_api_key_store_persists_owner_only_and_removes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("credentials");
+        let store = PrivateApiKeyStore::open(&credentials).unwrap();
+        store.save("opencode-go", "sk-private-test").unwrap();
+        assert_eq!(
+            store.get("opencode-go").unwrap().as_deref(),
+            Some("sk-private-test")
+        );
+        assert_eq!(store.get("anthropic").unwrap(), None);
+        let dir_mode = std::fs::metadata(&credentials)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let entry = credentials.join("opencode-go");
+        let file_mode = std::fs::metadata(&entry).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        store.remove("opencode-go").unwrap();
+        assert_eq!(store.get("opencode-go").unwrap(), None);
     }
 }

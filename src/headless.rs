@@ -25,6 +25,7 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -39,9 +40,9 @@ use crate::commands::{
 use crate::context::{fn_appender, turn_appender};
 use crate::contracts::{
     ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
-    DirectModel, DirectRequest, Fault, ForkRequest, InvokeOutcome, Limits, Model, ModelResolver,
-    Observe, OutcomeData, Pending, PendingTurn, Pos, ResultOf, Services, SessionBackend,
-    SessionDescriptor, Status, Tools,
+    DirectModel, DirectRequest, Fault, ForkRequest, InvokeOutcome, Limits, Model, ModelAddress,
+    ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview, Request, ResultOf,
+    Services, SessionBackend, SessionDescriptor, Status, Tools,
 };
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
@@ -49,9 +50,11 @@ use crate::extensions::host::{
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
+use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::store::{FileByteStore, LuauSessionBackend};
+use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
@@ -104,6 +107,116 @@ impl DirectModel for ConversationAliasModel {
     }
 }
 
+/// Route prepared by injected provider actions for an idle model
+/// switch. The model, resolver and context limits are installed
+/// together so identity and limits never come from different choices.
+pub struct PreparedRoute {
+    pub model: Arc<dyn Model>,
+    pub resolver: Arc<dyn ModelResolver>,
+    pub limits: Limits,
+}
+
+/// Injectable provider-management seam wired by Phase 7E. Authentication
+/// and credential storage stay in Rust behind these actions; the
+/// frontend only sees catalog metadata, selectors and non-secret replies.
+pub trait ProviderActions: Send + Sync {
+    /// Locally known models. `refresh` asks the implementation to
+    /// refresh and await new catalogs (the terminal invokes it off the
+    /// input path); `false` returns the local snapshot promptly.
+    fn list_models(&self, refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>>;
+    fn default_model(&self) -> ResultOf<Option<ModelKey>>;
+    fn preferred(&self) -> ResultOf<Vec<ModelKey>>;
+    fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
+    fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
+    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()>;
+    /// Choice persisted for a session, restored on resume. Default
+    /// implementations keep in-process tests and unwired hosts working.
+    fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
+        Ok(None)
+    }
+    fn login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>>;
+    fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>>;
+    fn cancel_secret(&self) -> Pending<'_, ResultOf<()>>;
+    fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>>;
+}
+
+#[derive(Clone)]
+struct ActiveRoute {
+    address: ModelAddress,
+    model: Arc<dyn Model>,
+    resolver: Arc<dyn ModelResolver>,
+    alias: Option<String>,
+    limits: Limits,
+    key: Option<ModelKey>,
+}
+
+/// Direct-model handle whose backing route is read atomically at each
+/// request. A selected model therefore reaches tools, store callbacks
+/// and plugin services without rebuilding the VM.
+struct RoutedDirectModel {
+    core: Weak<HeadlessCore>,
+}
+
+impl DirectModel for RoutedDirectModel {
+    fn request(
+        &self,
+        req: DirectRequest,
+        cancel: CancelToken,
+    ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
+        let Some(core) = self.core.upgrade() else {
+            return Box::pin(async {
+                Err(Fault::Invalid(
+                    "model route unavailable after headless shutdown".to_string(),
+                ))
+            });
+        };
+        Box::pin(async move {
+            let (model, resolver, alias, key) = {
+                let state = core.state.lock().unwrap();
+                let route = state
+                    .route
+                    .clone()
+                    .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))?;
+                (route.model, route.resolver, route.alias, route.key)
+            };
+            // A selected catalog key pins direct requests to that exact
+            // address (including the account behind the prepared
+            // model) instead of asking the resolver to re-pick it.
+            if req.model.is_none()
+                && let Some(key) = key
+            {
+                cancel.check()?;
+                let request = Arc::new(Request {
+                    model: key.model,
+                    connection: key.connection,
+                    input: req.input,
+                    tools: req.tools,
+                });
+                let emit: Arc<dyn Fn(Preview) + Send + Sync> = Arc::new(|_| {});
+                let attempt = model.attempt(request, cancel.clone(), emit);
+                tokio::pin!(attempt);
+                let outcome = tokio::select! {
+                    _ = cancel.cancelled() => return Err(Fault::Cancelled),
+                    result = &mut attempt => result,
+                };
+                return match outcome {
+                    Ok(reply) => {
+                        cancel.check()?;
+                        Ok(reply)
+                    }
+                    Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
+                    Err(error) => Err(Fault::Model(error)),
+                };
+            }
+            let inner: Arc<dyn DirectModel> =
+                Arc::new(InjectedDirectModel::new(model, resolver, Arc::new(|_| {})));
+            ConversationAliasModel { inner, alias }
+                .request(req, cancel)
+                .await
+        })
+    }
+}
+
 /// Configuration for [`PersistentHeadless`]. All collaborators are
 /// injected; the model is whatever the caller supplies (scripted in
 /// tests, a real provider in production) and the direct model handed
@@ -134,8 +247,12 @@ struct State {
     session_id: Option<String>,
     session_epoch: u64,
     directory: PathBuf,
-    model_name: String,
-    connection: String,
+    /// The one active model route: identity, model, resolver and
+    /// context limits swapped together only on an idle switch.
+    route: Option<ActiveRoute>,
+    /// In-process choices keyed by session id; the injected provider
+    /// actions also persist them through `persist_session_choice`.
+    session_routes: HashMap<String, ModelKey>,
     diagnostics: Vec<Diagnostic>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
@@ -196,8 +313,8 @@ impl PersistentHeadless {
                 session_id: None,
                 session_epoch: 0,
                 directory,
-                model_name: String::new(),
-                connection: String::new(),
+                route: None,
+                session_routes: HashMap::new(),
                 diagnostics: Vec::new(),
                 commands: None,
                 last_recovery: Vec::new(),
@@ -209,6 +326,8 @@ impl PersistentHeadless {
             session_cell: Arc::new(Mutex::new(None)),
             check_diagnostics: Arc::new(Mutex::new(Vec::new())),
             weak_self: Mutex::new(None),
+            provider_actions: Mutex::new(None),
+            launch_model: Mutex::new(None),
         });
         *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
         PersistentHeadless { core }
@@ -223,6 +342,24 @@ impl PersistentHeadless {
     /// released before returning — never held across an await.
     pub fn ui_host(&self) -> Option<Arc<Loaded>> {
         self.core.state.lock().unwrap().loaded.clone()
+    }
+
+    /// Install the injectable provider actions (Phase 7E wiring). Must
+    /// be called before the terminal starts; the handle may be shared
+    /// with the caller's settings/auth implementation.
+    pub fn with_provider_actions(self, actions: Arc<dyn ProviderActions>) -> PersistentHeadless {
+        self.core.set_provider_actions(actions);
+        self
+    }
+
+    /// Pin the launch route to an exact catalog key (including its
+    /// account) before any session opens. An explicit CLI route uses
+    /// this so launch follows that key without rewriting the saved
+    /// default or a resumed session's preference. A new session or a
+    /// resume without a persisted choice starts from this route.
+    pub fn with_launch_model(self, key: ModelKey) -> PersistentHeadless {
+        self.core.set_launch_model(key);
+        self
     }
 }
 
@@ -260,6 +397,8 @@ pub struct HeadlessCore {
     /// codemode engine) applied at every `build_tools`.
     tool_options: ToolOptions,
     state: Mutex<State>,
+    provider_actions: Mutex<Option<Arc<dyn ProviderActions>>>,
+    launch_model: Mutex<Option<ModelKey>>,
     op_lock: Arc<tokio::sync::Mutex<()>>,
     session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
     check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
@@ -276,6 +415,29 @@ impl HeadlessCore {
         Arc::clone(&self.op_lock)
             .try_lock_owned()
             .map_err(|_| Fault::Busy)
+    }
+
+    /// Install provider actions used by `/models`, `/model`, `/login`
+    /// and `/logout`. Optional so existing config literals stay valid;
+    /// provider commands report a clear fault until wired.
+    pub fn set_provider_actions(&self, actions: Arc<dyn ProviderActions>) {
+        *self.provider_actions.lock().unwrap() = Some(actions);
+    }
+
+    /// Pin the exact launch model key (including optional account).
+    /// Used by an explicit CLI override; it never changes stored
+    /// preferences and only seeds routes that have no session choice.
+    pub fn set_launch_model(&self, key: ModelKey) {
+        *self.launch_model.lock().unwrap() = Some(key);
+    }
+
+    fn provider_actions(&self) -> Option<Arc<dyn ProviderActions>> {
+        self.provider_actions.lock().unwrap().clone()
+    }
+
+    fn require_provider_actions(&self) -> ResultOf<Arc<dyn ProviderActions>> {
+        self.provider_actions()
+            .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))
     }
 
     fn weak_self(&self) -> Option<Weak<HeadlessCore>> {
@@ -511,7 +673,22 @@ impl HeadlessCore {
     /// Build a fresh VM and install it (no substitution for required
     /// services). Any previous VM must already be retired.
     async fn open_vm(&self) -> ResultOf<()> {
-        let address = self.cfg.resolver.resolve(self.cfg.model_alias.as_deref())?;
+        let launch = self.launch_model.lock().unwrap().clone();
+        let (address, alias, key) = match launch {
+            Some(key) => (
+                ModelAddress {
+                    model: key.model.clone(),
+                    connection: key.connection.clone(),
+                },
+                Some(key.model.clone()),
+                Some(key),
+            ),
+            None => (
+                self.cfg.resolver.resolve(self.cfg.model_alias.as_deref())?,
+                self.cfg.model_alias.clone(),
+                None,
+            ),
+        };
         // One unified loader for every bundled ID (6A): embedded in
         // release, disk on reload in debug; user plugins still load
         // from disk inside `load_with_home`.
@@ -529,13 +706,10 @@ impl HeadlessCore {
         // context adapter and the selected store's callbacks; with
         // no configured alias its requests keep `model: None` for
         // the resolver's default.
-        let direct_model: Arc<dyn DirectModel> = Arc::new(ConversationAliasModel {
-            inner: Arc::new(InjectedDirectModel::new(
-                Arc::clone(&self.cfg.model),
-                Arc::clone(&self.cfg.resolver),
-                Arc::new(|_| {}),
-            )),
-            alias: self.cfg.model_alias.clone(),
+        let direct_model: Arc<dyn DirectModel> = Arc::new(RoutedDirectModel {
+            core: self
+                .weak_self()
+                .ok_or_else(|| Fault::Invalid("headless core is not initialized".to_string()))?,
         });
         let backend = Arc::new(
             LuauSessionBackend::new(loaded.host.clone(), store_owner)
@@ -567,8 +741,14 @@ impl HeadlessCore {
         state.direct_model = Some(direct_model);
         state.backend = Some(backend);
         state.tools = Some(tools);
-        state.model_name = address.model;
-        state.connection = address.connection;
+        state.route = Some(ActiveRoute {
+            address,
+            model: Arc::clone(&self.cfg.model),
+            resolver: Arc::clone(&self.cfg.resolver),
+            alias,
+            limits: self.cfg.limits.clone(),
+            key,
+        });
         state.loaded = Some(Arc::new(loaded));
         Ok(())
     }
@@ -616,6 +796,7 @@ impl HeadlessCore {
         state.byte_store = None;
         state.tools = None;
         state.direct_model = None;
+        state.route = None;
     }
 
     async fn ensure_vm(&self) -> ResultOf<()> {
@@ -751,6 +932,11 @@ impl HeadlessCore {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
+        if let Err(fault) = self.restore_session_route(id).await {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
         self.open_session(id).await
     }
 
@@ -892,12 +1078,37 @@ impl HeadlessCore {
         })
     }
 
+    fn current_route(&self) -> ResultOf<ActiveRoute> {
+        self.state
+            .lock()
+            .unwrap()
+            .route
+            .clone()
+            .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))
+    }
+
+    fn install_route(&self, prepared: PreparedRoute, key: ModelKey) {
+        let mut state = self.state.lock().unwrap();
+        state.route = Some(ActiveRoute {
+            address: ModelAddress {
+                model: key.model.clone(),
+                connection: key.connection.clone(),
+            },
+            model: prepared.model,
+            resolver: prepared.resolver,
+            alias: Some(key.model.clone()),
+            limits: prepared.limits,
+            key: Some(key),
+        });
+    }
+
     fn build_adapter(
         &self,
         loaded: &Loaded,
         session: &Arc<Session>,
         epoch: u64,
         appender: Arc<dyn Appender>,
+        route: &ActiveRoute,
     ) -> ContextAdapter {
         let state = self.state.lock().unwrap();
         let mut adapter = ContextAdapter::new(
@@ -906,9 +1117,9 @@ impl HeadlessCore {
             loaded.selected(ROLE_PROMPT_BUILDER).map(str::to_string),
             loaded.contribution_exports().to_vec(),
             state.session_id.clone().unwrap_or_default(),
-            state.model_name.clone(),
-            state.connection.clone(),
-            self.cfg.limits.clone(),
+            route.address.model.clone(),
+            route.address.connection.clone(),
+            route.limits.clone(),
             state
                 .direct_model
                 .clone()
@@ -1048,6 +1259,7 @@ impl HeadlessCore {
         let loaded = Arc::clone(loaded);
         let session = Arc::clone(session);
         let tools = tools.clone();
+        let route = self.current_route()?;
         let direct_model = self.state.lock().unwrap().direct_model.clone();
         tools.set_history(Some(session.live_view()));
         let turn_appender_arc = turn_appender(Arc::clone(&turn));
@@ -1058,6 +1270,7 @@ impl HeadlessCore {
             &session,
             self.session_epoch(),
             Arc::clone(&turn_appender_arc),
+            &route,
         );
         let adapter = Arc::new(adapter);
 
@@ -1171,7 +1384,7 @@ impl HeadlessCore {
         let mut running = Box::pin(crate::agent_loop::run_with(
             turn.clone(),
             through,
-            Arc::clone(&self.cfg.model),
+            Arc::clone(&route.model),
             Arc::new(tools.clone()) as Arc<dyn Tools>,
             hooks,
         ));
@@ -1396,11 +1609,13 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             (loaded, session, tools)
         };
+        let route = self.current_route()?;
         let adapter = self.build_adapter(
             &loaded,
             &session,
             self.session_epoch(),
             self.idle_appender(self.session_epoch(), None),
+            &route,
         );
         let through = session.confirmed_through();
         // Box-pinned for the same reason as in `turn`: the
@@ -1613,6 +1828,252 @@ impl HeadlessCore {
             .complete_argument(name, prefix, &preceding, services)
             .await
     }
+
+    /// Restore the model choice persisted for a resumed session.
+    /// The injected action owns launch overrides: returning `None`
+    /// suppresses the saved choice so the launch route stays active.
+    /// A restored choice is prepared without consulting the local
+    /// catalog cache, so a missing or unavailable account yields the
+    /// action's typed stub/failure instead of silently switching
+    /// providers, spending credit or returning scripted answers.
+    async fn restore_session_route(&self, id: &str) -> ResultOf<()> {
+        let remembered = self.state.lock().unwrap().session_routes.get(id).cloned();
+        let key = match remembered {
+            Some(key) => Some(key),
+            None => match self.provider_actions() {
+                Some(actions) => actions.session_model(id)?,
+                None => None,
+            },
+        };
+        let Some(key) = key else {
+            return Ok(());
+        };
+        let actions = self
+            .provider_actions()
+            .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))?;
+        let prepared = actions.prepare_route(&key).await?;
+        self.install_route(prepared, key.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .session_routes
+            .insert(id.to_string(), key);
+        Ok(())
+    }
+
+    fn ensure_switch_idle(&self) -> ResultOf<()> {
+        let (shutting_down, session) = {
+            let state = self.state.lock().unwrap();
+            (state.shutting_down, state.session.clone())
+        };
+        if shutting_down || session.is_some_and(|session| session.is_busy()) {
+            return Err(Fault::Busy);
+        }
+        Ok(())
+    }
+
+    /// Snapshot and validate a model key, prepare its route, persist
+    /// the session choice and only then swap identity + limits. Any
+    /// failure leaves the old route active. Callers hold the
+    /// operation guard so lifecycle changes cannot interleave.
+    async fn apply_route_under_guard(
+        &self,
+        actions: &Arc<dyn ProviderActions>,
+        key: ModelKey,
+        save_default: bool,
+    ) -> ResultOf<String> {
+        self.ensure_switch_idle()?;
+        let entries = actions.list_models(false).await?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .ok_or_else(|| {
+                Fault::Invalid(format!(
+                    "{} is no longer configured — use /models",
+                    model_label(&key)
+                ))
+            })?;
+        if !entry.available {
+            return Err(Fault::Invalid(format!(
+                "{} is unavailable — use /login or /models",
+                model_label(&key)
+            )));
+        }
+        let prepared = actions.prepare_route(&key).await?;
+        let previous_default = if save_default {
+            Some(actions.default_model()?)
+        } else {
+            None
+        };
+        if save_default {
+            actions.save_default(Some(&key))?;
+        }
+        let session_id = self.session_id();
+        if let Some(id) = &session_id
+            && let Err(fault) = actions.persist_session_choice(id, &key)
+        {
+            if save_default
+                && let Err(_) =
+                    actions.save_default(previous_default.as_ref().and_then(|value| value.as_ref()))
+            {
+                // Best-effort rollback; the original persistence fault
+                // is the actionable failure.
+            }
+            return Err(fault);
+        }
+        self.install_route(prepared, key.clone());
+        if let Some(id) = session_id {
+            self.state
+                .lock()
+                .unwrap()
+                .session_routes
+                .insert(id, key.clone());
+        }
+        Ok(if save_default {
+            format!("model {} selected and saved as default", model_label(&key))
+        } else {
+            format!("model {} selected for this session", model_label(&key))
+        })
+    }
+
+    pub async fn provider_overview(&self, refresh: bool) -> ResultOf<ProviderOverview> {
+        let actions = self.require_provider_actions()?;
+        let entries = actions.list_models(refresh).await?;
+        let default_model = actions.default_model()?;
+        let preferred = actions.preferred()?;
+        let current_model = {
+            let state = self.state.lock().unwrap();
+            state.route.as_ref().map(|route| {
+                route.key.clone().unwrap_or_else(|| {
+                    ModelKey::new(
+                        route.address.connection.clone(),
+                        None,
+                        route.address.model.clone(),
+                    )
+                })
+            })
+        };
+        Ok(ProviderOverview {
+            entries,
+            default_model,
+            preferred,
+            current_model,
+        })
+    }
+
+    pub async fn provider_select(&self, key: ModelKey, save_default: bool) -> ResultOf<String> {
+        let _op = self.try_op()?;
+        let actions = self.require_provider_actions()?;
+        self.apply_route_under_guard(&actions, key, save_default)
+            .await
+    }
+
+    pub async fn provider_cycle(&self) -> ResultOf<String> {
+        let _op = self.try_op()?;
+        self.ensure_switch_idle()?;
+        let actions = self.require_provider_actions()?;
+        let preferred = actions.preferred()?;
+        if preferred.is_empty() {
+            return Err(Fault::Invalid(
+                "no preferred models — use /models to choose one".to_string(),
+            ));
+        }
+        let current = {
+            let state = self.state.lock().unwrap();
+            state.route.as_ref().and_then(|route| route.key.clone())
+        };
+        let position = preferred
+            .iter()
+            .position(|key| Some(key) == current.as_ref());
+        let next = match position {
+            Some(index) if preferred.len() > 1 => (index + 1) % preferred.len(),
+            _ => 0,
+        };
+        let key = preferred[next].clone();
+        self.apply_route_under_guard(&actions, key, false).await
+    }
+
+    pub async fn provider_model(&self, arguments: Vec<String>) -> ResultOf<String> {
+        let _op = self.try_op()?;
+        self.ensure_switch_idle()?;
+        let actions = self.require_provider_actions()?;
+        let query = arguments.join(" ").trim().to_lowercase();
+        if query.is_empty() {
+            return Err(Fault::Invalid(
+                "specify a model id; use /models to choose".to_string(),
+            ));
+        }
+        let entries = actions.list_models(false).await?;
+        let exact: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry.key.model.to_lowercase() == query
+                    || model_label(&entry.key).to_lowercase() == query
+            })
+            .cloned()
+            .collect();
+        let matching: Vec<_> = if exact.is_empty() {
+            entries
+                .into_iter()
+                .filter(|entry| {
+                    let label = model_label(&entry.key);
+                    let account = entry.account_label.clone().unwrap_or_default();
+                    let haystack = format!(
+                        "{label} {} {account} {}",
+                        entry.provider, entry.key.connection
+                    )
+                    .to_lowercase();
+                    haystack.contains(&query)
+                })
+                .collect()
+        } else {
+            exact
+        };
+        if matching.is_empty() {
+            return Err(Fault::Invalid(format!(
+                "no model matches '{query}' — use /models"
+            )));
+        }
+        if matching.len() > 1 {
+            let choices = matching
+                .iter()
+                .map(|entry| model_label(&entry.key))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Fault::Invalid(format!(
+                "model '{query}' is ambiguous; use one of: {choices}"
+            )));
+        }
+        let entry = &matching[0];
+        if !entry.available {
+            return Err(Fault::Invalid(format!(
+                "{} is unavailable — use /login or /models",
+                model_label(&entry.key)
+            )));
+        }
+        let key = entry.key.clone();
+        self.apply_route_under_guard(&actions, key, false).await
+    }
+
+    pub async fn provider_login(&self, arguments: Vec<String>) -> ResultOf<ProviderActionReply> {
+        let actions = self.require_provider_actions()?;
+        actions.login(arguments).await
+    }
+
+    pub async fn provider_secret(&self, secret: String) -> ResultOf<ProviderActionReply> {
+        let actions = self.require_provider_actions()?;
+        actions.submit_secret(secret).await
+    }
+
+    pub async fn provider_cancel_secret(&self) -> ResultOf<()> {
+        let actions = self.require_provider_actions()?;
+        actions.cancel_secret().await
+    }
+
+    pub async fn provider_logout(&self, arguments: Vec<String>) -> ResultOf<String> {
+        let actions = self.require_provider_actions()?;
+        actions.logout(arguments).await
+    }
 }
 
 /// Production terminal port over the persistent headless.
@@ -1742,6 +2203,46 @@ impl crate::terminal::SessionPort for PersistentHeadless {
             let session = core.open_session_arc()?;
             session.remove_follow_up(index).await
         })
+    }
+
+    fn provider_overview(&self, refresh: bool) -> Pending<'_, ResultOf<ProviderOverview>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_overview(refresh).await })
+    }
+
+    fn provider_select(&self, key: ModelKey, save_default: bool) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_select(key, save_default).await })
+    }
+
+    fn provider_cycle(&self) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_cycle().await })
+    }
+
+    fn provider_model(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_model(arguments).await })
+    }
+
+    fn provider_login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_login(arguments).await })
+    }
+
+    fn provider_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_secret(secret).await })
+    }
+
+    fn provider_cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_cancel_secret().await })
+    }
+
+    fn provider_logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.provider_logout(arguments).await })
     }
 
     fn session_id(&self) -> Option<crate::contracts::SessionId> {

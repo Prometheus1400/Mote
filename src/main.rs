@@ -4,13 +4,15 @@
 //! Both entry points share one session and the selected command
 //! registry (`src/headless.rs`): the interactive client drives the
 //! terminal frontend through the production `SessionPort`, the
-//! headless client submits literal lines as turns. With no provider
-//! options an explicit offline scripted model answers
-//! deterministically (echoing the last user entry), runnable end to
-//! end without credentials or a network and reading no ambient
-//! credentials. `--connection api-key|chatgpt|anthropic --model ID` selects a
-//! production provider route exactly (see `src/launcher.rs`); there
-//! is no fallback between routes. Run `--help` for flags.
+//! headless client submits literal lines as turns. An explicit
+//! `--connection api-key|chatgpt|anthropic|opencode-go --model ID`
+//! selects that production provider route exactly; otherwise a
+//! resumed session's saved model choice takes precedence over the
+//! saved default. Only when neither exists does the offline scripted
+//! model answer deterministically (echoing the last user entry)
+//! without credentials or a network. Saved routes may read stored
+//! credentials or reach their provider. There is no fallback between
+//! routes. Run `--help` for flags.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -23,12 +25,14 @@ use mote::contracts::{
     Model, ModelAddress, ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request,
     ResultOf, TurnId,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::providers::auth::{AccountSource, ModelDiscovery, SiwcBackend, SiwcCredentialSource};
+use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
+use mote::providers::auth::{AuthFailure, SiwcBackend};
+use mote::providers::catalog::management::ModelKey;
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
 use mote::providers::openai::OpenAiDecoder;
+use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::ReqwestTransport;
-use mote::providers::{ANTHROPIC_CONNECTION_ID, CredentialSource, ProviderDecoder, Transport};
+use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::terminal::{LoopConfig, run_real_with_startup_lines};
 use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
 use mote::tools::{McpServerEntry, ToolOptions};
@@ -36,7 +40,7 @@ use mote::tools::{McpServerEntry, ToolOptions};
 mod launcher;
 
 const USAGE: &str = "\
-mote — persistent session client (offline scripted model)
+mote — persistent session client
 
 Usage:
   mote [options]
@@ -45,6 +49,9 @@ Usage:
   mote --connection api-key --model ID [options]
   mote --connection chatgpt --model ID [--account ID] [options]
   mote --connection anthropic --model ID [options]
+  mote --connection opencode-go --model ID [options]
+  mote --list-models
+  mote --models
   mote --login chatgpt [--account ID]
 
 Options:
@@ -75,14 +82,16 @@ Options:
                        not end in '_'.
   --hide-tool NAME     Hide the named tool from the model;
                        repeatable.
-  --connection NAME    Production provider route: api-key, chatgpt
-                       or anthropic. Requires --model ID; there is
+  --connection NAME    Production provider route: api-key, chatgpt,
+                       anthropic or opencode-go. Requires --model ID; there is
                        no fallback to another route. Without
-                       --connection the offline scripted model runs
-                       and no ambient credentials are read. api-key
-                       reads OPENAI_API_KEY and anthropic reads
-                       ANTHROPIC_API_KEY (only for the explicit
-                       route named); chatgpt never reads either.
+                       --connection, a resumed session's saved model
+                       choice or the saved default is used; the offline
+                       scripted model runs only when neither exists
+                       (no credentials or network). api-key, anthropic
+                       and opencode-go read their stored key or the
+                       matching environment variable. chatgpt never
+                       reads either API key.
   --model ID           Provider model id for --connection. For
                        chatgpt the id must be discovered for the
                        signed-in account.
@@ -91,9 +100,14 @@ Options:
                        application store (XDG_DATA_HOME/mote or
                        ~/.local/share/mote), independent of this
                        project. Exits after sign-in unless
-                       --connection/--model are also given.
+                       --connection/--model or --list-models are also
+                       given.
   --account ID         Pin this run/login to the stored ChatGPT
                        account ID (chatgpt routes only).
+  --list-models        List configured models (cached ChatGPT models
+                       plus local key-backed entries) without
+                       opening a session, refreshing discovery first.
+                       --models is an alias.
   -h, --help           Print this usage and exit.
 ";
 
@@ -103,6 +117,7 @@ enum ConnectionArg {
     ApiKey,
     ChatGpt,
     Anthropic,
+    OpenCodeGo,
 }
 
 impl ConnectionArg {
@@ -111,6 +126,7 @@ impl ConnectionArg {
             "api-key" => Ok(ConnectionArg::ApiKey),
             "chatgpt" => Ok(ConnectionArg::ChatGpt),
             "anthropic" => Ok(ConnectionArg::Anthropic),
+            "opencode-go" => Ok(ConnectionArg::OpenCodeGo),
             other => Err(format!("unknown connection {other}\n\n{USAGE}")),
         }
     }
@@ -119,6 +135,7 @@ impl ConnectionArg {
             ConnectionArg::ApiKey => API_KEY_CONNECTION_ID,
             ConnectionArg::ChatGpt => CHATGPT_CONNECTION_ID,
             ConnectionArg::Anthropic => ANTHROPIC_CONNECTION_ID,
+            ConnectionArg::OpenCodeGo => OPENCODE_GO_CONNECTION_ID,
         }
     }
 }
@@ -136,6 +153,7 @@ struct Cli {
     model: Option<String>,
     login: Option<String>,
     account: Option<String>,
+    list_models: bool,
     prompt: Option<String>,
     invoke: Option<String>,
     invoke_args: Vec<String>,
@@ -242,6 +260,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
             "--model" => cli.model = Some(take_value("--model")?),
             "--login" => cli.login = Some(take_value("--login")?),
             "--account" => cli.account = Some(take_value("--account")?),
+            "--list-models" | "--models" => cli.list_models = true,
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
     }
@@ -283,6 +302,11 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         if cli.connection == Some(ConnectionArg::Anthropic) {
             return Err(format!(
                 "--login chatgpt cannot be combined with --connection anthropic\n\n{USAGE}"
+            ));
+        }
+        if cli.connection == Some(ConnectionArg::OpenCodeGo) {
+            return Err(format!(
+                "--login chatgpt cannot be combined with --connection opencode-go\n\n{USAGE}"
             ));
         }
     }
@@ -366,52 +390,6 @@ impl ModelResolver for ScriptedResolver {
             model: alias.unwrap_or("scripted").to_string(),
             connection: "offline".to_string(),
         })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Provider route selection and production construction.
-// ---------------------------------------------------------------------------
-
-/// The route a run will take. `env_key` is supplied by the caller,
-/// which reads `OPENAI_API_KEY` *only* when the api-key connection
-/// was explicitly chosen and `ANTHROPIC_API_KEY` *only* when the
-/// anthropic connection was — the chatgpt and offline routes never
-/// see either, so ambient credentials cannot leak into those runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Route {
-    Offline,
-    ApiKey { key: String },
-    Anthropic { key: String },
-    ChatGpt { account: Option<String> },
-}
-
-fn select_route(cli: &Cli, env_key: Option<String>) -> Result<Route, String> {
-    match cli.connection {
-        None => Ok(Route::Offline),
-        Some(ConnectionArg::ApiKey) => {
-            let key = env_key
-                .filter(|key| !key.trim().is_empty())
-                .ok_or_else(|| {
-                    "OPENAI_API_KEY is not set; export it for --connection api-key, \
-                     or choose another connection"
-                        .to_string()
-                })?;
-            Ok(Route::ApiKey { key })
-        }
-        Some(ConnectionArg::Anthropic) => {
-            let key = env_key
-                .filter(|key| !key.trim().is_empty())
-                .ok_or_else(|| {
-                    "ANTHROPIC_API_KEY is not set; export it for --connection anthropic, \
-                     or choose another connection"
-                        .to_string()
-                })?;
-            Ok(Route::Anthropic { key })
-        }
-        Some(ConnectionArg::ChatGpt) => Ok(Route::ChatGpt {
-            account: cli.account.clone(),
-        }),
     }
 }
 
@@ -516,11 +494,17 @@ fn anthropic_http_client() -> Result<reqwest::Client, String> {
 
 /// Browser sign-in (`--login chatgpt`): start the siwc flow (returning
 /// sign-in for `--account`/the selected account, else a new
-/// registration), open the browser, wait for completion, and persist
-/// the selection. The secret-bearing start link is never printed.
-/// Returns the signed-in account id for pinning a same-process run;
-/// the id (a local identifier, never a credential) is printed on
-/// success so the user can pass it back via `--account`.
+/// registration), open the browser directly, wait for completion, and
+/// persist the selection. Returns the signed-in account id for pinning
+/// a same-process run.
+/// The sign-in link is secret-bearing and must never be rendered.
+fn browser_open_error(failure: &AuthFailure) -> String {
+    format!(
+        "could not open a browser for ChatGPT sign-in ({}); ensure a browser is available and retry",
+        failure.code
+    )
+}
+
 async fn run_login(account: Option<&str>) -> Result<String, String> {
     let backend = siwc_backend()?;
     let cancel = CancelToken::new();
@@ -537,7 +521,7 @@ async fn run_login(account: Option<&str>) -> Result<String, String> {
         .map_err(|failure| launcher::auth_message(&failure))?;
     attempt
         .open_browser()
-        .map_err(|failure| launcher::auth_message(&failure))?;
+        .map_err(|failure| browser_open_error(&failure))?;
     let record = attempt
         .finish(cancel.clone(), std::time::Duration::from_secs(300))
         .await
@@ -553,156 +537,6 @@ async fn run_login(account: Option<&str>) -> Result<String, String> {
     Ok(record.account_id)
 }
 
-struct BuiltRoute {
-    model: Arc<dyn Model>,
-    resolver: Arc<dyn ModelResolver>,
-    model_alias: Option<String>,
-    limits: Limits,
-    provider_label: String,
-    launcher_task: Option<launcher::LauncherTask>,
-}
-
-/// Build the model/resolver/limits for the selected route.
-/// `login_account` is the account just signed in via `--login` in
-/// this process, used only when `--account` did not pin another.
-async fn build_route(cli: &Cli, login_account: Option<String>) -> Result<BuiltRoute, String> {
-    // The environment is read only for the explicitly chosen
-    // api-key/anthropic route named by --connection; every other
-    // route receives no key at all.
-    let env_key = match cli.connection {
-        Some(ConnectionArg::ApiKey) => std::env::var("OPENAI_API_KEY").ok(),
-        Some(ConnectionArg::Anthropic) => std::env::var("ANTHROPIC_API_KEY").ok(),
-        _ => None,
-    };
-    let model_id = cli.model.clone().unwrap_or_default();
-    match select_route(cli, env_key)? {
-        Route::Offline => Ok(BuiltRoute {
-            model: Arc::new(ScriptedModel) as Arc<dyn Model>,
-            resolver: Arc::new(ScriptedResolver) as Arc<dyn ModelResolver>,
-            model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
-            provider_label: "offline scripted model - replies are labeled (scripted) echoes; \
-             no provider is configured"
-                .to_string(),
-            launcher_task: None,
-        }),
-        Route::ApiKey { key } => {
-            let label = format!(
-                "provider {} model {model_id}",
-                ConnectionArg::ApiKey.connection_id()
-            );
-            let built = launcher::build_api_key_launcher(&model_id, key, production_deps()?)?;
-            Ok(BuiltRoute {
-                model: built.model,
-                resolver: built.resolver,
-                model_alias: Some(built.alias),
-                limits: built.limits,
-                provider_label: label,
-                launcher_task: None,
-            })
-        }
-        Route::Anthropic { key } => {
-            let label = format!(
-                "provider {} model {model_id}",
-                ConnectionArg::Anthropic.connection_id()
-            );
-            let built =
-                launcher::build_anthropic_launcher(&model_id, key, anthropic_http_client()?)?;
-            Ok(BuiltRoute {
-                model: built.model,
-                resolver: built.resolver,
-                model_alias: Some(built.alias),
-                limits: built.limits,
-                provider_label: label,
-                launcher_task: None,
-            })
-        }
-        Route::ChatGpt { account } => {
-            let backend = siwc_backend()?;
-            let accounts: Arc<dyn AccountSource> = backend.clone();
-            let discovery: Arc<dyn ModelDiscovery> = backend.clone();
-            let factory_backend = backend.clone();
-            let pinned = account.or(login_account);
-            build_chatgpt_route(
-                &model_id,
-                pinned.as_deref(),
-                cli.headless,
-                accounts,
-                discovery,
-                move |account_id| {
-                    let source = SiwcCredentialSource::new(factory_backend, CHATGPT_CONNECTION_ID)
-                        .with_account(account_id);
-                    Arc::new(source) as Arc<dyn CredentialSource>
-                },
-                production_deps()?,
-            )
-            .await
-        }
-    }
-}
-
-/// Build the ChatGPT route for one model and optional pinned account.
-/// Headless builds await selection/validation/discovery before the
-/// session opens; interactive builds return a local exact route at
-/// once and run that work once in a cancellable background task.
-async fn build_chatgpt_route<F>(
-    model_id: &str,
-    pinned: Option<&str>,
-    headless: bool,
-    accounts: Arc<dyn AccountSource>,
-    discovery: Arc<dyn ModelDiscovery>,
-    make_credentials: F,
-    deps: launcher::ClientDeps,
-) -> Result<BuiltRoute, String>
-where
-    F: FnOnce(String) -> Arc<dyn CredentialSource> + Send + 'static,
-{
-    let label = format!(
-        "provider {} model {model_id}",
-        ConnectionArg::ChatGpt.connection_id()
-    );
-    if headless {
-        let built = launcher::build_chatgpt_launcher(
-            model_id,
-            pinned,
-            &*accounts,
-            &*discovery,
-            make_credentials,
-            deps,
-            CancelToken::new(),
-        )
-        .await?;
-        Ok(BuiltRoute {
-            model: built.model,
-            resolver: built.resolver,
-            model_alias: Some(built.alias),
-            limits: built.limits,
-            provider_label: label,
-            launcher_task: None,
-        })
-    } else {
-        let pending = launcher::build_pending_chatgpt_launcher(
-            model_id,
-            pinned,
-            accounts,
-            discovery,
-            make_credentials,
-            deps,
-        )?;
-        Ok(BuiltRoute {
-            model: pending.route.model,
-            resolver: pending.route.resolver,
-            model_alias: Some(pending.route.alias),
-            limits: pending.route.limits,
-            provider_label: label,
-            launcher_task: Some(pending.task),
-        })
-    }
-}
 // ---------------------------------------------------------------------------
 // Entry points.
 // ---------------------------------------------------------------------------
@@ -828,6 +662,80 @@ async fn discover_mcp_servers(configs: &[McpServerConfig]) -> Result<Vec<McpServ
     Ok(entries)
 }
 
+struct SiwcBrowser {
+    backend: Arc<SiwcBackend>,
+}
+
+impl launcher::runtime::BrowserLogin for SiwcBrowser {
+    fn login<'a>(
+        &'a self,
+        account: Option<&'a str>,
+        cancel: CancelToken,
+    ) -> Pending<'a, Result<String, AuthFailure>> {
+        let backend = self.backend.clone();
+        let account = account.map(str::to_string);
+        Box::pin(async move {
+            let begin_id = match account {
+                Some(id) => Some(id),
+                None => backend
+                    .selected_account(cancel.clone())
+                    .await?
+                    .map(|record| record.account_id),
+            };
+            let attempt = backend.begin_login(begin_id.as_deref())?;
+            attempt.open_browser().map_err(|failure| AuthFailure {
+                message: browser_open_error(&failure),
+                ..failure
+            })?;
+            let record = attempt
+                .finish(cancel.clone(), std::time::Duration::from_secs(300))
+                .await?;
+            backend
+                .select_account(Some(&record.account_id), cancel)
+                .await?;
+            Ok(record.account_id)
+        })
+    }
+}
+
+fn open_production_runtime(
+    settings_root: PathBuf,
+    session_root: PathBuf,
+    conversation: String,
+    headless: bool,
+) -> Result<Arc<launcher::runtime::Runtime>, String> {
+    ensure_store_parent(&settings_root)?;
+    let backend = Arc::new(
+        SiwcBackend::private_files("mote", &settings_root)
+            .map_err(|failure| launcher::auth_message(&failure))?,
+    );
+    let deps = launcher::runtime::RuntimeDeps {
+        accounts: backend.clone(),
+        discovery: backend.clone(),
+        sign_out: backend.clone(),
+        refresher: backend.clone(),
+        env: Arc::new(|name: &str| std::env::var(name).ok()),
+        client: production_deps()?,
+        anthropic_http: Arc::new(|| anthropic_http_client()),
+        browser: Arc::new(SiwcBrowser { backend }),
+    };
+    launcher::runtime::Runtime::open(settings_root, session_root, conversation, headless, deps)
+        .map_err(|error| error.to_string())
+}
+
+enum PlannedSession {
+    Resume(String),
+    Create(String),
+}
+
+impl PlannedSession {
+    fn id(&self) -> &str {
+        match self {
+            PlannedSession::Resume(id) | PlannedSession::Create(id) => id,
+        }
+    }
+}
+
 async fn run() -> Result<(), String> {
     let cli = match parse_cli()? {
         Some(cli) => cli,
@@ -836,17 +744,58 @@ async fn run() -> Result<(), String> {
             return Ok(());
         }
     };
-    // `--login chatgpt` runs (and by default ends) before any session
-    // work; with a chatgpt connection it also pins this run.
+    // `--login chatgpt` runs before listing or any session work; with
+    // a chatgpt connection it also pins this run.
     let login_account = if cli.login.is_some() {
         let signed_in = run_login(cli.account.as_deref()).await?;
-        if cli.connection.is_none() {
+        if !cli.list_models && cli.connection.is_none() {
             return Ok(());
         }
         Some(signed_in)
     } else {
         None
     };
+    if cli.list_models {
+        let settings_root = application_store_dir()?;
+        let runtime = open_production_runtime(
+            settings_root,
+            PathBuf::new(),
+            "mote-list-models".to_string(),
+            true,
+        )?;
+        let entries = match runtime.list_models(true).await {
+            Ok(entries) => entries,
+            Err(fault) => {
+                runtime.close().await;
+                return Err(format!("{fault:?}"));
+            }
+        };
+        if entries.is_empty() {
+            println!(
+                "no models listed yet — use /login for ChatGPT, or launch with \
+                 `mote --connection api-key --model ID` (or anthropic) and refresh \
+                 choices with /models (Ctrl+S)"
+            );
+        } else {
+            for entry in entries {
+                let status = if entry.available {
+                    "available"
+                } else {
+                    "unavailable"
+                };
+                let account = match &entry.key.account {
+                    Some(account) => format!(" account {account}"),
+                    None => String::new(),
+                };
+                println!(
+                    "{} {}{} {} ({status})",
+                    entry.provider, entry.key.connection, account, entry.key.model
+                );
+            }
+        }
+        runtime.close().await;
+        return Ok(());
+    }
     std::fs::create_dir_all(&cli.store)
         .map_err(|error| format!("cannot create store {}: {error}", cli.store.display()))?;
     let directory = absolute_dir(&cli.dir)?;
@@ -855,18 +804,86 @@ async fn run() -> Result<(), String> {
     } else {
         Arc::new(|_, _| {})
     };
-    let BuiltRoute {
-        model,
-        resolver,
-        model_alias,
-        limits,
-        provider_label,
-        launcher_task,
-    } = build_route(&cli, login_account).await?;
+    let planned = match (&cli.session, &cli.new) {
+        (Some(id), _) => PlannedSession::Resume(id.clone()),
+        (None, Some(id)) => PlannedSession::Create(id.clone()),
+        (None, None) => PlannedSession::Create(generated_session_id()),
+    };
+    let conversation = launcher::runtime::Runtime::conversation_id(&directory, planned.id());
+    let settings_root = application_store_dir()?;
+    let runtime =
+        open_production_runtime(settings_root, cli.store.clone(), conversation, cli.headless)?;
+    let explicit_key = match (cli.connection, &cli.model) {
+        (Some(connection), Some(model)) => {
+            let account = if connection == ConnectionArg::ChatGpt {
+                cli.account.clone().or_else(|| login_account.clone())
+            } else {
+                None
+            };
+            Some(ModelKey::new(
+                connection.connection_id(),
+                account,
+                model.clone(),
+            ))
+        }
+        _ => None,
+    };
+    let resumed_session = match &planned {
+        PlannedSession::Resume(id) => Some(id.as_str()),
+        PlannedSession::Create(_) => None,
+    };
+    let launch_key = runtime
+        .launch_key(explicit_key, resumed_session)
+        .map_err(|fault| format!("{fault:?}"))?;
+    runtime.set_launch_override(launch_key.is_some());
+    let (model, resolver, model_alias, limits, provider_label) = match launch_key.clone() {
+        Some(key) => {
+            let prepared = match runtime.prepare_route(&key).await {
+                Ok(prepared) => prepared,
+                Err(fault) => {
+                    runtime.close().await;
+                    return Err(format!("{fault:?}; use /login or /models"));
+                }
+            };
+            let label = match &key.account {
+                Some(account) => format!(
+                    "provider {} account {} model {}",
+                    key.connection, account, key.model
+                ),
+                None => format!("provider {} model {}", key.connection, key.model),
+            };
+            (
+                prepared.model,
+                prepared.resolver,
+                Some(key.model.clone()),
+                prepared.limits,
+                label,
+            )
+        }
+        None => (
+            Arc::new(ScriptedModel) as Arc<dyn Model>,
+            Arc::new(ScriptedResolver) as Arc<dyn ModelResolver>,
+            None,
+            Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            "offline scripted model - no provider is configured; connect one with \
+             /login or /models (replies are labeled (scripted) echoes)"
+                .to_string(),
+        ),
+    };
     let mut options = ToolOptions::default();
     options.hidden = cli.hide_tools.iter().cloned().collect();
-    options.mcp_servers = discover_mcp_servers(&cli.mcp_servers).await?;
-    let headless = Arc::new(PersistentHeadless::new_with_tools(
+    options.mcp_servers = match discover_mcp_servers(&cli.mcp_servers).await {
+        Ok(servers) => servers,
+        Err(error) => {
+            runtime.close().await;
+            return Err(error);
+        }
+    };
+    let mut headless = PersistentHeadless::new_with_tools(
         PersistentConfig {
             init: cli.init.clone(),
             home: cli.home.clone(),
@@ -879,7 +896,13 @@ async fn run() -> Result<(), String> {
             observe,
         },
         options,
-    ));
+    )
+    .with_provider_actions(runtime.clone());
+    if let Some(key) = launch_key {
+        headless = headless.with_launch_model(key);
+    }
+    let headless = Arc::new(headless);
+    runtime.start_background_refresh();
     // Shutdown runs on every path once the headless exists —
     // including open failures and terminal/headless errors —
     // so a failed save or a fatal terminal fault still tears
@@ -887,27 +910,23 @@ async fn run() -> Result<(), String> {
     // `shutdown` itself cancels any active turn and starts no
     // new one, so EOF after a prompted turn cannot block here
     // on work the user already left.
-    let outcome = open_and_run(&headless, &cli, &provider_label).await;
+    let outcome = open_and_run(&headless, &cli, &planned, &provider_label).await;
+    runtime.shutdown();
     headless.shutdown().await;
-    if let Some(task) = launcher_task {
-        task.shutdown().await;
-    }
+    runtime.close().await;
     outcome
 }
 
 async fn open_and_run(
     headless: &Arc<PersistentHeadless>,
     cli: &Cli,
+    planned: &PlannedSession,
     provider_label: &str,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
-    match (&cli.session, &cli.new) {
-        (Some(id), _) => headless.resume(id).await.map_err(format)?,
-        (None, Some(id)) => headless.create(id).await.map_err(format)?,
-        (None, None) => headless
-            .create(&generated_session_id())
-            .await
-            .map_err(format)?,
+    match planned {
+        PlannedSession::Resume(id) => headless.resume(id).await.map_err(format)?,
+        PlannedSession::Create(id) => headless.create(id).await.map_err(format)?,
     };
     // Startup lines (provider/session info, diagnostics). In
     // headless mode they are printed directly. Interactively they
@@ -1136,78 +1155,6 @@ mod tests {
         );
     }
 
-    fn cli_with(connection: Option<ConnectionArg>) -> Cli {
-        Cli {
-            connection,
-            ..Cli::default()
-        }
-    }
-
-    #[test]
-    fn route_selection_never_leaks_env_key_to_other_routes() {
-        // No connection: offline even with an ambient key present.
-        let route = select_route(&cli_with(None), Some("ambient-secret".to_string())).unwrap();
-        assert_eq!(route, Route::Offline);
-        assert!(!format!("{route:?}").contains("ambient-secret"));
-
-        // ChatGPT: the environment key is ignored entirely.
-        let route = select_route(
-            &cli_with(Some(ConnectionArg::ChatGpt)),
-            Some("ambient-secret".into()),
-        )
-        .unwrap();
-        assert_eq!(route, Route::ChatGpt { account: None });
-        assert!(!format!("{route:?}").contains("ambient-secret"));
-
-        let mut cli = cli_with(Some(ConnectionArg::ChatGpt));
-        cli.account = Some("acct-9".to_string());
-        assert_eq!(
-            select_route(&cli, None).unwrap(),
-            Route::ChatGpt {
-                account: Some("acct-9".to_string())
-            }
-        );
-    }
-
-    #[test]
-    fn route_selection_api_key_requires_the_explicit_env_key() {
-        let cli = cli_with(Some(ConnectionArg::ApiKey));
-        let missing = select_route(&cli, None).unwrap_err();
-        assert!(missing.contains("OPENAI_API_KEY is not set"), "{missing}");
-        let blank = select_route(&cli, Some("  ".to_string())).unwrap_err();
-        assert!(blank.contains("OPENAI_API_KEY is not set"), "{blank}");
-        let route = select_route(&cli, Some("test-key-not-real".to_string())).unwrap();
-        assert_eq!(
-            route,
-            Route::ApiKey {
-                key: "test-key-not-real".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn route_selection_anthropic_requires_the_explicit_env_key() {
-        let cli = cli_with(Some(ConnectionArg::Anthropic));
-        let missing = select_route(&cli, None).unwrap_err();
-        assert!(
-            missing.contains("ANTHROPIC_API_KEY is not set"),
-            "{missing}"
-        );
-        let blank = select_route(&cli, Some("  ".to_string())).unwrap_err();
-        assert!(blank.contains("ANTHROPIC_API_KEY is not set"), "{blank}");
-        let route = select_route(&cli, Some("test-key-not-real".to_string())).unwrap();
-        assert_eq!(
-            route,
-            Route::Anthropic {
-                key: "test-key-not-real".to_string()
-            }
-        );
-        // The OpenAI key is never accepted for this route: selection
-        // only ever sees the value build_route read from
-        // ANTHROPIC_API_KEY, and a missing one fails above.
-        assert_eq!(cli.connection, Some(ConnectionArg::Anthropic));
-    }
-
     #[test]
     fn application_store_dir_requires_absolute_bases_without_parent_components() {
         let xdg = std::ffi::OsString::from("/data");
@@ -1277,11 +1224,12 @@ mod tests {
 
         use mote::contracts::{LiveEvent, Stop};
         use mote::providers::auth::{
-            AccountRecord, AuthFailure, ChatGptCredentialSource, FakeAccountSource,
+            AccountRecord, AccountSource, AuthFailure, ChatGptCredentialSource, FakeAccountSource,
             FakeTokenRefresher, ModelDiscovery,
         };
         use mote::providers::{
-            ByteStream, Transport, TransportError, TransportRequest, TransportResponse,
+            ByteStream, CredentialSource, Transport, TransportError, TransportRequest,
+            TransportResponse,
         };
         use mote::terminal::{
             Attached, CaptureSink, InputEvent, LoopConfig, ManualClock, SessionPort,
@@ -1467,10 +1415,9 @@ mod tests {
                 transport: transport.clone(),
                 decoder: Arc::new(OpenAiDecoder::new()),
             };
-            let route = build_chatgpt_route(
+            let pending = launcher::build_pending_chatgpt_launcher(
                 "gpt-a",
                 pinned,
-                false,
                 account_source,
                 discovery.clone(),
                 move |account_id| {
@@ -1485,16 +1432,13 @@ mod tests {
                 },
                 deps,
             )
-            .await
             .expect("interactive ChatGPT route builds locally");
-            let BuiltRoute {
-                model,
-                resolver,
-                model_alias,
-                limits,
-                provider_label,
-                launcher_task,
-            } = route;
+            let launcher::BackgroundLauncher { route, task } = pending;
+            let model = route.model;
+            let resolver = route.resolver;
+            let model_alias = Some(route.alias);
+            let limits = route.limits;
+            let provider_label = "provider chatgpt model gpt-a";
             assert_eq!(model_alias.as_deref(), Some("gpt-a"));
             assert_eq!(provider_label, "provider chatgpt model gpt-a");
             assert_eq!(limits, launcher::PRODUCTION_LIMITS);
@@ -1515,7 +1459,7 @@ mod tests {
                 ModelResolver::resolve(&*resolver, Some("gpt-b")).is_err(),
                 "undiscovered aliases stay unknown"
             );
-            let task = launcher_task.expect("interactive ChatGPT route owns a background task");
+            let task = task;
             let tmp = tempfile::tempdir().unwrap();
             let store_root = tmp.path().join("store");
             let directory = tmp.path().join("work");

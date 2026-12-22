@@ -13,6 +13,10 @@ use std::task::{Context, Poll};
 use futures_util::{Stream, StreamExt};
 
 use crate::contracts::{CancelToken, ModelError, Pending, Stop};
+use crate::providers::catalog::{
+    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
+};
+use crate::providers::opencode_go::CHAT_COMPLETIONS_ENDPOINT;
 
 /// Response body as a stream of byte chunks. Chunk boundaries carry no
 /// meaning; decoders buffer partial frames themselves.
@@ -406,18 +410,24 @@ impl Transport for FixtureTransport {
 // ---------------------------------------------------------------------------
 // Production transport (Phase 4E): reqwest + rustls, streaming.
 //
-// Deliberately narrow: POST to the fixed OpenAI origin and the single
-// `/v1/responses` route, no redirects, no retries (the agent loop owns
-// the one transient retry against the immutable step address), and no
-// logging of headers, bodies, or error chains — every failure is
-// flattened to a stable code + generic message. The transport is only
-// ever instantiated through the explicit [`ReqwestTransport::new`]
-// constructor; there is no `Default` and no global/lazy instance.
+// Deliberately narrow: exactly two POST destinations are permitted —
+// `/v1/responses` on the fixed OpenAI origin for the `api-key` and
+// `chatgpt` connections, and the exact Go Chat Completions endpoint for
+// the `opencode-go` connection. No redirects, no retries (the agent
+// loop owns the one transient retry against the immutable step
+// address), no other destinations, and no logging of headers, bodies,
+// or error chains — every failure is flattened to a stable code +
+// generic message. The transport is only ever instantiated through the
+// explicit [`ReqwestTransport::new`] constructor; there is no `Default`
+// and no global/lazy instance.
 // ---------------------------------------------------------------------------
 
-/// Fixed production origin. The transport never dials anywhere else.
+/// Fixed OpenAI production origin for the `api-key` and `chatgpt`
+/// connections. The transport never dials anywhere else for those
+/// connections.
 pub const PRODUCTION_ORIGIN: &str = "https://api.openai.com";
-/// The only route the production transport will send to.
+/// The only route permitted on the OpenAI production origin, for the
+/// `api-key` and `chatgpt` connections.
 pub const PRODUCTION_ROUTE: &str = "/v1/responses";
 
 /// Production [`Transport`] over a rustls reqwest client.
@@ -448,21 +458,30 @@ impl ReqwestTransport {
     }
 
     /// Pure request construction: the only validation network-free
-    /// tests exercise. The origin is fixed and the route must match
-    /// [`PRODUCTION_ROUTE`] exactly — an absolute URL, a query string,
-    /// or any other path is rejected without echoing the supplied
-    /// route (it could carry caller data). Header names/values are
-    /// validated into reqwest types; failures likewise echo nothing.
+    /// tests exercise. Exactly these connection/route pairs are allowed:
+    /// `api-key` or `chatgpt` with [`PRODUCTION_ROUTE`], and
+    /// `opencode-go` with [`CHAT_COMPLETIONS_ENDPOINT`]. Every other
+    /// connection, route, or combination is rejected without echoing
+    /// supplied values (a route could carry caller data). Header
+    /// names/values are validated into reqwest types; failures likewise
+    /// echo nothing.
     fn build_request(&self, req: &TransportRequest) -> Result<reqwest::Request, TransportError> {
-        if req.route != PRODUCTION_ROUTE {
+        let url = if req.connection_id == OPENCODE_GO_CONNECTION_ID
+            && req.route == CHAT_COMPLETIONS_ENDPOINT
+        {
+            CHAT_COMPLETIONS_ENDPOINT.to_string()
+        } else if (req.connection_id == API_KEY_CONNECTION_ID
+            || req.connection_id == CHATGPT_CONNECTION_ID)
+            && req.route == PRODUCTION_ROUTE
+        {
+            format!("{PRODUCTION_ORIGIN}{PRODUCTION_ROUTE}")
+        } else {
             return Err(TransportError::failed(
                 "route_rejected",
                 "route is not permitted by the production transport",
             ));
-        }
-        let mut builder = self
-            .client
-            .post(format!("{PRODUCTION_ORIGIN}{PRODUCTION_ROUTE}"));
+        };
+        let mut builder = self.client.post(url);
         for (name, value) in &req.headers {
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                 TransportError::failed("http_header_failed", "invalid request header")
@@ -608,9 +627,9 @@ impl Transport for ReqwestTransport {
 mod tests {
     use super::*;
 
-    fn request(route: &str) -> TransportRequest {
+    fn request_for(connection_id: &str, route: &str) -> TransportRequest {
         TransportRequest {
-            connection_id: "conn-1".to_string(),
+            connection_id: connection_id.to_string(),
             route: route.to_string(),
             headers: vec![
                 ("authorization".to_string(), "Bearer test-dummy".to_string()),
@@ -621,6 +640,10 @@ mod tests {
         }
     }
 
+    fn request(route: &str) -> TransportRequest {
+        request_for(API_KEY_CONNECTION_ID, route)
+    }
+
     #[test]
     fn constructor_builds_client_without_network() {
         // Building the client performs no I/O; sending is never called
@@ -629,13 +652,75 @@ mod tests {
     }
 
     #[test]
-    fn builds_only_fixed_origin_post() {
+    fn builds_exact_allowed_connection_and_route_urls() {
         let transport = ReqwestTransport::new().unwrap();
-        let built = transport.build_request(&request(PRODUCTION_ROUTE)).unwrap();
-        assert_eq!(built.method(), reqwest::Method::POST);
-        assert_eq!(built.url().as_str(), "https://api.openai.com/v1/responses");
-        assert!(built.headers().contains_key("authorization"));
-        assert_eq!(built.body().and_then(|b| b.as_bytes()), Some(&b"{}"[..]));
+        for (connection_id, route, expected_url) in [
+            (
+                API_KEY_CONNECTION_ID,
+                PRODUCTION_ROUTE,
+                "https://api.openai.com/v1/responses",
+            ),
+            (
+                CHATGPT_CONNECTION_ID,
+                PRODUCTION_ROUTE,
+                "https://api.openai.com/v1/responses",
+            ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                CHAT_COMPLETIONS_ENDPOINT,
+                "https://opencode.ai/inference/go/openai/v1/chat/completions",
+            ),
+        ] {
+            let built = transport
+                .build_request(&request_for(connection_id, route))
+                .unwrap();
+            assert_eq!(built.method(), reqwest::Method::POST);
+            assert_eq!(built.url().as_str(), expected_url);
+            assert!(built.headers().contains_key("authorization"));
+            assert_eq!(built.body().and_then(|b| b.as_bytes()), Some(&b"{}"[..]));
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_connection_and_route_combinations() {
+        let transport = ReqwestTransport::new().unwrap();
+        for (connection_id, route) in [
+            (OPENCODE_GO_CONNECTION_ID, PRODUCTION_ROUTE),
+            (API_KEY_CONNECTION_ID, CHAT_COMPLETIONS_ENDPOINT),
+            (CHATGPT_CONNECTION_ID, CHAT_COMPLETIONS_ENDPOINT),
+            ("unknown", PRODUCTION_ROUTE),
+            ("unknown", CHAT_COMPLETIONS_ENDPOINT),
+            ("", PRODUCTION_ROUTE),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/openai/v1/chat/completions",
+            ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/go/v1/chat/completions",
+            ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/go/openai/v1/chat/completions/",
+            ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/go/openai/v1/chat/completions?stream=true",
+            ),
+            (OPENCODE_GO_CONNECTION_ID, "/openai/v1/chat/completions"),
+        ] {
+            let error = transport
+                .build_request(&request_for(connection_id, route))
+                .unwrap_err();
+            assert_eq!(
+                error,
+                TransportError::failed(
+                    "route_rejected",
+                    "route is not permitted by the production transport"
+                ),
+                "connection {connection_id:?} with route {route:?} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -681,22 +766,27 @@ mod tests {
 
     #[test]
     fn send_validation_failure_is_immediate() {
-        // Route rejection happens before any client execution, so even
-        // the async entry point fails without touching the network.
+        // Route/connection rejection happens before any client
+        // execution, so even the async entry point fails without
+        // touching the network.
         let transport = ReqwestTransport::new().unwrap();
-        let error = futures_util::FutureExt::now_or_never(
-            transport.send(request("https://evil.example/v1/responses")),
-        )
-        .expect("validation completes synchronously")
-        .err()
-        .unwrap();
-        assert_eq!(
-            error,
-            TransportError::failed(
-                "route_rejected",
-                "route is not permitted by the production transport"
-            )
-        );
+        for req in [
+            request("https://evil.example/v1/responses"),
+            request_for(OPENCODE_GO_CONNECTION_ID, PRODUCTION_ROUTE),
+            request_for(API_KEY_CONNECTION_ID, CHAT_COMPLETIONS_ENDPOINT),
+        ] {
+            let error = futures_util::FutureExt::now_or_never(transport.send(req))
+                .expect("validation completes synchronously")
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                TransportError::failed(
+                    "route_rejected",
+                    "route is not permitted by the production transport"
+                )
+            );
+        }
     }
 
     /// Counting waker, to prove a pending body is actually woken by

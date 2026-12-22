@@ -39,6 +39,8 @@
 
 use std::sync::Arc;
 
+use crate::commands::{COMMAND_LOGIN, COMMAND_LOGOUT, COMMAND_MODEL, COMMAND_MODELS};
+
 use serde_json::json;
 
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
@@ -219,6 +221,19 @@ impl UiBridge {
         let stroke = KeyStroke::from_input_event(event)?;
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
+        }
+        if stroke.key == "enter" {
+            let draft = core.composer().draft();
+            let name = draft
+                .trim_start()
+                .strip_prefix('/')
+                .and_then(|rest| rest.split_whitespace().next());
+            if matches!(
+                name,
+                Some(COMMAND_MODELS | COMMAND_MODEL | COMMAND_LOGIN | COMMAND_LOGOUT)
+            ) {
+                return Some(core.on_input(InputEvent::Enter));
+            }
         }
         let draft_before = core.composer().draft().to_string();
         let outcome = core

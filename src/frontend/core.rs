@@ -23,8 +23,12 @@ use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, Phase, Pos,
     Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
 };
+use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::composer::{Composer, KeyStroke};
 use crate::terminal::frontend::input::InputEvent;
+use crate::terminal::frontend::picker::{
+    MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
+};
 use crate::terminal::frontend::render::{
     fault_label, render_call, render_record, stable_prefix_len, wrap_line, wrap_text,
 };
@@ -85,6 +89,29 @@ pub enum Effect {
     },
     Commit(Vec<String>),
     Live(Vec<String>),
+    /// Fetch and open the model picker (`query` starts its filter).
+    /// `query: None` refreshes an already-open picker in place.
+    ProviderOverview {
+        query: Option<String>,
+    },
+    ProviderSelect {
+        key: ModelKey,
+        save_default: bool,
+    },
+    ProviderCycle,
+    ProviderModel {
+        arguments: Vec<String>,
+    },
+    ProviderLogin {
+        arguments: Vec<String>,
+    },
+    ProviderLogout {
+        arguments: Vec<String>,
+    },
+    ProviderSecret {
+        secret: SecretInput,
+    },
+    ProviderCancelSecret,
     EnterViewer,
     Viewer(Vec<String>),
     ExitViewer,
@@ -166,6 +193,12 @@ struct RetainedPrinted {
     printed_source: usize,
 }
 
+/// Keys that reach the native provider layer even when an extension UI
+/// host has focus (the picker's own keys are handled by its modal state).
+pub fn is_provider_global_shortcut(input: &InputEvent) -> bool {
+    matches!(input, InputEvent::Key(stroke) if stroke.key == "ctrl+p")
+}
+
 pub struct TerminalCore {
     width: u16,
     height: u16,
@@ -244,6 +277,11 @@ pub struct TerminalCore {
     invoking: Option<(String, Vec<String>)>,
     viewer: Option<ViewerState>,
     next_viewer_id: u64,
+    /// Native model picker; while open it owns keyboard input and
+    /// leaves the composer draft untouched.
+    picker: Option<ModelPicker>,
+    /// Native masked `/login` prompt; secrets never reach the draft.
+    masked: Option<MaskedPrompt>,
     spinner_frame: usize,
     quit: bool,
 }
@@ -286,6 +324,8 @@ impl TerminalCore {
             invoking: None,
             viewer: None,
             next_viewer_id: 0,
+            picker: None,
+            masked: None,
             spinner_frame: 0,
             quit: false,
         }
@@ -309,6 +349,23 @@ impl TerminalCore {
 
     pub fn viewer(&self) -> Option<&ViewerState> {
         self.viewer.as_ref()
+    }
+
+    /// The open model picker, for keyboard tests and focused state
+    /// assertions.
+    pub fn provider_picker(&self) -> Option<&ModelPicker> {
+        self.picker.as_ref()
+    }
+
+    /// The open masked secret prompt, if `/login` is waiting for one.
+    pub fn masked_prompt(&self) -> Option<&MaskedPrompt> {
+        self.masked.as_ref()
+    }
+
+    /// True while a native provider modal owns input (and must bypass
+    /// the extension UI bridge so real keys reach it).
+    pub fn provider_modal_active(&self) -> bool {
+        self.picker.is_some() || self.masked.is_some()
     }
 
     pub fn draft(&self) -> &str {
@@ -1044,6 +1101,12 @@ impl TerminalCore {
         if self.viewer.is_some() {
             return self.on_viewer_input(input);
         }
+        if self.masked.is_some() {
+            return self.on_masked_input(input);
+        }
+        if self.picker.is_some() {
+            return self.on_picker_input(input);
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -1146,11 +1209,345 @@ impl TerminalCore {
                     Vec::new()
                 }
             }
+            InputEvent::Key(stroke) if stroke.key == "ctrl+p" => {
+                self.status = "cycling preferred model…".to_string();
+                vec![Effect::ProviderCycle, self.live()]
+            }
             // Rich modified keys and pointer events are routed by
             // the loop's UI bridge when a host is present; the
             // legacy core has no interpretation for them. (The
             // viewer handler has its own catch-all.)
             InputEvent::Key(_) | InputEvent::Pointer(_) => Vec::new(),
+        }
+    }
+
+    fn submit_provider_command(
+        &mut self,
+        name: &str,
+        args: Vec<String>,
+        original: &str,
+    ) -> Vec<Effect> {
+        match name {
+            "models" => {
+                let query = args.join(" ");
+                self.take_draft();
+                self.submitted_text = Some(original.trim_end().to_string());
+                self.picker = None;
+                self.status = "loading models…".to_string();
+                vec![Effect::ProviderOverview { query: Some(query) }, self.live()]
+            }
+            "model" if args.is_empty() => {
+                self.take_draft();
+                self.submitted_text = Some(original.trim_end().to_string());
+                self.picker = None;
+                self.status = "loading models…".to_string();
+                vec![
+                    Effect::ProviderOverview {
+                        query: Some(String::new()),
+                    },
+                    self.live(),
+                ]
+            }
+            "model" => {
+                self.take_draft();
+                self.submitted_text = Some(original.trim_end().to_string());
+                self.status = "switching model…".to_string();
+                vec![Effect::ProviderModel { arguments: args }, self.live()]
+            }
+            "login" => {
+                self.take_draft();
+                self.submitted_text = Some(original.trim_end().to_string());
+                self.status = "connecting provider…".to_string();
+                vec![Effect::ProviderLogin { arguments: args }, self.live()]
+            }
+            "logout" => {
+                self.take_draft();
+                self.submitted_text = Some(original.trim_end().to_string());
+                self.status = "signing out…".to_string();
+                vec![Effect::ProviderLogout { arguments: args }, self.live()]
+            }
+            _ => vec![self.live()],
+        }
+    }
+
+    fn on_picker_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        match input {
+            InputEvent::Resize { width, height } => {
+                self.width = width.max(1);
+                self.height = height.max(1);
+                return vec![
+                    Effect::Resize {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    self.live(),
+                ];
+            }
+            InputEvent::Tick | InputEvent::Pointer(_) => return Vec::new(),
+            _ => {}
+        }
+        match input {
+            InputEvent::Char(c) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.query_mut().push(c);
+                    picker.refilter();
+                }
+            }
+            InputEvent::Paste(text) => {
+                if let Some(picker) = &mut self.picker {
+                    picker
+                        .query_mut()
+                        .push_str(&text.replace(['\n', '\r'], " "));
+                    picker.refilter();
+                }
+            }
+            InputEvent::Backspace | InputEvent::Delete => {
+                if let Some(picker) = &mut self.picker {
+                    picker.query_mut().pop();
+                    picker.refilter();
+                }
+            }
+            InputEvent::Up => {
+                if let Some(picker) = &mut self.picker {
+                    picker.move_selection(-1);
+                }
+            }
+            InputEvent::Down => {
+                if let Some(picker) = &mut self.picker {
+                    picker.move_selection(1);
+                }
+            }
+            InputEvent::PageUp => {
+                if let Some(picker) = &mut self.picker {
+                    picker.move_selection(-10);
+                }
+            }
+            InputEvent::PageDown => {
+                if let Some(picker) = &mut self.picker {
+                    picker.move_selection(10);
+                }
+            }
+            InputEvent::Home => {
+                if let Some(picker) = &mut self.picker {
+                    picker.select_first();
+                }
+            }
+            InputEvent::End => {
+                if let Some(picker) = &mut self.picker {
+                    picker.select_last();
+                }
+            }
+            InputEvent::Enter => return self.activate_picker(false),
+            InputEvent::Key(stroke) if stroke.key == "ctrl+s" => {
+                return self.activate_picker(true);
+            }
+            InputEvent::Key(stroke) if stroke.key == "ctrl+p" => {
+                self.picker = None;
+                self.submitted_text = None;
+                self.status = "cycling preferred model…".to_string();
+                return vec![Effect::ProviderCycle, self.live()];
+            }
+            InputEvent::Escape | InputEvent::InterruptKey => {
+                self.picker = None;
+                self.restore_submitted_draft();
+                self.status.clear();
+                return vec![self.live()];
+            }
+            _ => return Vec::new(),
+        }
+        vec![self.live()]
+    }
+
+    fn activate_picker(&mut self, save_default: bool) -> Vec<Effect> {
+        let Some(picker) = &self.picker else {
+            return vec![self.live()];
+        };
+        let Some(entry) = picker.selected_entry().cloned() else {
+            self.status = "no model selected".to_string();
+            return vec![self.live()];
+        };
+        if !entry.available {
+            self.status = format!(
+                "{} is unavailable — use /login or /models",
+                model_label(&entry.key)
+            );
+            return vec![self.live()];
+        }
+        let key = entry.key;
+        self.picker = None;
+        self.status = if save_default {
+            format!("saving {} as default…", model_label(&key))
+        } else {
+            format!("switching to {}…", model_label(&key))
+        };
+        vec![Effect::ProviderSelect { key, save_default }, self.live()]
+    }
+
+    fn on_masked_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        match input {
+            InputEvent::Resize { width, height } => {
+                self.width = width.max(1);
+                self.height = height.max(1);
+                return vec![
+                    Effect::Resize {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    self.live(),
+                ];
+            }
+            InputEvent::Tick | InputEvent::Pointer(_) => return Vec::new(),
+            _ => {}
+        }
+        match input {
+            InputEvent::Char(c) => {
+                if let Some(masked) = &mut self.masked {
+                    masked.push(&c.to_string());
+                }
+            }
+            InputEvent::Paste(text) => {
+                if let Some(masked) = &mut self.masked {
+                    masked.push(&text.replace(['\n', '\r'], ""));
+                }
+            }
+            InputEvent::Backspace | InputEvent::Delete => {
+                if let Some(masked) = &mut self.masked {
+                    masked.backspace();
+                }
+            }
+            InputEvent::Enter => {
+                let Some(masked) = &mut self.masked else {
+                    return Vec::new();
+                };
+                if masked.value().is_empty() {
+                    self.status = "credentials cannot be empty".to_string();
+                    return vec![self.live()];
+                }
+                let secret = SecretInput::new(masked.take_value());
+                self.masked = None;
+                self.status = "submitting credentials…".to_string();
+                return vec![Effect::ProviderSecret { secret }, self.live()];
+            }
+            InputEvent::Escape | InputEvent::InterruptKey => {
+                self.masked = None;
+                self.status = "login cancelled".to_string();
+                return vec![Effect::ProviderCancelSecret, self.live()];
+            }
+            _ => return Vec::new(),
+        }
+        vec![self.live()]
+    }
+
+    /// Apply a picker overview reply. `query: Some` opens the picker
+    /// (filtered by the supplied text); `None` refreshes an open one.
+    pub fn on_provider_overview(
+        &mut self,
+        reply: ResultOf<ProviderOverview>,
+        query: Option<String>,
+    ) -> Vec<Effect> {
+        match reply {
+            Ok(overview) => {
+                if let Some(query) = query {
+                    self.picker = Some(ModelPicker::new(overview, query));
+                    self.status.clear();
+                } else if let Some(picker) = &mut self.picker {
+                    picker.update(overview);
+                }
+            }
+            Err(fault) => {
+                if query.is_some() {
+                    self.restore_submitted_draft();
+                    self.status = fault_label(&fault);
+                } else if self.picker.is_some() {
+                    self.status = format!("model refresh failed: {}", fault_label(&fault));
+                }
+            }
+        }
+        vec![self.live()]
+    }
+
+    /// Reply to a model selection (picker Enter/Ctrl+S, direct
+    /// `/model`, or Ctrl+P). The draft is untouched; a failed direct
+    /// command restores its submitted text so it stays editable.
+    pub fn on_provider_selected(&mut self, reply: ResultOf<String>) -> Vec<Effect> {
+        match reply {
+            Ok(message) => {
+                self.submitted_text = None;
+                self.status = message;
+            }
+            Err(fault) => {
+                self.restore_submitted_draft();
+                self.status = fault_label(&fault);
+            }
+        }
+        vec![self.live()]
+    }
+
+    fn on_provider_action_reply(
+        &mut self,
+        reply: ResultOf<ProviderActionReply>,
+        restore_submitted: bool,
+    ) -> Vec<Effect> {
+        match reply {
+            Ok(ProviderActionReply::Message(message)) => {
+                self.submitted_text = None;
+                self.masked = None;
+                self.status = message;
+            }
+            Ok(ProviderActionReply::Secret { prompt }) => {
+                self.submitted_text = None;
+                self.masked = Some(MaskedPrompt::new(prompt));
+                self.status = "enter credentials (input is hidden)".to_string();
+            }
+            Err(fault) => {
+                if restore_submitted {
+                    self.restore_submitted_draft();
+                }
+                self.status = fault_label(&fault);
+            }
+        }
+        vec![self.live()]
+    }
+
+    pub fn on_provider_login(&mut self, reply: ResultOf<ProviderActionReply>) -> Vec<Effect> {
+        self.on_provider_action_reply(reply, true)
+    }
+
+    pub fn on_provider_secret(&mut self, reply: ResultOf<ProviderActionReply>) -> Vec<Effect> {
+        self.on_provider_action_reply(reply, false)
+    }
+
+    pub fn on_provider_cancel_secret(&mut self, reply: ResultOf<()>) -> Vec<Effect> {
+        if let Err(fault) = reply {
+            self.status = fault_label(&fault);
+        }
+        vec![self.live()]
+    }
+
+    pub fn on_provider_logout(&mut self, reply: ResultOf<String>) -> Vec<Effect> {
+        match reply {
+            Ok(message) => {
+                self.submitted_text = None;
+                self.status = message;
+            }
+            Err(fault) => {
+                self.restore_submitted_draft();
+                self.status = fault_label(&fault);
+            }
+        }
+        vec![self.live()]
+    }
+
+    /// Put a rejected command back only when the composer is still
+    /// empty. Text typed after the async operation began always wins;
+    /// a stale reply never erases later work.
+    fn restore_submitted_draft(&mut self) {
+        let submitted = self.submitted_text.take();
+        if !self.draft().is_empty() {
+            return;
+        }
+        if let Some(text) = submitted {
+            self.set_draft(&text);
         }
     }
 
@@ -1250,6 +1647,9 @@ impl TerminalCore {
                 self.status = format!("/{name} needs arguments:");
                 return vec![self.live()];
             }
+            if definition.builtin && is_provider_command(&name) {
+                return self.submit_provider_command(&name, args, original);
+            }
             let submitted = original.trim_end().to_string();
             self.take_draft();
             self.submitted_text = Some(submitted.clone());
@@ -1266,6 +1666,9 @@ impl TerminalCore {
             };
         }
         match name.as_str() {
+            "models" | "model" | "login" | "logout" => {
+                return self.submit_provider_command(&name, args, original);
+            }
             "viewer" => {
                 self.take_draft();
                 self.open_viewer()
@@ -1881,14 +2284,34 @@ impl TerminalCore {
                 .into_iter()
                 .filter(|line| !line.is_empty()),
         );
-        let prompt = self.prompt_line();
-        let prompt_lines = wrap_line(&prompt, width);
-        // Bound the menu to the height left after the prompt: a
-        // full menu appended below the prompt would otherwise let
-        // the height-cap drain from the front eat the draft and
-        // cursor entirely (e.g. `/` with many commands).
-        let menu_budget = (self.height as usize).saturating_sub(prompt_lines.len());
-        let menu_lines = self.menu_lines(width, menu_budget);
+        let (prompt_lines, menu_lines) = if let Some(masked) = &self.masked {
+            let prompt_lines = wrap_line(&masked.rendered(), width);
+            let budget = (self.height as usize).saturating_sub(prompt_lines.len());
+            let hint = wrap_line("input hidden — Enter submit · Esc cancel", width);
+            (prompt_lines, hint.into_iter().take(budget).collect())
+        } else if let Some(picker) = &self.picker {
+            let prompt_lines = wrap_line(&format!("models> {}▌", picker.query()), width);
+            let hint = wrap_line(
+                "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close",
+                width,
+            );
+            let menu_budget = (self.height as usize)
+                .saturating_sub(prompt_lines.len())
+                .saturating_sub(hint.len());
+            let mut menu_lines = picker.lines(width, menu_budget);
+            menu_lines.extend(hint);
+            (prompt_lines, menu_lines)
+        } else {
+            let prompt = self.prompt_line();
+            let prompt_lines = wrap_line(&prompt, width);
+            // Bound the menu to the height left after the prompt: a
+            // full menu appended below the prompt would otherwise let
+            // the height-cap drain from the front eat the draft and
+            // cursor entirely (e.g. `/` with many commands).
+            let menu_budget = (self.height as usize).saturating_sub(prompt_lines.len());
+            let menu_lines = self.menu_lines(width, menu_budget);
+            (prompt_lines, menu_lines)
+        };
         // Bridge rows (tool groups, registered views) sit directly
         // above the prompt, after any streaming tail.
         let above_start = upper.len() + streaming.len();
@@ -1979,6 +2402,10 @@ impl TerminalCore {
         }
         rendered
     }
+}
+
+fn is_provider_command(name: &str) -> bool {
+    matches!(name, "models" | "model" | "login" | "logout")
 }
 
 fn phase_label(phase: &Phase) -> &'static str {

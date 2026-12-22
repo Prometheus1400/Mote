@@ -1,6 +1,6 @@
 # Mote implementation plan
 
-**2026-12-22 · Phases 1–6 complete · Phase 7 in progress · 7A complete · Live provider compatibility unverified**
+**2026-12-22 · Phases 1–7 complete · Live provider compatibility unverified**
 
 [Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Release checks and measurements](implementation/extensions-and-release.md#exit-evidence)
 
@@ -78,9 +78,9 @@ The [composer and extension views](design/frontend.md) support Luau editors, sug
 
 ### 7. Configure providers once and start without waiting for the network
 
-**7A complete.** The ChatGPT composer accepts input while discovery runs. Next, [provider management and model selection](implementation/provider-management.md) adds persistent settings, `/login`, `/logout`, `/models` and OpenCode Go. Keep CLI overrides for scripts and one-off sessions.
+**Complete.** [Provider management and model selection](implementation/provider-management.md#connecting-a-provider) supports `/login`, `/logout`, `/models` and OpenCode Go. An explicit CLI route takes precedence over the resumed session’s choice, then the saved default. With none of those, Mote labels replies as scripted.
 
-**Advance when** a saved default survives restart, a model switch changes the next turn without losing the draft, and a held discovery request blocks dispatch but not typing or quitting. Measure first keystroke echo on configured routes separately from provider readiness.
+**Regression checks** · Run `cargo test --locked --test provider_management` for route precedence, refresh, switching and logout. `cargo test --locked --bin mote` holds discovery during submission, cancellation and quit. The [startup probe](implementation/provider-management.md#exit-evidence) measures the first echoed key separately from provider readiness.
 
 ## How the orchestrator runs a batch
 

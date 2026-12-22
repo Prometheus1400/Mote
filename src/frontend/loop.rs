@@ -24,8 +24,11 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::contracts::{Entry, Fault, LiveEvent, Pending, Preview, ResultOf};
 use crate::terminal::frontend::clock::Clock;
-use crate::terminal::frontend::core::{Effect, PageToken, TerminalCore};
+use crate::terminal::frontend::core::{
+    Effect, PageToken, TerminalCore, is_provider_global_shortcut,
+};
 use crate::terminal::frontend::input::{InputEvent, InputSource};
+use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::writer::OutputSink;
@@ -34,6 +37,16 @@ pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
 
 type PageReply = Pending<'static, (PageToken, ResultOf<crate::contracts::Page>)>;
+type OverviewReply = Pending<'static, ResultOf<ProviderOverview>>;
+
+enum ProviderJobReply {
+    Login(ResultOf<ProviderActionReply>),
+    Secret(ResultOf<ProviderActionReply>),
+    Cancel(ResultOf<()>),
+    Logout(ResultOf<String>),
+}
+
+type ProviderJob = Pending<'static, ProviderJobReply>;
 
 pub struct LoopConfig {
     pub width: u16,
@@ -80,6 +93,8 @@ where
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
     let mut source: Option<Box<dyn crate::terminal::frontend::session_port::LiveSource>> = None;
     let mut pages = FuturesUnordered::new();
+    let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
+    let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
     // One pinned sleep for the whole run: input and live events do
     // not restart the spinner cadence; only a fired tick rearms it.
@@ -182,6 +197,53 @@ where
                     Effect::FetchDefinitions => {
                         let reply = port.command_definitions().await;
                         pending_effects.extend(core.on_definitions(reply));
+                    }
+                    Effect::ProviderOverview { query } => {
+                        let reply = port.provider_overview(false).await;
+                        let opened = query.is_some();
+                        pending_effects.extend(core.on_provider_overview(reply, query));
+                        if opened && core.provider_picker().is_some() {
+                            let port = Arc::clone(&port);
+                            overview_jobs
+                                .push(Box::pin(async move { port.provider_overview(true).await }));
+                        }
+                    }
+                    Effect::ProviderSelect { key, save_default } => {
+                        let reply = port.provider_select(key, save_default).await;
+                        pending_effects.extend(core.on_provider_selected(reply));
+                    }
+                    Effect::ProviderCycle => {
+                        let reply = port.provider_cycle().await;
+                        pending_effects.extend(core.on_provider_selected(reply));
+                    }
+                    Effect::ProviderModel { arguments } => {
+                        let reply = port.provider_model(arguments).await;
+                        pending_effects.extend(core.on_provider_selected(reply));
+                    }
+                    Effect::ProviderLogin { arguments } => {
+                        let port = Arc::clone(&port);
+                        provider_jobs.push(Box::pin(async move {
+                            ProviderJobReply::Login(port.provider_login(arguments).await)
+                        }));
+                    }
+                    Effect::ProviderSecret { secret } => {
+                        let secret = secret.into_string();
+                        let port = Arc::clone(&port);
+                        provider_jobs.push(Box::pin(async move {
+                            ProviderJobReply::Secret(port.provider_secret(secret).await)
+                        }));
+                    }
+                    Effect::ProviderCancelSecret => {
+                        let port = Arc::clone(&port);
+                        provider_jobs.push(Box::pin(async move {
+                            ProviderJobReply::Cancel(port.provider_cancel_secret().await)
+                        }));
+                    }
+                    Effect::ProviderLogout { arguments } => {
+                        let port = Arc::clone(&port);
+                        provider_jobs.push(Box::pin(async move {
+                            ProviderJobReply::Logout(port.provider_logout(arguments).await)
+                        }));
                     }
                     Effect::CompleteArgument {
                         name,
@@ -310,6 +372,25 @@ where
             Some((token, reply)) = pages.next() => {
                 pending_effects.extend(core.on_page(token, reply));
             }
+            Some(reply) = overview_jobs.next(), if !overview_jobs.is_empty() => {
+                pending_effects.extend(core.on_provider_overview(reply, None));
+            }
+            Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
+                match job {
+                    ProviderJobReply::Login(reply) => {
+                        pending_effects.extend(core.on_provider_login(reply));
+                    }
+                    ProviderJobReply::Secret(reply) => {
+                        pending_effects.extend(core.on_provider_secret(reply));
+                    }
+                    ProviderJobReply::Cancel(reply) => {
+                        pending_effects.extend(core.on_provider_cancel_secret(reply));
+                    }
+                    ProviderJobReply::Logout(reply) => {
+                        pending_effects.extend(core.on_provider_logout(reply));
+                    }
+                }
+            }
             event = &mut recv_future, if !source_done => {
                 match event {
                     Some(event) => {
@@ -386,9 +467,15 @@ where
                         // `None` (no host, viewer, or an explicit
                         // fall-through) keeps the legacy core
                         // interpretation of the same event.
-                        let effects = match bridge.route_input(&mut core, &event).await {
-                            Some(effects) => effects,
-                            None => core.on_input(event),
+                        let effects = if core.provider_modal_active()
+                            || is_provider_global_shortcut(&event)
+                        {
+                            core.on_input(event)
+                        } else {
+                            match bridge.route_input(&mut core, &event).await {
+                                Some(effects) => effects,
+                                None => core.on_input(event),
+                            }
                         };
                         pending_effects.extend(effects);
                     }
