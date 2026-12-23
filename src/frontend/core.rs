@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 mod reflow;
 
@@ -27,6 +28,7 @@ use crate::contracts::{
     Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::providers::catalog::management::ModelKey;
+use crate::terminal::frontend::clock::{Clock, SystemClock};
 use crate::terminal::frontend::composer::{Composer, ComposerStyle, KeyStroke};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::picker::{
@@ -45,6 +47,7 @@ use crate::terminal::frontend::styled::{
 use crate::terminal::frontend::theme::ThemePicker;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 pub const VIEWER_PAGE: usize = MAX_PAGE_ENTRIES;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -342,6 +345,9 @@ pub struct TerminalCore {
     height: u16,
     started: bool,
     session: Option<SessionId>,
+    session_fresh: bool,
+    startup_empty: bool,
+    startup_dismissed: bool,
     /// Highest position printed to scrollback, per session.
     printed: HashMap<Option<SessionId>, Pos>,
     /// Snapshot bound for page requests.
@@ -388,7 +394,7 @@ pub struct TerminalCore {
     markdown: MarkdownStream,
     markdown_live: Vec<StyledLine>,
     /// Optional structured/legacy composer and picker styles from the
-    /// active Luau UI hooks. `None` keeps the shipped plain presentation.
+    /// active Lua UI hooks. `None` keeps the shipped plain presentation.
     composer_style: Option<ComposerStyle>,
     picker_style: Option<PickerStyle>,
     /// Printed stable prefix retained across a reattach whose
@@ -396,7 +402,7 @@ pub struct TerminalCore {
     /// [`RetainedPrinted`].
     retained_printed: Option<RetainedPrinted>,
     /// The one draft store (decision 0026): Rust owns
-    /// draft/cursor/selection/undo even when a selected Luau
+    /// draft/cursor/selection/undo even when a selected Lua
     /// editor interprets the keys. Legacy input edits it through
     /// the same `Composer` default path the loop uses for a
     /// deferred key, so there is exactly one editing model.
@@ -456,6 +462,9 @@ pub struct TerminalCore {
     /// Native masked `/login` prompt; secrets never reach the draft.
     masked: Option<MaskedPrompt>,
     spinner_frame: usize,
+    clock: Arc<dyn Clock>,
+    cursor_blink_origin: std::cell::Cell<Instant>,
+    last_cursor_blink_visible: std::cell::Cell<Option<bool>>,
     /// Monotonic revision of retained transcript source. Width-only
     /// changes do not alter source; commits, preview corrections and
     /// source invalidations do.
@@ -470,11 +479,16 @@ pub struct TerminalCore {
 
 impl TerminalCore {
     pub fn new(width: u16, height: u16) -> TerminalCore {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let cursor_blink_origin = clock.now();
         TerminalCore {
             width: width.max(1),
             height: height.max(1),
             started: false,
             session: None,
+            session_fresh: false,
+            startup_empty: false,
+            startup_dismissed: false,
             printed: HashMap::new(),
             bound: 0,
             catchup_through: None,
@@ -529,6 +543,9 @@ impl TerminalCore {
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
+            clock,
+            cursor_blink_origin: std::cell::Cell::new(cursor_blink_origin),
+            last_cursor_blink_visible: std::cell::Cell::new(Some(true)),
             transcript_revision: std::cell::Cell::new(0),
             replay_notices: Vec::new(),
             replay_streams: Vec::new(),
@@ -547,8 +564,62 @@ impl TerminalCore {
         self.quit
     }
 
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.cursor_blink_origin.set(clock.now());
+        self.last_cursor_blink_visible.set(Some(true));
+        self.clock = clock;
+    }
+
+    /// Supply the session port's cached fresh-session eligibility. The
+    /// dismissal latch is bound to the live core session and survives
+    /// reloads and overflow reattachs.
+    pub fn set_session_fresh(&mut self, fresh: bool) {
+        self.session_fresh = fresh;
+    }
+
+    pub fn startup_active(&self) -> bool {
+        self.started
+            && self.session_fresh
+            && self.startup_empty
+            && !self.startup_dismissed
+            && self.active_turn.is_none()
+    }
+
+    fn dismiss_startup(&mut self) {
+        self.startup_dismissed = true;
+    }
+
+    fn reset_cursor_blink(&mut self) {
+        self.cursor_blink_origin.set(self.clock.now());
+        self.last_cursor_blink_visible.set(Some(true));
+    }
+
+    fn cursor_blink_active(&self) -> bool {
+        self.composer_style
+            .as_ref()
+            .is_some_and(|style| match style {
+                ComposerStyle::Structured(presentation) => presentation.cursor_blink,
+                ComposerStyle::Legacy(_) => false,
+            })
+            && self.viewer.is_none()
+            && self.picker.is_none()
+            && self.masked.is_none()
+            && self.theme_picker.is_none()
+    }
+
+    fn cursor_blink_visible(&self) -> bool {
+        if !self.cursor_blink_active() {
+            return true;
+        }
+        let elapsed = self
+            .clock
+            .now()
+            .saturating_duration_since(self.cursor_blink_origin.get());
+        (elapsed.as_millis() / CURSOR_BLINK_HALF_PERIOD.as_millis()) % 2 == 0
+    }
+
     pub fn wants_tick(&self) -> bool {
-        self.active_turn.is_some()
+        self.active_turn.is_some() || self.cursor_blink_active()
     }
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
@@ -826,6 +897,7 @@ impl TerminalCore {
             return false;
         }
         self.composer_style = style;
+        self.reset_cursor_blink();
         true
     }
 
@@ -841,6 +913,15 @@ impl TerminalCore {
         self.markdown.committed_offset() > 0
             || self.printed_source > 0
             || self.retained_printed.is_some()
+    }
+
+    fn has_visible_transcript(&self) -> bool {
+        self.printed_here() > 0
+            || self.printed_source > 0
+            || self.retained_printed.is_some()
+            || self.markdown.committed_offset() > 0
+            || !self.markdown_live.is_empty()
+            || !self.above_composer_styled.is_empty()
     }
 
     fn reset_markdown_attempt(&mut self) {
@@ -1111,6 +1192,11 @@ impl TerminalCore {
         self.bump_transcript_revision();
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
+        if !self.started || switched {
+            self.startup_dismissed = false;
+        }
+        self.startup_empty =
+            snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
         let switched_banner = switched.then(|| {
             let id = snapshot
                 .session
@@ -1527,6 +1613,17 @@ impl TerminalCore {
                 attempt: _,
                 call,
             } => {
+                let activity = !call.id.trim().is_empty()
+                    || !call.name.trim().is_empty()
+                    || call.parent.is_some()
+                    || call
+                        .preview
+                        .as_deref()
+                        .is_some_and(|preview| !preview.trim().is_empty())
+                    || call.outcome.is_some();
+                if activity {
+                    self.dismiss_startup();
+                }
                 match self
                     .calls
                     .iter_mut()
@@ -1562,6 +1659,9 @@ impl TerminalCore {
     /// The session's queued steer/follow-up input changed: adopt
     /// the full queue as the pending-input display.
     pub fn on_pending_input(&mut self, pending_input: Vec<String>) -> Vec<Effect> {
+        if pending_input.iter().any(|input| !input.trim().is_empty()) {
+            self.dismiss_startup();
+        }
         self.pending_input = pending_input;
         vec![self.live()]
     }
@@ -1578,6 +1678,7 @@ impl TerminalCore {
         // Turn 0 is the idle sentinel (e.g. extension entries
         // recorded outside any turn): print the record, but never
         // let it mark a turn active.
+        self.dismiss_startup();
         if turn != 0 {
             self.active_turn = Some(turn);
         }
@@ -1814,6 +1915,7 @@ impl TerminalCore {
         preview: Preview,
     ) -> Vec<Effect> {
         self.active_turn = Some(turn);
+        self.dismiss_startup();
         self.step = step;
         self.attempt = attempt;
         let key = (turn, step, attempt);
@@ -1875,6 +1977,7 @@ impl TerminalCore {
 
     fn on_retrying(&mut self, turn: TurnId, step: u64, attempt: u64) -> Vec<Effect> {
         self.active_turn = Some(turn);
+        self.dismiss_startup();
         self.step = step;
         self.attempt = attempt;
         let printed_any = self.printed_source > 0;
@@ -1970,6 +2073,12 @@ impl TerminalCore {
     // -- input ---------------------------------------------------------------
 
     pub fn on_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if !matches!(
+            &input,
+            InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_)
+        ) {
+            self.reset_cursor_blink();
+        }
         if self.viewer.is_some() {
             return self.on_viewer_input(input);
         }
@@ -2078,8 +2187,12 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.wants_tick() {
+                if self.active_turn.is_some() {
                     self.spinner_frame = (self.spinner_frame + 1) % SPINNER.len().max(1);
+                    vec![self.live()]
+                } else if self.cursor_blink_active()
+                    && self.last_cursor_blink_visible.get() != Some(self.cursor_blink_visible())
+                {
                     vec![self.live()]
                 } else {
                     Vec::new()
@@ -2555,6 +2668,7 @@ impl TerminalCore {
                 self.collecting = Some(collecting);
                 return vec![self.live()];
             }
+            self.dismiss_startup();
             let mut args = collecting.args;
             args.push(text.clone());
             if let Some(definition) = self.definition(&name).cloned()
@@ -2586,6 +2700,7 @@ impl TerminalCore {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        self.dismiss_startup();
         if let Some(command) = text.strip_prefix('/') {
             return self.submit_command(command.trim(), &text);
         }
@@ -2778,15 +2893,18 @@ impl TerminalCore {
                 self.status = match reply {
                     ControlReply::Started(turn) => {
                         self.active_turn = Some(turn);
+                        self.dismiss_startup();
                         String::new()
                     }
                     ControlReply::Queued(turn) => {
                         self.active_turn = Some(turn);
+                        self.dismiss_startup();
                         format!("queued for turn {turn}")
                     }
                     ControlReply::QueuedForLater => "queued as follow-up".to_string(),
                     ControlReply::Stopping(turn) => {
                         self.active_turn = Some(turn);
+                        self.dismiss_startup();
                         format!("stopping turn {turn}…")
                     }
                 };
@@ -3424,6 +3542,8 @@ impl TerminalCore {
     /// compatibility API is its projection.
     fn styled_live_frame(&self) -> Vec<StyledLine> {
         let width = self.width();
+        let cursor_visible = self.cursor_blink_visible();
+        self.last_cursor_blink_visible.set(Some(cursor_visible));
         let mut upper: Vec<StyledLine> = Vec::new();
         if self.active_turn.is_some() && !self.external_widgets {
             let spinner = SPINNER[self.spinner_frame % SPINNER.len()];
@@ -3507,6 +3627,8 @@ impl TerminalCore {
                 })
                 .collect()
         };
+        let mut leading_before_upper = 0usize;
+        let mut leading_before_above = 0usize;
         let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
             match &self.picker_style {
                 Some(PickerStyle::Structured(_)) => {
@@ -3564,10 +3686,58 @@ impl TerminalCore {
             }
         } else {
             match &self.composer_style {
-                Some(ComposerStyle::Structured(presentation)) => self
-                    .composer
-                    .styled_frame(width, input_budget, presentation)
-                    .lines(),
+                Some(ComposerStyle::Structured(presentation)) => {
+                    let configured_gap = presentation.gap_above.min(input_budget.saturating_sub(1));
+                    let has_upper_activity = !upper.is_empty();
+                    let has_above_activity = !self.above_composer_styled.is_empty();
+                    let active_activity =
+                        self.active_turn.is_some() && (has_upper_activity || has_above_activity);
+                    let mut gap = 0usize;
+                    if active_activity {
+                        let committed_transcript = self.printed_here() > 0
+                            || self.printed_source > 0
+                            || self.retained_printed.is_some()
+                            || self.markdown.committed_offset() > 0;
+                        let (target_rows, has_transcript) = if has_upper_activity {
+                            (&upper, committed_transcript)
+                        } else {
+                            (
+                                &self.above_composer_styled,
+                                committed_transcript || !streaming.is_empty(),
+                            )
+                        };
+                        if has_transcript && configured_gap > 0 {
+                            let existing = target_rows
+                                .iter()
+                                .take_while(|line| {
+                                    line.plain_text().is_empty()
+                                        && line.background.is_none()
+                                        && line.spans.iter().all(|span| span.background.is_none())
+                                })
+                                .count();
+                            let additional = configured_gap.saturating_sub(existing);
+                            if has_upper_activity {
+                                leading_before_upper = additional;
+                            } else {
+                                leading_before_above = additional;
+                            }
+                        }
+                    } else if self.has_visible_transcript() {
+                        gap = configured_gap;
+                    }
+                    let mut lines = vec![StyledLine::default(); gap];
+                    lines.extend(
+                        self.composer
+                            .styled_frame_with_cursor(
+                                width,
+                                input_budget.saturating_sub(gap).max(1),
+                                presentation,
+                                cursor_visible,
+                            )
+                            .lines(),
+                    );
+                    lines
+                }
                 Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
                 _ => {
                     let prompt = self.prompt_line();
@@ -3580,10 +3750,16 @@ impl TerminalCore {
                 }
             }
         };
-        let above_start = upper.len() + streaming.len();
         let mut lower: Vec<StyledLine> = Vec::new();
+        for _ in 0..leading_before_upper {
+            lower.push(StyledLine::default());
+        }
         lower.extend(upper);
         lower.extend(streaming);
+        for _ in 0..leading_before_above {
+            lower.push(StyledLine::default());
+        }
+        let above_start = lower.len();
         lower.extend(self.above_composer_styled.iter().cloned());
         lower.extend(input_styled);
         let mut dropped = 0;
@@ -3696,6 +3872,8 @@ mod tests {
     use crate::contracts::{
         Call, CallActivity, CallState, ChildCallRecord, Entry, Fault, Outcome, Reply, Status,
     };
+    use crate::terminal::frontend::clock::ManualClock;
+    use crate::terminal::frontend::composer::ComposerPresentation;
 
     fn user(pos: Pos, text: &str) -> Record {
         Record {
@@ -3747,6 +3925,20 @@ mod tests {
             provisional_tool: None,
             calls: Vec::new(),
         }
+    }
+
+    fn live_lines(effects: &[Effect]) -> Option<Vec<String>> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Live(lines) => Some(lines.clone()),
+            _ => None,
+        })
+    }
+
+    fn blinking_composer() -> ComposerStyle {
+        let mut presentation = ComposerPresentation::default();
+        presentation.cursor = "▏".to_string();
+        presentation.cursor_blink = true;
+        ComposerStyle::Structured(presentation)
     }
 
     fn commits(effects: &[Effect]) -> Vec<String> {
@@ -5383,6 +5575,117 @@ mod tests {
         assert!(printed.through >= 1);
         let _ = core.on_attached(idle_snapshot(1));
         assert!(core.transcript_boundary().source_revision > printed.source_revision);
+    }
+
+    #[test]
+    fn cursor_blink_ticks_emit_live_only_when_phase_changes() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(40, 10);
+        core.set_clock(clock.clone());
+        assert!(core.set_composer_style(Some(blinking_composer())));
+        assert!(core.wants_tick());
+
+        let initial = core.live_frame();
+        assert!(initial.iter().any(|line| line.contains('▏')));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+
+        clock.advance(Duration::from_millis(499));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        clock.advance(Duration::from_millis(1));
+        let hidden_effects = core.on_input(InputEvent::Tick);
+        assert!(commits(&hidden_effects).is_empty(), "ticks never commit");
+        let hidden = live_lines(&hidden_effects).expect("phase change emits live");
+        assert!(!hidden.iter().any(|line| line.contains('▏')));
+        assert_eq!(hidden.len(), initial.len());
+        assert_eq!(
+            hidden
+                .iter()
+                .map(|line| styled::display_width(line))
+                .sum::<usize>(),
+            initial
+                .iter()
+                .map(|line| styled::display_width(line))
+                .sum::<usize>(),
+            "hidden cursor preserves row and cell geometry"
+        );
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+
+        clock.advance(Duration::from_millis(500));
+        let shown_effects = core.on_input(InputEvent::Tick);
+        assert!(commits(&shown_effects).is_empty(), "ticks never commit");
+        let shown = live_lines(&shown_effects).expect("visible phase emits live");
+        assert!(shown.iter().any(|line| line.contains('▏')));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+    }
+
+    #[test]
+    fn cursor_blink_resets_on_edit_and_pauses_for_modals() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(40, 10);
+        core.set_clock(clock.clone());
+        core.set_composer_style(Some(blinking_composer()));
+        let _ = core.live_frame();
+
+        clock.advance(Duration::from_millis(500));
+        let hidden_effects = core.on_input(InputEvent::Tick);
+        let hidden = live_lines(&hidden_effects).expect("hidden phase");
+        assert!(!hidden.iter().any(|line| line.contains('▏')));
+
+        let edit_effects = core.on_input(InputEvent::Char('a'));
+        assert!(commits(&edit_effects).is_empty());
+        let edited = live_lines(&edit_effects).expect("editing redraws live");
+        assert!(edited.iter().any(|line| line.contains('▏')));
+        clock.advance(Duration::from_millis(499));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        clock.advance(Duration::from_millis(1));
+        let hidden_again = core.on_input(InputEvent::Tick);
+        assert!(
+            live_lines(&hidden_again)
+                .expect("edited cursor can blink again")
+                .iter()
+                .all(|line| !line.contains('▏'))
+        );
+
+        core.open_theme_picker(vec!["default".to_string()], "default");
+        assert!(!core.wants_tick(), "modal suppresses idle blink ticks");
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        clock.advance(Duration::from_millis(600));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        assert!(!core.live_frame().iter().any(|line| line.contains('▏')));
+
+        let close_effects = core.on_input(InputEvent::Escape);
+        assert!(commits(&close_effects).is_empty());
+        let closed = live_lines(&close_effects).expect("modal close redraws live");
+        assert!(closed.iter().any(|line| line.contains('▏')));
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+    }
+
+    #[test]
+    fn default_and_legacy_composers_do_not_blink_or_request_idle_ticks() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(40, 10);
+        core.set_clock(clock.clone());
+        assert!(!core.wants_tick());
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+
+        core.set_composer_style(Some(ComposerStyle::Structured(
+            ComposerPresentation::default(),
+        )));
+        clock.advance(Duration::from_millis(2_000));
+        assert!(!core.wants_tick());
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        assert!(core.live_frame().iter().any(|line| line.contains('▌')));
+
+        core.set_composer_style(Some(ComposerStyle::Legacy(vec![StyledLine::new(vec![
+            Span::new("legacy composer", Token::new(tokens::TEXT_PRIMARY)),
+        ])])));
+        assert!(!core.wants_tick());
+        assert!(core.on_input(InputEvent::Tick).is_empty());
+        assert!(
+            core.live_frame()
+                .iter()
+                .any(|line| line.contains("legacy composer"))
+        );
     }
 
     fn viewer_token_purpose_id(token: &PageToken) -> u64 {

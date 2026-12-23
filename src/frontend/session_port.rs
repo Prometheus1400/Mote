@@ -134,6 +134,13 @@ pub trait SessionPort: Send + Sync {
         SessionAppearance::default()
     }
 
+    /// Whether the open session was newly created in this process and its
+    /// transcript is still known to be empty. Resumed/forked sessions remain
+    /// false so an empty resumed transcript never looks like fresh startup.
+    fn session_fresh(&self) -> bool {
+        false
+    }
+
     /// Catalog and preference snapshot for the model picker.
     /// `refresh` asks for the background catalog refresh to settle;
     /// the picker opens from the local snapshot first.

@@ -77,7 +77,7 @@ Under the accepted cutoff, the session checks pending steering and chooses wheth
 
 In the [verification example](../research/continuation.md#two-extensions-one-more-step), the assistant answers “Done” after a failed test. The loop records the answer and asks the extension host for feedback before proposing closure. The session remains free to accept steering or cancellation while the checks run.
 
-[Decision 0053](../decisions/0053-independent-completion-checks.md) lets each Luau check return its own reason to continue or stay silent. All checks see the same answer. None can overwrite another’s feedback.
+[Decision 0053](../decisions/0053-independent-completion-checks.md) lets each Lua 5.4 check return its own reason to continue or stay silent. All checks see the same answer. None can overwrite another’s feedback.
 
 In the handoff, the loop reports the reasons together in one `Workflow` result, or `Answer` if there are none. The session records accepted feedback with its sources and includes any pending steering in the same continuation. The bundled context manager presents that feedback to the model. The answer already in history stays intact.
 

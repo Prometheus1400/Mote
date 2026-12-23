@@ -1,10 +1,11 @@
-row 00:
-  [fg=default bg=#181825 attrs=-] "                                                                                "
+row 00: (blank)
 row 01:
+  [fg=default bg=#181825 attrs=-] "                                                                                "
+row 02:
   [fg=default bg=#181825 attrs=-] " "
   [fg=#cba6f7 bg=#181825 attrs=-] "▏"
   [fg=#cdd6f4 bg=#181825 attrs=-] " "
   [fg=#9399b2 bg=#181825 attrs=-] "Write a message…"
   [fg=default bg=#181825 attrs=-] "                                                             "
-row 02:
+row 03:
   [fg=default bg=#181825 attrs=-] "                                                                                "

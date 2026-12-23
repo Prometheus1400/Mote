@@ -1,6 +1,6 @@
 //! Unified bundled-asset loading (Phase 6A, decision 0057).
 //!
-//! One table names every bundled Luau asset by its stable owner ID,
+//! One table names every bundled Lua asset by its stable owner ID,
 //! its path relative to the `bundled/` root, and its embedded copy.
 //! [`BundledSources`] is the single loader all callers (`context`,
 //! `store`, `headless`) go through, so the source-selection rule
@@ -9,14 +9,14 @@
 //! - release builds: [`AssetMode::EmbeddedOnly`] — the binary never
 //!   touches the source tree;
 //! - debug builds: [`AssetMode::DiskOnReload`] rooted at
-//!   `<manifest>/bundled` — each call re-reads the `.luau` files, so
+//!   `<manifest>/bundled` — each call re-reads the `.lua` files, so
 //!   an idle reload picks up edits without recompiling (an
 //!   unreadable file falls back to the embedded copy);
 //! - tests: [`BundledSources::with_disk_root`] points the same mode
 //!   at a temporary tree, exercising reload without altering the
 //!   repository.
 //!
-//! User plugins and `init.luau` are never part of this table: the
+//! User plugins and `init.lua` are never part of this table: the
 //! host loader always reads them from disk (see `host::load_inner`).
 
 use std::path::{Path, PathBuf};
@@ -31,68 +31,68 @@ pub struct BundledAsset {
 
 pub const ASSET_CONTEXT_MANAGER: BundledAsset = BundledAsset {
     owner: "bundled.context",
-    relative_path: "context/manager.luau",
-    embedded: include_str!("../../bundled/context/manager.luau"),
+    relative_path: "context/manager.lua",
+    embedded: include_str!("../../bundled/context/manager.lua"),
 };
 pub const ASSET_PROMPT_BUILDER: BundledAsset = BundledAsset {
     owner: "bundled.prompt",
-    relative_path: "context/prompt.luau",
-    embedded: include_str!("../../bundled/context/prompt.luau"),
+    relative_path: "context/prompt.lua",
+    embedded: include_str!("../../bundled/context/prompt.lua"),
 };
 pub const ASSET_PROJECT_GUIDANCE: BundledAsset = BundledAsset {
     owner: "bundled.project-guidance",
-    relative_path: "context/project-guidance.luau",
-    embedded: include_str!("../../bundled/context/project-guidance.luau"),
+    relative_path: "context/project-guidance.lua",
+    embedded: include_str!("../../bundled/context/project-guidance.lua"),
 };
 pub const ASSET_SKILL_GUIDANCE: BundledAsset = BundledAsset {
     owner: "bundled.skill-guidance",
-    relative_path: "context/skill-guidance.luau",
-    embedded: include_str!("../../bundled/context/skill-guidance.luau"),
+    relative_path: "context/skill-guidance.lua",
+    embedded: include_str!("../../bundled/context/skill-guidance.lua"),
 };
 pub const ASSET_SESSION_STORE: BundledAsset = BundledAsset {
     owner: "bundled.store",
-    relative_path: "store/jsonl.luau",
-    embedded: include_str!("../../bundled/store/jsonl.luau"),
+    relative_path: "store/jsonl.lua",
+    embedded: include_str!("../../bundled/store/jsonl.lua"),
 };
 pub const ASSET_STATUS_VIEW: BundledAsset = BundledAsset {
     owner: "bundled.status",
-    relative_path: "ui/status.luau",
-    embedded: include_str!("../../bundled/ui/status.luau"),
+    relative_path: "ui/status.lua",
+    embedded: include_str!("../../bundled/ui/status.lua"),
 };
 pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = BundledAsset {
     owner: "bundled.theme.default-dark",
-    relative_path: "ui/themes/default-dark.luau",
-    embedded: include_str!("../../bundled/ui/themes/default-dark.luau"),
+    relative_path: "ui/themes/default-dark.lua",
+    embedded: include_str!("../../bundled/ui/themes/default-dark.lua"),
 };
 pub const ASSET_THEME_DEFAULT_LIGHT: BundledAsset = BundledAsset {
     owner: "bundled.theme.default-light",
-    relative_path: "ui/themes/default-light.luau",
-    embedded: include_str!("../../bundled/ui/themes/default-light.luau"),
+    relative_path: "ui/themes/default-light.lua",
+    embedded: include_str!("../../bundled/ui/themes/default-light.lua"),
 };
 pub const ASSET_THEME_TERMINAL: BundledAsset = BundledAsset {
     owner: "bundled.theme.terminal",
-    relative_path: "ui/themes/terminal.luau",
-    embedded: include_str!("../../bundled/ui/themes/terminal.luau"),
+    relative_path: "ui/themes/terminal.lua",
+    embedded: include_str!("../../bundled/ui/themes/terminal.lua"),
 };
 pub const ASSET_THEME_CATPPUCCIN: BundledAsset = BundledAsset {
     owner: "bundled.theme.catppuccin",
-    relative_path: "ui/themes/catppuccin.luau",
-    embedded: include_str!("../../bundled/ui/themes/catppuccin.luau"),
+    relative_path: "ui/themes/catppuccin.lua",
+    embedded: include_str!("../../bundled/ui/themes/catppuccin.lua"),
 };
 pub const ASSET_THEME_TOKYO_NIGHT: BundledAsset = BundledAsset {
     owner: "bundled.theme.tokyo-night",
-    relative_path: "ui/themes/tokyo-night.luau",
-    embedded: include_str!("../../bundled/ui/themes/tokyo-night.luau"),
+    relative_path: "ui/themes/tokyo-night.lua",
+    embedded: include_str!("../../bundled/ui/themes/tokyo-night.lua"),
 };
 pub const ASSET_THEME_ROSE_PINE: BundledAsset = BundledAsset {
     owner: "bundled.theme.rose-pine",
-    relative_path: "ui/themes/rose-pine.luau",
-    embedded: include_str!("../../bundled/ui/themes/rose-pine.luau"),
+    relative_path: "ui/themes/rose-pine.lua",
+    embedded: include_str!("../../bundled/ui/themes/rose-pine.lua"),
 };
 pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
     owner: "bundled.preset.default",
-    relative_path: "ui/presets/default/init.luau",
-    embedded: include_str!("../../bundled/ui/presets/default/init.luau"),
+    relative_path: "ui/presets/default/init.lua",
+    embedded: include_str!("../../bundled/ui/presets/default/init.lua"),
 };
 
 /// Every bundled asset. Context first, then the store, then UI defaults whose
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn embedded_mode_ignores_disk_edits() {
         let dir = tempfile::tempdir().unwrap();
-        write_asset(dir.path(), "context/manager.luau", "disk-edit");
+        write_asset(dir.path(), "context/manager.lua", "disk-edit");
         let sources = BundledSources::embedded_only();
         assert_eq!(
             sources.source_for("bundled.context").unwrap(),
@@ -245,12 +245,12 @@ mod tests {
 
         // A fresh specs() call (the idle-reload shape) picks up the
         // edit from the temporary tree without touching the repo.
-        write_asset(dir.path(), "context/manager.luau", "edited-once");
+        write_asset(dir.path(), "context/manager.lua", "edited-once");
         assert_eq!(
             sources.source_for("bundled.context").unwrap(),
             "edited-once"
         );
-        write_asset(dir.path(), "context/manager.luau", "edited-twice");
+        write_asset(dir.path(), "context/manager.lua", "edited-twice");
         let specs = sources.specs();
         assert_eq!(specs[0], ("bundled.context".into(), "edited-twice".into()));
         assert_eq!(specs.len(), BUNDLED_ASSETS.len());
@@ -266,7 +266,7 @@ mod tests {
             store_only[0].1,
             BundledAsset {
                 owner: "bundled.store",
-                relative_path: "store/jsonl.luau",
+                relative_path: "store/jsonl.lua",
                 embedded: ASSET_SESSION_STORE.embedded,
             }
             .embedded

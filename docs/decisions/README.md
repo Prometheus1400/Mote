@@ -4,7 +4,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 
 | Record | Status |
 | --- | --- |
-| [0001. Maintain architecture diagrams with LikeC4](0001-use-likec4.md) | Accepted |
+| [0001. Maintain architecture diagrams with LikeC4](0001-use-likec4.md) | Superseded — LikeC4 removed by project-owner decision, 2026-12-23 |
 | [0002. Separate context management from session storage](0002-separate-context-and-storage.md) | Accepted |
 | [0003. Use linear, append-only session history with explicit forks](0003-linear-history-and-forks.md) | Accepted |
 | [0004. Allow extensions to append namespaced session entries](0004-extension-history-entries.md) | Accepted |
@@ -17,10 +17,10 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0011. Give Code Mode one result and keep child calls inspectable](0011-code-mode-results.md) | Accepted |
 | [0012. Make tools available inside and outside Code Mode by default](0012-tool-availability.md) | Accepted |
 | [0013. Run each Code Mode call in a fresh JavaScript runtime inside Mote](0013-in-process-code-mode.md) | Accepted |
-| [0014. Share one Luau VM and reload all extensions together](0014-shared-luau-runtime.md) | Accepted |
+| [0014. Share one Luau VM and reload all extensions together](0014-shared-luau-runtime.md) | Accepted; language contract partially superseded by [0082](0082-lua54-extension-runtime.md) |
 | [0015. Reload extensions only while idle](0015-idle-only-reload.md) | Accepted |
 | [0016. Continue loading extensions and block sessions missing a required component](0016-extension-load-failures.md) | Accepted |
-| [0017. Let Luau callbacks yield while waiting for Rust](0017-cooperative-luau-callbacks.md) | Accepted |
+| [0017. Let Luau callbacks yield while waiting for Rust](0017-cooperative-luau-callbacks.md) | Accepted; language contract partially superseded by [0082](0082-lua54-extension-runtime.md) |
 | [0018. Give Rust responsibility for turn cancellation](0018-rust-owned-cancellation.md) | Accepted |
 | [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Partially superseded by [0081](0081-rebuildable-terminal-output.md) |
 | [0020. Keep tool groups live across model responses](0020-live-tool-groups.md) | Accepted |
@@ -43,7 +43,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0037. Retry transient model failures automatically](0037-bounded-model-retries.md) | Accepted |
 | [0038. Keep every nested tool call inspectable](0038-nested-tool-visibility.md) | Accepted |
 | [0039. Keep Code Mode availability throughout a script’s calls](0039-inherit-code-mode-availability.md) | Accepted |
-| [0040. Use init.luau for user configuration](0040-luau-configuration.md) | Accepted |
+| [0040. Use init.luau for user configuration](0040-luau-configuration.md) | Accepted; filename and language contract partially superseded by [0082](0082-lua54-extension-runtime.md) |
 | [0041. Give init.luau the full public extension API](0041-inline-extensions.md) | Accepted |
 | [0042. Select one replacement automatically and resolve conflicts explicitly](0042-select-replacements.md) | Accepted |
 | [0043. Store bundled summaries in history and keep context strategies independent](0043-bundled-context-summaries.md) | Accepted |
@@ -60,7 +60,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0054. Let extensions decide when to stop requesting work](0054-extension-stopping-rules.md) | Accepted |
 | [0055. Report completion check errors and keep other feedback](0055-completion-check-errors.md) | Accepted |
 | [0056. Apply user configuration on top of bundled defaults](0056-bundled-defaults.md) | Accepted |
-| [0057. Embed bundled Luau source in release binaries](0057-embedded-luau-defaults.md) | Accepted |
+| [0057. Embed bundled Luau source in release binaries](0057-embedded-luau-defaults.md) | Accepted; language and file contracts partially superseded by [0082](0082-lua54-extension-runtime.md) |
 | [0058. Bundle five replaceable coding tools](0058-bundled-coding-tools.md) | Superseded by [0070](0070-native-tool-defaults.md) |
 | [0059. Configure the prompt builder independently of the context manager](0059-independent-prompt-builder.md) | Accepted |
 | [0060. Let extensions contribute instructions to the prompt builder](0060-prompt-contributions.md) | Accepted |
@@ -85,6 +85,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0079. Collect prompt contributions once per agent step](0079-prompt-timing.md) | Accepted |
 | [0080. Keep unit and integration tests independent of live models](0080-offline-model-tests.md) | Accepted |
 | [0081. Rebuild native terminal output from transcript source](0081-rebuildable-terminal-output.md) | Accepted |
+| [0082. Use Lua 5.4 with native modules for extensions](0082-lua54-extension-runtime.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

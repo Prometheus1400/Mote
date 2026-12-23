@@ -1,0 +1,1289 @@
+---@meta
+
+-- Mote Lua 5.4 extension API. These declarations describe the public API
+-- injected into trusted extensions; they are not an implementation.
+
+-- ---------------------------------------------------------------------------
+-- Shared vocabulary
+-- ---------------------------------------------------------------------------
+
+---@alias MoteAvailability "everywhere"|"code_mode_only"|"outside_code_mode_only"
+---@alias MoteRole "user"|"assistant"
+---@alias MoteActionScope "local"|"global"
+---@alias MoteTextAlignment "left"|"center"|"right"
+---@alias MoteOutcomeStatus "succeeded"|"rejected"|"failed"|"cancelled"|"unresolved"
+---@alias MoteToolStatus "running"|"success"|"error"|"interrupted"|"unresolved"
+---@alias MoteToolKind "read"|"edit"|"write"|"shell"|"codemode"|"mcp"|"generic"
+---@alias MoteUiNodeType "blank"|"spacer"|"empty"
+
+---@alias MoteSemanticToken
+---| "text.primary"
+---| "text.secondary"
+---| "text.muted"
+---| "accent"
+---| "success"
+---| "warning"
+---| "error"
+---| "composer.border"
+---| "composer.prompt"
+---| "composer.placeholder"
+---| "message.user"
+---| "message.userBackground"
+---| "message.assistant"
+---| "tool.name"
+---| "tool.argument"
+---| "tool.running"
+---| "tool.success"
+---| "tool.error"
+---| "tool.read"
+---| "tool.shell"
+---| "tool.edit"
+---| "tool.write"
+---| "tool.codemode"
+---| "tool.pendingBackground"
+---| "tool.successBackground"
+---| "tool.errorBackground"
+---| "diff.added"
+---| "diff.removed"
+---| "diff.addedBackground"
+---| "diff.removedBackground"
+---| "diff.addedEmphasis"
+---| "diff.removedEmphasis"
+---| "markdown.heading"
+---| "markdown.link"
+---| "markdown.code"
+---| "markdown.inlineCode"
+---| "syntax.keyword"
+---| "syntax.string"
+---| "syntax.comment"
+---| "syntax.function"
+---| "syntax.type"
+
+---@class MoteTextAttributes
+---@field bold? boolean
+---@field dim? boolean
+---@field italic? boolean
+---@field underline? boolean
+
+---@class MotePadding
+---@field top? number
+---@field right? number
+---@field bottom? number
+---@field left? number
+
+-- JSON values use a recursive alias plus the sentinel table returned by
+-- `mote.null`/`lua.null` and by `mote.json.decode` for JSON null.
+---@class MoteNull
+---@operator call(): MoteNull
+
+---@alias MoteJsonObject table<string, MoteJsonValue>
+---@alias MoteJsonArray MoteJsonValue[]
+---@alias MoteJsonValue boolean|number|string|MoteNull|MoteJsonArray|MoteJsonObject
+
+-- ---------------------------------------------------------------------------
+-- Core data records
+-- ---------------------------------------------------------------------------
+
+---@class MoteDefinition
+---@field name string
+---@field schema string
+---@field availability? MoteAvailability
+
+---@class MoteCall
+---@field id string
+---@field name string
+---@field args string
+
+---@class MoteUsage
+---@field input_tokens? number
+---@field output_tokens? number
+---@field total_tokens? number
+---@field reasoning_tokens? number
+---@field cached_tokens? number
+
+---@class MoteProviderMetadata
+---@field provider string
+---@field model string
+---@field connection string
+---@field response_id? string
+
+---@class MoteReplyData
+---@field text string
+---@field calls MoteCall[]
+---@field usage? MoteUsage
+---@field metadata? MoteProviderMetadata
+
+---@class MoteOutcomeData
+---@field id string
+---@field status MoteOutcomeStatus
+---@field content string
+
+---@class MoteChildCallRecord
+---@field id string
+---@field name string
+---@field parent string
+---@field status MoteOutcomeStatus
+
+---@class MoteUserEntry
+---@field kind "user"
+---@field text string
+
+---@class MoteAssistantEntry
+---@field kind "assistant"
+---@field reply MoteReplyData
+
+---@class MoteToolEntry
+---@field kind "tool"
+---@field outcome MoteOutcomeData
+---@field children? MoteChildCallRecord[]
+
+---@class MoteExtensionEntry
+---@field kind "extension"
+---@field owner string
+---@field entry_kind string
+---@field payload MoteJsonValue
+
+---@alias MoteEntryData MoteUserEntry|MoteAssistantEntry|MoteToolEntry|MoteExtensionEntry
+
+---@class MoteRecordData
+---@field pos number
+---@field entry MoteEntryData
+
+---@class MotePageData
+---@field records MoteRecordData[]
+---@field next? number|nil
+
+---@class MoteInstructionMessage
+---@field kind "instruction"
+---@field text string
+
+---@class MoteConversationMessage
+---@field kind "conversation"
+---@field entry MoteEntryData
+
+---@alias MoteMessageData MoteInstructionMessage|MoteConversationMessage
+
+---@class MoteHistoryItem
+---@field kind "history"
+---@field first number
+---@field last number
+
+---@class MoteNewItem
+---@field kind "new"
+---@field message MoteMessageData
+
+---@alias MoteItemData MoteHistoryItem|MoteNewItem
+
+---@class MoteSummaryDraft
+---@field owner string
+---@field covered_through number
+---@field payload MoteJsonValue
+
+---@class MoteLineage
+---@field parent? string
+---@field forked_through? number
+
+---@class MoteSessionDescriptor
+---@field id string
+---@field directory string
+---@field lineage MoteLineage
+---@field confirmed number
+
+---@class MoteOpenedSession
+---@field descriptor MoteSessionDescriptor
+
+---@class MoteForkRequest
+---@field parent string
+---@field through number
+---@field directory_override? string
+
+---@class MoteStoreFile
+---@field name string
+---@field len number
+
+---@class MoteModelLimits
+---@field window number
+---@field reserve number
+---@field framing number
+
+---@class MoteModelInfo
+---@field model string
+---@field connection string
+---@field limits MoteModelLimits
+
+---@class MoteModelRequest
+---@field model? string
+---@field input? MoteMessageData[]
+---@field tools? MoteDefinition[]
+
+-- ---------------------------------------------------------------------------
+-- Context, prompt, and store callbacks
+-- ---------------------------------------------------------------------------
+
+---@class MoteContextAgent
+---@field path string
+---@field text string
+
+---@class MoteContextSkill
+---@field name string
+---@field description string
+---@field path string
+
+---@class MoteContextDiscovery
+---@field root string
+---@field agents MoteContextAgent[]
+---@field skills MoteContextSkill[]
+
+---@class MoteContextSelectContext
+---@field session_id string
+---@field generation number
+---@field owner string
+---@field through number
+---@field guidance string
+---@field remaining_tokens number
+---@field tools MoteDefinition[]
+---@field model MoteModelInfo|nil
+
+---@class MoteContextCompactContext
+---@field session_id string
+---@field generation number
+---@field owner string
+---@field through number
+---@field remaining_tokens number
+---@field model MoteModelInfo|nil
+
+---@class MoteContextSpec
+---@field select? fun(ctx: MoteContextSelectContext): MoteItemData[]
+---@field compact? fun(ctx: MoteContextCompactContext): MoteSummaryDraft|nil
+
+---@class MoteStoreSpec
+---@field list? fun(): MoteSessionDescriptor[]
+---@field create? fun(id: string, directory: string): MoteSessionDescriptor
+---@field open? fun(id: string): MoteOpenedSession
+---@field read? fun(id: string, first: number, last: number): MotePageData
+---@field fork? fun(request: MoteForkRequest): MoteSessionDescriptor
+---@field append? fun(record: MoteRecordData): number
+
+---@class MotePromptContext
+---@field session_id string
+---@field generation number
+---@field through number
+---@field directory string|nil
+---@field home string|nil
+---@field tools MoteDefinition[]
+---@field model MoteModelInfo|nil
+
+---@class MotePromptContribution
+---@field owner string
+---@field text string
+
+---@class MotePromptBuildContext : MotePromptContext
+---@field contributions MotePromptContribution[]
+
+---@class MotePromptResult
+---@field text? string
+---@field guidance? string
+
+---@alias MotePromptCallback fun(ctx: MotePromptContext): string|MotePromptResult|nil
+---@alias MotePromptBuildCallback fun(ctx: MotePromptBuildContext): string|MotePromptResult|nil
+
+-- ---------------------------------------------------------------------------
+-- Tools and commands
+-- ---------------------------------------------------------------------------
+
+---@class MoteCallContext
+---@field call_id string
+---@field generation number
+---@field parent string|nil
+
+---@class MoteToolExecutionContext
+---@field id string
+---@field name string
+---@field args MoteJsonValue
+---@field context MoteCallContext
+
+---@alias MoteToolHandler fun(call: MoteToolExecutionContext): MoteOutcomeData|MoteJsonValue|nil
+
+---@class MoteToolSpec
+---@field name string
+---@field execute? MoteToolHandler
+---@field run? MoteToolHandler
+---@field handler? MoteToolHandler
+---@field call? MoteToolHandler
+---@field schema? string|MoteJsonObject
+---@field availability? MoteAvailability
+
+---@class MoteToolProposal
+---@field id string
+---@field name string
+---@field args MoteJsonValue
+
+---@class MoteToolCheckContext
+---@field tool MoteToolProposal
+---@field context MoteCallContext
+
+---@alias MoteToolCheckVerdict boolean|string|MoteToolCheckResult|nil
+
+---@class MoteToolCheckResult
+---@field rejected? boolean
+---@field allowed? boolean
+---@field ok? boolean
+---@field status? "rejected"|"succeeded"
+---@field content? string
+---@field message? string
+---@field reason? string
+---@field error? string
+
+---@alias MoteToolCheckCallback fun(ctx: MoteToolCheckContext): MoteToolCheckVerdict
+
+---@class MoteToolFilterInfo
+---@field name string
+---@field source string
+---@field scope "inside_code_mode"|"outside_code_mode"
+---@field server string|nil
+---@field original_name string|nil
+
+---@alias MoteToolFilterCallback fun(info: MoteToolFilterInfo): boolean
+
+---@class MoteCheckContext
+---@field text string
+
+---@alias MoteCheckCallback fun(ctx: MoteCheckContext): string|nil
+
+---@class MoteCommandContext
+---@field name string
+---@field arguments string[]
+---@field args string
+---@field draft? string|nil
+
+---@class MoteCommandResult
+---@field replacement_draft? string|nil
+---@field draft? string|nil
+
+---@alias MoteCommandHandler fun(ctx: MoteCommandContext): string|MoteCommandResult|nil
+
+---@class MoteCompleterContext
+---@field name string
+---@field prefix string
+---@field arguments string[]
+---@field preceding string[]
+
+---@alias MoteCompleterCallback fun(ctx: MoteCompleterContext): string[]|nil
+
+---@class MoteCommandOptions
+---@field description? string
+---@field target? "session"|"frontend"|"ui"|"composer"
+---@field required_args? number
+---@field min_args? number
+---@field completions? string[]|MoteCompleterCallback
+---@field complete? MoteCompleterCallback
+---@field completion? MoteCompleterCallback
+
+---@class MoteCommandSpec
+---@field name string
+---@field handler? MoteCommandHandler
+---@field execute? MoteCommandHandler
+---@field run? MoteCommandHandler
+---@field call? MoteCommandHandler
+---@field description? string
+---@field target? "session"|"frontend"|"ui"|"composer"
+---@field required_args? number
+---@field min_args? number
+---@field completions? string[]|MoteCompleterCallback
+---@field complete? MoteCompleterCallback
+---@field completion? MoteCompleterCallback
+
+-- ---------------------------------------------------------------------------
+-- Themes, views, actions, and editors
+-- ---------------------------------------------------------------------------
+
+---@class MoteThemeColorSpec
+---@field color? string
+---@field fg? string
+---@field foreground? string
+---@field bg? string
+---@field background? string
+---@field bold? boolean
+---@field dim? boolean
+---@field italic? boolean
+---@field underline? boolean
+
+---@alias MoteThemeColor string|MoteThemeColorSpec
+
+---@alias MoteThemeDefinition { extends?: string, colors?: table<string, MoteThemeColor> }
+
+---@class MoteStyledSpan
+---@field text? string
+---@field content? string
+---@field label? string
+---@field token? MoteSemanticToken
+---@field role? MoteSemanticToken
+---@field background? MoteSemanticToken
+---@field background_token? MoteSemanticToken
+---@field attributes? MoteTextAttributes
+---@field bold? boolean
+---@field dim? boolean
+---@field italic? boolean
+---@field underline? boolean
+
+---@class MoteViewActionTarget
+---@field name? string
+---@field action? string
+---@field id? string
+
+---@alias MoteViewAction string|MoteViewActionTarget
+
+---@class MoteViewNode
+---@field spans? (MoteStyledSpan|string)[]
+---@field alignment? MoteTextAlignment
+---@field align? MoteTextAlignment
+---@field padding? MotePadding
+---@field background? MoteSemanticToken
+---@field background_token? MoteSemanticToken
+---@field text? string
+---@field label? string
+---@field title? string
+---@field heading? string
+---@field status? string
+---@field type? MoteUiNodeType
+---@field kind? MoteUiNodeType
+---@field lines? MoteUiValue[]
+---@field children? MoteUiValue[]
+---@field items? MoteUiValue[]
+---@field rows? MoteUiValue[]
+---@field content? MoteUiValue
+---@field value? string|number
+---@field token? MoteSemanticToken
+---@field role? MoteSemanticToken
+---@field attributes? MoteTextAttributes
+---@field bold? boolean
+---@field dim? boolean
+---@field italic? boolean
+---@field underline? boolean
+---@field selected? string
+---@field selected_key? string
+---@field selected_id? string
+---@field selected_target? string
+---@field target_id? string
+---@field key? string
+---@field id? string
+---@field action? MoteViewAction
+---@field activate? MoteViewAction
+---@field on_activate? MoteViewAction
+---@field onActivate? MoteViewAction
+
+---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
+---@alias MoteUiReturn MoteUiValue|nil
+
+---@class MoteViewContext
+---@field width number
+---@field height number
+---@field theme string
+---@field focused boolean
+---@field owner string
+---@field view string
+---@field data MoteJsonValue
+
+---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
+
+---@class MoteViewOpts
+---@field area? string
+---@field focusable? boolean
+
+---@class MoteViewTable
+---@field id? string
+---@field view_id? string
+---@field name? string
+---@field area? string
+---@field focusable? boolean
+
+---@class MoteViewSpec
+---@field id string
+---@field area? string
+---@field focusable? boolean
+---@field render MoteViewRenderer
+
+---@class MoteActionContext
+---@field key string|nil
+---@field owner string
+---@field action string
+---@field view string
+---@field target_id string|nil
+---@field selected string|nil
+
+---@alias MoteActionHandler fun(ctx: MoteActionContext): nil
+
+---@class MoteActionOptions
+---@field view? string
+---@field view_id? string
+---@field scope? MoteActionScope
+---@field shortcut? string
+---@field key? string
+---@field priority? number
+
+---@class MoteActionSpec
+---@field name? string
+---@field action? string|MoteActionHandler
+---@field handler? MoteActionHandler
+---@field execute? MoteActionHandler
+---@field run? MoteActionHandler
+---@field fn? MoteActionHandler
+---@field view? string
+---@field view_id? string
+---@field scope? MoteActionScope
+---@field shortcut? string
+---@field key? string
+---@field priority? number
+
+---@class MoteEditorSelection
+---@field anchor number
+---@field head number
+
+---@class MoteEditorToken
+---@field start number
+---@field end number
+---@field prefix string
+
+---@class MoteEditorContext
+---@field key string
+---@field text string
+---@field draft string
+---@field cursor number
+---@field selection MoteEditorSelection|nil
+---@field token MoteEditorToken
+---@field menu_open boolean
+---@field menu_selected boolean
+---@field selected_suggestion string|nil
+---@field suggestion_count number
+
+---@alias MoteEditOpName
+---| "insert"
+---| "insert_text"
+---| "replace_selection"
+---| "replace_range"
+---| "replace"
+---| "delete_range"
+---| "delete"
+---| "set_cursor"
+---| "move_cursor"
+---| "move"
+---| "set_selection"
+---| "select_range"
+---| "clear_selection"
+---| "undo"
+---| "redo"
+
+---@alias MoteMenuAction "open"|"dismiss"|"close"|"accept"|"next"|"previous"|"prev"
+---@alias MoteUndoGroupDirective boolean|"begin"|"start"|"continue"|"join"|"end"|"stop"|"begin_end"|"atomic"|"group"
+
+---@class MoteEditOp
+---@field op? MoteEditOpName
+---@field kind? MoteEditOpName
+---@field text? string
+---@field insert? string
+---@field value? string
+---@field at? number
+---@field index? number
+---@field cursor? number
+---@field start? number
+---@field end? number
+---@field from? number
+---@field to? number
+---@field range? [number, number]
+---@field delta? number
+---@field by? number
+---@field offset? number
+---@field anchor? number
+---@field head? number
+---@field selection? MoteEditorSelection
+
+---@class MoteEditorResponse
+---@field handled? boolean
+---@field defer? boolean
+---@field deferred? boolean
+---@field ops? MoteEditOp[]
+---@field edits? MoteEditOp[]
+---@field operations? MoteEditOp[]
+---@field menu? MoteMenuAction
+---@field menu_action? MoteMenuAction
+---@field dismiss_menu? boolean
+---@field close_menu? boolean
+---@field accept_suggestion? boolean
+---@field submit? boolean
+---@field begin_group? boolean
+---@field end_group? boolean
+---@field group_undo? boolean
+---@field undo_group? MoteUndoGroupDirective
+
+---@alias MoteEditorResult MoteEditorResponse|string|boolean|nil
+---@alias MoteEditorHandler fun(ctx: MoteEditorContext): MoteEditorResult
+
+---@class MoteEditorSpec
+---@field input? MoteEditorHandler
+---@field handle? MoteEditorHandler
+---@field handle_input? MoteEditorHandler
+---@field on_input? MoteEditorHandler
+
+-- ---------------------------------------------------------------------------
+-- Autocomplete
+-- ---------------------------------------------------------------------------
+
+---@class MoteSuggestion
+---@field label string
+---@field text string
+---@field insert_text string
+---@field insert string
+---@field detail string|nil
+---@field annotation string|nil
+---@field source string
+---@field replace_range [number, number]|nil
+
+---@class MoteSuggestionSpec
+---@field label? string
+---@field text? string
+---@field value? string
+---@field name? string
+---@field insert_text? string
+---@field insert? string
+---@field edit? string
+---@field replacement? string
+---@field detail? string
+---@field annotation? string
+---@field description? string
+---@field source? string
+---@field replace_range? [number, number]
+---@field range? [number, number]
+
+---@class MoteSuggestionWrapper
+---@field suggestions? (MoteSuggestionSpec|string)[]
+---@field items? (MoteSuggestionSpec|string)[]
+---@field candidates? (MoteSuggestionSpec|string)[]
+
+---@alias MoteSuggestionReturn (MoteSuggestionSpec|string)[]|MoteSuggestionWrapper|MoteSuggestionSpec|nil
+
+---@class MoteAutocompleteContributorContext
+---@field draft string
+---@field cursor number
+---@field prefix string
+---@field token MoteEditorToken
+---@field menu_open boolean
+---@field source string
+
+---@class MoteAutocompleteFilterContext
+---@field draft string
+---@field cursor number
+---@field prefix string
+---@field suggestions MoteSuggestion[]
+
+---@alias MoteAutocompleteContributor fun(ctx: MoteAutocompleteContributorContext): MoteSuggestionReturn
+---@alias MoteAutocompleteFilter fun(ctx: MoteAutocompleteFilterContext): MoteSuggestionReturn
+
+-- ---------------------------------------------------------------------------
+-- UI component styles and contexts
+-- ---------------------------------------------------------------------------
+
+---@class MoteComposerContext
+---@field surface "composer"
+
+---@class MoteComposerPlaceholder
+---@field text string
+---@field token? MoteSemanticToken
+
+---@class MoteComposerMarkers
+---@field selected? string
+---@field unselected? string
+
+---@class MoteComposerTokenMap
+---@field prompt? MoteSemanticToken
+---@field text? MoteSemanticToken
+---@field placeholder? MoteSemanticToken
+---@field cursor? MoteSemanticToken
+---@field border? MoteSemanticToken
+---@field continuation? MoteSemanticToken
+---@field selection_background? MoteSemanticToken
+---@field menu_marker? MoteSemanticToken
+---@field menu_label? MoteSemanticToken
+---@field menu_detail? MoteSemanticToken
+---@field menu_source? MoteSemanticToken
+
+---@class MoteComposerStyle
+---@field prompt? string
+---@field placeholder? string|MoteComposerPlaceholder
+---@field cursor? string
+---@field cursor_blink? boolean
+---@field border? boolean
+---@field border_glyph? string
+---@field max_rows? number
+---@field menu_rows? number
+---@field gap_above? number
+---@field menu_selected? string
+---@field menu_unselected? string
+---@field markers? MoteComposerMarkers
+---@field tokens? MoteComposerTokenMap
+---@field background? MoteSemanticToken|nil
+---@field padding? MotePadding
+
+---@alias MoteComposerResult MoteComposerStyle|MoteUiReturn
+---@alias MoteComposerHandler fun(ctx: MoteComposerContext): MoteComposerResult
+---@alias MoteComposerRegistration MoteComposerHandler|MoteComposerStyle|MoteUiValue
+
+---@class MoteMessagesContext
+---@field role MoteRole
+
+---@alias MoteMessagesHandler fun(ctx: MoteMessagesContext): MoteUiReturn
+---@alias MoteMessagesRegistration MoteMessagesHandler|MoteUiValue
+
+---@class MoteToolsContext
+---@field name string
+---@field status MoteToolStatus
+---@field argument string
+---@field summary string
+---@field nested boolean
+---@field exit? string
+
+---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn
+---@alias MoteToolsRegistration MoteToolsHandler|MoteUiValue
+
+---@class MoteGroupSpan
+---@field text string
+---@field token string
+---@field changed? boolean
+
+---@class MoteGroupDiffRow
+---@field number number
+---@field sign string
+---@field spans MoteGroupSpan[]
+
+---@class MoteToolGroupCall
+---@field name string
+---@field status MoteToolStatus
+---@field argument string
+---@field summary string
+---@field nested boolean
+---@field kind MoteToolKind
+---@field path string
+---@field command string
+---@field code string
+---@field output string
+---@field children_count number
+---@field children_failed number
+---@field added number
+---@field removed number
+---@field more number
+---@field diff MoteGroupDiffRow[]
+---@field command_spans MoteGroupSpan[]
+---@field code_spans MoteGroupSpan[]
+---@field exit? string
+---@field elapsed_ms? number
+
+---@class MoteToolGroupContext
+---@field width number
+---@field preceded_by_prose boolean
+---@field calls MoteToolGroupCall[]
+
+---@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn
+---@alias MoteToolGroupRegistration MoteToolGroupHandler|MoteUiValue
+
+---@class MoteStartupContext
+---@field surface "startup"
+---@field width number
+---@field height number
+---@field theme string
+---@field version string
+---@field cwd? string
+---@field branch? string
+---@field provider? string
+---@field model? string
+---@field context_window? number
+---@field context_used? number
+
+---@alias MoteStartupHandler fun(ctx: MoteStartupContext): MoteUiReturn
+---@alias MoteStartupRegistration MoteStartupHandler|MoteUiValue
+
+---@alias MoteStatusField "cwd"|"branch"|"provider"|"model"|"context"|"elapsed"|"queued"|"phase"
+
+---@class MoteStatusFieldSpec
+---@field field MoteStatusField
+---@field label? string
+---@field token? MoteSemanticToken
+
+---@alias MoteStatusFieldEntry MoteStatusField|MoteStatusFieldSpec
+
+---@class MoteStatusPresentation
+---@field layout? "split"
+---@field separator? string
+---@field left? MoteStatusFieldEntry[]
+---@field right? MoteStatusFieldEntry[]
+---@field tokens? table<MoteStatusField, MoteSemanticToken>
+---@field labels? table<MoteStatusField, string>
+
+---@class MoteStatusContext
+---@field surface "status"
+---@field width number
+---@field height number
+---@field theme string
+---@field active boolean
+---@field phase string
+---@field step number
+---@field attempt number
+---@field viewer boolean
+---@field status_widgets boolean
+---@field cwd? string
+---@field branch? string
+---@field provider? string
+---@field model? string
+---@field context_window? number
+---@field context_used? number
+---@field queued_count number
+
+---@alias MoteStatusResult MoteStatusPresentation|MoteUiReturn
+---@alias MoteStatusHandler fun(ctx: MoteStatusContext): MoteStatusResult
+---@alias MoteStatusRegistration MoteStatusHandler|MoteStatusPresentation|MoteUiValue
+
+---@class MotePickerContext
+---@field surface "picker"
+
+---@class MotePickerMarkers
+---@field selected? string
+---@field unselected? string
+---@field current? string
+---@field default? string
+---@field unavailable? string
+
+---@class MotePickerTokenMap
+---@field title? MoteSemanticToken
+---@field query_prefix? MoteSemanticToken
+---@field query_text? MoteSemanticToken
+---@field cursor? MoteSemanticToken
+---@field marker_selected? MoteSemanticToken
+---@field marker_unselected? MoteSemanticToken
+---@field group? MoteSemanticToken
+---@field model? MoteSemanticToken
+---@field provider? MoteSemanticToken
+---@field account? MoteSemanticToken
+---@field connection? MoteSemanticToken
+---@field state? MoteSemanticToken
+---@field unavailable? MoteSemanticToken
+---@field badge_current? MoteSemanticToken
+---@field badge_default? MoteSemanticToken
+---@field badge_unavailable? MoteSemanticToken
+---@field highlight? MoteSemanticToken
+---@field empty? MoteSemanticToken
+---@field hint? MoteSemanticToken
+
+---@class MotePickerStyle
+---@field title? string
+---@field query_prefix? string
+---@field query_cursor? string
+---@field hint? string
+---@field empty? string
+---@field empty_filtered? string
+---@field markers? MotePickerMarkers
+---@field tokens? MotePickerTokenMap
+---@field max_rows? number
+
+---@alias MotePickerResult MotePickerStyle|MoteUiReturn
+---@alias MotePickerHandler fun(ctx: MotePickerContext): MotePickerResult
+---@alias MotePickerRegistration MotePickerHandler|MotePickerStyle|MoteUiValue
+
+---@class MoteMarkdownContext
+---@field surface "markdown"
+
+---@class MoteMarkdownTokenStyle
+---@field token? MoteSemanticToken
+---@field attributes? MoteTextAttributes
+---@field background? MoteSemanticToken|nil
+
+---@alias MoteMarkdownRoleStyle MoteSemanticToken|MoteMarkdownTokenStyle
+
+---@class MoteMarkdownSyntaxStyle
+---@field keyword? MoteMarkdownRoleStyle
+---@field string? MoteMarkdownRoleStyle
+---@field comment? MoteMarkdownRoleStyle
+---@field ["function"]? MoteMarkdownRoleStyle
+---@field type? MoteMarkdownRoleStyle
+
+---@class MoteMarkdownStyle
+---@field body? MoteMarkdownRoleStyle
+---@field heading? MoteMarkdownRoleStyle
+---@field strong? MoteMarkdownRoleStyle
+---@field emphasis? MoteMarkdownRoleStyle
+---@field strikethrough? MoteMarkdownRoleStyle
+---@field inline_code? MoteMarkdownRoleStyle
+---@field code_block? MoteMarkdownRoleStyle
+---@field link? MoteMarkdownRoleStyle
+---@field link_destination? MoteMarkdownRoleStyle
+---@field block_quote? MoteMarkdownRoleStyle
+---@field list_marker? MoteMarkdownRoleStyle
+---@field table_border? MoteMarkdownRoleStyle
+---@field rule? MoteMarkdownRoleStyle
+---@field heading_marker? string
+---@field quote_marker? string
+---@field list_bullet? string
+---@field code_indent? number
+---@field syntax? MoteMarkdownSyntaxStyle
+
+---@alias MoteMarkdownHandler fun(ctx: MoteMarkdownContext): MoteMarkdownStyle
+---@alias MoteMarkdownRegistration MoteMarkdownHandler|MoteMarkdownStyle
+
+-- ---------------------------------------------------------------------------
+-- Service tables
+-- ---------------------------------------------------------------------------
+
+---@class Mote
+---@field null MoteNull
+mote = {}
+
+---@class MoteJsonApi
+mote.json = {}
+
+---@param value MoteJsonValue|nil
+---@return string
+function mote.json.encode(value) end
+
+---@param text string
+---@return MoteJsonValue
+function mote.json.decode(text) end
+
+---@class MoteContextApi
+mote.context = {}
+
+---@param root? string
+---@return MoteContextDiscovery
+function mote.context.discover(root) end
+
+---@param root? string
+---@return string[]
+function mote.context.project_dirs(root) end
+
+---@param dir string
+---@return MoteContextSkill[]
+function mote.context.list_skills(dir) end
+
+---@return string|nil
+function mote.context.home() end
+
+---@param path string
+---@return string|nil
+function mote.context.read_text(path) end
+
+---@return string
+function mote.context.cwd() end
+
+---@class MoteHistoryApi
+mote.history = {}
+
+---@return number
+function mote.history.bound() end
+
+---@param first number
+---@param last number
+---@return MoteRecordData[]
+function mote.history.read(first, last) end
+
+---@param owner string
+---@param key string
+---@return MoteRecordData|nil
+function mote.history.latest(owner, key) end
+
+---@class MoteToolsApi
+mote.tools = {}
+
+---@return MoteDefinition[]
+function mote.tools.definitions() end
+
+---@param name string
+---@param args? MoteJsonValue
+---@return MoteOutcomeData
+function mote.tools.call(name, args) end
+
+---@class MoteModelApi
+mote.model = {}
+
+---@param request MoteModelRequest
+---@return MoteReplyData
+function mote.model.request(request) end
+
+---@class MoteStoreApi
+mote.store = {}
+
+---@class MoteStoreIoApi
+mote.store.io = {}
+
+---@param path string
+---@return MoteStoreFile[]
+function mote.store.io.list(path) end
+
+---@param path string
+---@return number
+function mote.store.io.open(path) end
+
+---@param path string
+---@return number
+function mote.store.io.create_exclusive(path) end
+
+---@param handle number
+---@param offset number
+---@param len number
+---@return string
+function mote.store.io.read_at(handle, offset, len) end
+
+---@param handle number
+---@param bytes string
+---@return true
+function mote.store.io.append(handle, bytes) end
+
+---@param handle number
+---@return number
+function mote.store.io.sync(handle) end
+
+---@param handle number
+---@return number
+function mote.store.io.len(handle) end
+
+---@param handle number
+---@return true
+function mote.store.io.close(handle) end
+
+---@class MoteUiApi
+mote.ui = {}
+
+-- ---------------------------------------------------------------------------
+-- Root API and event/callback registration
+-- ---------------------------------------------------------------------------
+
+---@param event string
+---@param listener fun(payload: MoteJsonValue): nil
+---@return nil
+function mote.on(event, listener) end
+
+---@param event string
+---@param listener fun(payload: MoteJsonValue): nil
+---@return nil
+function mote.subscribe(event, listener) end
+
+---@param event string
+---@param payload? MoteJsonValue
+---@return nil
+function mote.emit(event, payload) end
+
+---@param event string
+---@param payload? MoteJsonValue
+---@return nil
+function mote.publish(event, payload) end
+
+---@param name string
+---@param value table|function
+---@return nil
+function mote.provide(name, value) end
+
+---@param owner string
+---@param name string
+---@return any # Arbitrary committed Lua value, not JSON-converted.
+function mote.get(owner, name) end
+
+---@return table<string, table<string, any>> # Values are arbitrary Lua values, not JSON-converted.
+function mote.exports() end
+
+---@return string[]
+function mote.owners() end
+
+---@param source string
+---@param callback MoteCheckCallback
+---@return nil
+function mote.check(source, callback) end
+
+---@param source string
+---@param callback MoteCheckCallback
+---@return nil
+function mote.register_check(source, callback) end
+
+---@param source string
+---@param callback MoteCheckCallback
+---@return nil
+function mote.completion_check(source, callback) end
+
+---@param tool string
+---@param callback MoteToolCheckCallback
+---@return nil
+function mote.check_tool(tool, callback) end
+
+---@param tool string
+---@param callback MoteToolCheckCallback
+---@return nil
+function mote.tool_check(tool, callback) end
+
+---@param callback MoteToolFilterCallback
+---@return nil
+function mote.tool_filter(callback) end
+
+---@param name string
+---@param execute MoteToolHandler
+---@return nil
+---@overload fun(name: string, execute: MoteToolHandler, schema?: string|MoteJsonObject): nil
+---@overload fun(spec: MoteToolSpec): nil
+function mote.register_tool(name, execute) end
+
+---@param name string
+---@param handler MoteCommandHandler
+---@return nil
+---@overload fun(name: string, handler: MoteCommandHandler, options: MoteCommandOptions): nil
+---@overload fun(spec: MoteCommandSpec): nil
+function mote.register_command(name, handler) end
+
+---@param name string
+---@param handler MoteCommandHandler
+---@return nil
+---@overload fun(name: string, handler: MoteCommandHandler, options: MoteCommandOptions): nil
+---@overload fun(spec: MoteCommandSpec): nil
+function mote.registerCommand(name, handler) end
+
+---@param spec MoteContextSpec
+---@return nil
+function mote.register_context(spec) end
+
+---@param spec MoteStoreSpec
+---@return nil
+function mote.register_store(spec) end
+
+---@param callback MotePromptBuildCallback
+---@return nil
+function mote.register_prompt(callback) end
+
+---@param callback MotePromptCallback
+---@return nil
+function mote.contribute(callback) end
+
+---@param id string
+---@param render MoteViewRenderer
+---@return nil
+---@overload fun(id: string, options: MoteViewOpts, render: MoteViewRenderer): nil
+---@overload fun(spec: MoteViewSpec): nil
+---@overload fun(spec: MoteViewSpec|MoteViewTable, render: MoteViewRenderer): nil
+function mote.register_view(id, render) end
+
+---@param name string
+---@param definition MoteThemeDefinition
+---@return nil
+function mote.register_theme(name, definition) end
+
+---@param name string
+---@return nil
+function mote.theme(name) end
+
+---@param name string
+---@param handler MoteActionHandler
+---@return nil
+---@overload fun(name: string, handler: MoteActionHandler, options: MoteActionOptions): nil
+---@overload fun(spec: MoteActionSpec): nil
+function mote.register_action(name, handler) end
+
+---@param editor MoteEditorHandler|MoteEditorSpec
+---@return nil
+function mote.register_editor(editor) end
+
+---@param editor MoteEditorHandler|MoteEditorSpec
+---@return nil
+function mote.register_composer_editor(editor) end
+
+---@param source string
+---@param callback MoteAutocompleteContributor
+---@return nil
+function mote.register_autocomplete_contributor(source, callback) end
+
+---@param source string
+---@param callback MoteAutocompleteContributor
+---@return nil
+function mote.autocomplete_contributor(source, callback) end
+
+---@param source string
+---@param callback MoteAutocompleteContributor
+---@return nil
+function mote.contribute_autocomplete(source, callback) end
+
+---@param callback MoteAutocompleteFilter
+---@return nil
+function mote.register_autocomplete_filter(callback) end
+
+---@param callback MoteAutocompleteFilter
+---@return nil
+function mote.autocomplete_filter(callback) end
+
+---@param callback MoteAutocompleteFilter
+---@return nil
+function mote.register_autocomplete_ranker(callback) end
+
+---@param callback MoteAutocompleteFilter
+---@return nil
+function mote.set_autocomplete_ranker(callback) end
+
+---@param callback MoteAutocompleteFilter
+---@return nil
+function mote.autocomplete_ranker(callback) end
+
+---@param view_id string
+---@return nil
+function mote.request_refresh(view_id) end
+
+---@param role string
+---@param owner string
+---@return nil
+function mote.use(role, owner) end
+
+---@param text string
+---@return number
+function mote.estimate(text) end
+
+---@param kind string
+---@param payload MoteJsonValue|nil
+---@return number
+function mote.record_extension(kind, payload) end
+
+---@return MoteJsonArray
+function mote.array() end
+
+---@param text string
+---@return number
+function mote.ui.display_width(text) end
+
+---@param registration MoteComposerRegistration
+---@return nil
+function mote.ui.composer(registration) end
+
+---@param registration MoteMessagesRegistration
+---@return nil
+function mote.ui.messages(registration) end
+
+---@param registration MoteToolsRegistration
+---@return nil
+function mote.ui.tools(registration) end
+
+---@param registration MoteToolGroupRegistration
+---@return nil
+function mote.ui.tool_group(registration) end
+
+---@param registration MoteStartupRegistration
+---@return nil
+function mote.ui.startup(registration) end
+
+---@param registration MoteStatusRegistration
+---@return nil
+function mote.ui.status(registration) end
+
+---@param registration MotePickerRegistration
+---@return nil
+function mote.ui.picker(registration) end
+
+---@param registration MoteMarkdownRegistration
+---@return nil
+function mote.ui.markdown(registration) end
+
+-- ---------------------------------------------------------------------------
+-- Plugin environment globals
+-- ---------------------------------------------------------------------------
+
+---@class MoteLuaGlobals
+---@field null MoteNull
+
+---@type MoteLuaGlobals
+lua = { null = mote.null }

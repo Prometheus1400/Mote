@@ -4,6 +4,7 @@ pub mod context;
 pub mod contracts;
 pub mod extensions;
 pub mod headless;
+pub mod paths;
 pub mod prepare;
 pub mod providers;
 pub mod runtime;

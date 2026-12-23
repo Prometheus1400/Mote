@@ -2,17 +2,19 @@
 
 **Implemented design · 2026-12-23** · [Frontend](frontend.md#what-a-view-returns) · [Phase 8 work orders](../implementation/terminal-appearance.md)
 
-A **preset** is an ordinary Luau plugin that groups UI calls. Mote loads [the default plugin](../../bundled/ui/presets/default/init.luau) automatically. You can make the same calls directly in `init.luau`. Use `/theme` to choose among 14 bundled color themes without changing the layout.
+A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote loads [the default plugin](../../bundled/ui/presets/default/init.lua) automatically. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 bundled color themes without changing the layout.
 
 ## The default preset
 
-Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Use ordinary terminal glyphs, with no Nerd Font requirement.
+Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
 User messages and the editor share a padded, borderless band. Assistant prose stays on the terminal background, with one blank row before each reply. The preset supplies that space once per message, not once per streaming update. Tool summaries use muted labels and a red failure mark. Inline diffs keep their own addition and removal highlights.
 
 The editor follows the transcript. When a picker closes or a draft shrinks, unused rows belong below the footer. Only content that runs out of room pushes earlier rows into native scrollback.
 
-Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earendil-works/pi-coding-agent` 1.10.0, inspected 2026-12-22 (package revision unavailable). The layout follows a user-provided screenshot of Pi with Catppuccin Mocha. I also checked `dist/modes/interactive/theme/dark.json` and `components/{user-message,assistant-message,tool-execution}.js` under the same interactive directory. Mote expresses those choices in Luau rather than adding Pi’s widgets or importing its renderer.
+Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earendil-works/pi-coding-agent` 1.10.0, inspected 2026-12-22 (package revision unavailable). The layout follows a user-provided screenshot of Pi with Catppuccin Mocha. I also checked `dist/modes/interactive/theme/dark.json` and `components/{user-message,assistant-message,tool-execution}.js` under the same interactive directory. Mote expresses those choices in Lua 5.4 rather than adding Pi’s widgets or importing its renderer.
+
+The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Edits, writes and failures stay visible. The full transcript viewer shows the recorded inputs and results, including calls omitted from the summary.
 
 ```text
  Add support for configurable retry limits.
@@ -20,17 +22,16 @@ Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earend
 
   I'll check how retries are currently handled.
 
- ▸ Read src/agent_loop.rs                           183 lines
- ▸ Read src/contracts.rs                              92 lines
- ▸ Edit src/agent_loop.rs                              +8 −2
+ ▸ 󰈙 read 2
 
-    142   let retry = RetryPolicy {
-    143 −     max_attempts: 3,
-    143 +     max_attempts: config.max_attempts,
-    144   };
+ 󰏫 edit  src/agent_loop.rs  +1 -1
+ │ 142   let retry = RetryPolicy {
+ │ 143 -     max_attempts: 3,
+ │ 143 +     max_attempts: config.max_attempts,
+ ╰ 144   };
 
- ▸ Shell cargo test --lib                             1.2s
-    484 passed
+  shell  cargo test --lib                            1.2s
+ ╰ 484 passed
 
   Retry limits are now configurable through RetryPolicy.
   The existing default remains three attempts.
@@ -70,7 +71,7 @@ Review these states in a real terminal before settling the spacing, symbols and 
 ```mermaid
 flowchart TD
     A[Session events and UI state] --> B[Structured presentation data]
-    B --> C[Luau UI hooks from plugins or init.luau]
+    B --> C[Lua 5.4 UI hooks from plugins or init.lua]
     C --> D[Components and styled lines]
     D --> E[Rust terminal renderer]
     F[Selected theme] --> E
@@ -78,7 +79,7 @@ flowchart TD
     E --> H[Live region and history viewer]
 ```
 
-Rust owns terminal lifecycle and writes, input routing, cursor position, measurement, wrapping, clipping, layout primitives, Markdown parsing, syntax highlighting, color resolution and caching. Luau chooses content, composition, spacing, symbols and semantic roles. Pass whole components or lines across the boundary, not a callback per character, syntax token or cell.
+Rust owns terminal lifecycle and writes, input routing, cursor position, measurement, wrapping, clipping, layout primitives, Markdown parsing, syntax highlighting, color resolution and caching. Lua 5.4 chooses content, composition, spacing, symbols and semantic roles. Pass whole components or lines across the boundary, not a callback per character, syntax token or cell.
 
 Build on [styled lines](../decisions/0021-components-and-styled-lines.md), [cached live views](../decisions/0048-reuse-live-views.md) and [declarative views](../decisions/0049-declarative-extension-views.md). A preset does not take ownership of a widget’s state, an editor’s key bindings, tool execution or the model’s copy of a result.
 
@@ -90,10 +91,10 @@ The Rust implementation adapts parts of [Codex’s TUI](https://github.com/opena
 
 ## Configuring a look
 
-Set a palette in `init.luau`. A choice saved through `/theme` takes precedence over the palette named here.
+Set a palette in `init.lua`. A choice saved through `/theme` takes precedence over the palette named here.
 
 ```lua
--- init.luau
+-- init.lua
 mote.theme("catppuccin-mocha")
 ```
 
@@ -133,16 +134,30 @@ composer.border    composer.prompt    composer.placeholder
 message.user       message.assistant  message.userBackground
 tool.pendingBackground    tool.successBackground    tool.errorBackground
 tool.name          tool.argument      tool.running    tool.success    tool.error
+tool.read          tool.shell         tool.edit       tool.write      tool.codemode
+diff.addedEmphasis diff.removedEmphasis
 diff.added         diff.removed       diff.addedBackground    diff.removedBackground
-markdown.heading   markdown.link      markdown.code
+markdown.heading   markdown.link      markdown.code   markdown.inlineCode
 syntax.keyword     syntax.string      syntax.comment   syntax.function   syntax.type
 ```
 
+`markdown.inlineCode` colors backtick spans inside prose; `markdown.code` supplies the code-block base color beneath syntax highlighting. Themes without `markdown.inlineCode` fall back to `markdown.code`.
+
+The structured composer accepts `gap_above` for unpainted separation after visible transcript or before running activity, and `cursor_blink` for a blinking themed caret. Both default to off/zero for custom components; the bundled composer enables one separator row and a 500ms blink half-period. An empty transcript has no leading separator.
+
 The renderer supports terminal-default colors, truecolor, 256 colors, basic ANSI and no color, plus bold, italic, underline and dim. In `/theme`, move the highlight to preview a palette. Escape restores the prior choice. Enter saves the selection in `theme.json` in the application settings directory. Escape never requests a transcript rebuild.
+
+## Startup dashboard
+
+`mote.ui.startup` supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The bundled version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
+
+The dashboard is display-only, not a saved message. First submission or active work dismisses it for that session. Resize, reload and overflow reattachment do not restore it. Resumed and forked sessions omit it; a newly created session is eligible. Small panes clip dashboard rows before sacrificing the composer.
+
+The lifecycle follows Codex's ephemeral empty-state policy, rather than its persistent session-header history cell. Inspected source: `openai/codex` revision `16dc7ef1e1e334790a685683969d64c4190d66e7`, [`app/empty_state_animation/policy.rs`](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/tui/src/app/empty_state_animation/policy.rs) and [`app/chatwidget/empty_state_policy.rs`](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/tui/src/app/chatwidget/empty_state_policy.rs), read-only inspection on 2026-12-23. Pi 1.10.0's installed `dist/modes/interactive/interactive-mode.js` uses a retained header with version/help; Mote borrows its compact presentation but not the persistent-header lifecycle.
 
 ## Replacing one part of the UI
 
-Each `mote.ui` hook accepts a table or a callback that returns one. The default plugin supplies `composer`, `messages`, `tools`, `status`, `picker` and `markdown`. To show just the model in the footer, override `status` in `init.luau`:
+Each `mote.ui` hook accepts a table or a callback that returns one. The default plugin supplies `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown`. To show just the model in the footer, override `status` in `init.lua`:
 
 ```lua
 mote.ui.status(function(ctx)
@@ -153,15 +168,17 @@ end)
 To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Keep the default enabled to fill in untouched surfaces, or disable it for a complete replacement:
 
 ```lua
--- init.luau
+-- init.lua
 return {
     { "bundled.preset.default", enabled = false },
-    { "./presets/minimal.luau" },
+    { "./presets/minimal.lua" },
 }
 ```
 
-Mote resolves each hook independently. Direct calls in `init.luau` take priority over user plugins, which take priority over bundled plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
+Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over bundled plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
+
+For a compact transcript, `mote.ui.tool_group` receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering your own `tools` hook disables the bundled group layout; registering your own `tool_group` lets you control the entire summary instead.
 
 The `messages` callback receives only `role` (`user` or `assistant`) and returns prefix lines. The last user prefix supplies the background and padding for the wrapped message. Rust renders the body once, including streamed Markdown. The `tools` callback receives a bounded header description, not the original call or result. Tool details inherit the header background unless a row or span has its own highlight. Compact summaries skip vertical padding. The footer sees display facts such as the model and queued count, not the draft or queued messages. The [UI hook fixtures](../../tests/ui_hooks.rs) cover plugin composition, a footer-only override alongside independent views, and recovery after a broken callback.

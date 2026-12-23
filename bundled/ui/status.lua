@@ -2,7 +2,7 @@
 -- decisions 0025/0048/0049). Owner: bundled.status.
 --
 -- Two ordinary widgets above the composer, registered through the
--- same public Luau API as any third-party view; users can reorder,
+-- same public Lua API as any third-party view; users can reorder,
 -- replace or hide either independently (the layout chooses order by
 -- area "above-composer"; registration order here is spinner, queue).
 --
@@ -23,8 +23,24 @@
 -- Rust wraps/clips the returned lines to the supplied width, so
 -- long labels and queue entries need no truncation here.
 
+---@class BundledStatusData
+---@field active boolean?
+---@field label string?
+---@field frame number?
+---@field step number?
+---@field attempt number?
+---@field pending_input string[]?
+
+---@class BundledStatusViewArg
+---@field data BundledStatusData?
+
+---@class BundledViewResult
+---@field lines string[]
+
 local FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
+---@param arg BundledStatusViewArg?
+---@return BundledStatusData
 local function data_of(arg)
 	if type(arg) == "table" and type(arg.data) == "table" then
 		return arg.data
@@ -32,6 +48,8 @@ local function data_of(arg)
 	return {}
 end
 
+---@param arg BundledStatusViewArg?
+---@return BundledViewResult
 local function render_spinner(arg)
 	local data = data_of(arg)
 	if not data.active then
@@ -49,12 +67,15 @@ local function render_spinner(arg)
 	return { lines = { line } }
 end
 
+---@param arg BundledStatusViewArg?
+---@return BundledViewResult
 local function render_queue(arg)
 	local data = data_of(arg)
 	local pending = data.pending_input
 	if type(pending) ~= "table" or #pending == 0 then
 		return { lines = {} }
 	end
+	---@type string[]
 	local lines = {}
 	for index, text in ipairs(pending) do
 		lines[#lines + 1] = "⧗ " .. tostring(index) .. ". " .. tostring(text):gsub("\n", " ")
@@ -64,7 +85,11 @@ end
 
 return {
 	setup = function()
-		mote.register_view({ id = "spinner", area = "above-composer", focusable = false, render = render_spinner })
-		mote.register_view({ id = "queue", area = "above-composer", focusable = false, render = render_queue })
+		---@type MoteViewSpec
+		local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
+		---@type MoteViewSpec
+		local queue = { id = "queue", area = "above-composer", focusable = false, render = render_queue }
+		mote.register_view(spinner)
+		mote.register_view(queue)
 	end,
 }

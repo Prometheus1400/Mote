@@ -1121,7 +1121,7 @@ fn adapted_line_number_width_uses_digits_or_one() {
 }
 
 #[tokio::test]
-async fn bundled_tools_hook_renders_grouped_running_success_interrupted_and_child() {
+async fn bundled_group_renders_running_success_interrupted_and_child() {
     let loaded = load_tools_ui(None).await;
     let mut tracker = ToolGroupTracker::new(80);
 
@@ -1130,10 +1130,13 @@ async fn bundled_tools_hook_renders_grouped_running_success_interrupted_and_chil
     feed_tracked_call(&mut tracker, 1, &read, Some(&read_outcome));
 
     let rows = tracker.drain_live_rows_styled(&loaded).await;
-    let header = rows
-        .iter()
-        .find(|line| line.plain_text() == "▸ read src/agent_loop.rs · 3 lines")
-        .expect("bundled tools hook renders the read header");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let header = &rows[0];
+    assert!(
+        header.plain_text().starts_with("▸ ") && header.plain_text().contains("read"),
+        "bundled group renders the compact read header: {header:?}"
+    );
+    assert!(header.plain_text().contains("agent_loop.rs"), "{header:?}");
     let span_with = |text: &str| {
         header
             .spans
@@ -1141,23 +1144,31 @@ async fn bundled_tools_hook_renders_grouped_running_success_interrupted_and_chil
             .find(|span| span.text.contains(text))
             .unwrap_or_else(|| panic!("missing styled text {text:?}: {header:?}"))
     };
-    assert_eq!(span_with("▸").token.as_str(), tokens::TEXT_MUTED);
-    assert_eq!(span_with("read").token.as_str(), tokens::TOOL_NAME);
+    assert_eq!(span_with("▸").token.as_str(), tokens::ACCENT);
+    assert_eq!(span_with("read").token.as_str(), tokens::TEXT_MUTED);
     assert_eq!(
-        span_with("src/agent_loop.rs").token.as_str(),
-        tokens::TOOL_ARGUMENT
+        span_with("agent_loop.rs").token.as_str(),
+        tokens::TEXT_SECONDARY
     );
-    assert_eq!(span_with("3 lines").token.as_str(), tokens::TEXT_MUTED);
 
     let shell = call("shell-1", "shell", json!({"command": "cargo test"}));
     tracker.on_call(activity("shell-1", "shell", None, CallState::Accepted));
     assert!(tracker.feed_record(&assistant_record(3, vec![shell])));
     let rows = tracker.drain_live_rows_styled(&loaded).await;
-    assert_eq!(rows[0].plain_text(), "⚙ 2 tool calls");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].plain_text(), "▸ \u{f0219} read · agent_loop.rs");
     assert!(
-        rows.iter()
-            .any(|line| line.plain_text() == "▸ shell cargo test"),
-        "{rows:?}"
+        rows[1].plain_text().contains("shell")
+            && rows[1].plain_text().contains("cargo test")
+            && rows[1].plain_text().contains("running"),
+        "running shell unit keeps command and state: {rows:?}"
+    );
+    assert!(
+        rows[1]
+            .spans
+            .iter()
+            .any(|span| span.text.contains("running") && span.token.as_str() == tokens::WARNING),
+        "running state uses the warning token: {rows:?}"
     );
 
     let mut interrupted = outcome("shell-1", Status::Cancelled, "cancelled");
@@ -1169,19 +1180,33 @@ async fn bundled_tools_hook_renders_grouped_running_success_interrupted_and_chil
     ));
     assert!(tracker.feed_record(&record(5, Entry::Tool(interrupted))));
     let rows = tracker.drain_live_rows_styled(&loaded).await;
-    let interrupted_header = rows
-        .iter()
-        .find(|line| line.plain_text() == "⊘ shell cargo test ⋯")
-        .expect("interrupted nested shell header");
-    assert_eq!(
-        interrupted_header.spans[0].token.as_str(),
-        tokens::TEXT_MUTED
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let interrupted_header = &rows[1];
+    let header_text = interrupted_header.plain_text();
+    assert!(
+        header_text.contains("shell")
+            && header_text.contains("cargo test")
+            && header_text.contains("interrupted")
+            && header_text.contains("1 child")
+            && header_text.contains("1 failed"),
+        "interrupted shell unit reports state, child count and failure: {header_text:?}"
     );
-    let child = rows
-        .iter()
-        .find(|line| line.plain_text() == "  ↳ child-1 · grep · error")
-        .expect("recorded child identity is kept with its status");
-    assert_eq!(child.spans[0].token.as_str(), tokens::TOOL_ERROR);
+    assert!(
+        interrupted_header
+            .spans
+            .iter()
+            .any(|span| span.text.contains("interrupted") && span.token.as_str() == tokens::WARNING),
+        "interrupted state uses the warning token: {interrupted_header:?}"
+    );
+    assert!(
+        interrupted_header
+            .spans
+            .iter()
+            .any(|span| span.text.contains("1 failed") && span.token.as_str() == "error"),
+        "nested failure count uses the error token: {interrupted_header:?}"
+    );
+    assert_eq!(rows[2].plain_text(), "╰ cancelled");
+    assert_eq!(rows[2].spans[0].token.as_str(), tokens::TEXT_MUTED);
 
     let committed = tracker
         .on_assistant_text_styled_loaded(&loaded, "done")
@@ -1225,48 +1250,125 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
     feed_tracked_call(&mut tracker, 3, &shell, Some(&shell_outcome));
 
     let rows = tracker.drain_live_rows_styled(&loaded).await;
-    assert_eq!(rows[0].plain_text(), "⚙ 2 tool calls");
+    assert_eq!(rows.len(), 12, "{rows:?}");
+    let edit_header = &rows[0];
+    assert!(
+        edit_header
+            .plain_text()
+            .starts_with("󰏫 edit  src/lib.rs  +1 -1"),
+        "grouped edit header keeps path and counts: {:?}",
+        edit_header.plain_text()
+    );
+    assert!(
+        edit_header.plain_text().contains("+1") && edit_header.plain_text().contains("-1"),
+        "edit counts are shown without a duration: {:?}",
+        edit_header.plain_text()
+    );
+    assert!(edit_header.background.is_none());
+
     let removed = rows
         .iter()
-        .find(|line| line.plain_text() == " 1 -old first")
-        .expect("removed diff row with relative gutter");
-    assert_eq!(removed.spans[0].token.as_str(), tokens::DIFF_REMOVED);
+        .find(|line| line.plain_text() == "│ 1 - old first")
+        .expect("removed diff row with gutter and relative line number");
+    assert_eq!(removed.spans[0].token.as_str(), tokens::TEXT_MUTED);
+    assert_eq!(removed.spans[1].token.as_str(), tokens::DIFF_REMOVED);
     assert_eq!(
-        removed.background.as_ref().unwrap().as_str(),
+        removed.spans[1].background.as_ref().unwrap().as_str(),
         tokens::DIFF_REMOVED_BACKGROUND
     );
+    assert!(
+        removed.spans[1..]
+            .iter()
+            .all(|span| span.background.as_ref().is_some_and(|background| {
+                matches!(
+                    background.as_str(),
+                    tokens::DIFF_REMOVED_BACKGROUND | tokens::DIFF_REMOVED_EMPHASIS
+                )
+            })),
+        "whole removed-hunk portion keeps diff background spans: {removed:?}"
+    );
+    assert!(
+        removed.background.is_none(),
+        "diff background stays on spans"
+    );
+
     let added = rows
         .iter()
-        .find(|line| line.plain_text() == " 1 +new first")
-        .expect("added diff row with relative gutter");
-    assert_eq!(added.spans[0].token.as_str(), tokens::DIFF_ADDED);
+        .find(|line| line.plain_text() == "│ 1 + new first")
+        .expect("added diff row with gutter and relative line number");
+    assert_eq!(added.spans[0].token.as_str(), tokens::TEXT_MUTED);
+    assert_eq!(added.spans[1].token.as_str(), tokens::DIFF_ADDED);
     assert_eq!(
-        added.background.as_ref().unwrap().as_str(),
+        added.spans[1].background.as_ref().unwrap().as_str(),
         tokens::DIFF_ADDED_BACKGROUND
+    );
+    assert!(
+        added.spans[1..]
+            .iter()
+            .all(|span| span.background.as_ref().is_some_and(|background| {
+                matches!(
+                    background.as_str(),
+                    tokens::DIFF_ADDED_BACKGROUND | tokens::DIFF_ADDED_EMPHASIS
+                )
+            })),
+        "whole added-hunk portion keeps diff background spans: {added:?}"
+    );
+    assert!(added.background.is_none(), "diff background stays on spans");
+
+    let copied = rows
+        .iter()
+        .find(|line| line.plain_text() == "│ 2   line 2")
+        .expect("unchanged context row is kept");
+    assert!(
+        copied.spans.iter().all(|span| span.background.is_none()),
+        "unchanged context has no diff background: {copied:?}"
     );
     let diff_marker = rows
         .iter()
-        .find(|line| line.plain_text() == "[truncated 6 diff rows]")
+        .find(|line| line.plain_text() == "╰ … +14 more lines")
         .expect("omitted diff rows are marked explicitly");
     assert_eq!(diff_marker.spans[0].token.as_str(), tokens::TEXT_MUTED);
-    let output_marker = rows
+    assert_eq!(diff_marker.spans[1].token.as_str(), tokens::TEXT_MUTED);
+
+    let shell_header = rows
         .iter()
-        .find(|line| line.plain_text() == "[truncated 88 bytes]")
-        .expect("omitted output bytes are marked explicitly");
-    assert_eq!(output_marker.spans[0].token.as_str(), tokens::TEXT_MUTED);
+        .find(|line| line.plain_text().contains("shell") && line.plain_text().contains("print big"))
+        .expect("single shell call renders as a shell block");
+    assert!(
+        !shell_header.plain_text().contains(&body),
+        "shell header keeps output counts instead of body"
+    );
+    assert!(
+        !shell_header.plain_text().contains("0ms"),
+        "no unrecorded duration is invented"
+    );
     assert!(
         rows.iter().all(|line| !line.plain_text().contains(&body)),
         "summary keeps bounded output only"
     );
+    let output = rows
+        .iter()
+        .find(|line| line.plain_text().contains("xxxx"))
+        .expect("bounded shell output row");
     assert!(
+        output.plain_text().starts_with("╰ "),
+        "{:?}",
+        output.plain_text()
+    );
+    assert!(
+        output.plain_text().contains('…'),
+        "clipped output has ellipsis: {:?}",
+        output.plain_text()
+    );
+    assert_eq!(
         rows.iter()
-            .any(|line| line.plain_text() == "▸ edit src/lib.rs · +1 -1"),
-        "grouped edit header uses the bundled tools hook"
+            .filter(|line| line.plain_text().contains("xxxx"))
+            .count(),
+        1,
+        "bounded shell output appears once"
     );
-    assert!(
-        rows.iter().all(|line| !line.plain_text().contains("0ms")),
-        "no unrecorded duration is invented"
-    );
+    assert!(shell_header.background.is_none());
+    assert!(output.background.is_none());
 }
 
 #[tokio::test]
@@ -1395,8 +1497,21 @@ async fn switching_to_a_host_without_ui_hooks_clears_cached_styled_headers() {
     assert!(tracker.feed_record(&assistant_record(1, vec![read])));
 
     let styled_rows = tracker.drain_live_rows_styled(&styled).await;
-    assert_eq!(styled_rows[0].plain_text(), "");
-    assert_eq!(styled_rows[1].plain_text(), "▸ read src/a.rs");
+    assert_eq!(styled_rows.len(), 1, "{styled_rows:?}");
+    let styled_text = styled_rows[0].plain_text();
+    assert!(
+        styled_text.starts_with("▸ ")
+            && styled_text.contains("read")
+            && styled_text.contains("running"),
+        "bundled grouped row keeps read identity and non-success state: {styled_text:?}"
+    );
+    assert!(
+        styled_rows[0]
+            .spans
+            .iter()
+            .any(|span| span.text.contains("▸") && span.token.as_str() == tokens::ACCENT),
+        "bundled group accent marks the summary: {styled_rows:?}"
+    );
     let plain_rows = tracker.drain_live_rows_styled(&plain).await;
     assert_eq!(plain_rows[0].plain_text(), "read src/a.rs");
     assert!(!plain_rows[0].plain_text().contains('⠹'));
@@ -1873,8 +1988,21 @@ async fn catchup_summaries_hold_call_args_across_page_boundary_at_outcome() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(second_text.contains("cross.rs"), "{second_text}");
-    assert!(second_text.contains("✗ write"), "{second_text}");
-    assert!(second_text.contains("recorded detail"), "{second_text}");
+    assert!(
+        second_text.contains("write")
+            && second_text.contains("╰ write failed with recorded detail"),
+        "{second_text}"
+    );
+    assert!(
+        second_blocks.iter().any(|block| {
+            block.rows.iter().any(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.token.as_str() == tokens::TOOL_ERROR)
+            })
+        }),
+        "failed write keeps error styling: {second_blocks:?}"
+    );
     assert!(
         second_text.contains("[truncated") || second_text.len() < 600,
         "catchup output stays bounded: {second_text}"

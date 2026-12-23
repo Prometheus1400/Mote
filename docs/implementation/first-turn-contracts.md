@@ -1,8 +1,8 @@
 # Phase 1 · Shared Rust interfaces
 
-**Proposed implementation · 2026-12-21** · [Worker assignments](first-turn.md) · [Session example](../design/session-runtime-and-agent-loop.md#one-prompt-three-steps)
+**Phase 1 complete · 2026-12-21** · [Worker assignments](first-turn.md) · [Session example](../design/session-runtime-and-agent-loop.md#one-prompt-three-steps)
 
-Astra 6.3 gives DeepSeek V4.1 Flash 1214 high worker 1A these types to implement in `src/contracts.rs`. This is the minimum surface for the first offline turn. Keep provider-specific types, Luau handles and terminal state in their adapters as they arrive. The orchestrator reviews any changes to these signatures before parallel work starts.
+These examples describe the original task 1A contract. Use [the implemented types](../../src/contracts.rs) as the baseline for Phase 2. Keep provider-specific types, Lua 5.4 handles and terminal state in their adapters as they arrive. The orchestrator reviews any changes to these signatures before parallel work starts.
 
 ## Data that crosses modules
 

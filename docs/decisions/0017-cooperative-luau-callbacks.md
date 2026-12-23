@@ -3,6 +3,7 @@
 Status: Accepted
 Date: 2026-12-17
 Decision maker: Kaleb
+Partial supersession: [Decision 0082](0082-lua54-extension-runtime.md) replaces the Luau language and `.luau` file contract with Lua 5.4 and `.lua`; cooperative yielding behavior remains accepted.
 
 ## Context
 

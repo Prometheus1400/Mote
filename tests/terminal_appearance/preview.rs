@@ -29,7 +29,7 @@ use mote::terminal::{
 
 use super::fixtures::{SnapshotCell, snapshot_cells};
 
-const SCENARIO_COUNT: usize = 13;
+const SCENARIO_COUNT: usize = 14;
 const COMMITTED_SAMPLE_ROWS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ enum FrameKind {
 struct Scenario {
     name: &'static str,
     note: &'static str,
+    fresh: bool,
     records: Vec<Record>,
     events: Vec<LiveEvent>,
     inputs: Vec<InputEvent>,
@@ -115,8 +116,32 @@ fn all_scenarios() -> Vec<Scenario> {
     let mut scenarios = Vec::new();
 
     scenarios.push(Scenario {
+        name: "empty_startup",
+        note: "fresh empty session shows the compact startup dashboard above the composer",
+        fresh: true,
+        records: Vec::new(),
+        events: Vec::new(),
+        inputs: Vec::new(),
+        kind: FrameKind::Live,
+        expected: &[
+            "Mote ",
+            "cwd unknown",
+            "model not configured · connection unknown",
+            "/model choose model   /help commands",
+            "▏ Write a message…",
+        ],
+        absent: &["> ", "────"],
+        expected_tokens: &[
+            tokens::COMPOSER_PROMPT,
+            tokens::COMPOSER_PLACEHOLDER,
+            tokens::ACCENT,
+        ],
+    });
+
+    scenarios.push(Scenario {
         name: "idle",
         note: "committed fixture history, idle composer",
+        fresh: false,
         records: base_history(),
         events: Vec::new(),
         inputs: Vec::new(),
@@ -129,6 +154,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "multiline_draft",
         note: "Paste draft containing newlines and wide graphemes",
+        fresh: false,
         records: Vec::new(),
         events: Vec::new(),
         inputs: vec![InputEvent::Paste(
@@ -143,6 +169,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "streaming",
         note: "Accepted user record plus live Preview text, then Tick",
+        fresh: false,
         records: Vec::new(),
         events: vec![
             LiveEvent::Accepted {
@@ -170,6 +197,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "markdown_document",
         note: "OpenViewer on Markdown assistant document",
+        fresh: false,
         records: vec![
             user(1, "show markdown"),
             assistant(
@@ -189,6 +217,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "successful_edits",
         note: "OpenViewer on assistant edit call and successful tool result",
+        fresh: false,
         records: vec![
             user(1, "edit the file"),
             assistant(
@@ -216,6 +245,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "failed_shell",
         note: "OpenViewer on assistant shell call and failed tool result",
+        fresh: false,
         records: vec![
             user(1, "run the tests"),
             assistant(
@@ -243,6 +273,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "nested_execution",
         note: "OpenViewer on parent tool outcome with nested child records",
+        fresh: false,
         records: vec![
             user(1, "nested calls"),
             assistant(
@@ -287,6 +318,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "long_history",
         note: "OpenViewer over 80 committed history records",
+        fresh: false,
         records: history,
         events: Vec::new(),
         inputs: vec![InputEvent::OpenViewer],
@@ -301,6 +333,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "theme_picker",
         note: "/theme Enter opens the 14-name picker at default-dark",
+        fresh: false,
         records: base_history(),
         events: Vec::new(),
         inputs: theme_inputs,
@@ -322,6 +355,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "theme_picker_filtered",
         note: "/theme Enter then navigate-filter query tokyo",
+        fresh: false,
         records: base_history(),
         events: Vec::new(),
         inputs: filter_inputs,
@@ -341,6 +375,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "model_picker",
         note: "/models Enter opens picker from fixture ProviderOverview",
+        fresh: false,
         records: Vec::new(),
         events: Vec::new(),
         inputs: model_inputs,
@@ -360,6 +395,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "compaction",
         note: "OpenViewer on committed context summary extension entry",
+        fresh: false,
         records: vec![
             user(1, "before compaction"),
             assistant(2, "older reply", Vec::new()),
@@ -384,6 +420,7 @@ fn all_scenarios() -> Vec<Scenario> {
     scenarios.push(Scenario {
         name: "interruption",
         note: "Accepted record, live Preview, then Interrupted event",
+        fresh: false,
         records: Vec::new(),
         events: vec![
             LiveEvent::Accepted {
@@ -428,6 +465,7 @@ struct PreviewScriptPort {
     host: Arc<Loaded>,
     records: Vec<Record>,
     events: Vec<LiveEvent>,
+    fresh: bool,
 }
 
 impl SessionPort for PreviewScriptPort {
@@ -551,6 +589,10 @@ impl SessionPort for PreviewScriptPort {
         Some(Arc::clone(&self.host))
     }
 
+    fn session_fresh(&self) -> bool {
+        self.fresh
+    }
+
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
     }
@@ -614,6 +656,7 @@ async fn run_scenario(
         host: Arc::clone(loaded),
         records: scenario.records.clone(),
         events: scenario.events.clone(),
+        fresh: scenario.fresh,
     };
     run_terminal_with_theme(
         Arc::new(port),
@@ -685,6 +728,18 @@ fn plain_frame(frame: &[StyledLine]) -> String {
         .map(StyledLine::plain_text)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn leading_unpainted_blank_rows(frame: &[StyledLine]) -> usize {
+    frame
+        .iter()
+        .take_while(|line| {
+            line.spans.is_empty()
+                && line.background.is_none()
+                && line.alignment == Default::default()
+                && line.padding == Default::default()
+        })
+        .count()
 }
 
 fn typed_text(typed: &[TypedTraceEntry]) -> String {
@@ -936,6 +991,20 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
                 run.frame.len(),
                 height
             );
+            let leading_blanks = leading_unpainted_blank_rows(&run.frame);
+            match scenario.name {
+                "empty_startup" => assert_eq!(
+                    leading_blanks, 0,
+                    "{}/{}x{}: empty transcript has no leading gap",
+                    scenario.name, width, height
+                ),
+                "idle" => assert_eq!(
+                    leading_blanks, 1,
+                    "{}/{}x{}: committed history keeps exactly one gap before the composer",
+                    scenario.name, width, height
+                ),
+                _ => {}
+            }
             for line in &run.frame {
                 for span in &line.spans {
                     assert!(

@@ -110,7 +110,15 @@ impl ThemePalette {
 
 impl Palette for ThemePalette {
     fn resolve(&self, token: &Token) -> ResolvedStyle {
-        self.styles.get(token.as_str()).copied().unwrap_or_default()
+        self.styles
+            .get(token.as_str())
+            .or_else(|| {
+                (token.as_str() == tokens::MARKDOWN_INLINE_CODE)
+                    .then(|| self.styles.get(tokens::MARKDOWN_CODE))
+                    .flatten()
+            })
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -486,8 +494,27 @@ pub fn save_preference(settings_root: &Path, name: &str) -> Result<(), String> {
     let path = preference_path(settings_root);
     let temporary = settings_root.join(format!(".{PREFERENCE_FILE}.tmp.{}", std::process::id()));
     let body = serde_json::json!({ "theme": name }).to_string() + "\n";
-    std::fs::write(&temporary, body)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temporary)
         .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+    std::io::Write::write_all(&mut file, body.as_bytes())
+        .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+    file.sync_all()
+        .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+    }
     std::fs::rename(&temporary, &path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
         format!("replace '{}': {error}", path.display())
@@ -506,7 +533,7 @@ pub struct ThemeSession {
 }
 
 impl ThemeSession {
-    /// Saved explicit selection wins over the init.luau choice, then
+    /// Saved explicit selection wins over the init.lua choice, then
     /// `default-dark`. Invalid choices diagnose and fall back in that order.
     pub fn load(
         definitions: BTreeMap<String, Value>,
@@ -521,7 +548,7 @@ impl ThemeSession {
             candidates.push((saved, "saved selection"));
         }
         if let Some(init) = init_selection {
-            candidates.push((init, "init.luau selection"));
+            candidates.push((init, "init.lua selection"));
         }
         candidates.push((DEFAULT_THEME.to_string(), "default theme"));
 
@@ -728,7 +755,7 @@ impl ThemePicker {
 }
 
 /// All semantic tokens expected from a complete bundled theme.
-pub const SEMANTIC_TOKENS: [&str; 29] = [
+pub const SEMANTIC_TOKENS: [&str; 37] = [
     tokens::TEXT_PRIMARY,
     tokens::TEXT_SECONDARY,
     tokens::TEXT_MUTED,
@@ -746,13 +773,21 @@ pub const SEMANTIC_TOKENS: [&str; 29] = [
     tokens::TOOL_RUNNING,
     tokens::TOOL_SUCCESS,
     tokens::TOOL_ERROR,
+    tokens::TOOL_READ,
+    tokens::TOOL_SHELL,
+    tokens::TOOL_EDIT,
+    tokens::TOOL_WRITE,
+    tokens::TOOL_CODEMODE,
     tokens::DIFF_ADDED,
     tokens::DIFF_REMOVED,
     tokens::DIFF_ADDED_BACKGROUND,
     tokens::DIFF_REMOVED_BACKGROUND,
+    tokens::DIFF_ADDED_EMPHASIS,
+    tokens::DIFF_REMOVED_EMPHASIS,
     tokens::MARKDOWN_HEADING,
     tokens::MARKDOWN_LINK,
     tokens::MARKDOWN_CODE,
+    tokens::MARKDOWN_INLINE_CODE,
     tokens::SYNTAX_KEYWORD,
     tokens::SYNTAX_STRING,
     tokens::SYNTAX_COMMENT,
@@ -762,7 +797,10 @@ pub const SEMANTIC_TOKENS: [&str; 29] = [
 
 /// Whether a token names a background role rather than a foreground role.
 pub fn is_background_token(token: &str) -> bool {
-    token.ends_with("Background") || token.ends_with(".background")
+    token.ends_with("Background")
+        || token.ends_with(".background")
+        || token.ends_with("Emphasis")
+        || token.ends_with(".emphasis")
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Phase 5D: nested-tool visibility over the persistent headless.
-//! A real QuickJsEngine and real Luau checks/filters run against a
+//! A real QuickJsEngine and real Lua checks/filters run against a
 //! JSONL store; the model is a scripted queue (an unexpected attempt
 //! panics) and MCP is the shared duplex fake — no live models, no
 //! network. Proves: the model receives one parent result while the
@@ -328,8 +328,8 @@ fn guard_fixture() -> (Fixture, PathBuf) {
     let fx = Fixture::new();
     fx.write("work/README.md", ALPHA);
     fx.write("work/secret.txt", "shh\n");
-    fx.write("plugins/guard.luau", GUARD_PLUGIN);
-    let init = fx.write("plugins/init.luau", r#"return { "./guard.luau" }"#);
+    fx.write("plugins/guard.lua", GUARD_PLUGIN);
+    let init = fx.write("plugins/init.lua", r#"return { "./guard.lua" }"#);
     (fx, init)
 }
 
@@ -618,12 +618,12 @@ async fn script_failure_still_attaches_settled_children() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Indirect recursion: a Luau tool's nested codemode call is
+// 4. Indirect recursion: a Lua tool's nested codemode call is
 //    rejected (descendants inherit the restriction) and inspectable.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn indirect_recursion_through_luau_rejected_and_attached() {
+async fn indirect_recursion_through_lua_rejected_and_attached() {
     let (fx, init) = guard_fixture();
     let model = QueueModel::new();
     model.reply(
@@ -804,7 +804,7 @@ async fn mcp_direct_and_js_calls_use_qualified_names_with_child_ids() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. MCP filtered by a Luau tool filter: zero server calls from
+// 7. MCP filtered by a Lua tool filter: zero server calls from
 //    both the direct and the JS path.
 // ---------------------------------------------------------------------------
 
@@ -812,14 +812,14 @@ async fn mcp_direct_and_js_calls_use_qualified_names_with_child_ids() {
 async fn mcp_filtered_direct_and_js_make_zero_server_calls() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/filter.luau",
+        "plugins/filter.lua",
         r#"return { setup = function()
     mote.tool_filter(function(info)
         return info.source ~= "mcp"
     end)
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./filter.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./filter.lua" }"#);
     let (options, handle, fake_task) =
         within(mcp_options(fake::FakeMcpServerConfig::default())).await;
     let model = QueueModel::new();

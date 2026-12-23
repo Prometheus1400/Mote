@@ -1,5 +1,5 @@
 //! Phase 9E: rebuildable inline transcript integration over the real
-//! offline `PersistentHeadless` session, real Luau plugins and stores,
+//! offline `PersistentHeadless` session, real Lua plugins and stores,
 //! and real terminal loop. The model is a strict scripted queue (an
 //! unexpected attempt panics), waits are bounded polls under a
 //! deadlock guard, and no sleeps, network services or ambient
@@ -396,8 +396,8 @@ fn resize_seen(trace: &Arc<Mutex<Vec<TraceEntry>>>, width: u16, height: u16) -> 
         .any(|entry| entry.kind == WriteKind::Resize { width, height })
 }
 
-const PLUGIN_FILE: &str = "plugins/plugin.luau";
-const INIT_FILE: &str = "plugins/init.luau";
+const PLUGIN_FILE: &str = "plugins/plugin.lua";
+const INIT_FILE: &str = "plugins/init.lua";
 
 fn plugin_source(user: &str, assistant: &str, tool: &str) -> String {
     format!(
@@ -442,7 +442,7 @@ end }}"#
 }
 
 fn plugin_init(fx: &Fixture) -> PathBuf {
-    fx.write(INIT_FILE, r#"return { "./plugin.luau" }"#)
+    fx.write(INIT_FILE, r#"return { "./plugin.lua" }"#)
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +611,7 @@ end }"#,
             diagnostic
                 .owner
                 .as_deref()
-                .is_some_and(|owner| owner.contains("plugin.luau"))
+                .is_some_and(|owner| owner.contains("plugin.lua"))
                 && diagnostic
                     .message
                     .contains("ui.tools callback returned invalid data")

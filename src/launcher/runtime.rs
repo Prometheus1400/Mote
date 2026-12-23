@@ -739,8 +739,54 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Open a single explicit fixture root for settings, credentials,
+    /// accounts and cache. Production uses [`Runtime::open_paths`].
+    #[allow(dead_code)]
     pub fn open(
         settings_root: PathBuf,
+        session_root: PathBuf,
+        conversation: String,
+        headless: bool,
+        deps: RuntimeDeps,
+    ) -> Result<Arc<Runtime>, SettingsError> {
+        Self::open_roots(
+            settings_root.clone(),
+            settings_root.clone(),
+            settings_root,
+            session_root,
+            conversation,
+            headless,
+            deps,
+        )
+    }
+
+    /// Open production XDG roots: settings under config, credentials and
+    /// accounts under data, catalog cache under cache.
+    #[allow(dead_code)]
+    pub fn open_paths(
+        config_root: PathBuf,
+        data_root: PathBuf,
+        cache_root: PathBuf,
+        session_root: PathBuf,
+        conversation: String,
+        headless: bool,
+        deps: RuntimeDeps,
+    ) -> Result<Arc<Runtime>, SettingsError> {
+        Self::open_roots(
+            config_root,
+            data_root,
+            cache_root,
+            session_root,
+            conversation,
+            headless,
+            deps,
+        )
+    }
+
+    fn open_roots(
+        config_root: PathBuf,
+        data_root: PathBuf,
+        cache_root: PathBuf,
         session_root: PathBuf,
         conversation: String,
         headless: bool,
@@ -757,8 +803,10 @@ impl Runtime {
         let discovery: Arc<dyn ModelDiscovery> = Arc::new(CoordinatedDiscovery {
             coordinator: coordinator.clone(),
         });
-        let settings = Arc::new(ProviderSettings::open_with(
-            settings_root,
+        let settings = Arc::new(ProviderSettings::open_with_roots(
+            config_root,
+            data_root,
+            cache_root,
             accounts.clone(),
             discovery,
             deps.sign_out,

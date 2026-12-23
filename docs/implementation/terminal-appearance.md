@@ -1,8 +1,8 @@
 # Phase 8 · Terminal design, presets and themes
 
-**Complete · 2026-12-22 · Fresh copies and long histories missed the startup target** · [Delivery order](../implementation-plan.md#8-terminal-design-presets-and-themes) · [Visual direction, mockups and Luau API](../design/terminal-appearance.md)
+**Complete · 2026-12-22 · Fresh copies and long histories missed the startup target** · [Delivery order](../implementation-plan.md#8-terminal-design-presets-and-themes) · [Visual direction, mockups and Lua 5.4 API](../design/terminal-appearance.md)
 
-Ship a compact default look as bundled Luau, with independently selectable color themes. A user must be able to replace a footer, change the whole preset or switch palettes without touching session behavior. Preserve native scrollback and the [frontend contracts](../design/frontend.md).
+Ship a compact default look as bundled Lua 5.4, with independently selectable color themes. A user must be able to replace a footer, change the whole preset or switch palettes without touching session behavior. Preserve native scrollback and the [frontend contracts](../design/frontend.md).
 
 ## Starting point and order
 
@@ -37,13 +37,13 @@ Own the shared types, `src/frontend/{render,writer,core}.rs` integration and `te
 
 Own theme resolution, bundled palettes under `bundled/ui/themes/` and `/theme` through the shared command registry. Implement the [semantic tokens and terminal fallbacks](../design/terminal-appearance.md#initial-semantic-tokens), named themes, inheritance and partial overrides. Reuse the picker and user preference mechanisms where appropriate. Define selection precedence, malformed-theme diagnostics and fallback behavior before exposing the API.
 
-Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-look), including Catppuccin, Tokyo Night and Rosé Pine, through the public Luau API. Record source revisions, palette adaptations and licenses.
+Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-look), including Catppuccin, Tokyo Night and Rosé Pine, through the public Lua 5.4 API. Record source revisions, palette adaptations and licenses.
 
 **Gate:** Preview, cancel, confirm and restart with each bundled theme. Keep the highlighted choice visible in short terminals. Test overrides, missing parents, cycles, terminal colors and no color. Switch during a turn without changing the draft, focus, session or committed lines. Invalidate only affected live output.
 
 ### 8C · Public UI hooks and default preset
 
-Own presentation registration in the Luau host, `src/frontend/views.rs`, bundled asset loading and the default preset under `bundled/ui/presets/`. Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.luau`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
+Own presentation registration in the Lua 5.4 host, `src/frontend/views.rs`, bundled asset loading and the default preset under `bundled/ui/presets/`. Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.lua`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
 
 **Gate:** Run the default, a footer-only override and a substantially different test preset through the same public API. Render each with two different themes. Verify independent widgets, editor replacements, custom tool views, reload and error recovery. Check the embedded default outside the source tree.
 
@@ -121,7 +121,7 @@ The [fixture viewer](../../tests/terminal_appearance/preview.rs) exercised 13 st
 
 In Rex 1.0.2-preview.1, I checked `/help`, saved `rose-pine-main` and inspected the VT output of a scripted echo. The user row had a full-width background. The assistant rendered bold text and inline code without a background. In WezTerm 20240203-110809-5046fc22, I saved `tokyo-night-day` and checked clean exit. The [tmux 3.8a probe](../../experiments/03-inline-terminal-rendering/appearance_probe.py) verified draft preservation through resize, theme preview and cancellation, all ten history markers exactly once, and terminal mode restoration. Automated tests cover pointer hit targets. I did not verify dragging a native text selection with a mouse.
 
-Only the default **preset** ships. Palettes and presentation callbacks use the public Luau API. The footer shows the known context window, not a guessed percentage. The session does not track current occupancy, and recorded shell results do not include duration. Neither display adds fields to history.
+Only the default **preset** ships. Palettes and presentation callbacks use the public Lua 5.4 API. The footer shows the known context window, not a guessed percentage. The session does not track current occupancy, and recorded shell results do not include duration. Neither display adds fields to history.
 
 ### Rendering work
 
@@ -170,4 +170,4 @@ sandbox-exec -p "${p}(allow network-outbound (remote unix-socket))" python3 -B "
 
 ## Outside this phase
 
-No general Luau layout engine, CSS dialect, theme marketplace, animation system, image rendering, arbitrary escape sequences, full-screen replacement for native scrollback or separate editor implementation.
+No general Lua 5.4 layout engine, CSS dialect, theme marketplace, animation system, image rendering, arbitrary escape sequences, full-screen replacement for native scrollback or separate editor implementation.

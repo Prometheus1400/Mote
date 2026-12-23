@@ -1,25 +1,48 @@
 # Mote
 
-A fast, terminal-native coding agent with a minimal Rust core and replaceable Luau extensions.
+A fast, terminal-native coding agent with a minimal Rust core and replaceable Lua 5.4 extensions.
 
-Mote is in research and architecture design. There is no runnable agent yet.
+## Run Mote
+
+Build and run from this repository with a Rust toolchain:
+
+```sh
+cargo run --locked --
+cargo run --locked -- --help
+```
+
+The interactive terminal is the default. Headless mode accepts prompts from stdin or one `--prompt TEXT` turn:
+
+```sh
+cargo run --locked -- --headless --prompt "Hello"
+```
+
+Without a configured provider, the launcher uses its offline scripted model and makes no network requests. Choose a provider explicitly when needed; `--help` lists the connection flags and model route:
+
+```sh
+cargo run --locked -- --connection api-key --model MODEL_ID
+cargo run --locked -- --login chatgpt
+cargo run --locked -- --connection chatgpt --model MODEL_ID
+```
+
+Sessions default to `.mote/store`; `--store DIR` overrides the root. Per-user configuration resolves under `XDG_CONFIG_HOME/mote` (or `~/.config/mote`): `settings.json`, `theme.json` and `init.lua`. `--init PATH` overrides the configuration entry point. Credentials use `XDG_DATA_HOME/mote` and cached model catalogs use `XDG_CACHE_HOME/mote`, falling back under `HOME`. There is no legacy location or `.luau` filename fallback or migration.
 
 ## Start here
 
-Read the [engineering specification](docs/engineering-spec.md) for the main turn and component contracts. The [three architecture diagrams](docs/design/diagrams.md) show the components, where extensions fit and how one edit finishes.
+Read the [engineering specification](docs/engineering-spec.md) for the main turn and component contracts. The [architecture](docs/design/architecture.md) shows the components, where extensions fit and how one edit finishes.
 
-The [implementation plan](docs/implementation-plan.md#detailed-implementation-plans) links all six worker plans. Start with the [first-turn assignments](docs/implementation/first-turn.md) and [Rust interfaces](docs/implementation/first-turn-contracts.md). The [readiness review](docs/research/implementation-readiness.md) explains what the experiments have established and what still needs proof. The [source map](docs/design/source-map.md) links to Codex and Pi code, proposed Rust crates and [compatibility checks](experiments/04-rust-reuse/README.md).
+The [implementation plan](docs/implementation-plan.md#detailed-implementation-plans) links nine worker plans and the in-progress [Lua 5.4 runtime migration](docs/implementation/lua-runtime.md). The [readiness review](docs/research/implementation-readiness.md) explains what the experiments have established and what still needs proof. The [source map](docs/design/source-map.md) links to Codex and Pi code, proposed Rust crates and [compatibility checks](experiments/04-rust-reuse/README.md).
 
 - [Session runtime and agent loop](docs/design/session-runtime-and-agent-loop.md) — first detailed component draft, with a [Rust experiment](experiments/05-session-loop/README.md).
 - [Model layer and agent loop](docs/design/model-layer-and-loop.md) — when a streamed tool call can run and what happens on disconnect.
 - [Tool system](docs/design/tool-system.md) — registration, replacement, checks, nested calls and what the UI can inspect.
-- [Extension host](docs/design/extension-host.md) — how a Luau extension loads, shares state with a footer and reloads.
+- [Extension host](docs/design/extension-host.md) — how a Lua 5.4 extension loads, shares state with a footer and reloads.
 - [Context manager and session store](docs/design/context-and-session-store.md) — what the model can see, how compaction works and what survives a fork.
 - [Project brief](docs/brief.md): goals, constraints, and success criteria.
 - [Earlier review](docs/research/architecture-review.md) — how decisions 0001–0031 held up during a single edit.
 - [Engineering specification roadmap](docs/roadmap.md) — investigations and references behind the design.
 - [Research queue](docs/research/README.md): architectural questions and next investigations.
-- [Proposed architecture](docs/design/architecture.md): current system boundaries and turn flow.
+- [Architecture](docs/design/architecture.md): system boundaries and turn flow.
 - [Decision records](docs/decisions/README.md): accepted choices and their rationale.
 - [Experiment backlog](experiments/README.md): follow-up prototypes for specific architectural uncertainties.
 

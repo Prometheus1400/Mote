@@ -341,7 +341,7 @@ impl MaskedPrompt {
 
 /// Semantic presentation choices returned by the `picker` UI hook
 /// callback. Rust owns grouping, filtering, match highlighting, clipping and
-/// the scrolling window; Luau chooses markers, labels and semantic tokens.
+/// the scrolling window; Lua chooses markers, labels and semantic tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerTokens {
     pub title: String,

@@ -34,7 +34,7 @@ Usage:
     that main prints before the terminal takes over, with no routine
     provider/session startup banner.
 Plugin init uses the list-of-paths table format exercised by
-tests/terminal_controls.rs (`return { "./widget.luau" }`).
+tests/terminal_controls.rs (`return { "./widget.lua" }`).
 
 Exit 0 only if every launch reached the marker, echoed the sentinel,
 and exited cleanly after the second Ctrl-C without being killed
@@ -133,12 +133,12 @@ def seed_store(store_dir, work_dir, entries):
 
 
 def write_plugin(plugin_dir, filename, body):
-    """Plugin + init.luau in the tests/terminal_controls.rs format."""
+    """Plugin + init.lua in the tests/terminal_controls.rs format."""
     os.makedirs(plugin_dir, exist_ok=True)
     with open(os.path.join(plugin_dir, filename), "w",
               encoding="utf-8") as fh:
         fh.write(body)
-    init_path = os.path.join(plugin_dir, "init.luau")
+    init_path = os.path.join(plugin_dir, "init.lua")
     with open(init_path, "w", encoding="utf-8") as fh:
         fh.write(f'return {{ "./{filename}" }}\n')
     return init_path
@@ -212,10 +212,10 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
     seed_store(store, work, entries)
     if plugin_kind == "bad":
         init = write_plugin(os.path.join(tmp, "plugins"),
-                            "bad_setup.luau", BAD_SETUP_LUAU)
+                            "bad_setup.lua", BAD_SETUP_LUAU)
     else:
         init = write_plugin(os.path.join(tmp, "plugins"),
-                            "probe_widget.luau", GOOD_WIDGET_LUAU)
+                            "probe_widget.lua", GOOD_WIDGET_LUAU)
     env = scrubbed_env(tmp)
     args = [binary_copy, "--session", "s1", "--store", store,
             "--dir", work, "--init", init, "--home", os.path.join(tmp, "home")]

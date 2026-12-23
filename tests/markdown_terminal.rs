@@ -254,7 +254,7 @@ fn style_choices_accept_canonical_markers_and_reject_bad_shapes() {
 #[tokio::test]
 async fn custom_style_streams_semantic_blocks_and_accepts_only_suffix() {
     let dir = tempfile::tempdir().unwrap();
-    let init = dir.path().join("init.luau");
+    let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
         r###"
@@ -662,7 +662,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
 #[tokio::test]
 async fn custom_messages_prefixes_receive_only_role_and_render_once() {
     let dir = tempfile::tempdir().unwrap();
-    let init = dir.path().join("init.luau");
+    let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
         r###"

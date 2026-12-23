@@ -10,7 +10,7 @@ The [user configuration entry point](../decisions/0040-luau-configuration.md) an
 
 ## What the author writes
 
-Start with `extensions/edit-stats.luau`. The plugin exports a setup function. The host passes the configured options to it. The public `mote` API is available inside setup.
+Start with `extensions/edit-stats.lua`. The plugin exports a setup function. The host passes the configured options to it. The public `mote` API is available inside setup.
 
 ```lua
 return {
@@ -20,7 +20,7 @@ return {
 
         mote.on("tool_result_accepted", function(result)
             if result.name == tracked and result.status == "succeeded" then
-                count += 1
+                count = count + 1
                 mote.emit("edit-stats.changed", count)
             end
         end)
@@ -38,52 +38,66 @@ This illustrative extension tracks edits since the last load in the current sess
 
 ## Starting with bundled extensions
 
-[Decision 0056](../decisions/0056-bundled-defaults.md) starts each launch and idle reload with the bundled set. A missing or empty `init.luau` keeps that set. The host applies additions, options and exclusions before setup. Adding a shortcut or loading a Vim extension leaves unrelated defaults in place.
+[Decision 0056](../decisions/0056-bundled-defaults.md) starts each launch and idle reload with the bundled set. A missing or empty `init.lua` keeps that set. The host applies additions, options and exclusions before setup. Adding a shortcut or loading a Vim extension leaves unrelated defaults in place.
 
 In this example, the user disables the queue preview and loads a replacement for `edit`. The preview never registers. The host evaluates enabled bundled and user entries through the same public interface, then [resolves each exclusive role](#selecting-a-replacement). The new editor wins while the working indicator and other tools stay available.
 
 Project-local loading remains open.
 
-### Where the host gets Luau source
+### Global configuration and application files
+
+The CLI resolves per-user roots independently using the XDG Base Directory variables:
+
+| Contents | Override | Default |
+| --- | --- | --- |
+| `init.lua`, `settings.json`, `theme.json`, configured plugins/themes | `XDG_CONFIG_HOME` + `/mote` | `~/.config/mote` |
+| Private credentials and accounts | `XDG_DATA_HOME` + `/mote` | `~/.local/share/mote` |
+| Model catalog cache | `XDG_CACHE_HOME` + `/mote` | `~/.cache/mote` |
+
+XDG values must be nonempty absolute paths without parent traversal; invalid values fall back to the corresponding path under an absolute `HOME`. There is no project-directory fallback. Path resolution does not create directories or perform network requests.
+
+Without `--init`, the CLI loads the config root's `init.lua` when present. A missing file keeps bundled defaults. `--init PATH` selects that file instead. Plugin/theme imports remain explicit and resolve relative to the configuration file; the host does not scan plugin or theme directories. These global roots do not change the `.mote/store` session-store default or the `--store` override. Preferences and caches are read from their designated roots, without legacy-location migration or `.luau` filename fallback.
+
+### Where the host gets Lua 5.4 source
 
 [Decision 0057](../decisions/0057-embedded-luau-defaults.md) changes only where the host reads bundled code. Entry IDs, imports, options, registration and replacement rules stay the same.
 
 | Source | Release build | Development build |
 | --- | --- | --- |
-| Bundled extensions and their helpers | Read the source embedded in the executable. | Read the repository’s `.luau` files. |
+| Bundled extensions and their helpers | Read the source embedded in the executable. | Read the repository’s `.lua` files. |
 | User configuration and extensions | Read the configured files from disk. | Read the configured files from disk. |
 
 For example, edit the bundled queue preview and run `/reload` while idle. The development build picks up the edit. A release build reloads its embedded copy and reads any user changes from disk.
 
 ## How extensions enter the loaded set
 
-Declare plugins in `init.luau`. To split the configuration, explicitly import a module that returns more specifications. In this example, `plugins.luau` configures the counter. Mote never scans the adjacent files for plugins.
+Declare plugins in `init.lua`. To split the configuration, explicitly import a module that returns more specifications. In this example, `plugins.lua` configures the counter. Mote never scans the adjacent files for plugins.
 
 ```lua
--- init.luau
+-- init.lua
 return {
     { "bundled.queue-preview", enabled = false },
     { import = "plugins" },
-    { "./extras/footer.luau", opts = { compact = true } },
-    { "./rust-editor.luau" },
+    { "./extras/footer.lua", opts = { compact = true } },
+    { "./rust-editor.lua" },
 }
 ```
 
 ```lua
--- plugins.luau
+-- plugins.lua
 return {
-    { "./extensions/edit-stats.luau", opts = { tool = "edit" } },
+    { "./extensions/edit-stats.lua", opts = { tool = "edit" } },
 }
 ```
 
-The host resolves all declarations and options before calling each enabled plugin’s `setup(opts)` once. The counter could also be declared directly in `init.luau`. Ordinary library imports never register plugins.
+The host resolves all declarations and options before calling each enabled plugin’s `setup(opts)` once. The counter could also be declared directly in `init.lua`. Ordinary library imports never register plugins.
 
 ## Personal customizations
 
-[Decision 0041](../decisions/0041-inline-extensions.md), as amended by [Decision 0071](../decisions/0071-plugin-specs.md), gives `init.luau` optional inline registrations through the public extension API. You can add a tool, hook, shortcut or widget directly. For example, this illustrative global action displays the current session ID when you press Ctrl+G.
+[Decision 0041](../decisions/0041-inline-extensions.md), as amended by [Decision 0071](../decisions/0071-plugin-specs.md), gives `init.lua` optional inline registrations through the public extension API. You can add a tool, hook, shortcut or widget directly. For example, this illustrative global action displays the current session ID when you press Ctrl+G.
 
 ```lua
--- init.luau
+-- init.lua
 mote.registerAction({
     name = "show-session-id",
     scope = "global",
@@ -94,10 +108,10 @@ mote.registerAction({
 })
 ```
 
-To share it, move that registration into the setup function in `extensions/session-id.luau`, declare that plugin in `init.luau`, and remove the inline copy. An idle reload then picks it up. The registration body stays the same.
+To share it, move that registration into the setup function in `extensions/session-id.lua`, declare that plugin in `init.lua`, and remove the inline copy. An idle reload then picks it up. The registration body stays the same.
 
 ```lua
--- extensions/session-id.luau
+-- extensions/session-id.lua
 return {
     setup = function(opts)
         mote.registerAction({
@@ -112,13 +126,13 @@ return {
 }
 ```
 
-The host tracks the source of each registration. If a second global action also claims Ctrl+G, [normal shortcut rules](../decisions/0023-shortcut-precedence.md) apply. Diagnostics can point to `init.luau` or the standalone extension. Only the action callback needs a live session.
+The host tracks the source of each registration. If a second global action also claims Ctrl+G, [normal shortcut rules](../decisions/0023-shortcut-precedence.md) apply. Diagnostics can point to `init.lua` or the standalone extension. Only the action callback needs a live session.
 
 ## What the host does
 
 | Phase | Host responsibility | What becomes visible |
 | --- | --- | --- |
-| Configure | Start with bundled entries. If present, evaluate `init.luau`, collect its inline registrations and resolve enabled entries and options. | Inline registrations stay pending. Disabled entries do not execute. |
+| Configure | Start with bundled entries. If present, evaluate `init.lua`, collect its inline registrations and resolve enabled entries and options. | Inline registrations stay pending. Disabled entries do not execute. |
 | Set up | Evaluate each entry with private globals. Collect its registrations under its owner ID. | Pending registrations stay private during setup. |
 | Resolve | Combine successful inline and file registrations, check exclusive roles and verify required components. | The session receives the selected implementations, checks, listeners and diagnostics. |
 | Run | Bind live session operations and route callbacks to their owners. | Components can invoke callbacks. Extensions can discover session-local providers. |
@@ -132,7 +146,7 @@ The proposed setup phase lets an extension import code, read its options and reg
 
 ## Configuration and composition
 
-The user can make three independent choices in Luau.
+The user can make three independent choices in Lua 5.4.
 
 | Choice | Example | Who interprets it |
 | --- | --- | --- |
@@ -152,7 +166,7 @@ The [two bundled discovery extensions](../decisions/0061-project-guidance.md) us
 
 [Decision 0042](../decisions/0042-select-replacements.md), as clarified by [Decision 0071](../decisions/0071-plugin-specs.md), resolves each exclusive role independently. Suppose two enabled extensions replace `edit`.
 
-| Successful registrations for `edit` | Choice in `init.luau` | Result |
+| Successful registrations for `edit` | Choice in `init.lua` | Result |
 | --- | --- | --- |
 | Bundled editor alone | None | Use the bundled editor. |
 | Bundled editor and `rust-editor` | None | Use `rust-editor` automatically. |
@@ -178,9 +192,15 @@ Subscriptions and exports belong to [one session](../decisions/0028-session-loca
 
 ## Runtime and reload
 
-The [shared Luau VM](../decisions/0014-shared-luau-runtime.md) gives each extension private globals. [Decision 0072](../decisions/0072-session-extension-lifetime.md) sets one active session per Mote process. Switching sessions, including entering a fork, rebuilds the VM and registrations. A callback waiting on Rust [yields](../decisions/0017-cooperative-luau-callbacks.md), allowing other eligible callbacks to run. [Rust owns cancellation and cleanup](../decisions/0018-rust-owned-cancellation.md).
+The [shared Lua 5.4 VM](../decisions/0014-shared-luau-runtime.md) gives each extension private globals. [Decision 0072](../decisions/0072-session-extension-lifetime.md) sets one active session per Mote process. Switching sessions, including entering a fork, rebuilds the VM and registrations. A callback waiting on Rust [yields](../decisions/0017-cooperative-luau-callbacks.md), allowing other eligible callbacks to run. [Rust owns cancellation and cleanup](../decisions/0018-rust-owned-cancellation.md).
 
 During a turn, [`/reload` is rejected immediately](../decisions/0015-idle-only-reload.md), as clarified by [Decision 0072](../decisions/0072-session-extension-lifetime.md). At idle, reloading cancels outstanding extension work and resets even unchanged extensions. Stale callbacks cannot update the new set. A counter that needs continuity can reconstruct its state from [saved session entries](../decisions/0004-extension-history-entries.md).
+
+Ordinary modules use Lua's standard `require`, `package.loaded`, `package.path` and `package.cpath`, sharing the VM's module cache. Mote inserts a searcher after `preload` for embedded bundled source and explicit paths relative to the calling Lua file; ordinary module names continue through Lua's filesystem and native searchers. Missing modules fail without legacy filename fallback. Private entry-point environments stay separate from the shared cache.
+
+The shared cache is keyed by the exact `require` argument, including relative paths. Reusable modules should use distinct names: two plugins requiring `./helper.lua` share that cache entry even if their source directories differ. Required modules use the shared global environment, not an entry point's private environment; pass its `mote` API explicitly when a helper needs host access.
+
+Native modules must match the Lua 5.4 ABI. Loading one grants trusted in-process native execution under the process's permissions and failure domain, not a sandbox. The host does not enable Lua's debug library by default. Public API declarations, bundled extensions and examples use LuaLS annotations in `types/mote.lua`; Rust still validates values at the typed boundary.
 
 ## Checks for implementation
 
@@ -189,9 +209,9 @@ During a turn, [`/reload` is rejected immediately](../decisions/0015-idle-only-r
 - Launch a release binary away from the source tree with no runtime directory. Check that bundled entries and their helper imports resolve. Compare active registrations with a development build from the same revision.
 - Change a bundled widget on disk and reload at idle. Verify that only the development build picks up that change. Edit a user widget and verify that both builds pick it up.
 
-- Compare a missing `init.luau`, an empty file and one inline shortcut. Verify all three keep the same defaults. Disable the queue preview and verify its setup never runs while queued input still arrives.
+- Compare a missing `init.lua`, an empty file and one inline shortcut. Verify all three keep the same defaults. Disable the queue preview and verify its setup never runs while queued input still arrives.
 - Add a plugin spec to an explicitly imported module and reload. Verify it registers once and an adjacent unlisted file does not load.
-- Move a shortcut from `init.luau` into a declared plugin and reload. Verify the action fires once and diagnostics identify the new owner.
+- Move a shortcut from `init.lua` into a declared plugin and reload. Verify the action fires once and diagnostics identify the new owner.
 - Enable planning and review plugins together. Verify the builder receives both contributions without a conflict warning and can include just one.
 - Load two competing editors in both orders. Verify the warning identifies both, then select one and confirm the same editor runs in either order.
 - Load the footer first and then the counter. Reverse their order. Confirm that each accepted edit increments once and a blocked edit never increments.
@@ -199,4 +219,4 @@ During a turn, [`/reload` is rejected immediately](../decisions/0015-idle-only-r
 - Reload after changing the tracked tool. Verify the new option applies, the old counter is gone and the next event reaches one listener. Repeat with no terminal attached.
 - Switch sessions, including entering a fork, while the counter has live state. Verify the new session rebuilds registrations and does not inherit the parent’s closure. Reload while an idle widget waits for a model and verify the old callback cannot update the rebuilt session.
 
-The [Rust source guide](source-map.md#rust-stack) identifies mlua as the candidate binding. [Startup cost](../brief.md#goals-and-constraints), callback scheduling and resource cleanup still need validation during implementation.
+The [Rust source guide](source-map.md#rust-stack) identifies [mlua](https://docs.rs/mlua/0.12.3/mlua/) 0.12.3 with `lua54`, `vendored`, `async`, `serde` and `send`. Runtime, module-loading and native SQLite acceptance checks remain tracked in the [Lua 5.4 migration work order](../implementation/lua-runtime.md) until verified.

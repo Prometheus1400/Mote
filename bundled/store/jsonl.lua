@@ -30,13 +30,75 @@
 -- rejected. Forking does not change the active session; only an
 -- explicit open does.
 
+---@class BundledJsonlHeader
+---@field mote_header number?
+---@field id string?
+---@field directory string?
+---@field parent string?
+---@field forked_through number?
+
+---@class BundledJsonlMeta
+---@field pos number
+---@field offset number
+---@field byte_len number
+---@field kind string?
+---@field calls string[]
+---@field outcome_id string?
+
+---@class BundledJsonlSession
+---@field id string
+---@field directory string?
+---@field parent string?
+---@field forked_through number?
+---@field handle number
+---@field file_len number
+---@field index table<integer, BundledJsonlMeta>
+---@field confirmed number
+---@field needs_separator boolean
+---@field header_seen boolean
+---@field broken boolean
+
+---@class BundledJsonlLineage
+---@field parent string?
+---@field forked_through number?
+
+---@class BundledJsonlDescriptor
+---@field id string
+---@field directory string?
+---@field lineage BundledJsonlLineage
+---@field confirmed number
+
+---@class BundledJsonlListEntry
+---@field name string
+
+---@class BundledJsonlRecord
+---@field pos number
+---@field entry table?
+
+---@class BundledJsonlReadResult
+---@field records BundledJsonlRecord[]
+---@field next number?
+
+---@class BundledJsonlOpenResult
+---@field descriptor BundledJsonlDescriptor
+
+---@class BundledJsonlForkRequest
+---@field parent string
+---@field through number
+---@field directory_override string?
+
+---@type table<string, BundledJsonlSession>
 local sessions = {}
+---@type BundledJsonlSession?
 local current = nil
 
+---@param message string
 local function fail(message)
 	error(message, 2)
 end
 
+---@param id any
+---@return string
 local function check_id(id)
 	if type(id) ~= "string" or id == "" or id == "." or id == ".." then
 		fail("invalid session id")
@@ -47,10 +109,14 @@ local function check_id(id)
 	return id
 end
 
+---@param id string
+---@return string
 local function filename_for(id)
 	return check_id(id) .. ".jsonl"
 end
 
+---@param name any
+---@return string?
 local function id_from_filename(name)
 	if type(name) ~= "string" then
 		return nil
@@ -62,17 +128,24 @@ local function id_from_filename(name)
 	return id
 end
 
+---@param value any
+---@return boolean
 local function is_pos(value)
 	return type(value) == "number" and value >= 0 and value == math.floor(value)
 end
 
 -- An assistant reply's `calls` must encode as an array even when empty;
 -- an absent/empty table would become `{}` or vanish across the boundary.
+---@param record BundledJsonlRecord
+---@return BundledJsonlRecord
 local function normalize_calls(record)
-	if type(record) ~= "table" or type(record.entry) ~= "table" then
+	if type(record) ~= "table" then
 		return record
 	end
 	local entry = record.entry
+	if type(entry) ~= "table" then
+		return record
+	end
 	if entry.kind ~= "assistant" then
 		return record
 	end
@@ -88,6 +161,10 @@ end
 
 -- Index metadata for one record: where its line lives, plus only the
 -- call shape a fork boundary needs. All other entry data is opaque.
+---@param record BundledJsonlRecord
+---@param offset number
+---@param byte_len number
+---@return BundledJsonlMeta
 local function meta_from_record(record, offset, byte_len)
 	local entry = record.entry or {}
 	local meta = {
@@ -116,6 +193,8 @@ local function meta_from_record(record, offset, byte_len)
 	return meta
 end
 
+---@param sess BundledJsonlSession
+---@return BundledJsonlDescriptor
 local function descriptor(sess)
 	return {
 		id = sess.id,
@@ -131,6 +210,9 @@ end
 -- Scan a whole file once through `handle` in buffered chunks, building
 -- the byte-range index. Positions must be contiguous from 1; anything
 -- else is corruption, except a torn final fragment (see file header).
+---@param sess BundledJsonlSession
+---@param handle number
+---@return BundledJsonlSession
 local function scan_into(sess, handle)
 	sess.handle = handle
 	sess.index = {}
@@ -144,6 +226,10 @@ local function scan_into(sess, handle)
 	-- record retries exactly the expected position (torn-write retry).
 	local pending_corrupt = false
 
+	---@param line string
+	---@param offset number
+	---@param byte_len number
+	---@param terminated boolean
 	local function process_line(line, offset, byte_len, terminated)
 		if line == "" then
 			fail("corrupt empty line in session " .. tostring(sess.id))
@@ -182,20 +268,22 @@ local function scan_into(sess, handle)
 				.. record.pos)
 		end
 		pending_corrupt = false
+		---@cast record BundledJsonlRecord
 		sess.index[record.pos] = meta_from_record(record, offset, byte_len)
-		expected += 1
+		expected = expected + 1
 	end
 
 	local read_offset = 0
 	local line_offset = 0
 	local buffer = ""
 	while true do
-		local chunk = mote.store.io.read_at(handle, read_offset, 8192)
+		---@type string?
+	local chunk = mote.store.io.read_at(handle, read_offset, 8192)
 		if chunk == nil or #chunk == 0 then
 			break
 		end
-		sess.file_len += #chunk
-		read_offset += #chunk
+		sess.file_len = sess.file_len + #chunk
+		read_offset = read_offset + #chunk
 		buffer = buffer .. chunk
 		while true do
 			local nl = string.find(buffer, "\n", 1, true)
@@ -203,7 +291,7 @@ local function scan_into(sess, handle)
 				break
 			end
 			process_line(string.sub(buffer, 1, nl - 1), line_offset, nl, true)
-			line_offset += nl
+			line_offset = line_offset + nl
 			buffer = string.sub(buffer, nl + 1)
 		end
 		if #chunk < 8192 then
@@ -228,14 +316,19 @@ end
 -- list the directory, so bytes appended by someone else but not yet
 -- synced stay invisible instead of corrupting the index mid-read.
 -- A cache miss opens and scans the file once.
+---@param id string
+---@return BundledJsonlSession
 local function ensure_session(id)
 	check_id(id)
 	local sess = sessions[id]
 	if sess ~= nil then
 		return sess
 	end
+	local handle = mote.store.io.open(filename_for(id))
+	---@type BundledJsonlSession
 	sess = {
 		id = id,
+		handle = handle,
 		index = {},
 		confirmed = 0,
 		file_len = 0,
@@ -243,12 +336,14 @@ local function ensure_session(id)
 		header_seen = false,
 		broken = false,
 	}
-	local handle = mote.store.io.open(filename_for(id))
 	scan_into(sess, handle)
 	sessions[id] = sess
 	return sess
 end
 
+---@param sess BundledJsonlSession
+---@param bytes string
+---@return number
 local function write_all(sess, bytes)
 	mote.store.io.append(sess.handle, bytes)
 	local expected = sess.file_len + #bytes
@@ -262,8 +357,11 @@ local function write_all(sess, bytes)
 	return expected
 end
 
+---@return BundledJsonlDescriptor[]
 local function list_sessions()
+	---@type BundledJsonlListEntry[]
 	local files = mote.store.io.list("")
+	---@type table<string, boolean>
 	local found = {}
 	for i = 1, #files do
 		local id = id_from_filename(files[i].name)
@@ -272,6 +370,7 @@ local function list_sessions()
 		end
 	end
 	table.sort(found)
+	---@type BundledJsonlDescriptor[]
 	local out = mote.array()
 	for _, id in ipairs(found) do
 		out[#out + 1] = descriptor(ensure_session(id))
@@ -279,6 +378,9 @@ local function list_sessions()
 	return out
 end
 
+---@param id string
+---@param directory any
+---@return BundledJsonlDescriptor
 local function create_session(id, directory)
 	check_id(id)
 	if type(directory) ~= "string" or directory == "" then
@@ -288,6 +390,7 @@ local function create_session(id, directory)
 		fail("session already exists: " .. id)
 	end
 	local handle = mote.store.io.create_exclusive(filename_for(id))
+	---@type BundledJsonlSession
 	local sess = {
 		id = id,
 		directory = directory,
@@ -308,17 +411,22 @@ local function create_session(id, directory)
 	return descriptor(sess)
 end
 
+---@param id string
+---@return BundledJsonlOpenResult
 local function open_session(id)
 	local sess = ensure_session(id)
 	current = sess
 	return { descriptor = descriptor(sess) }
 end
 
+---@param record BundledJsonlRecord
+---@return number
 local function append_record(record)
 	local sess = current
 	if sess == nil then
 		fail("append with no open session")
 	end
+	---@cast sess -nil
 	if sess.broken then
 		fail("session store is broken after a failed write: " .. tostring(sess.id))
 	end
@@ -346,11 +454,16 @@ local function append_record(record)
 	return pos
 end
 
+---@param id string
+---@param first number
+---@param last number
+---@return BundledJsonlReadResult
 local function read_range(id, first, last)
 	if not is_pos(first) or not is_pos(last) or first < 1 or last < first then
 		fail("invalid history range " .. tostring(first) .. ".." .. tostring(last))
 	end
 	local sess = ensure_session(id)
+	---@type BundledJsonlRecord[]
 	local records = mote.array()
 	if first <= sess.confirmed then
 		local effective_last = math.min(last, sess.confirmed)
@@ -359,6 +472,7 @@ local function read_range(id, first, last)
 			if meta == nil then
 				fail("missing record " .. pos .. " in session " .. tostring(sess.id))
 			end
+			---@cast meta -nil
 			local bytes = mote.store.io.read_at(sess.handle, meta.offset, meta.byte_len)
 			if #bytes ~= meta.byte_len then
 				fail("short read for record " .. pos .. " in session " .. tostring(sess.id))
@@ -367,10 +481,12 @@ local function read_range(id, first, last)
 			if not ok or type(record) ~= "table" or record.pos ~= pos then
 				fail("corrupt record " .. pos .. " in session " .. tostring(sess.id))
 			end
+			---@cast record BundledJsonlRecord
 			normalize_calls(record)
 			records[#records + 1] = record
 		end
 	end
+	---@type number?
 	local next_pos = nil
 	if last < sess.confirmed then
 		next_pos = last + 1
@@ -378,6 +494,8 @@ local function read_range(id, first, last)
 	return { records = records, next = next_pos }
 end
 
+---@param req BundledJsonlForkRequest
+---@return BundledJsonlDescriptor
 local function fork_session(req)
 	if type(req) ~= "table" then
 		fail("fork requires a request table")
@@ -397,6 +515,7 @@ local function fork_session(req)
 	-- assistant answer, optionally followed by trailing extension
 	-- entries (which neither open nor close a group). A bare user
 	-- prompt, or any unmatched call, is not a valid boundary.
+	---@type table<string, boolean>
 	local pending = {}
 	local complete = false
 	for pos = 1, through do
@@ -404,6 +523,7 @@ local function fork_session(req)
 		if meta == nil then
 			fail("missing record " .. pos .. " in session " .. tostring(parent_id))
 		end
+		---@cast meta -nil
 		if meta.kind == "user" then
 			complete = false
 		elseif meta.kind == "assistant" then
@@ -431,7 +551,9 @@ local function fork_session(req)
 
 	-- Child identity: deterministic, collision-free against the listing
 	-- (no clock or randomness needed).
+	---@type BundledJsonlListEntry[]
 	local files = mote.store.io.list("")
+	---@type table<string, boolean>
 	local taken = {}
 	for i = 1, #files do
 		local existing = id_from_filename(files[i].name)
@@ -447,7 +569,7 @@ local function fork_session(req)
 	local n = 2
 	while taken[child_id] do
 		child_id = base .. "-" .. n
-		n += 1
+		n = n + 1
 	end
 
 	-- Copy exactly the confirmed prefix lines. Entry payloads are
@@ -455,6 +577,7 @@ local function fork_session(req)
 	-- entries past `through` are excluded by position alone.
 	local directory = req.directory_override or parent.directory
 	local handle = mote.store.io.create_exclusive(filename_for(child_id))
+	---@type BundledJsonlSession
 	local child = {
 		id = child_id,
 		directory = directory,
@@ -475,6 +598,7 @@ local function fork_session(req)
 	}
 	write_all(child, mote.json.encode(header) .. "\n")
 
+	---@type string[]
 	local chunks = {}
 	local chunk_bytes = 0
 	for pos = 1, through do
@@ -484,7 +608,7 @@ local function fork_session(req)
 			fail("short read forking record " .. pos .. " from " .. tostring(parent_id))
 		end
 		chunks[#chunks + 1] = bytes
-		chunk_bytes += #bytes
+		chunk_bytes = chunk_bytes + #bytes
 		if chunk_bytes >= 8192 then
 			write_all(child, table.concat(chunks))
 			chunks = {}
@@ -502,14 +626,17 @@ local function fork_session(req)
 end
 
 return {
+	---@param _opts table?
 	setup = function(_opts)
-		mote.register_store({
+		---@type MoteStoreSpec
+		local spec = {
 			list = list_sessions,
 			create = create_session,
 			open = open_session,
 			read = read_range,
 			fork = fork_session,
 			append = append_record,
-		})
+		}
+		mote.register_store(spec)
 	end,
 }

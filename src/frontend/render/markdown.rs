@@ -14,7 +14,7 @@
 //! `codex-rs/tui/src/streaming/code_fence.rs`, Apache-2.0); layout and
 //! semantic output are Mote's own.
 
-mod highlight;
+pub(crate) mod highlight;
 mod render;
 mod stream;
 
@@ -98,7 +98,7 @@ impl Default for MarkdownStyle {
             strong: Attributes::bold(),
             emphasis: Attributes::italic(),
             strikethrough: Attributes::dim(),
-            inline_code: TextStyle::new(tokens::MARKDOWN_CODE),
+            inline_code: TextStyle::new(tokens::MARKDOWN_INLINE_CODE),
             code_block: TextStyle::new(tokens::MARKDOWN_CODE),
             link: TextStyle::new(tokens::MARKDOWN_LINK).with_attributes(Attributes::underline()),
             link_destination: TextStyle::new(tokens::TEXT_MUTED),

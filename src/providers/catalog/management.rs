@@ -1,13 +1,12 @@
 //! Persisted provider preferences, account-scoped model catalogs and
 //! private API-key credentials (Phase 7B).
 //!
-//! Settings and cached catalog metadata are non-secret JSON files under
-//! the application store root. API keys live only in a dedicated
-//! `PrivateFiles` directory (`credentials/`), never in settings, cache,
-//! diagnostics or project-local files. In production the ChatGPT
-//! account store is the same `PrivateFiles` directory the CLI already
-//! uses (`SiwcBackend::private_files("mote", root)`), so existing
-//! sign-ins keep working and logout reuses siwc's `sign_out`.
+//! Settings and theme preferences live under the XDG config root;
+//! cached catalog metadata lives under the XDG cache root. API keys
+//! and ChatGPT account state live under the XDG data root: API keys in
+//! a dedicated `credentials/` directory, and accounts in
+//! `SiwcBackend::private_files("mote", data_root)`. Credentials never
+//! enter settings, cache, diagnostics or project-local files.
 //!
 //! Model catalogs are keyed by connection, optional account and model,
 //! so two accounts offering the same provider model id stay distinct.
@@ -39,11 +38,11 @@ use super::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENAI_PROVIDER, OPENCODE_GO_CONNECTION_ID,
 };
 
-/// Non-secret provider preference file name under the store root.
+/// Non-secret provider preference file name under the config root.
 pub const SETTINGS_FILE: &str = "settings.json";
-/// Non-secret cached model catalog file name under the store root.
+/// Non-secret cached model catalog file name under the cache root.
 pub const CATALOG_CACHE_FILE: &str = "models-cache.json";
-/// Dedicated private API-key credential directory under the store root.
+/// Dedicated private API-key credential directory under the data root.
 pub const CREDENTIAL_DIR: &str = "credentials";
 
 const CHATGPT_APP_NAME: &str = "mote";
@@ -195,7 +194,8 @@ struct InFlight {
 type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 struct Inner {
-    root: PathBuf,
+    config_root: PathBuf,
+    cache_root: PathBuf,
     state: Mutex<SettingsState>,
     credentials: PrivateApiKeyStore,
     accounts: Arc<dyn AccountSource>,
@@ -212,23 +212,58 @@ pub struct ProviderSettings {
 }
 
 impl ProviderSettings {
-    /// Open the production store at `root`. The root is also the
-    /// existing ChatGPT `PrivateFiles` directory, so previous siwc
-    /// logins remain visible; API keys use `root/credentials`.
-    pub fn open(root: PathBuf) -> Result<ProviderSettings, SettingsError> {
+    /// Open production roots: settings from `config_root`, private
+    /// credentials and accounts from `data_root`, and catalog cache
+    /// from `cache_root`.
+    pub fn open(
+        config_root: PathBuf,
+        data_root: PathBuf,
+        cache_root: PathBuf,
+    ) -> Result<ProviderSettings, SettingsError> {
         let backend = Arc::new(
-            SiwcBackend::private_files(CHATGPT_APP_NAME, &root).map_err(SettingsError::Auth)?,
+            SiwcBackend::private_files(CHATGPT_APP_NAME, &data_root)
+                .map_err(SettingsError::Auth)?,
         );
         let accounts: Arc<dyn AccountSource> = backend.clone();
         let discovery: Arc<dyn ModelDiscovery> = backend.clone();
         let sign_out: Arc<dyn AccountSignOut> = backend;
         let env: EnvLookup = Arc::new(|name: &str| std::env::var(name).ok());
-        Self::open_inner(root, accounts, discovery, sign_out, env, false)
+        Self::open_inner(
+            config_root,
+            data_root,
+            cache_root,
+            accounts,
+            discovery,
+            sign_out,
+            env,
+        )
     }
 
-    /// Open with injected account, discovery, sign-out and environment
-    /// seams (production wiring and offline tests). The root is still
-    /// created/validated as an owner-only private directory.
+    /// Open production roots with injected account, discovery, sign-out
+    /// and environment seams.
+    pub fn open_with_roots(
+        config_root: PathBuf,
+        data_root: PathBuf,
+        cache_root: PathBuf,
+        accounts: Arc<dyn AccountSource>,
+        discovery: Arc<dyn ModelDiscovery>,
+        sign_out: Arc<dyn AccountSignOut>,
+        env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    ) -> Result<ProviderSettings, SettingsError> {
+        Self::open_inner(
+            config_root,
+            data_root,
+            cache_root,
+            accounts,
+            discovery,
+            sign_out,
+            env,
+        )
+    }
+
+    /// Open one explicit fixture root for settings, cache, credentials
+    /// and accounts, created/validated as an owner-only directory.
+    /// Production uses [`ProviderSettings::open_with_roots`].
     pub fn open_with(
         root: PathBuf,
         accounts: Arc<dyn AccountSource>,
@@ -236,32 +271,40 @@ impl ProviderSettings {
         sign_out: Arc<dyn AccountSignOut>,
         env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
     ) -> Result<ProviderSettings, SettingsError> {
-        Self::open_inner(root, accounts, discovery, sign_out, env, true)
+        Self::open_inner(
+            root.clone(),
+            root.clone(),
+            root,
+            accounts,
+            discovery,
+            sign_out,
+            env,
+        )
     }
 
     fn open_inner(
-        root: PathBuf,
+        config_root: PathBuf,
+        data_root: PathBuf,
+        cache_root: PathBuf,
         accounts: Arc<dyn AccountSource>,
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
         env: EnvLookup,
-        create_private_root: bool,
     ) -> Result<ProviderSettings, SettingsError> {
-        if create_private_root {
-            siwc::store::PrivateFiles::open(&root).map_err(|error| {
-                store_failure(
-                    "settings root is not a private directory",
-                    classify_siwc(&error),
-                )
-            })?;
-        }
-        let credentials = PrivateApiKeyStore::open(&root.join(CREDENTIAL_DIR))
+        siwc::store::PrivateFiles::open(&data_root).map_err(|error| {
+            store_failure(
+                "data root is not a private directory",
+                classify_siwc(&error),
+            )
+        })?;
+        let credentials = PrivateApiKeyStore::open(&data_root.join(CREDENTIAL_DIR))
             .map_err(|failure| store_failure("credential store could not be opened", failure))?;
-        let settings = load_settings(&root.join(SETTINGS_FILE))?;
-        let cache = load_cache(&root.join(CATALOG_CACHE_FILE))?;
+        let settings = load_settings(&config_root.join(SETTINGS_FILE))?;
+        let cache = load_cache(&cache_root.join(CATALOG_CACHE_FILE))?;
         Ok(ProviderSettings {
             inner: Arc::new(Inner {
-                root,
+                config_root,
+                cache_root,
                 state: Mutex::new(SettingsState {
                     settings,
                     cache,
@@ -289,7 +332,7 @@ impl ProviderSettings {
         let mut state = lock_state(&self.inner);
         let mut candidate = state.settings.clone();
         candidate.default_model = model.cloned();
-        persist_settings(&self.inner.root, &candidate)?;
+        persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())
     }
@@ -328,7 +371,7 @@ impl ProviderSettings {
         let mut state = lock_state(&self.inner);
         let mut candidate = state.settings.clone();
         candidate.preferred = preferred;
-        persist_settings(&self.inner.root, &candidate)?;
+        persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())
     }
@@ -375,7 +418,7 @@ impl ProviderSettings {
                 model: model.clone(),
             });
         }
-        persist_settings(&self.inner.root, &candidate)?;
+        persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())
     }
@@ -456,7 +499,13 @@ impl ProviderSettings {
                 .remove(connection_id)
                 .map_err(|failure| store_failure("credential could not be removed", failure))?;
             let mut state = lock_state(&self.inner);
-            invalidate_logout_scope(&self.inner.root, &mut state, connection_id, None)?;
+            invalidate_logout_scope(
+                &self.inner.config_root,
+                &self.inner.cache_root,
+                &mut state,
+                connection_id,
+                None,
+            )?;
             return Ok(LogoutOutcome {
                 connection: connection_id.to_string(),
                 account: None,
@@ -514,7 +563,8 @@ impl ProviderSettings {
         let invalidation = {
             let mut state = lock_state(&self.inner);
             invalidate_logout_scope(
-                &self.inner.root,
+                &self.inner.config_root,
+                &self.inner.cache_root,
                 &mut state,
                 CHATGPT_CONNECTION_ID,
                 Some(&target),
@@ -528,7 +578,8 @@ impl ProviderSettings {
         let post_invalidation = {
             let mut state = lock_state(&self.inner);
             invalidate_logout_scope(
-                &self.inner.root,
+                &self.inner.config_root,
+                &self.inner.cache_root,
                 &mut state,
                 CHATGPT_CONNECTION_ID,
                 Some(&target),
@@ -554,14 +605,14 @@ impl ProviderSettings {
             .cache
             .catalogs
             .retain(|catalog| catalog.connection != CHATGPT_CONNECTION_ID);
-        persist_cache(&self.inner.root, &state.cache)
+        persist_cache(&self.inner.cache_root, &state.cache)
     }
 
     /// Reload settings and cached catalogs from disk, discarding any
     /// in-flight refresh result from before the reload.
     pub fn reload(&self) -> Result<(), SettingsError> {
-        let settings = load_settings(&self.inner.root.join(SETTINGS_FILE))?;
-        let cache = load_cache(&self.inner.root.join(CATALOG_CACHE_FILE))?;
+        let settings = load_settings(&self.inner.config_root.join(SETTINGS_FILE))?;
+        let cache = load_cache(&self.inner.cache_root.join(CATALOG_CACHE_FILE))?;
         let mut state = lock_state(&self.inner);
         bump_generation(&mut state);
         state.settings = settings;
@@ -704,7 +755,7 @@ impl Inner {
             match outcome {
                 Ok(RefreshOutcome::Unchanged) => Ok(()),
                 Ok(RefreshOutcome::Replace(built)) => {
-                    apply_chatgpt_catalogs(&self.root, &mut state, built)
+                    apply_chatgpt_catalogs(&self.cache_root, &mut state, built)
                 }
                 Err(error) => Err(error),
             }
@@ -838,7 +889,8 @@ fn load_cache(path: &Path) -> Result<ModelCache, SettingsError> {
 }
 
 fn invalidate_logout_scope(
-    root: &Path,
+    config_root: &Path,
+    cache_root: &Path,
     state: &mut SettingsState,
     connection_id: &str,
     account: Option<&str>,
@@ -857,30 +909,37 @@ fn invalidate_logout_scope(
     {
         state.settings.default_model = None;
     }
-    persist_state_after_invalidation(root, state)
+    persist_state_after_invalidation(config_root, cache_root, state)
 }
 
 fn persist_state_after_invalidation(
-    root: &Path,
+    config_root: &Path,
+    cache_root: &Path,
     state: &SettingsState,
 ) -> Result<(), SettingsError> {
-    persist_cache(root, &state.cache)?;
-    persist_settings(root, &state.settings)
+    persist_cache(cache_root, &state.cache)?;
+    persist_settings(config_root, &state.settings)
 }
 
-fn persist_settings(root: &Path, settings: &PersistedSettings) -> Result<(), SettingsError> {
+fn persist_settings(config_root: &Path, settings: &PersistedSettings) -> Result<(), SettingsError> {
     let bytes = serde_json::to_vec_pretty(settings)
         .map_err(|_| SettingsError::Store("settings could not be encoded".to_string()))?;
-    write_private_atomic(&root.join(SETTINGS_FILE), &bytes)
+    create_root(config_root, "settings directory")?;
+    write_private_atomic(&config_root.join(SETTINGS_FILE), &bytes)
         .map_err(|_| SettingsError::Io("settings file could not be written".to_string()))
 }
 
-fn persist_cache(root: &Path, cache: &ModelCache) -> Result<(), SettingsError> {
+fn persist_cache(cache_root: &Path, cache: &ModelCache) -> Result<(), SettingsError> {
     let bytes = serde_json::to_vec_pretty(cache).map_err(|_| {
         SettingsError::Store("model catalog cache could not be encoded".to_string())
     })?;
-    write_private_atomic(&root.join(CATALOG_CACHE_FILE), &bytes)
+    create_root(cache_root, "cache directory")?;
+    write_private_atomic(&cache_root.join(CATALOG_CACHE_FILE), &bytes)
         .map_err(|_| SettingsError::Io("model catalog cache could not be written".to_string()))
+}
+
+fn create_root(root: &Path, label: &str) -> Result<(), SettingsError> {
+    fs::create_dir_all(root).map_err(|_| SettingsError::Io(format!("{label} could not be created")))
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1104,6 +1163,124 @@ mod tests {
         env: EnvLookup,
     ) -> ProviderSettings {
         ProviderSettings::open_with(root.to_path_buf(), accounts, discovery, sign_out, env).unwrap()
+    }
+
+    fn open_for_test_roots(
+        config_root: &Path,
+        data_root: &Path,
+        cache_root: &Path,
+        accounts: Arc<FakeAccountSource>,
+        discovery: Arc<dyn ModelDiscovery>,
+        sign_out: Arc<dyn AccountSignOut>,
+        env: EnvLookup,
+    ) -> ProviderSettings {
+        ProviderSettings::open_with_roots(
+            config_root.to_path_buf(),
+            data_root.to_path_buf(),
+            cache_root.to_path_buf(),
+            accounts,
+            discovery,
+            sign_out,
+            env,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn split_roots_isolate_settings_cache_and_private_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config/mote");
+        let data = temp.path().join("data/mote");
+        let cache = temp.path().join("cache/mote");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(data.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let accounts = || {
+            Arc::new(FakeAccountSource::new(vec![account(
+                "acct-a",
+                "Work",
+                AccountState::SignedIn,
+                true,
+            )]))
+        };
+        let discovery = || {
+            Arc::new(FakeModelDiscovery::new().with_models("acct-a", vec!["gpt-split".to_string()]))
+        };
+        let settings = open_for_test_roots(
+            &config,
+            &data,
+            &cache,
+            accounts(),
+            discovery(),
+            FakeSignOut::new(),
+            env_map(&[]),
+        );
+        assert!(!cache.exists(), "cache is created only when written");
+        assert!(data.is_dir());
+        assert!(data.join(CREDENTIAL_DIR).is_dir());
+        assert!(!config.join(SETTINGS_FILE).exists());
+
+        let model = ModelKey::new(
+            CHATGPT_CONNECTION_ID,
+            Some("acct-a".to_string()),
+            "gpt-split",
+        );
+        settings.save_default(Some(&model)).unwrap();
+        assert!(config.join(SETTINGS_FILE).is_file());
+        assert!(!data.join(SETTINGS_FILE).exists());
+        assert!(!cache.join(SETTINGS_FILE).exists());
+
+        settings
+            .save_key(OPENCODE_GO_CONNECTION_ID, "sk-split-private")
+            .unwrap();
+        let key_file = data.join(CREDENTIAL_DIR).join(OPENCODE_GO_CONNECTION_ID);
+        assert!(key_file.is_file());
+        assert!(!config.join(CREDENTIAL_DIR).exists());
+        assert!(!cache.join(CREDENTIAL_DIR).exists());
+
+        settings.refresh().await.unwrap();
+        assert!(cache.join(CATALOG_CACHE_FILE).is_file());
+        assert!(!config.join(CATALOG_CACHE_FILE).exists());
+        assert!(!data.join(CATALOG_CACHE_FILE).exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&config.join(SETTINGS_FILE)), 0o600);
+            assert_eq!(mode(&cache.join(CATALOG_CACHE_FILE)), 0o600);
+            assert_eq!(mode(&data.join(CREDENTIAL_DIR)), 0o700);
+            assert_eq!(mode(&key_file), 0o600);
+        }
+
+        let mut persisted = Vec::new();
+        read_all_files(&config, &mut persisted);
+        read_all_files(&cache, &mut persisted);
+        assert!(
+            persisted
+                .iter()
+                .all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains("sk-split-private"))
+        );
+
+        let reopened = open_for_test_roots(
+            &config,
+            &data,
+            &cache,
+            accounts(),
+            discovery(),
+            FakeSignOut::new(),
+            env_map(&[]),
+        );
+        assert_eq!(reopened.default_model(), Some(model));
+        assert_eq!(reopened.models().len(), 1);
+        assert_eq!(
+            reopened.key(OPENCODE_GO_CONNECTION_ID).unwrap().as_deref(),
+            Some("sk-split-private")
+        );
     }
 
     fn read_all_files(path: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {

@@ -27,10 +27,64 @@
 -- only model-request failure falls back (automatic path surfaces the
 -- overflow through the Rust budget check).
 
+---@class BundledToolCall
+---@field id string?
+---@field name string?
+---@field args string?
+
+---@class BundledAssistantReply
+---@field text string?
+---@field calls BundledToolCall[]?
+
+---@class BundledToolOutcome
+---@field id string?
+---@field status string?
+---@field content string?
+
+---@class BundledContextEntry
+---@field kind string?
+---@field text string?
+---@field reply BundledAssistantReply?
+---@field outcome BundledToolOutcome?
+---@field owner string?
+---@field entry_kind string?
+---@field payload any
+
+---@class BundledContextRecord
+---@field pos number
+---@field entry BundledContextEntry?
+
+---@class BundledContextManagerState
+---@field session_id string?
+---@field through number
+---@field covered number
+---@field summary_text string?
+---@field records BundledContextRecord[]
+
+---@class BundledContextManagerContext
+---@field session_id string
+---@field through number
+---@field remaining_tokens number?
+---@field guidance string?
+---@field owner string?
+
+---@class BundledContextItem
+---@field kind string
+---@field message table?
+
+---@class BundledCompactDraft
+---@field owner string?
+---@field covered_through number
+---@field payload string
+
+---@class BundledModelReply
+---@field text string?
+
 local OWNER = "bundled.context"
 local SUMMARY_KIND = "summary"
 local FEEDBACK_KIND = "workflow.feedback"
 
+---@type BundledContextManagerState
 local state = {
 	session_id = nil,
 	through = 0,
@@ -39,6 +93,8 @@ local state = {
 	records = {}, -- cache of records with pos > covered, ascending
 }
 
+---@param text string
+---@return number
 local function estimate_text(text)
 	if mote.estimate ~= nil then
 		return mote.estimate(text)
@@ -46,6 +102,8 @@ local function estimate_text(text)
 	return math.max(1, math.ceil(#text / 4))
 end
 
+---@param entry BundledContextEntry?
+---@return string
 local function entry_text(entry)
 	if entry == nil then
 		return ""
@@ -83,16 +141,22 @@ local function entry_text(entry)
 	return ""
 end
 
+---@param record BundledContextRecord
+---@return boolean
 local function is_feedback(record)
 	local entry = record.entry
 	return entry ~= nil and entry.kind == "extension" and entry.entry_kind == FEEDBACK_KIND
 end
 
+---@param record BundledContextRecord
+---@return boolean
 local function is_extension(record)
 	local entry = record.entry
 	return entry ~= nil and entry.kind == "extension"
 end
 
+---@param record BundledContextRecord
+---@return string
 local function feedback_text(record)
 	local payload = record.entry.payload
 	local text = ""
@@ -107,6 +171,8 @@ local function feedback_text(record)
 	return "Workflow feedback: " .. text
 end
 
+---@param record BundledContextRecord
+---@return number
 local function record_cost(record)
 	-- Excluded extension entries never reach the model, so they cost 0.
 	if is_extension(record) and not is_feedback(record) then
@@ -116,6 +182,9 @@ local function record_cost(record)
 end
 
 -- The bundled manager's own summary carried by a record, if any.
+---@param record BundledContextRecord
+---@return number? covered_through
+---@return string? summary
 local function own_summary(record)
 	local entry = record.entry
 	if entry == nil or entry.kind ~= "extension" then
@@ -131,6 +200,7 @@ local function own_summary(record)
 	return nil
 end
 
+---@param ctx BundledContextManagerContext
 local function reset_for_session(ctx)
 	state.session_id = ctx.session_id
 	state.through = 0
@@ -143,7 +213,9 @@ local function reset_for_session(ctx)
 	if mote.history ~= nil and mote.history.latest ~= nil then
 		local latest = mote.history.latest(ctx.owner or OWNER, "covered_through")
 		if latest ~= nil and latest.entry ~= nil then
-			local payload = latest.entry.payload
+			local entry = latest.entry
+			---@cast entry MoteExtensionEntry
+			local payload = entry.payload
 			if type(payload) == "table" and type(payload.covered_through) == "number" then
 				state.covered = payload.covered_through
 				state.through = payload.covered_through
@@ -155,6 +227,7 @@ local function reset_for_session(ctx)
 	end
 end
 
+---@param ctx BundledContextManagerContext
 local function fetch(ctx)
 	-- A lower bound than already fetched means this session's history
 	-- was rewound/forked: cached records past ctx.through (or from the
@@ -165,6 +238,7 @@ local function fetch(ctx)
 	end
 	local from = state.through + 1
 	if from <= ctx.through then
+		---@type BundledContextRecord[]
 		local records = mote.history.read(from, ctx.through)
 		for _, record in ipairs(records or {}) do
 			local covered, text = own_summary(record)
@@ -175,6 +249,7 @@ local function fetch(ctx)
 				if covered > state.covered then
 					state.covered = covered
 					state.summary_text = text
+					---@type BundledContextRecord[]
 					local kept = {}
 					for _, kept_record in ipairs(state.records) do
 						if kept_record.pos > covered then
@@ -193,7 +268,11 @@ end
 
 -- A boundary before records[index] is safe when every tool call made by
 -- earlier cached records already has its outcome earlier too.
+---@param records BundledContextRecord[]
+---@param index number
+---@return boolean
 local function safe_before(records, index)
+	---@type table<string, boolean>
 	local open = {}
 	for j = 1, index - 1 do
 		local entry = records[j].entry
@@ -218,6 +297,9 @@ end
 -- record until the recent budget is met, then walk back to a safe
 -- call-group boundary. Feedback does not pull the boundary back: older
 -- feedback is rendered into the summary input instead.
+---@param records BundledContextRecord[]
+---@param recent_budget number
+---@return number
 local function choose_recent_start(records, recent_budget)
 	if #records == 0 then
 		return 1
@@ -240,6 +322,8 @@ end
 -- Manual compaction on a short history (everything fits the recent
 -- budget): keep only the newest record(s), walked back to a safe
 -- call-group boundary, so there is always something to summarize.
+---@param records BundledContextRecord[]
+---@return number
 local function manual_fallback_start(records)
 	if #records < 2 then
 		return 1
@@ -251,7 +335,11 @@ local function manual_fallback_start(records)
 	return start
 end
 
+---@param ctx BundledContextManagerContext
+---@param records BundledContextRecord[]
+---@return string?
 local function summarize(ctx, records)
+	---@type BundledContextItem[]
 	local input = {
 		{
 			kind = "instruction",
@@ -284,6 +372,9 @@ local function summarize(ctx, records)
 	return reply.text
 end
 
+---@param covered number
+---@param text string
+---@return BundledContextItem
 local function summary_message(covered, text)
 	return {
 		kind = "new",
@@ -297,6 +388,8 @@ end
 -- Emit cached records as explicit new messages (no history references,
 -- so Rust resolution performs no store reads): feedback is rendered as
 -- an instruction, other extension entries are excluded.
+---@param items BundledContextItem[]
+---@param records BundledContextRecord[]
 local function emit_records(items, records)
 	for _, record in ipairs(records) do
 		if is_feedback(record) then
@@ -307,6 +400,8 @@ local function emit_records(items, records)
 	end
 end
 
+---@param ctx BundledContextManagerContext
+---@return BundledContextItem[]
 local function select_items(ctx)
 	fetch(ctx)
 	local guidance = ctx.guidance or ""
@@ -324,6 +419,7 @@ local function select_items(ctx)
 		used = used + record_cost(record)
 	end
 
+	---@type BundledContextItem[]
 	local items = {}
 	if guidance ~= "" then
 		items[#items + 1] = { kind = "new", message = { kind = "instruction", text = guidance } }
@@ -352,6 +448,7 @@ local function select_items(ctx)
 	end
 
 	local cutoff = state.records[start - 1].pos
+	---@type BundledContextRecord[]
 	local older = {}
 	for i = 1, start - 1 do
 		older[#older + 1] = state.records[i]
@@ -368,6 +465,7 @@ local function select_items(ctx)
 	mote.record_extension(SUMMARY_KIND, { covered_through = cutoff, summary = text })
 	state.covered = cutoff
 	state.summary_text = text
+	---@type BundledContextRecord[]
 	local kept = {}
 	for i = start, #state.records do
 		kept[#kept + 1] = state.records[i]
@@ -379,6 +477,8 @@ local function select_items(ctx)
 	return items
 end
 
+---@param ctx BundledContextManagerContext
+---@return BundledCompactDraft?
 local function compact(ctx)
 	fetch(ctx)
 	local remaining = ctx.remaining_tokens or 0
@@ -399,6 +499,7 @@ local function compact(ctx)
 	if cutoff <= state.covered then
 		return nil
 	end
+	---@type BundledContextRecord[]
 	local older = {}
 	for i = 1, start - 1 do
 		older[#older + 1] = state.records[i]
@@ -415,10 +516,13 @@ local function compact(ctx)
 end
 
 return {
+	---@param _opts table?
 	setup = function(_opts)
-		mote.register_context({
+		---@type MoteContextSpec
+		local spec = {
 			select = select_items,
 			compact = compact,
-		})
+		}
+		mote.register_context(spec)
 	end,
 }

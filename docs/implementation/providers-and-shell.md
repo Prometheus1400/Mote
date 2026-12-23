@@ -13,7 +13,7 @@ The [launcher](../../src/main.rs) defaults to the offline echo model. To use a p
 - `mote --connection api-key --model ID` reads `OPENAI_API_KEY`.
 - `mote --login chatgpt` opens browser sign-in. Then run `mote --connection chatgpt --model ID` with a model available to that account. Add `--account ID` to select among signed-in accounts.
 
-Both modes enable native `read`, `edit`, `write` and `shell` with the user's permissions. Shell commands run in the session directory. Luau extensions can check or replace each tool.
+Both modes enable native `read`, `edit`, `write` and `shell` with the user's permissions. Shell commands run in the session directory. Lua 5.4 extensions can check or replace each tool.
 
 ## Offline test boundary
 
@@ -44,13 +44,13 @@ Give 4B a provider client built with the selected transport and credential sourc
 
 ## 4B · Implement the Responses adapter
 
-The adapter worker owns `src/providers/openai.rs` and synthetic fixtures under `tests/data/responses/`. Encode the resolved input and exact tool list from preparation. Map connection-specific options in one place using the [provider reference](../research/references/chatgpt-plan.md). Route direct Luau requests through the same adapter with the caller’s input.
+The adapter worker owns `src/providers/openai.rs` and synthetic fixtures under `tests/data/responses/`. Encode the resolved input and exact tool list from preparation. Map connection-specific options in one place using the [provider reference](../research/references/chatgpt-plan.md). Route direct Lua 5.4 requests through the same adapter with the caller’s input.
 
 Buffer incomplete frames, assemble argument fragments by call ID and emit previews. Return executable calls only on explicit successful completion. Preserve raw failure codes alongside typed errors. Discard partial calls on truncation, disconnect, cancellation or a plan limit. A transport retry belongs to the loop.
 
 ## 4C · Connect authentication and model selection
 
-The connection worker owns `src/providers/auth.rs` and `src/providers/catalog.rs`. Resolve configured aliases to one connection and model. Support API keys and ChatGPT sign-in. Inject credential storage, refresh and model discovery. Reject an unavailable connection and distinguish access denial from transient failures. Keep secrets out of history, diagnostics and Luau.
+The connection worker owns `src/providers/auth.rs` and `src/providers/catalog.rs`. Resolve configured aliases to one connection and model. Support API keys and ChatGPT sign-in. Inject credential storage, refresh and model discovery. Reject an unavailable connection and distinguish access denial from transient failures. Keep secrets out of history, diagnostics and Lua 5.4.
 
 Use fake accounts with both connection types configured for one model. Simulate a limit after an edit preview. Assert that the selected connection stays on ChatGPT, the API-key source is untouched and the editor never runs. Only a separate explicit user choice can switch billing.
 
@@ -72,6 +72,6 @@ The integration worker owns final registry and launcher wiring, `tests/support/t
 
 ## Exit evidence
 
-`cargo test --locked --test provider_tools -- --nocapture` reports the [fixture routes](../../tests/provider_tools.rs). Each account made three `/v1/responses` requests: write, shell check and explanation. A disconnect after the write preview raised the API-key count to four with identical retry bytes and one write. The subscription limit stopped after one request, with no edit or API-key access. The direct Luau summary used one request and left history empty.
+`cargo test --locked --test provider_tools -- --nocapture` reports the [fixture routes](../../tests/provider_tools.rs). Each account made three `/v1/responses` requests: write, shell check and explanation. A disconnect after the write preview raised the API-key count to four with identical retry bytes and one write. The subscription limit stopped after one request, with no edit or API-key access. The direct Lua 5.4 summary used one request and left history empty.
 
 Run `cargo test --locked` for the full regression suite. These checks do not verify live account access or service compatibility.

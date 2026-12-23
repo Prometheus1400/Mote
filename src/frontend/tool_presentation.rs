@@ -13,8 +13,11 @@
 //! `third_party/codex/LICENSE` and `third_party/codex/NOTICE`). Local
 //! changes: no Ratatui, syntect or diffy dependency; semantic Mote tokens
 //! replace concrete colors; native edit arguments are diffed directly;
-//! rendering is represented as plain structured rows for Luau.
+//! rendering is represented as plain structured rows for Lua.
 
+mod group_context;
+
+use group_context::group_call_context;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -1481,6 +1484,88 @@ fn fit_horizontal_padding(left: usize, right: usize, width: usize) -> (usize, us
     (left, right)
 }
 
+const MAX_TOOL_GROUP_LINES: usize = 1000;
+const MAX_TOOL_GROUP_TEXT_BYTES: usize = 256 * 1024;
+
+pub(crate) async fn render_timed_tool_group(
+    loaded: &Loaded,
+    calls: &[&ToolPresentation],
+    width: usize,
+    elapsed_ms: &HashMap<String, u64>,
+    preceded_by_prose: bool,
+) -> Option<Vec<StyledLine>> {
+    let component = loaded.ui_component("tool_group")?;
+    let width = width.max(1);
+    let context = serde_json::json!({
+        "width": width,
+        "preceded_by_prose": preceded_by_prose,
+        "calls": calls
+            .iter()
+            .map(|tool| {
+                let mut context = group_call_context(tool);
+                if let Some(elapsed) = elapsed_ms.get(&tool.call_id)
+                    && let Some(object) = context.as_object_mut()
+                {
+                    object.insert("elapsed_ms".to_string(), serde_json::json!(*elapsed));
+                }
+                context
+            })
+            .collect::<Vec<_>>(),
+    });
+    let value = match loaded
+        .invoke_ui_component(&component, vec![context], None)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            loaded.report_diagnostic(
+                component.owner(),
+                format!("ui.tool_group callback failed: {error:?}"),
+            );
+            return None;
+        }
+    };
+    let lines = match parse_ui_lines(&value) {
+        Ok(lines) => lines,
+        Err(error) => {
+            loaded.report_diagnostic(
+                component.owner(),
+                format!("ui.tool_group callback returned invalid data: {error}"),
+            );
+            return None;
+        }
+    };
+    let text_bytes: usize = lines
+        .iter()
+        .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
+        .sum();
+    if lines.len() > MAX_TOOL_GROUP_LINES || text_bytes > MAX_TOOL_GROUP_TEXT_BYTES {
+        loaded.report_diagnostic(
+            component.owner(),
+            format!(
+                "ui.tool_group callback returned oversized output: {} lines, {text_bytes} bytes",
+                lines.len()
+            ),
+        );
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .flat_map(|line| wrap_styled_line(line, width))
+            .collect(),
+    )
+}
+
+pub(crate) async fn render_tool_group(
+    loaded: &Loaded,
+    calls: &[&ToolPresentation],
+    width: usize,
+    preceded_by_prose: bool,
+) -> Option<Vec<StyledLine>> {
+    render_timed_tool_group(loaded, calls, width, &HashMap::new(), preceded_by_prose).await
+}
+
 #[derive(Default)]
 pub(crate) struct ToolStyleCache {
     source: Option<(usize, u64, u64)>,
@@ -1915,9 +2000,17 @@ pub async fn render_tool_history_styled(
 /// returned page rows and only invoke this when a new catch-up page arrives.
 #[derive(Default)]
 pub struct ToolHistorySummaryState {
-    pending_calls: Vec<Call>,
+    pending_calls: Vec<PendingCall>,
     style: ToolStyleCache,
     preserve_headers: bool,
+}
+
+struct PendingCall {
+    call: Call,
+    call_pos: Pos,
+    outcome: Option<Outcome>,
+    outcome_pos: Option<Pos>,
+    preceded_by_prose: bool,
 }
 
 impl ToolHistorySummaryState {
@@ -1956,10 +2049,326 @@ impl ToolHistorySummaryState {
         rows
     }
 
+    async fn render_call_group(
+        &mut self,
+        loaded: &Loaded,
+        entries: &[PendingCall],
+        width: usize,
+        limits: &PresentationLimits,
+        preceded_by_prose: bool,
+    ) -> Vec<StyledLine> {
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let tools: Vec<ToolPresentation> = entries
+            .iter()
+            .map(|entry| ToolPresentation::from_recorded(&entry.call, entry.outcome.as_ref()))
+            .collect();
+        let refs: Vec<&ToolPresentation> = tools.iter().collect();
+        if let Some(rows) = render_tool_group(loaded, &refs, width, preceded_by_prose).await {
+            return rows;
+        }
+        let mut rows = Vec::new();
+        for entry in entries {
+            rows.extend(
+                self.render_call_summary(
+                    loaded,
+                    &entry.call,
+                    entry.outcome.as_ref(),
+                    width,
+                    limits,
+                )
+                .await,
+            );
+        }
+        rows
+    }
+
+    async fn append_group(
+        &mut self,
+        loaded: &Loaded,
+        blocks: &mut [ToolHistoryRecordRows],
+        pos_index: &HashMap<Pos, usize>,
+        floor: usize,
+        fallback_index: usize,
+        width: usize,
+        limits: &PresentationLimits,
+        entries: Vec<PendingCall>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let anchor = entries
+            .iter()
+            .find_map(|entry| {
+                pos_index
+                    .get(&entry.call_pos)
+                    .copied()
+                    .filter(|index| *index >= floor)
+            })
+            .or_else(|| {
+                entries.iter().find_map(|entry| {
+                    entry
+                        .outcome_pos
+                        .and_then(|pos| pos_index.get(&pos).copied())
+                        .filter(|index| *index >= floor)
+                })
+            })
+            .unwrap_or(fallback_index);
+        let preceded_by_prose = entries.iter().any(|entry| entry.preceded_by_prose);
+        let rows = self
+            .render_call_group(loaded, &entries, width, limits, preceded_by_prose)
+            .await;
+        blocks[anchor].rows.extend(rows);
+    }
+
+    async fn flush_pending_group(
+        &mut self,
+        loaded: &Loaded,
+        blocks: &mut [ToolHistoryRecordRows],
+        pos_index: &HashMap<Pos, usize>,
+        floor: usize,
+        fallback_index: usize,
+        width: usize,
+        limits: &PresentationLimits,
+    ) {
+        let pending = std::mem::take(&mut self.pending_calls);
+        self.append_group(
+            loaded,
+            blocks,
+            pos_index,
+            floor,
+            fallback_index,
+            width,
+            limits,
+            pending,
+        )
+        .await;
+    }
+
+    async fn flush_completed_group(
+        &mut self,
+        loaded: &Loaded,
+        blocks: &mut [ToolHistoryRecordRows],
+        pos_index: &HashMap<Pos, usize>,
+        floor: usize,
+        fallback_index: usize,
+        width: usize,
+        limits: &PresentationLimits,
+    ) {
+        if !self
+            .pending_calls
+            .iter()
+            .any(|entry| entry.outcome.is_some())
+        {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_calls);
+        let mut completed = Vec::new();
+        let mut unresolved = Vec::new();
+        for entry in pending {
+            if entry.outcome.is_some() {
+                completed.push(entry);
+            } else {
+                unresolved.push(entry);
+            }
+        }
+        self.pending_calls = unresolved;
+        self.append_group(
+            loaded,
+            blocks,
+            pos_index,
+            floor,
+            fallback_index,
+            width,
+            limits,
+            completed,
+        )
+        .await;
+    }
+
     /// Render one catch-up page. Assistant prose renders independently at
-    /// its record; each outcome renders a bounded summary at the outcome's
-    /// position using the retained recorded call, or a readable bounded
-    /// orphan outcome when no call was recorded in this turn.
+    /// its record; consecutive tool calls and their recorded outcomes render
+    /// together through `tool_group`, falling back to bounded per-call
+    /// summaries. Break positions split groups where a notice or stream is
+    /// interleaved between records.
+    pub(crate) async fn render_page_styled_with_breaks(
+        &mut self,
+        loaded: &Loaded,
+        records: &[Record],
+        width: usize,
+        markdown_style: &MarkdownStyle,
+        prefixes: &MessagePrefixes,
+        breaks: &[Pos],
+    ) -> Vec<ToolHistoryRecordRows> {
+        let width = width.max(1);
+        let limits = PresentationLimits::default();
+        let mut blocks: Vec<ToolHistoryRecordRows> = records
+            .iter()
+            .map(|record| ToolHistoryRecordRows {
+                pos: record.pos,
+                rows: Vec::new(),
+            })
+            .collect();
+        let pos_index: HashMap<Pos, usize> = records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| (record.pos, index))
+            .collect();
+        let mut floor = 0usize;
+        for (index, record) in records.iter().enumerate() {
+            let split_before_record = index > 0
+                && breaks.iter().any(|break_pos| {
+                    *break_pos > records[index - 1].pos && *break_pos < record.pos
+                });
+            if split_before_record {
+                self.flush_completed_group(
+                    loaded,
+                    &mut blocks,
+                    &pos_index,
+                    floor,
+                    index,
+                    width,
+                    &limits,
+                )
+                .await;
+                floor = index;
+            }
+            match &record.entry {
+                Entry::Assistant(reply) => {
+                    if !reply.text.trim().is_empty() {
+                        self.flush_pending_group(
+                            loaded,
+                            &mut blocks,
+                            &pos_index,
+                            floor,
+                            index,
+                            width,
+                            &limits,
+                        )
+                        .await;
+                        floor = index;
+                    }
+                    blocks[index].rows.extend(render_record_without_calls(
+                        record,
+                        width,
+                        markdown_style,
+                        prefixes,
+                    ));
+                    self.pending_calls
+                        .extend(reply.calls.iter().cloned().map(|call| PendingCall {
+                            call,
+                            call_pos: record.pos,
+                            outcome: None,
+                            outcome_pos: None,
+                            preceded_by_prose: !reply.text.trim().is_empty(),
+                        }));
+                }
+                Entry::Tool(outcome) => {
+                    if let Some(entry) = self
+                        .pending_calls
+                        .iter_mut()
+                        .find(|entry| entry.outcome.is_none() && entry.call.id == outcome.id)
+                    {
+                        entry.outcome = Some(outcome.clone());
+                        entry.outcome_pos = Some(record.pos);
+                    } else {
+                        self.flush_pending_group(
+                            loaded,
+                            &mut blocks,
+                            &pos_index,
+                            floor,
+                            index,
+                            width,
+                            &limits,
+                        )
+                        .await;
+                        floor = index.saturating_add(1);
+                        blocks[index].rows.extend(orphan_outcome_rows(
+                            outcome,
+                            width,
+                            Some(&limits),
+                        ));
+                    }
+                }
+                Entry::User(_) => {
+                    self.flush_completed_group(
+                        loaded,
+                        &mut blocks,
+                        &pos_index,
+                        floor,
+                        index,
+                        width,
+                        &limits,
+                    )
+                    .await;
+                    self.flush_pending_group(
+                        loaded,
+                        &mut blocks,
+                        &pos_index,
+                        index,
+                        index,
+                        width,
+                        &limits,
+                    )
+                    .await;
+                    blocks[index].rows.extend(render_record_without_calls(
+                        record,
+                        width,
+                        markdown_style,
+                        prefixes,
+                    ));
+                    floor = index.saturating_add(1);
+                }
+                Entry::Extension(_) => {
+                    self.flush_pending_group(
+                        loaded,
+                        &mut blocks,
+                        &pos_index,
+                        floor,
+                        index,
+                        width,
+                        &limits,
+                    )
+                    .await;
+                    floor = index.saturating_add(1);
+                    blocks[index].rows.extend(render_record_without_calls(
+                        record,
+                        width,
+                        markdown_style,
+                        prefixes,
+                    ));
+                }
+            }
+            if breaks.contains(&record.pos) {
+                self.flush_completed_group(
+                    loaded,
+                    &mut blocks,
+                    &pos_index,
+                    floor,
+                    index,
+                    width,
+                    &limits,
+                )
+                .await;
+                floor = index.saturating_add(1);
+            }
+        }
+        if !records.is_empty() {
+            self.flush_completed_group(
+                loaded,
+                &mut blocks,
+                &pos_index,
+                floor,
+                records.len().saturating_sub(1),
+                width,
+                &limits,
+            )
+            .await;
+        }
+        blocks
+    }
+
     pub async fn render_page_styled(
         &mut self,
         loaded: &Loaded,
@@ -1968,66 +2377,8 @@ impl ToolHistorySummaryState {
         markdown_style: &MarkdownStyle,
         prefixes: &MessagePrefixes,
     ) -> Vec<ToolHistoryRecordRows> {
-        let width = width.max(1);
-        let limits = PresentationLimits::default();
-        let mut blocks = Vec::with_capacity(records.len());
-        for record in records {
-            let mut rows = Vec::new();
-            match &record.entry {
-                Entry::Assistant(reply) => {
-                    rows.extend(render_record_without_calls(
-                        record,
-                        width,
-                        markdown_style,
-                        prefixes,
-                    ));
-                    self.pending_calls.extend(reply.calls.iter().cloned());
-                }
-                Entry::Tool(outcome) => {
-                    if let Some(index) = self
-                        .pending_calls
-                        .iter()
-                        .position(|call| call.id == outcome.id)
-                    {
-                        let call = self.pending_calls.remove(index);
-                        rows.extend(
-                            self.render_call_summary(loaded, &call, Some(outcome), width, &limits)
-                                .await,
-                        );
-                    } else {
-                        rows.extend(orphan_outcome_rows(outcome, width, Some(&limits)));
-                    }
-                }
-                Entry::User(_) => {
-                    let pending = std::mem::take(&mut self.pending_calls);
-                    for call in &pending {
-                        rows.extend(
-                            self.render_call_summary(loaded, call, None, width, &limits)
-                                .await,
-                        );
-                    }
-                    rows.extend(render_record_without_calls(
-                        record,
-                        width,
-                        markdown_style,
-                        prefixes,
-                    ));
-                }
-                Entry::Extension(_) => {
-                    rows.extend(render_record_without_calls(
-                        record,
-                        width,
-                        markdown_style,
-                        prefixes,
-                    ));
-                }
-            }
-            blocks.push(ToolHistoryRecordRows {
-                pos: record.pos,
-                rows,
-            });
-        }
-        blocks
+        self.render_page_styled_with_breaks(loaded, records, width, markdown_style, prefixes, &[])
+            .await
     }
 
     /// Take calls that have not received a recorded outcome yet. Active
@@ -2035,6 +2386,10 @@ impl ToolHistorySummaryState {
     /// them through [`Self::finish_styled`] after buffered records.
     pub(crate) fn drain_pending_calls(&mut self) -> Vec<Call> {
         std::mem::take(&mut self.pending_calls)
+            .into_iter()
+            .filter(|entry| entry.outcome.is_none())
+            .map(|entry| entry.call)
+            .collect()
     }
 
     /// Flush calls that never received a recorded outcome at the end of
@@ -2043,13 +2398,204 @@ impl ToolHistorySummaryState {
         let width = width.max(1);
         let limits = PresentationLimits::default();
         let pending = std::mem::take(&mut self.pending_calls);
-        let mut rows = Vec::new();
-        for call in &pending {
-            rows.extend(
-                self.render_call_summary(loaded, call, None, width, &limits)
-                    .await,
-            );
+        let preceded_by_prose = pending.iter().any(|entry| entry.preceded_by_prose);
+        self.render_call_group(loaded, &pending, width, &limits, preceded_by_prose)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::host;
+    use serde_json::json;
+
+    fn recorded_call(id: &str, name: &str, args: serde_json::Value) -> Call {
+        Call {
+            id: id.to_string(),
+            name: name.to_string(),
+            args: args.to_string(),
         }
-        rows
+    }
+
+    fn recorded_record(pos: Pos, entry: Entry) -> Record {
+        Record { pos, entry }
+    }
+
+    fn assistant_calls(pos: Pos, calls: Vec<Call>) -> Record {
+        recorded_record(
+            pos,
+            Entry::Assistant(Reply {
+                text: String::new(),
+                calls,
+                usage: None,
+                metadata: None,
+            }),
+        )
+    }
+
+    fn outcome_record(pos: Pos, id: &str, content: &str) -> Record {
+        recorded_record(
+            pos,
+            Entry::Tool(Outcome::new(id, Status::Succeeded, content)),
+        )
+    }
+
+    fn row_text(blocks: &[ToolHistoryRecordRows], pos: Pos) -> String {
+        blocks
+            .iter()
+            .find(|block| block.pos == pos)
+            .unwrap_or_else(|| panic!("missing block at position {pos}: {blocks:?}"))
+            .rows
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn notice_break_flushes_only_completed_calls_and_anchors_late_outcome_after_break() {
+        let loaded = host::load_with_home(None, Vec::<(String, String)>::new(), None)
+            .await
+            .expect("plain host load");
+        let records = vec![
+            assistant_calls(
+                1,
+                vec![
+                    recorded_call(
+                        "completed-call",
+                        "read",
+                        json!({"path": "before-notice.rs"}),
+                    ),
+                    recorded_call("pending-call", "read", json!({"path": "after-notice.rs"})),
+                ],
+            ),
+            outcome_record(2, "completed-call", "completed-result"),
+            outcome_record(3, "pending-call", "pending-result"),
+        ];
+        let mut state = ToolHistorySummaryState::new();
+        let blocks = state
+            .render_page_styled_with_breaks(
+                &loaded,
+                &records,
+                80,
+                &MarkdownStyle::default(),
+                &MessagePrefixes::default(),
+                &[2],
+            )
+            .await;
+
+        let at_request = row_text(&blocks, 1);
+        let at_break = row_text(&blocks, 2);
+        let after_break = row_text(&blocks, 3);
+        assert!(at_request.contains("before-notice.rs"), "{at_request:?}");
+        assert!(
+            at_request.contains("completed-result"),
+            "completed pair renders before the notice: {at_request:?}"
+        );
+        assert!(
+            !at_request.contains("after-notice.rs"),
+            "unresolved call must wait for its outcome after the notice: {at_request:?}"
+        );
+        assert!(
+            at_break.is_empty(),
+            "outcome folded into a group must not duplicate rows at the break: {at_break:?}"
+        );
+        assert!(after_break.contains("after-notice.rs"), "{after_break:?}");
+        assert!(
+            after_break.contains("pending-result"),
+            "settled call anchors after the break: {after_break:?}"
+        );
+        assert!(
+            !after_break.contains("before-notice.rs"),
+            "completed group keeps its earlier placement: {after_break:?}"
+        );
+
+        let all = blocks
+            .iter()
+            .flat_map(|block| block.rows.iter())
+            .map(StyledLine::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(all.matches("before-notice.rs").count(), 1, "{all:?}");
+        assert_eq!(all.matches("after-notice.rs").count(), 1, "{all:?}");
+        assert_eq!(all.matches("completed-result").count(), 1, "{all:?}");
+        assert_eq!(all.matches("pending-result").count(), 1, "{all:?}");
+        assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
+        assert!(!all.contains("pending-call"), "orphan outcome: {all:?}");
+    }
+
+    #[tokio::test]
+    async fn user_boundary_flushes_unresolved_calls_before_user_text_without_moving_completed_groups()
+     {
+        let loaded = host::load_with_home(None, Vec::<(String, String)>::new(), None)
+            .await
+            .expect("plain host load");
+        let records = vec![
+            assistant_calls(
+                1,
+                vec![
+                    recorded_call("completed-call", "read", json!({"path": "before-user.rs"})),
+                    recorded_call("unresolved-call", "shell", json!({"command": "make check"})),
+                ],
+            ),
+            outcome_record(2, "completed-call", "completed-result"),
+            recorded_record(3, Entry::User("fresh user turn".to_string())),
+        ];
+        let mut state = ToolHistorySummaryState::new();
+        let blocks = state
+            .render_page_styled(
+                &loaded,
+                &records,
+                80,
+                &MarkdownStyle::default(),
+                &MessagePrefixes::default(),
+            )
+            .await;
+
+        let at_request = row_text(&blocks, 1);
+        assert!(at_request.contains("before-user.rs"), "{at_request:?}");
+        assert!(
+            at_request.contains("completed-result"),
+            "completed group stays at its request position: {at_request:?}"
+        );
+        assert!(
+            !at_request.contains("make check"),
+            "unresolved call must not retroactively flush at the previous assistant position: {at_request:?}"
+        );
+
+        let user_rows = blocks
+            .iter()
+            .find(|block| block.pos == 3)
+            .expect("user block")
+            .rows
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect::<Vec<_>>();
+        let unresolved_index = user_rows
+            .iter()
+            .position(|row| row.contains("make check"))
+            .unwrap_or_else(|| panic!("unresolved call missing at user boundary: {user_rows:?}"));
+        let user_index = user_rows
+            .iter()
+            .position(|row| row.contains("fresh user turn"))
+            .unwrap_or_else(|| panic!("missing user message: {user_rows:?}"));
+        assert!(
+            unresolved_index < user_index,
+            "unresolved call renders before the user message: {user_rows:?}"
+        );
+
+        let all = blocks
+            .iter()
+            .flat_map(|block| block.rows.iter())
+            .map(StyledLine::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(all.matches("before-user.rs").count(), 1, "{all:?}");
+        assert_eq!(all.matches("completed-result").count(), 1, "{all:?}");
+        assert_eq!(all.matches("make check").count(), 1, "{all:?}");
+        assert_eq!(all.matches("fresh user turn").count(), 1, "{all:?}");
+        assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
+        assert!(!all.contains("unresolved-call"), "orphan outcome: {all:?}");
     }
 }

@@ -22,7 +22,7 @@
 //!   drained, never dropped (Decision 0073).
 //! - Children dispatch through `Tools::invoke_child` with an
 //!   `InsideCodeMode`-scoped context, so `codemode` itself is never
-//!   listed or bound inside, direct or through Luau (Decision
+//!   listed or bound inside, direct or through Lua (Decision
 //!   0039), and each child keeps its own id, reports, outcome and
 //!   the shared cancellation token. Child reports flow through the
 //!   router's report sink independently of the JS promise.

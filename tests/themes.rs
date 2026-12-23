@@ -14,6 +14,10 @@ use serde_json::json;
 use mote::contracts::{Entry, LiveEvent, Page, Phase, Pos, Record, ResultOf, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
+use mote::paths::AppPaths;
+use mote::terminal::frontend::render::markdown::{
+    MarkdownStream, MarkdownStyle, parse_style_choices, render,
+};
 use mote::terminal::frontend::theme::{
     BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeCatalog,
     ThemePicker, ThemeSession, load_preference, preference_path, save_preference,
@@ -73,6 +77,53 @@ fn resolve_style(
     session.palette().resolve(&Token::new(token)).clone()
 }
 
+fn bundled_markdown_colors() -> [(&'static str, Color, Color); 14] {
+    [
+        (
+            "catppuccin-latte",
+            hex_color("#4c4f69"),
+            hex_color("#fe640b"),
+        ),
+        (
+            "catppuccin-frappe",
+            hex_color("#c6d0f5"),
+            hex_color("#ef9f76"),
+        ),
+        (
+            "catppuccin-macchiato",
+            hex_color("#cad3f5"),
+            hex_color("#f5a97f"),
+        ),
+        (
+            "catppuccin-mocha",
+            hex_color("#cdd6f4"),
+            hex_color("#fab387"),
+        ),
+        ("tokyo-night", hex_color("#c0caf5"), hex_color("#7dcfff")),
+        (
+            "tokyo-night-storm",
+            hex_color("#c0caf5"),
+            hex_color("#7dcfff"),
+        ),
+        (
+            "tokyo-night-moon",
+            hex_color("#c8d3f5"),
+            hex_color("#86e1fc"),
+        ),
+        (
+            "tokyo-night-day",
+            hex_color("#3760bf"),
+            hex_color("#007197"),
+        ),
+        ("rose-pine-main", hex_color("#e0def4"), hex_color("#9ccfd8")),
+        ("rose-pine-moon", hex_color("#e0def4"), hex_color("#9ccfd8")),
+        ("rose-pine-dawn", hex_color("#464261"), hex_color("#56949f")),
+        ("terminal", Color::Default, Color::Indexed(2)),
+        ("default-dark", hex_color("#cdd6f4"), hex_color("#fab387")),
+        ("default-light", hex_color("#1f2328"), hex_color("#8250df")),
+    ]
+}
+
 #[tokio::test]
 async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi() {
     let loaded = load_themes(None).await;
@@ -130,6 +181,503 @@ async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi(
     );
     assert_eq!(added_bg.background, Color::Rgb(0x20, 0x30, 0x2a));
     assert_eq!(added_bg.foreground, Color::Default);
+}
+
+#[tokio::test]
+async fn bundled_themes_expose_distinct_tool_tokens_and_stronger_inline_diff_emphasis() {
+    let loaded = load_themes(None).await;
+    let definitions = loaded.theme_definitions();
+    let tool_tokens = [
+        tokens::TOOL_READ,
+        tokens::TOOL_SHELL,
+        tokens::TOOL_EDIT,
+        tokens::TOOL_WRITE,
+        tokens::TOOL_CODEMODE,
+    ];
+    for name in BUNDLED_THEME_NAMES {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let resolve = |token: &str| palette.resolve(&Token::new(token));
+        let tool_foregrounds: Vec<_> = tool_tokens
+            .iter()
+            .map(|token| resolve(token).foreground.clone())
+            .collect();
+        assert!(
+            tool_foregrounds
+                .iter()
+                .all(|color| *color != Color::Default),
+            "{name} tool tokens need explicit foregrounds"
+        );
+        for (index, foreground) in tool_foregrounds.iter().enumerate() {
+            assert!(
+                !tool_foregrounds[..index].contains(foreground),
+                "{name} tool tokens must be distinct: {tool_foregrounds:?}"
+            );
+        }
+        for (base, emphasis) in [
+            (tokens::DIFF_ADDED_BACKGROUND, tokens::DIFF_ADDED_EMPHASIS),
+            (
+                tokens::DIFF_REMOVED_BACKGROUND,
+                tokens::DIFF_REMOVED_EMPHASIS,
+            ),
+        ] {
+            let base_style = resolve(base);
+            let emphasis_style = resolve(emphasis);
+            assert_eq!(
+                emphasis_style.foreground,
+                Color::Default,
+                "{name} {emphasis}"
+            );
+            if name == "terminal" {
+                assert_eq!(
+                    emphasis_style.background,
+                    Color::Default,
+                    "{name} {emphasis}"
+                );
+                continue;
+            }
+            let base_luminance = relative_luminance(base_style.background);
+            let emphasis_luminance = relative_luminance(emphasis_style.background);
+            assert_ne!(
+                emphasis_style.background, base_style.background,
+                "{name} {emphasis}"
+            );
+            if base_luminance < 0.5 {
+                assert!(
+                    emphasis_luminance > base_luminance,
+                    "{name} {emphasis} stronger dark background: {base_luminance:.3} -> {emphasis_luminance:.3}"
+                );
+            } else {
+                assert!(
+                    emphasis_luminance < base_luminance,
+                    "{name} {emphasis} stronger light background: {base_luminance:.3} -> {emphasis_luminance:.3}"
+                );
+            }
+            let ratio = contrast_ratio(
+                resolve(tokens::TEXT_PRIMARY).foreground,
+                emphasis_style.background,
+            );
+            assert!(
+                ratio >= 3.0,
+                "{name} text.primary on {emphasis}: {ratio:.2} < 3.0"
+            );
+        }
+    }
+
+    let catppuccin = [
+        (
+            "catppuccin-latte",
+            ["#7287fd", "#fe640b", "#8839ef", "#40a02b", "#df8e1d"],
+        ),
+        (
+            "catppuccin-frappe",
+            ["#babbf1", "#ef9f76", "#ca9ee6", "#a6d189", "#e5c890"],
+        ),
+        (
+            "catppuccin-macchiato",
+            ["#b7bdf8", "#f5a97f", "#c6a0f6", "#a6da95", "#eed49f"],
+        ),
+        (
+            "catppuccin-mocha",
+            ["#b4befe", "#fab387", "#cba6f7", "#a6e3a1", "#f9e2af"],
+        ),
+    ];
+    for (name, expected) in catppuccin {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let actual = tool_tokens.map(|token| palette.resolve(&Token::new(token)).foreground);
+        let expected = expected.map(hex_color);
+        assert_eq!(actual, expected, "{name} Catppuccin tool tokens");
+    }
+
+    let custom = std::collections::BTreeMap::from([(
+        "custom-tools".to_string(),
+        json!({"colors": {
+            "tool.read": "#123456",
+            "diff.addedEmphasis": "#010203",
+        }}),
+    )]);
+    let session = ThemeSession::load(
+        custom,
+        Some("custom-tools".to_string()),
+        None,
+        ColorCapability::TrueColor,
+    );
+    assert_eq!(
+        session
+            .palette()
+            .resolve(&Token::new(tokens::TOOL_READ))
+            .foreground,
+        hex_color("#123456")
+    );
+    assert_eq!(
+        session
+            .palette()
+            .resolve(&Token::new(tokens::DIFF_ADDED_EMPHASIS))
+            .background,
+        hex_color("#010203")
+    );
+    assert_eq!(
+        session.palette().resolve(&Token::new(tokens::TOOL_SHELL)),
+        ResolvedStyle::default(),
+        "custom themes keep missing-token fallback"
+    );
+}
+
+#[tokio::test]
+async fn bundled_themes_separate_inline_code_from_neutral_fenced_code() {
+    let loaded = load_themes(None).await;
+    let definitions = loaded.theme_definitions();
+    for (name, block_color, inline_color) in bundled_markdown_colors() {
+        let mut catalog = ThemeCatalog::new(definitions.clone());
+        let styles = catalog
+            .resolve(name)
+            .unwrap_or_else(|error| panic!("{name} resolves: {error}"));
+        assert!(
+            styles.contains_key(tokens::MARKDOWN_INLINE_CODE),
+            "{name} explicitly defines markdown.inlineCode"
+        );
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let block = palette.resolve(&Token::new(tokens::MARKDOWN_CODE));
+        let inline = palette.resolve(&Token::new(tokens::MARKDOWN_INLINE_CODE));
+        assert_eq!(block.foreground, block_color, "{name} markdown.code");
+        assert_eq!(
+            inline.foreground, inline_color,
+            "{name} markdown.inlineCode"
+        );
+        assert_ne!(
+            inline.foreground, block.foreground,
+            "{name} inline code must separate from fenced code"
+        );
+        if name == "terminal" {
+            continue;
+        }
+        let background = palette
+            .resolve(&Token::new("message.userBackground"))
+            .background;
+        let ratio = contrast_ratio(inline.foreground.clone(), background);
+        if name == "catppuccin-latte" {
+            assert!(
+                ratio >= 2.4,
+                "{name} exact Pi peach inline contrast {ratio:.2}"
+            );
+        } else {
+            assert!(ratio >= 3.0, "{name} inline code contrast {ratio:.2} < 3.0");
+        }
+    }
+}
+
+#[test]
+fn user_themes_without_inline_code_fall_back_to_fenced_code() {
+    let definitions = std::collections::BTreeMap::from([
+        (
+            "custom-fallback".to_string(),
+            json!({"colors": {"markdown.code": "#123456"}}),
+        ),
+        (
+            "custom-explicit".to_string(),
+            json!({"colors": {
+                "markdown.code": "#123456",
+                "markdown.inlineCode": "#654321",
+            }}),
+        ),
+    ]);
+    let fallback = ThemeSession::load(
+        definitions.clone(),
+        Some("custom-fallback".to_string()),
+        None,
+        ColorCapability::TrueColor,
+    );
+    assert_eq!(
+        fallback
+            .palette()
+            .resolve(&Token::new(tokens::MARKDOWN_INLINE_CODE))
+            .foreground,
+        hex_color("#123456"),
+        "missing markdown.inlineCode uses the theme's markdown.code"
+    );
+    let explicit = ThemeSession::load(
+        definitions,
+        Some("custom-explicit".to_string()),
+        None,
+        ColorCapability::TrueColor,
+    );
+    assert_eq!(
+        explicit
+            .palette()
+            .resolve(&Token::new(tokens::MARKDOWN_CODE))
+            .foreground,
+        hex_color("#123456")
+    );
+    assert_eq!(
+        explicit
+            .palette()
+            .resolve(&Token::new(tokens::MARKDOWN_INLINE_CODE))
+            .foreground,
+        hex_color("#654321")
+    );
+}
+
+#[tokio::test]
+async fn rendered_inline_markdown_resolves_theme_colors_with_wrapping_and_streaming() {
+    let loaded = load_themes(None).await;
+    let definitions = loaded.theme_definitions();
+    let style = MarkdownStyle::default();
+    assert_eq!(
+        style.inline_code.token,
+        Token::new(tokens::MARKDOWN_INLINE_CODE)
+    );
+    assert_eq!(style.code_block.token, Token::new(tokens::MARKDOWN_CODE));
+    let source = "Intro `inline alpha` and `wrapped inline code crosses the margin` end.\n\n```\nplain fenced block\n```\n\n```rust\nfn main() { let x = \"text\"; }\n```\n";
+    let width = 26;
+    let rendered = render(source, width, &style);
+    let inline_spans: Vec<_> = rendered
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.token == Token::new(tokens::MARKDOWN_INLINE_CODE))
+        .collect();
+    assert!(
+        inline_spans.len() >= 3,
+        "inline code should render across a wrapped line: {inline_spans:?}"
+    );
+    assert!(inline_spans.iter().any(|span| span.text.contains("alpha")));
+    assert!(
+        inline_spans
+            .iter()
+            .any(|span| span.text.contains("wrapped"))
+    );
+    let block_spans: Vec<_> = rendered
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.token == Token::new(tokens::MARKDOWN_CODE))
+        .collect();
+    assert!(
+        block_spans
+            .iter()
+            .any(|span| span.text.contains("plain fenced block"))
+    );
+    let all_spans: Vec<_> = rendered.iter().flat_map(|line| &line.spans).collect();
+    assert!(
+        all_spans
+            .iter()
+            .any(|span| span.token == Token::new(tokens::SYNTAX_KEYWORD))
+    );
+    assert!(
+        all_spans
+            .iter()
+            .any(|span| span.token == Token::new(tokens::SYNTAX_STRING))
+    );
+
+    for (name, block_color, inline_color) in bundled_markdown_colors() {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        for span in &inline_spans {
+            assert_eq!(
+                palette.resolve(&span.token).foreground,
+                inline_color,
+                "{name} rendered inline span {:?}",
+                span.text
+            );
+        }
+        for span in &block_spans {
+            assert_eq!(
+                palette.resolve(&span.token).foreground,
+                block_color,
+                "{name} rendered fenced span {:?}",
+                span.text
+            );
+        }
+        if now_or_never_name_is_catppuccin(name) {
+            let mut stream = MarkdownStream::new(style.clone());
+            let mut streamed = Vec::new();
+            for end in 1..=source.len() {
+                if !source.is_char_boundary(end) {
+                    continue;
+                }
+                let update = stream.update(&source[..end], width);
+                streamed.extend(update.committed);
+            }
+            streamed.extend(stream.finish(source, width));
+            assert_eq!(streamed, rendered, "{name} streaming layout");
+            let streamed_inline: Vec<_> = streamed
+                .iter()
+                .flat_map(|line| &line.spans)
+                .filter(|span| span.token == Token::new(tokens::MARKDOWN_INLINE_CODE))
+                .collect();
+            assert_eq!(streamed_inline.len(), inline_spans.len(), "{name}");
+            for span in streamed_inline {
+                assert_eq!(
+                    palette.resolve(&span.token).foreground,
+                    inline_color,
+                    "{name} streamed inline span {:?}",
+                    span.text
+                );
+            }
+        }
+    }
+}
+
+fn now_or_never_name_is_catppuccin(name: &str) -> bool {
+    name.starts_with("catppuccin-")
+}
+
+#[tokio::test]
+async fn bundled_themes_use_primary_text_for_user_messages() {
+    let loaded = load_themes(None).await;
+    let definitions = loaded.theme_definitions();
+    for name in BUNDLED_THEME_NAMES {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let user = palette.resolve(&Token::new(tokens::MESSAGE_USER));
+        let primary = palette.resolve(&Token::new(tokens::TEXT_PRIMARY));
+        assert_eq!(user.foreground, primary.foreground, "{name} message.user");
+    }
+}
+
+#[tokio::test]
+async fn catppuccin_roles_match_pi_reference_and_source_palette_colors() {
+    let loaded = load_themes(None).await;
+    let definitions = loaded.theme_definitions();
+    let expected = [
+        (
+            "catppuccin-latte",
+            "#4c4f69",
+            "#8839ef",
+            "#acb0be",
+            "#df8e1d",
+            "#f7f7f9",
+            "#f0f7ee",
+            "#fbecef",
+            "#c5dac8",
+            "#e2bdcb",
+            "#accfaa",
+            "#df9daf",
+        ),
+        (
+            "catppuccin-frappe",
+            "#c6d0f5",
+            "#ca9ee6",
+            "#626880",
+            "#e5c890",
+            "#414559",
+            "#434d51",
+            "#4d4050",
+            "#424d4b",
+            "#4f3d4a",
+            "#556657",
+            "#6c4a55",
+        ),
+        (
+            "catppuccin-macchiato",
+            "#cad3f5",
+            "#c6a0f6",
+            "#5b6078",
+            "#eed49f",
+            "#363a4f",
+            "#394449",
+            "#443649",
+            "#394544",
+            "#473544",
+            "#4e6153",
+            "#664454",
+        ),
+        (
+            "catppuccin-mocha",
+            "#cdd6f4",
+            "#cba6f7",
+            "#585b70",
+            "#f9e2af",
+            "#313244",
+            "#343e40",
+            "#402f42",
+            "#34413e",
+            "#442f3f",
+            "#4a5f50",
+            "#654053",
+        ),
+    ];
+    for (
+        name,
+        text,
+        accent,
+        border,
+        syntax_type,
+        pending_bg,
+        success_bg,
+        error_bg,
+        added_bg,
+        removed_bg,
+        added_emphasis,
+        removed_emphasis,
+    ) in expected
+    {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let foreground = |token: &str| palette.resolve(&Token::new(token)).foreground.clone();
+        let background = |token: &str| palette.resolve(&Token::new(token)).background.clone();
+        for token in [
+            tokens::TEXT_PRIMARY,
+            tokens::MESSAGE_USER,
+            tokens::MARKDOWN_CODE,
+        ] {
+            assert_eq!(foreground(token), hex_color(text), "{name} {token}");
+        }
+        for token in [tokens::ACCENT, tokens::COMPOSER_PROMPT] {
+            assert_eq!(foreground(token), hex_color(accent), "{name} {token}");
+        }
+        assert_eq!(
+            foreground(tokens::COMPOSER_BORDER),
+            hex_color(border),
+            "{name} composer.border"
+        );
+        assert_eq!(
+            foreground(tokens::SYNTAX_TYPE),
+            hex_color(syntax_type),
+            "{name} syntax.type"
+        );
+        for (token, expected) in [
+            ("tool.pendingBackground", pending_bg),
+            ("tool.successBackground", success_bg),
+            ("tool.errorBackground", error_bg),
+            (tokens::DIFF_ADDED_BACKGROUND, added_bg),
+            (tokens::DIFF_REMOVED_BACKGROUND, removed_bg),
+            (tokens::DIFF_ADDED_EMPHASIS, added_emphasis),
+            (tokens::DIFF_REMOVED_EMPHASIS, removed_emphasis),
+        ] {
+            assert_eq!(background(token), hex_color(expected), "{name} {token}");
+        }
+    }
 }
 
 fn hex_color(value: &str) -> Color {
@@ -253,7 +801,8 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
             [
                 ("markdown.heading", "#cba6f7"),
                 ("markdown.link", "#89b4fa"),
-                ("markdown.code", "#fab387"),
+                ("markdown.code", "#cdd6f4"),
+                ("markdown.inlineCode", "#fab387"),
                 ("text.muted", "#9399b2"),
                 ("syntax.keyword", "#cba6f7"),
                 ("syntax.string", "#a6e3a1"),
@@ -267,7 +816,8 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
             [
                 ("markdown.heading", "#9a6700"),
                 ("markdown.link", "#0969da"),
-                ("markdown.code", "#8250df"),
+                ("markdown.code", "#1f2328"),
+                ("markdown.inlineCode", "#8250df"),
                 ("text.muted", "#6e7781"),
                 ("syntax.keyword", "#0969da"),
                 ("syntax.string", "#1a7f37"),
@@ -282,6 +832,77 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
             let style = resolve_style(definitions.clone(), name, ColorCapability::TrueColor, token);
             assert_eq!(style.foreground, hex_color(color), "{name} {token}");
         }
+    }
+}
+
+#[tokio::test]
+async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_colors() {
+    let loaded = load_default_ui().await;
+    let component = loaded
+        .ui_component("markdown")
+        .expect("bundled markdown hook");
+    assert_eq!(component.owner(), Some("bundled.preset.default"));
+    let value = loaded
+        .invoke_ui_component(&component, vec![json!({})], None)
+        .await
+        .expect("bundled markdown hook returns style choices");
+    let style = parse_style_choices(&value).expect("bundled markdown style parses");
+    assert_eq!(
+        style.inline_code.token,
+        Token::new(tokens::MARKDOWN_INLINE_CODE)
+    );
+    assert_eq!(style.code_block.token, Token::new(tokens::MARKDOWN_CODE));
+    assert_eq!(style.inline_code.attributes, Attributes::NONE);
+    assert_eq!(style.code_block.attributes, Attributes::NONE);
+
+    let rendered = render(
+        "Intro `inline token` end.\n\n```\nfenced token\n```\n",
+        40,
+        &style,
+    );
+    let inline_spans: Vec<_> = rendered
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.token == Token::new(tokens::MARKDOWN_INLINE_CODE))
+        .collect();
+    let block_spans: Vec<_> = rendered
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.token == Token::new(tokens::MARKDOWN_CODE))
+        .collect();
+    assert!(
+        inline_spans
+            .iter()
+            .any(|span| span.text.contains("inline token")),
+        "rendered inline code keeps semantic token: {rendered:?}"
+    );
+    assert!(
+        block_spans
+            .iter()
+            .any(|span| span.text.contains("fenced token")),
+        "rendered fenced code keeps semantic token: {rendered:?}"
+    );
+
+    let definitions = loaded.theme_definitions();
+    for (name, expected_block, expected_inline) in bundled_markdown_colors() {
+        let session = ThemeSession::load(
+            definitions.clone(),
+            Some(name.to_string()),
+            None,
+            ColorCapability::TrueColor,
+        );
+        let palette = session.palette();
+        let resolved_inline = palette.resolve(&inline_spans[0].token).foreground;
+        let resolved_block = palette.resolve(&block_spans[0].token).foreground;
+        assert_eq!(
+            resolved_inline, expected_inline,
+            "{name} bundled preset inline"
+        );
+        assert_eq!(
+            resolved_block, expected_block,
+            "{name} bundled preset fenced"
+        );
+        assert_ne!(resolved_inline, resolved_block, "{name} inline vs fenced");
     }
 }
 
@@ -390,46 +1011,46 @@ async fn bundled_theme_families_preserve_exact_upstream_stops_and_diff_backgroun
         (
             "catppuccin-latte",
             "#4c4f69",
-            "#1e66f5",
+            "#8839ef",
             "#40a02b",
             "#d20f39",
             "#8839ef",
             "#179299",
-            "#c5dec5",
-            "#e8bbc8",
+            "#c5dac8",
+            "#e2bdcb",
         ),
         (
             "catppuccin-frappe",
             "#c6d0f5",
-            "#8caaee",
+            "#ca9ee6",
             "#a6d189",
             "#e78284",
             "#ca9ee6",
             "#81c8be",
-            "#485353",
-            "#554452",
+            "#424d4b",
+            "#4f3d4a",
         ),
         (
             "catppuccin-macchiato",
             "#cad3f5",
-            "#8aadf4",
+            "#c6a0f6",
             "#a6da95",
             "#ed8796",
             "#c6a0f6",
             "#8bd5ca",
-            "#3e4b4c",
-            "#4c3a4c",
+            "#394544",
+            "#473544",
         ),
         (
             "catppuccin-mocha",
             "#cdd6f4",
-            "#89b4fa",
+            "#cba6f7",
             "#a6e3a1",
             "#f38ba8",
             "#cba6f7",
             "#94e2d5",
-            "#394545",
-            "#493446",
+            "#34413e",
+            "#442f3f",
         ),
         (
             "tokyo-night",
@@ -718,7 +1339,7 @@ fn session_precedence_falls_back_with_diagnostics_and_adapts_every_capability() 
         fallback
             .diagnostics()
             .iter()
-            .any(|line| line.contains("init.luau"))
+            .any(|line| line.contains("init.lua"))
     );
 
     let no_themes = ThemeSession::load(
@@ -793,6 +1414,35 @@ fn preference_round_trip_is_explicit_and_diagnostics_keep_malformed_file() {
         "{not json",
         "malformed preference is diagnosed without overwriting"
     );
+}
+
+#[test]
+fn theme_preference_persists_under_config_root_only() {
+    let temp = tempfile::tempdir().expect("temp root");
+    let base = temp.path();
+    let paths = AppPaths::resolve_from(
+        Some(base.join("config-base").as_os_str()),
+        Some(base.join("data-base").as_os_str()),
+        Some(base.join("cache-base").as_os_str()),
+        None,
+    )
+    .expect("resolved roots");
+
+    save_preference(&paths.config, "catppuccin").expect("save selection");
+    assert_eq!(
+        load_preference(&paths.config),
+        (Some("catppuccin".to_string()), None)
+    );
+    let path = preference_path(&paths.config);
+    assert_eq!(path, base.join("config-base/mote/theme.json"));
+    assert!(!base.join("data-base").exists());
+    assert!(!base.join("cache-base").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "theme preference is private like settings");
+    }
 }
 
 #[test]
@@ -1468,7 +2118,7 @@ async fn slash_theme_cancels_confirms_and_restarts_every_bundled_variant() {
 
 #[test]
 fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
-    let catppuccin = include_str!("../bundled/ui/themes/catppuccin.luau");
+    let catppuccin = include_str!("../bundled/ui/themes/catppuccin.lua");
     assert!(catppuccin.contains(
         "https://github.com/catppuccin/palette at 07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd"
     ));
@@ -1476,7 +2126,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(catppuccin.contains("third_party/themes/catppuccin/"));
     assert!(catppuccin.contains("mote.register_theme"));
 
-    let tokyo = include_str!("../bundled/ui/themes/tokyo-night.luau");
+    let tokyo = include_str!("../bundled/ui/themes/tokyo-night.lua");
     assert!(tokyo.contains(
         "https://github.com/folke/tokyonight.nvim at 590951094a8f0b422b17c45788500fd719de86aa"
     ));
@@ -1485,7 +2135,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(tokyo.contains("third_party/themes/tokyo-night/"));
     assert!(tokyo.contains("mote.register_theme"));
 
-    let rose_pine = include_str!("../bundled/ui/themes/rose-pine.luau");
+    let rose_pine = include_str!("../bundled/ui/themes/rose-pine.lua");
     assert!(rose_pine.contains(
         "https://github.com/rose-pine/palette at 92af52b465ab6e47437aca223c9b8d3009a2023b"
     ));

@@ -23,7 +23,7 @@
 //! is [`FailureClass::Transient`]; nothing stored is
 //! [`FailureClass::Unavailable`]. Provider text is never copied into a
 //! failure message — only the sanitized provider code and a static
-//! message — so secrets cannot reach diagnostics, history, or Luau.
+//! message — so secrets cannot reach diagnostics, history, or Lua.
 
 use std::collections::HashMap;
 use std::path::Path;

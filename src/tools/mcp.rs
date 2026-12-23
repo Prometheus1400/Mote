@@ -8,8 +8,8 @@
 //! to a [`Definition`] under its qualified name; invocation parses
 //! the qualified name back to `(server, original)` and calls the
 //! server with the *original* name, under the caller's original
-//! Mote call id. Configuration and dynamic Luau filters apply to
-//! MCP definitions and dispatch exactly as to native/Luau tools
+//! Mote call id. Configuration and dynamic Lua filters apply to
+//! MCP definitions and dispatch exactly as to native/Lua tools
 //! (enforced by the registry in `src/tools.rs`, before this module
 //! is ever reached — a denied/filtered call produces zero server
 //! invocations).
@@ -80,7 +80,7 @@ impl McpToolRef {
     }
 
     /// `<server>__<original>`, the name the registry advertises and
-    /// the model/Luau/JS dispatches.
+    /// the model/Lua/JS dispatches.
     pub fn qualified_name(&self) -> String {
         qualify(&self.server, &self.original_name)
     }
@@ -130,7 +130,7 @@ pub struct DiscoveredTool {
 /// must honour `cancel` (rmcp request cancellation) and surface
 /// connection/server/malformed-data failures as `Err(..)` — never
 /// fabricate a success. The registry has already applied
-/// availability and Luau checks under the original Mote call id by
+/// availability and Lua checks under the original Mote call id by
 /// the time `invoke` runs, and keeps that id on the outcome.
 pub trait McpClient: Send + Sync {
     fn discover<'a>(

@@ -3,6 +3,7 @@
 Status: Accepted
 Date: 2026-12-20
 Decision maker: Kaleb
+Partial supersession: [Decision 0082](0082-lua54-extension-runtime.md) replaces bundled Luau source language and `.luau` filenames with Lua 5.4 and `.lua`; embedded release and development-source behavior remains accepted.
 
 ## Context
 

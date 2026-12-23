@@ -2,7 +2,7 @@
 //! 3B command registry to genuine life-cycle operations. Offline
 //! and deterministic: the model is a strict scripted queue (an
 //! unexpected attempt panics — command invocation must never
-//! consume a model attempt), plugins are real Luau files loaded
+//! consume a model attempt), plugins are real Lua files loaded
 //! through a real init, and every wait is bounded by a deadlock
 //! guard — no sleeps, no live models.
 
@@ -224,14 +224,14 @@ fn extension_kinds(records: &[Value]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Real Luau command through the headless: invocation is not a turn.
+// Real Lua command through the headless: invocation is not a turn.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn luau_command_invokes_without_turn_and_selection_is_exposed() {
+async fn lua_command_invokes_without_turn_and_selection_is_exposed() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/goaler.luau",
+        "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(call)
         mote.record_extension("goal-started", { args = call.arguments })
@@ -248,7 +248,7 @@ async fn luau_command_invokes_without_turn_and_selection_is_exposed() {
         end })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./goaler.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./goaler.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("noted", vec![]);
@@ -284,7 +284,7 @@ end }"#,
         InvokeOutcome::Unavailable
     );
 
-    // The real Luau handler runs with headless services and appends
+    // The real Lua handler runs with headless services and appends
     // its extension entry — without submitting a turn or consuming
     // a model attempt.
     assert_eq!(
@@ -437,14 +437,14 @@ async fn builtin_fork_compact_and_reload_run_genuine_operations() {
 async fn sole_plugin_replaces_builtin_fork() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/forker.luau",
+        "plugins/forker.lua",
         r#"return { setup = function()
     mote.register_command({ name = "fork", handler = function(call)
         mote.record_extension("forked", { at = call.arguments[1] })
     end })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./forker.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./forker.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("noted", vec![]);
@@ -480,13 +480,13 @@ async fn conflicting_fork_registrations_keep_builtin_and_route_diagnostics() {
     let fx = Fixture::new();
     for file in ["a", "b"] {
         fx.write(
-            &format!("plugins/{file}.luau"),
+            &format!("plugins/{file}.lua"),
             r#"return { setup = function()
     mote.register_command({ name = "fork", handler = function(_call) end })
 end }"#,
         );
     }
-    let init = fx.write("plugins/init.luau", r#"return { "./a.luau", "./b.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./a.lua", "./b.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("noted", vec![]);
@@ -536,14 +536,14 @@ end }"#,
 async fn shutdown_clears_registry_and_switch_installs_fresh_one() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/goaler.luau",
+        "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(_call)
         mote.record_extension("goal-started", {})
     end)
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./goaler.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./goaler.lua" }"#);
 
     let model = QueueModel::new();
     let hl = fx.headless(model.clone(), Some(init));
@@ -747,7 +747,7 @@ async fn port_ui_command_replaces_draft_and_errors_preserve_it() {
     use mote::terminal::SessionPort as _;
     let fx = Fixture::new();
     fx.write(
-        "plugins/front.luau",
+        "plugins/front.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(call)
         return "back"
@@ -761,7 +761,7 @@ async fn port_ui_command_replaces_draft_and_errors_preserve_it() {
         end })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./front.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./front.lua" }"#);
 
     // Empty model queue: any model attempt panics, proving no turn ran.
     let model = QueueModel::new();
@@ -891,7 +891,7 @@ async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
 
 /// Minimal custom store (one JSONL file per session) whose append
 /// fails at `FAIL_POS`, for the failing-idle-save test below.
-const FAILING_STORE_LUAU: &str = r#"
+const FAILING_STORE_LUA: &str = r#"
 local FAIL_POS = 3
 local sessions = {}
 local current = nil
@@ -963,9 +963,9 @@ end }
 #[tokio::test]
 async fn command_with_failing_idle_save_reports_save_fault() {
     let fx = Fixture::new();
-    fx.write("plugins/failstore.luau", FAILING_STORE_LUAU);
+    fx.write("plugins/failstore.lua", FAILING_STORE_LUA);
     fx.write(
-        "plugins/goaler.luau",
+        "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(call)
         mote.record_extension("goal-started", { args = call.arguments })
@@ -974,8 +974,8 @@ async fn command_with_failing_idle_save_reports_save_fault() {
 end }"#,
     );
     let init = fx.write(
-        "plugins/init.luau",
-        r#"return { "./failstore.luau", "./goaler.luau" }"#,
+        "plugins/init.lua",
+        r#"return { "./failstore.lua", "./goaler.lua" }"#,
     );
 
     let model = QueueModel::new();
@@ -1006,7 +1006,7 @@ end }"#,
 async fn concurrent_command_invocations_each_settle_their_own_append() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/pair.luau",
+        "plugins/pair.lua",
         r#"return { setup = function()
     mote.register_command("ga", function(call)
         mote.record_extension("ga-done", {})
@@ -1018,7 +1018,7 @@ async fn concurrent_command_invocations_each_settle_their_own_append() {
     end)
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./pair.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./pair.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("noted", vec![]);

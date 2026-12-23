@@ -1,7 +1,7 @@
 //! Phase 2E acceptance: the persistent headless lifecycle over the
-//! real Luau extension host + JSONL store. Offline and deterministic:
+//! real Lua extension host + JSONL store. Offline and deterministic:
 //! the model is a scripted queue (an unexpected attempt panics),
-//! saves are held/failed through a real Luau store plugin, and every
+//! saves are held/failed through a real Lua store plugin, and every
 //! wait is an explicit barrier with a deadlock guard — no sleeps.
 
 #[allow(dead_code, unused_imports)]
@@ -534,7 +534,7 @@ async fn lifecycle_create_list_resume_fork_reload_and_isolation() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. README swaps via real init.luau: tool, context manager, store.
+// 2. README swaps via real init.lua: tool, context manager, store.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -543,7 +543,7 @@ async fn plugin_read_tool_swap_via_real_init() {
     fx.write("work/README.md", TYPO_README);
     let readme_abs = fx.work.join("README.md");
     fx.write(
-        "plugins/reader.luau",
+        "plugins/reader.lua",
         &format!(
             r#"return {{ setup = function()
     mote.register_tool("read", function(_call)
@@ -554,7 +554,7 @@ end }}"#,
             readme_abs.display()
         ),
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./reader.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./reader.lua" }"#);
 
     let model = QueueModel::new();
 
@@ -585,7 +585,7 @@ async fn ambiguous_read_candidates_keep_native_tool() {
     fx.write("work/README.md", ALPHA);
     for (file, marker) in [("a", "reader-a"), ("b", "reader-b")] {
         fx.write(
-            &format!("plugins/{file}.luau"),
+            &format!("plugins/{file}.lua"),
             &format!(
                 r#"return {{ setup = function()
     mote.register_tool("read", function(_call) return "{marker}" end)
@@ -593,7 +593,7 @@ end }}"#
             ),
         );
     }
-    let init = fx.write("plugins/init.luau", r#"return { "./a.luau", "./b.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./a.lua", "./b.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
@@ -626,19 +626,19 @@ end }}"#
     // Two competing user editors: warn and keep the native tool,
     // in either declaration order.
     for order in [
-        ["./editor-a.luau", "./editor-b.luau"],
-        ["./editor-b.luau", "./editor-a.luau"],
+        ["./editor-a.lua", "./editor-b.lua"],
+        ["./editor-b.lua", "./editor-a.lua"],
     ] {
         let fx = Fixture::new();
         fx.write("work/README.md", ALPHA);
-        fx.write("plugins/editor-a.luau", &editor_source("EDITORA"));
-        fx.write("plugins/editor-b.luau", &editor_source("EDITORB"));
+        fx.write("plugins/editor-a.lua", &editor_source("EDITORA"));
+        fx.write("plugins/editor-b.lua", &editor_source("EDITORB"));
         let entries = order
             .iter()
             .map(|file| format!("{{ \"{file}\" }}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let init = fx.write("plugins/init.luau", &format!("return {{ {entries} }}"));
+        let init = fx.write("plugins/init.lua", &format!("return {{ {entries} }}"));
         let model = QueueModel::new();
         model.reply(
             "",
@@ -655,8 +655,8 @@ end }}"#
         let diagnostics = hl.diagnostics();
         assert!(
             diagnostics.iter().any(|d| d.message.contains("tool.edit")
-                && d.message.contains("./editor-a.luau")
-                && d.message.contains("./editor-b.luau")
+                && d.message.contains("./editor-a.lua")
+                && d.message.contains("./editor-b.lua")
                 && d.message.contains("keeping the native built-in tool")),
             "competing editors warn in either order: {diagnostics:?}"
         );
@@ -688,11 +688,11 @@ end }}"#
     // An explicit mote.use selection picks the winner outright.
     let fx = Fixture::new();
     fx.write("work/README.md", ALPHA);
-    fx.write("plugins/editor-a.luau", &editor_source("EDITORA"));
-    fx.write("plugins/editor-b.luau", &editor_source("EDITORB"));
+    fx.write("plugins/editor-a.lua", &editor_source("EDITORA"));
+    fx.write("plugins/editor-b.lua", &editor_source("EDITORB"));
     let init = fx.write(
-        "plugins/init.luau",
-        "mote.use(\"tool.edit\", \"./editor-b.luau\")\nreturn { { \"./editor-b.luau\" }, { \"./editor-a.luau\" } }",
+        "plugins/init.lua",
+        "mote.use(\"tool.edit\", \"./editor-b.lua\")\nreturn { { \"./editor-b.lua\" }, { \"./editor-a.lua\" } }",
     );
     let model = QueueModel::new();
     model.reply(
@@ -746,7 +746,7 @@ async fn custom_context_manager_swap_via_real_init() {
     let fx = Fixture::new();
     fx.write("work/README.md", TYPO_README);
     fx.write(
-        "plugins/manager.luau",
+        "plugins/manager.lua",
         r#"return { setup = function()
     mote.register_context({
         select = function(ctx)
@@ -761,7 +761,7 @@ async fn custom_context_manager_swap_via_real_init() {
     })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./manager.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./manager.lua" }"#);
 
     let model = QueueModel::new();
 
@@ -785,7 +785,7 @@ end }"#,
     within(hl.shutdown()).await;
 }
 
-/// A minimal but real Luau session store over `mote.store.io`
+/// A minimal but real Lua session store over `mote.store.io`
 /// (file "c-<id>.dat": header line + RecordData lines). `hold_pos`
 /// makes append of that position poll for a "release-hold" marker
 /// file in the store root (an explicit test gate); `fail_pos` makes
@@ -947,8 +947,8 @@ end }
 }
 
 fn custom_store_init(fx: &Fixture, hold: Option<u64>, fail: Option<u64>) -> PathBuf {
-    fx.write("plugins/store.luau", &custom_store_source(hold, fail));
-    fx.write("plugins/init.luau", r#"return { "./store.luau" }"#)
+    fx.write("plugins/store.lua", &custom_store_source(hold, fail));
+    fx.write("plugins/init.lua", r#"return { "./store.lua" }"#)
 }
 
 #[tokio::test]
@@ -1347,7 +1347,7 @@ async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
     // must end the turn before c2 (the edit) is ever dispatched.
     let init = custom_store_init(&fx, None, Some(2));
     fx.write(
-        "plugins/slow.luau",
+        "plugins/slow.lua",
         r#"return { setup = function()
     mote.register_tool("slowread", function(_call)
         while true do
@@ -1358,8 +1358,8 @@ async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
 end }"#,
     );
     fx.write(
-        "plugins/init.luau",
-        r#"return { "./store.luau", "./slow.luau" }"#,
+        "plugins/init.lua",
+        r#"return { "./store.lua", "./slow.lua" }"#,
     );
 
     let model = QueueModel::new();
@@ -1500,7 +1500,7 @@ async fn checks_listeners_nested_tools_and_completion_feedback() {
     fx.write("work/notes.txt", "a\n");
     fx.write("work/secret.txt", "shh\n");
     fx.write(
-        "plugins/guard.luau",
+        "plugins/guard.lua",
         r#"local review_done = false
 local edited = false
 return { setup = function()
@@ -1535,7 +1535,7 @@ return { setup = function()
     end, { type = "object", title = "WrapTool" })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./guard.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./guard.lua" }"#);
 
     let model = QueueModel::new();
     model.reply(
@@ -1614,7 +1614,7 @@ end }"#,
     assert!(
         lint_failures
             .iter()
-            .all(|d| d.owner.as_deref() == Some("./guard.luau"))
+            .all(|d| d.owner.as_deref() == Some("./guard.lua"))
     );
     assert_eq!(hl.last_preparations(), 3);
     model.check_exhausted();
@@ -1638,7 +1638,7 @@ async fn transient_retry_reuses_prepared_request() {
     // so step 2 must see v2 — and its retry must reuse that exact
     // prepared request (no third contribution, no re-preparation).
     fx.write(
-        "plugins/guidance.luau",
+        "plugins/guidance.lua",
         r#"local calls = 0
 local edited = false
 return { setup = function()
@@ -1654,7 +1654,7 @@ return { setup = function()
     end)
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./guidance.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./guidance.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
@@ -1808,7 +1808,7 @@ impl Appender for RecordingAppender {
 async fn reload_cancels_pending_idle_callback() {
     let fx = Fixture::new();
     fx.write(
-        "plugins/blocker.luau",
+        "plugins/blocker.lua",
         r#"local calls = 0
 return { setup = function()
     mote.provide("blocker", {
@@ -1825,7 +1825,7 @@ return { setup = function()
     })
 end }"#,
     );
-    let init = fx.write("plugins/init.luau", r#"return { "./blocker.luau" }"#);
+    let init = fx.write("plugins/init.lua", r#"return { "./blocker.lua" }"#);
 
     let model = QueueModel::new();
     model.reply("ready", vec![]);
@@ -1862,7 +1862,7 @@ end }"#,
     let request = InvokeRequest::new(
         host.generation(),
         host.cancel_token(),
-        "./blocker.luau",
+        "./blocker.lua",
         "blocker.block",
         CallbackKind::Export,
         vec![],
@@ -1918,7 +1918,7 @@ end }"#,
         let request = InvokeRequest::new(
             host.generation(),
             host.cancel_token(),
-            "./blocker.luau",
+            "./blocker.lua",
             "blocker.bump",
             CallbackKind::Export,
             vec![],
@@ -1953,7 +1953,7 @@ async fn missing_required_service_fails_open() {
     ] {
         let fx = Fixture::new();
         let init = fx.write(
-            "plugins/init.luau",
+            "plugins/init.lua",
             &format!(r#"return {{ {{ name = "{disabled}", enabled = false }} }}"#),
         );
         let model = QueueModel::new();

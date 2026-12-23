@@ -32,7 +32,7 @@ Session A already contains 96 entries. This example uses the [bundled manager](#
 
 | Component | Receives | Returns or guarantees |
 | --- | --- | --- |
-| Session runtime | User input, accepted assistant messages, tool outcomes and extension entries | Assigns order, tracks accepted and confirmed positions, and supplies instructions from the [Luau prompt builder](../decisions/0059-independent-prompt-builder.md) alongside a bounded history reader. |
+| Session runtime | User input, accepted assistant messages, tool outcomes and extension entries | Assigns order, tracks accepted and confirmed positions, and supplies instructions from the [Lua 5.4 prompt builder](../decisions/0059-independent-prompt-builder.md) alongside a bounded history reader. |
 | Session store | Ordered appends, range reads, open and fork requests | Confirms the saved position, returns requested records and preserves lineage. Reports failed or uncertain writes. |
 | Context manager | A reader, current model, [input budget and token estimator](#how-much-fits), [current instructions](../research/instructions.md) and optional prior state | Returns [ordered references and new messages](#what-the-manager-returns) and any reusable state it owns. Chooses what to fetch, summarize or omit. |
 | Agent loop and model layer | Prepared input and available tool definitions | The loop combines them. The model layer translates provider formats and preserves required metadata. |
@@ -42,7 +42,7 @@ Session A already contains 96 entries. This example uses the [bundled manager](#
 
 The proposed entry envelope carries a stable identity, position, kind and data. Include turn, step and call IDs where relevant. A completed assistant message retains its calls and provider metadata. Each tool result refers to the original call and carries [compact child records](../decisions/0038-nested-tool-visibility.md). An [extension entry](../decisions/0004-extension-history-entries.md) carries its owner and payload. Live token fragments and spinner updates need no separate history entries.
 
-The following Rust sketch shows what a context extension could request through the host. The session binds the reader to a session and an inclusive upper bound before invoking Luau.
+The following Rust sketch shows what a context extension could request through the host. The session binds the reader to a session and an inclusive upper bound before invoking Lua 5.4.
 
 ```rust
 struct At { session: SessionId, through: Position }
@@ -66,7 +66,7 @@ Suppose the selected model has a shared 128,000-token window. If tools and reque
 
 ### What the manager returns
 
-[Decision 0077](../decisions/0077-context-input.md) lets a manager mix new messages with original entries in any order. Suppose it wants to summarize the earlier debugging, retain the edit and include the assistant’s explanation. In this illustrative Luau sketch, `summary` constructs a new message.
+[Decision 0077](../decisions/0077-context-input.md) lets a manager mix new messages with original entries in any order. Suppose it wants to summarize the earlier debugging, retain the edit and include the assistant’s explanation. In this illustrative Lua 5.4 sketch, `summary` constructs a new message.
 
 ```lua
 return {
@@ -96,7 +96,7 @@ In the example, entry 97 summarizes entries through 96. A fork at 96 inherits th
 
 ### Bundled compaction policy
 
-[Decision 0044](../decisions/0044-bundled-compaction.md) gives the bundled Luau manager two triggers. It compacts automatically as input approaches the model’s limit. Users can also run `/compact` earlier. Both paths summarize older conversation and keep recent messages verbatim. The manager can [request the summary directly](model-layer-and-loop.md#direct-requests-from-luau) using just the entries it selects, without starting another turn.
+[Decision 0044](../decisions/0044-bundled-compaction.md) gives the bundled Lua 5.4 manager two triggers. It compacts automatically as input approaches the model’s limit. Users can also run `/compact` earlier. Both paths summarize older conversation and keep recent messages verbatim. The manager can [request the summary directly](model-layer-and-loop.md#direct-requests-from-lua-54) using just the entries it selects, without starting another turn.
 
 For example, after the explanation at 105, the user could run `/compact`. If the manager summarizes through 101, entry 106 can hold that summary. The model can use it alongside the original edit request, result and explanation. The reader can still retrieve the full text of entry 101. A fork at 101 excludes summary 106 because the summary was recorded later.
 
@@ -126,7 +126,7 @@ An existing session may depend on its original backend. [A missing required stor
 - Replace `edit` with a patch tool, then switch context managers. Verify both managers receive the same project instructions and patch guidance. Have the replacement omit the guidance and verify the tool system still supplies the patch tool’s definition.
 
 - Trigger automatic compaction near the limit and manual compaction earlier. Verify both preserve recent exchanges verbatim, leave original history readable and invoke only the selected manager.
-- Compare a warm continuation, cold resume and resume without a usable summary. Count bytes read, copied across the Luau boundary and sent to the model separately.
+- Compare a warm continuation, cold resume and resume without a usable summary. Count bytes read, copied across the Lua 5.4 boundary and sent to the model separately.
 - Fork at 101 after the parent has compacted past 103. Verify that the child sees the open checklist, the earlier read and no evidence of the later edit in its inherited context.
 - Replace the bundled manager with one that queries an external index. Run against sessions with and without bundled summaries. Verify zero bundled compaction calls, no required full-history read and no later parent material in a fork.
 - Swap only the context manager, then only the store on a fresh session. Verify that neither replacement requires changing the other component or rebuilding Rust.

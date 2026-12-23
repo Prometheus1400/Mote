@@ -2,7 +2,7 @@
 //! `ProviderClient` + `OpenAiDecoder` stack, driven entirely by the
 //! strict fixture [`StrictTransport`] in `tests/support/transport.rs`
 //! with synthetic credentials for both connections through one
-//! `ConfiguredCatalog`, real temporary tools, and a real `init.luau`.
+//! `ConfiguredCatalog`, real temporary tools, and a real `init.lua`.
 //! No network, no real credentials, no real model (ADR 0080).
 //!
 //! The same scripted task runs through the API-key account and the
@@ -1038,14 +1038,14 @@ async fn held_response_cancel_stops_without_retry_or_dispatch() {
 }
 
 // ---------------------------------------------------------------------------
-// Direct Luau model.request: text + usage, no tool/history/turn.
+// Direct Lua model.request: text + usage, no tool/history/turn.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn luau_direct_request_returns_text_and_usage_without_turn() {
+async fn lua_direct_request_returns_text_and_usage_without_turn() {
     let fx = Harness::new();
     fx.write_file(
-        "plugins/summary.luau",
+        "plugins/summary.lua",
         r#"return { setup = function()
     mote.register_command("summary", function(_call)
         local rep = mote.model.request({ input = {
@@ -1060,7 +1060,7 @@ async fn luau_direct_request_returns_text_and_usage_without_turn() {
     end, { description = "direct summary request" })
 end }"#,
     );
-    let init = fx.write_file("plugins/init.luau", r#"return { "./summary.luau" }"#);
+    let init = fx.write_file("plugins/init.lua", r#"return { "./summary.lua" }"#);
 
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
@@ -1090,7 +1090,7 @@ end }"#,
     let body_text = String::from_utf8_lossy(&seen[0].body);
     assert!(body_text.contains("Summarize the workspace."));
 
-    // History: empty — the direct request (asserted inside Luau
+    // History: empty — the direct request (asserted inside Lua
     // above) appended no user/assistant/tool/extension entries
     // and started no turn.
     let records = fx.records("s1");

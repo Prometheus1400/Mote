@@ -1,4 +1,4 @@
-//! Phase 6D release contracts: the SAME in-process Luau plugin
+//! Phase 6D release contracts: the SAME in-process Lua plugin
 //! (one `lookup` tool + one widget view) exercised against both
 //! adapters and both frontends, entirely offline (ADR 0080 —
 //! scripted fixtures only, no credentials, providers, or network):
@@ -155,11 +155,11 @@ impl Fx {
             init: PathBuf::new(),
             progress: Arc::new(Progress::default()),
         };
-        fx.write("plugins/broken.luau", BROKEN_PLUGIN);
-        fx.write("plugins/lookup-plugin.luau", LOOKUP_PLUGIN);
+        fx.write("plugins/broken.lua", BROKEN_PLUGIN);
+        fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
-            "plugins/init.luau",
-            r#"return { "./broken.luau", "./lookup-plugin.luau" }"#,
+            "plugins/init.lua",
+            r#"return { "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -936,7 +936,7 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     );
 
     let dir = TempDir::new().unwrap();
-    let status_path = dir.path().join("ui/status.luau");
+    let status_path = dir.path().join("ui/status.lua");
     std::fs::create_dir_all(status_path.parent().unwrap()).unwrap();
 
     let write_edited = |label: &str| {

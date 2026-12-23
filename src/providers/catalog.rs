@@ -195,7 +195,7 @@ struct Connection {
 ///
 /// [`AliasResolver`] serves the shared provider client (by alias for
 /// direct requests, by exact address for turn steps);
-/// [`ModelResolver`] serves the core/Luau-facing contract. Both are
+/// [`ModelResolver`] serves the core/Lua-facing contract. Both are
 /// exact: resolution never substitutes a neighbouring model or a
 /// different connection.
 #[derive(Clone, Debug, Default)]

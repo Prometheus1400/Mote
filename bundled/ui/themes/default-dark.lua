@@ -1,6 +1,10 @@
+---@class BundledDefaultDarkTheme
+---@field colors table<string, string>
+
 return {
     setup = function()
-        mote.register_theme("default-dark", {
+        ---@type BundledDefaultDarkTheme
+        local theme = {
             colors = {
                 ["text.primary"] = "#cdd6f4",
                 ["text.secondary"] = "#bac2de",
@@ -20,6 +24,11 @@ return {
                 ["tool.running"] = "#9399b2",
                 ["tool.success"] = "#9399b2",
                 ["tool.error"] = "#f38ba8",
+                ["tool.read"] = "#89b4fa",
+                ["tool.shell"] = "#fab387",
+                ["tool.edit"] = "#cba6f7",
+                ["tool.write"] = "#a6e3a1",
+                ["tool.codemode"] = "#f9e2af",
                 ["tool.pendingBackground"] = "#1e1e2e",
                 ["tool.successBackground"] = "#1e1e2e",
                 ["tool.errorBackground"] = "#1e1e2e",
@@ -27,15 +36,19 @@ return {
                 ["diff.removed"] = "#f38ba8",
                 ["diff.addedBackground"] = "#20302a",
                 ["diff.removedBackground"] = "#33212a",
+                ["diff.addedEmphasis"] = "#425d48",
+                ["diff.removedEmphasis"] = "#633c4a",
                 ["markdown.heading"] = "#cba6f7",
                 ["markdown.link"] = "#89b4fa",
-                ["markdown.code"] = "#fab387",
+                ["markdown.code"] = "#cdd6f4",
+                ["markdown.inlineCode"] = "#fab387",
                 ["syntax.keyword"] = "#cba6f7",
                 ["syntax.string"] = "#a6e3a1",
                 ["syntax.comment"] = "#6c7086",
                 ["syntax.function"] = "#89b4fa",
                 ["syntax.type"] = "#f9e2af",
             },
-        })
+        }
+        mote.register_theme("default-dark", theme)
     end,
 }

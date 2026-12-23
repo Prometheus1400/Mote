@@ -6,16 +6,16 @@
 //! the actual `run_terminal` over `PersistentHeadless`.
 //!
 //! Asserts, in order:
-//!   1. while the final reply is held, the live frame shows one
-//!      group (`2 tool calls` header) containing both calls with
+//!   1. while the final reply is held, the live frame shows the
+//!      read summary and standalone edit diff for both calls with
 //!      their settled outcomes, and the final text is absent;
 //!   2. after a terminal resize, the latest live frame is stable:
-//!      same group header and both outcomes, zero new committed
-//!      writes/lines from the resize itself;
-//!   3. after releasing the final text, the group is committed
-//!      exactly once (header + both outcome lines, before the
-//!      final text), with no duplicate committed per-tool lines
-//!      and no legacy per-call argument lines;
+//!      same rows and diff, zero new committed writes/lines from
+//!      the resize itself;
+//!   3. after releasing the final text, the rows and diff commit
+//!      exactly once in call order before the final text, with no
+//!      duplicate committed per-tool lines and no legacy per-call
+//!      argument lines;
 //!   4. both call identities reach the second model request.
 //!
 //! No sleeps: every wait is a bounded poll on an observable
@@ -50,8 +50,10 @@ use tokio::sync::Notify;
 const DEADLOCK: Duration = Duration::from_secs(30);
 
 const ALPHA_MARKER: &str = "alpha-marker-content";
-const EDIT_MARKER: &str = "Replaced 1 occurrence";
-const GROUP_HEADER: &str = "2 tool calls";
+const READ_PATH: &str = "alpha.txt";
+const EDIT_PATH: &str = "beta.txt";
+const EDIT_REMOVED: &str = "recieve";
+const EDIT_ADDED: &str = "receive";
 const FINAL_TEXT: &str = "group-final-text";
 // Seed (2) + user (1) + assistant calls reply (1) + two tool
 // outcomes (2) + assistant final text (1).
@@ -230,12 +232,12 @@ impl Fixture {
         std::fs::write(work.join("alpha.txt"), format!("{ALPHA_MARKER}\n")).unwrap();
         std::fs::write(work.join("beta.txt"), "I recieve updates.\n").unwrap();
         std::fs::write(
-            plugins.join("noop.luau"),
+            plugins.join("noop.lua"),
             "return { setup = function() end }\n",
         )
         .unwrap();
-        let init = plugins.join("init.luau");
-        std::fs::write(&init, "return { \"./noop.luau\" }\n").unwrap();
+        let init = plugins.join("init.lua");
+        std::fs::write(&init, "return { \"./noop.lua\" }\n").unwrap();
         let mut text = String::new();
         text.push_str(
             &json!({
@@ -349,33 +351,54 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
 
     wait_for(|| {
         gate.started.load(Ordering::SeqCst)
-            && latest_live_contains(&trace, GROUP_HEADER)
-            && latest_live_contains(&trace, ALPHA_MARKER)
-            && latest_live_contains(&trace, EDIT_MARKER)
+            && latest_live_contains(&trace, READ_PATH)
+            && latest_live_contains(&trace, EDIT_PATH)
+            && latest_live_contains(&trace, EDIT_REMOVED)
+            && latest_live_contains(&trace, EDIT_ADDED)
     })
     .await;
     let live_before = latest_live_frame(&trace).expect("live frame while final held");
     let committed_before_release = committed_lines(&trace);
     eprintln!(
-        "[group-trace] held: header_live={} alpha_live={} edit_live={} committed_alpha={} committed_edit={} final_committed={}",
-        count_containing(&live_before, GROUP_HEADER),
-        count_containing(&live_before, ALPHA_MARKER),
-        count_containing(&live_before, EDIT_MARKER),
-        count_containing(&committed_before_release, ALPHA_MARKER),
-        count_containing(&committed_before_release, EDIT_MARKER),
+        "[group-trace] held: read_live={} edit_live={} removed_live={} added_live={} committed_removed={} committed_added={} final_committed={}",
+        count_containing(&live_before, READ_PATH),
+        count_containing(&live_before, EDIT_PATH),
+        count_containing(&live_before, EDIT_REMOVED),
+        count_containing(&live_before, EDIT_ADDED),
+        count_containing(&committed_before_release, EDIT_REMOVED),
+        count_containing(&committed_before_release, EDIT_ADDED),
         count_containing(&committed_before_release, FINAL_TEXT),
     );
     assert_eq!(
-        count_containing(&live_before, GROUP_HEADER),
+        count_containing(&live_before, READ_PATH),
         1,
-        "one group header in live frame: {live_before:?}"
+        "one read summary in live frame: {live_before:?}"
+    );
+    assert_eq!(
+        count_containing(&live_before, EDIT_PATH),
+        1,
+        "one edit summary in live frame: {live_before:?}"
+    );
+    assert_eq!(
+        count_containing(&live_before, EDIT_REMOVED),
+        1,
+        "removed edit line visible live once: {live_before:?}"
+    );
+    assert_eq!(
+        count_containing(&live_before, EDIT_ADDED),
+        1,
+        "added edit line visible live once: {live_before:?}"
     );
     assert!(
-        live_before.iter().any(|line| line.contains("read")),
+        live_before
+            .iter()
+            .any(|line| line.contains("read") && line.contains(READ_PATH)),
         "read identity visible live: {live_before:?}"
     );
     assert!(
-        live_before.iter().any(|line| line.contains("edit")),
+        live_before
+            .iter()
+            .any(|line| line.contains("edit") && line.contains(EDIT_PATH)),
         "edit identity visible live: {live_before:?}"
     );
     assert_eq!(
@@ -392,9 +415,10 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     });
     wait_for(|| live_write_count(&trace) > lw0).await;
     wait_for(|| {
-        latest_live_contains(&trace, GROUP_HEADER)
-            && latest_live_contains(&trace, ALPHA_MARKER)
-            && latest_live_contains(&trace, EDIT_MARKER)
+        latest_live_contains(&trace, READ_PATH)
+            && latest_live_contains(&trace, EDIT_PATH)
+            && latest_live_contains(&trace, EDIT_REMOVED)
+            && latest_live_contains(&trace, EDIT_ADDED)
     })
     .await;
     let live_resized = latest_live_frame(&trace).expect("live frame after resize");
@@ -403,9 +427,24 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "post-resize live frame rewrapped to width 40: {live_resized:?}"
     );
     assert_eq!(
-        count_containing(&live_resized, GROUP_HEADER),
+        count_containing(&live_resized, READ_PATH),
         1,
-        "group header survives resize exactly once: {live_resized:?}"
+        "read summary survives resize exactly once: {live_resized:?}"
+    );
+    assert_eq!(
+        count_containing(&live_resized, EDIT_PATH),
+        1,
+        "edit summary survives resize exactly once: {live_resized:?}"
+    );
+    assert_eq!(
+        count_containing(&live_resized, EDIT_REMOVED),
+        1,
+        "removed edit line survives resize exactly once: {live_resized:?}"
+    );
+    assert_eq!(
+        count_containing(&live_resized, EDIT_ADDED),
+        1,
+        "added edit line survives resize exactly once: {live_resized:?}"
     );
     assert_eq!(
         committed_counts(&trace),
@@ -439,35 +478,41 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "final text committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, GROUP_HEADER),
+        count_containing(&committed, READ_PATH),
         1,
-        "group header committed exactly once: {committed:?}"
+        "read summary committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, ALPHA_MARKER),
+        count_containing(&committed, EDIT_PATH),
         1,
-        "alpha outcome committed exactly once (no per-tool duplicate): {committed:?}"
+        "edit summary committed exactly once (no per-tool duplicate): {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, EDIT_MARKER),
+        count_containing(&committed, EDIT_REMOVED),
         1,
-        "edit outcome committed exactly once (no per-tool duplicate): {committed:?}"
+        "removed edit line committed exactly once: {committed:?}"
+    );
+    assert_eq!(
+        count_containing(&committed, EDIT_ADDED),
+        1,
+        "added edit line committed exactly once: {committed:?}"
     );
     assert!(
         !committed.iter().any(|line| line.contains("\"path\"")),
         "no legacy per-call argument lines committed: {committed:?}"
     );
-    let header_at = position_of(&committed, GROUP_HEADER).expect("group header committed");
-    let alpha_at = position_of(&committed, ALPHA_MARKER).expect("alpha outcome committed");
-    let edit_at = position_of(&committed, EDIT_MARKER).expect("edit outcome committed");
+    let read_at = position_of(&committed, READ_PATH).expect("read summary committed");
+    let edit_at = position_of(&committed, EDIT_PATH).expect("edit summary committed");
+    let removed_at = position_of(&committed, EDIT_REMOVED).expect("removed edit line committed");
+    let added_at = position_of(&committed, EDIT_ADDED).expect("added edit line committed");
     let final_at = position_of(&committed, FINAL_TEXT).expect("final text committed");
     assert!(
-        header_at < alpha_at && header_at < edit_at,
-        "group rows follow their header: header@{header_at} alpha@{alpha_at} edit@{edit_at}"
+        read_at < edit_at && edit_at < removed_at && edit_at < added_at,
+        "group rows follow call and diff order: read@{read_at} edit@{edit_at} removed@{removed_at} added@{added_at}"
     );
     assert!(
-        alpha_at < final_at && edit_at < final_at,
-        "group committed before final text: alpha@{alpha_at} edit@{edit_at} final@{final_at}"
+        read_at < final_at && edit_at < final_at && added_at < final_at,
+        "group committed before final text: read@{read_at} edit@{edit_at} added@{added_at} final@{final_at}"
     );
 
     let captured = model.captured.lock().unwrap();

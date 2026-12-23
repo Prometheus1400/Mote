@@ -25,7 +25,7 @@ Astra 6.3 reviews the interfaces and verifies each gate. Use DeepSeek V4.1 Flash
 
 ### 7A · Make input independent of discovery
 
-Own `src/main.rs`, `src/launcher.rs` and the readiness contract in `src/contracts.rs`. Separate local model selection from asynchronous account validation and discovery. Start the interactive session with a local selection and an editable draft. Run discovery outside the terminal event loop. Validate before dispatch, including direct Luau requests and summaries. Keep explicit headless failures deterministic.
+Own `src/main.rs`, `src/launcher.rs` and the readiness contract in `src/contracts.rs`. Separate local model selection from asynchronous account validation and discovery. Start the interactive session with a local selection and an editable draft. Run discovery outside the terminal event loop. Validate before dispatch, including direct Lua 5.4 requests and summaries. Keep explicit headless failures deterministic.
 
 **Verified:** `cargo test --locked --bin mote` passed 24 tests. With fixture discovery held, the terminal echoed a draft and accepted submission without dispatch. Release triggered one request. Denial, cancellation and idle quit sent none. The full offline suite passed 558 tests.
 

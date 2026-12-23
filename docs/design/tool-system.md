@@ -2,13 +2,13 @@
 
 **Full access, bundled tools, nested visibility and availability accepted · 2026-12-20** · [Engineering overview](../engineering-spec.md) · [Source notes](../research/references/tool-execution.md#inputs-results-and-blocked-calls)
 
-> You install a better reader and a plugin that blocks reads of `.env`. A Luau tool called `review_changes` asks to read that file. Does your check still run? Can you see that it blocked the read?
+> You install a better reader and a plugin that blocks reads of `.env`. A Lua 5.4 tool called `review_changes` asks to read that file. Does your check still run? Can you see that it blocked the read?
 
 **Yes to both.** [Every running tool](../decisions/0010-nested-tool-calls.md) requests child calls through the tool system. The reviewer receives a denial. The replacement reader never opens the file. [Decision 0038](../decisions/0038-nested-tool-visibility.md) keeps the denied read inspectable under the review even when the review succeeds.
 
 ## Reusing another plugin’s code
 
-Prefer a Luau library or an [exported function](../decisions/0027-extension-communication.md) for shared logic. For example, a diff plugin can export `parse_diff(text)` for a reviewer to reuse. Calling the function creates no tool activity, and the export alone gives the model no access to it.
+Prefer a Lua 5.4 library or an [exported function](../decisions/0027-extension-communication.md) for shared logic. For example, a diff plugin can export `parse_diff(text)` for a reviewer to reuse. Calling the function creates no tool activity, and the export alone gives the model no access to it.
 
 Request a child tool when the operation itself should use the selected implementation, run its checks and produce an inspectable outcome. The visibility and availability rules below apply to those registered calls.
 
@@ -34,9 +34,9 @@ A plugin can reject an edit or ask for confirmation before returning its decisio
 
 ## Bundled coding tools
 
-Mote bundles native Rust definitions and handlers for `read`, `write`, `edit`, `shell` and `codemode` ([Decision 0070](../decisions/0070-native-tool-defaults.md)). Luau can replace any one of them. Native calls need no Luau wrapper. Rust provides file, process and JavaScript operations. The checked write remains public for alternative editors. Renderers can independently change presentation.
+Mote bundles native Rust definitions and handlers for `read`, `write`, `edit`, `shell` and `codemode` ([Decision 0070](../decisions/0070-native-tool-defaults.md)). Lua 5.4 can replace any one of them. Native calls need no Lua 5.4 wrapper. Rust provides file, process and JavaScript operations. The checked write remains public for alternative editors. Renderers can independently change presentation.
 
-Suppose `timeout = 5` appears under both `[client]` and `[server]`. A plain text editor could ask for more context. A TOML editor could use the section name. A Luau replacement can pick the target and build the new text itself. Rust checks the file against the original text before writing and reports a conflict if it changed. The read and write belong to one `edit` call. The [matching policy](../research/coding-tools.md) remains open.
+Suppose `timeout = 5` appears under both `[client]` and `[server]`. A plain text editor could ask for more context. A TOML editor could use the section name. A Lua 5.4 replacement can pick the target and build the new text itself. Rust checks the file against the original text before writing and reports a conflict if it changed. The read and write belong to one `edit` call. The [matching policy](../research/coding-tools.md) remains open.
 
 ## What crosses the boundary
 
@@ -72,7 +72,7 @@ enum Status { Succeeded, Rejected, Failed, Cancelled, Unresolved }
 
 The loop supplies the model’s original call ID for a top-level call. For a child, the proposed host interface accepts a name and arguments from the running parent. Rust assigns the child ID and attaches the parent, turn and cancellation scope. A listener observing an event gets no authority to start work.
 
-Configuration and dynamic Luau filters apply to native, Luau and MCP tools. Use the same rules for direct model definitions, JavaScript bindings and dispatch. The host checks availability again on execution, even for a caller that already knows a tool’s name. [Everywhere is the default](../decisions/0012-tool-availability.md). An outside-only editor is absent from script discovery. A script-only helper is absent from the model’s direct definitions. [Decision 0073](../decisions/0073-tool-exposure-and-children.md) makes Code Mode unavailable inside its own call chain, including indirect calls through other tools.
+Configuration and dynamic Lua 5.4 filters apply to native, Lua 5.4 and MCP tools. Use the same rules for direct model definitions, JavaScript bindings and dispatch. The host checks availability again on execution, even for a caller that already knows a tool’s name. [Everywhere is the default](../decisions/0012-tool-availability.md). An outside-only editor is absent from script discovery. A script-only helper is absent from the model’s direct definitions. [Decision 0073](../decisions/0073-tool-exposure-and-children.md) makes Code Mode unavailable inside its own call chain, including indirect calls through other tools.
 
 ## Follow three calls
 
@@ -91,7 +91,7 @@ Code Mode call `c1` runs a fresh in-process JavaScript runtime. The script reque
 
 [Code Mode](../decisions/0073-tool-exposure-and-children.md) is outside-only. A script cannot call it again through a child tool. When JavaScript returns, Mote stops accepting new calls from the script and waits for every admitted child, even an unawaited write. Cancellation still bounds the wait.
 
-A Luau reviewer can use the same facility. Its callback [yields while a child runs](../research/rust-luau-boundary.md#why-a-waiting-tool-must-give-way). Putting the child behind its waiting parent in the top-level queue would prevent either from finishing.
+A Lua 5.4 reviewer can use the same facility. Its callback [yields while a child runs](../research/rust-luau-boundary.md#why-a-waiting-tool-must-give-way). Putting the child behind its waiting parent in the top-level queue would prevent either from finishing.
 
 ### 3. An MCP issue lookup
 
@@ -127,7 +127,7 @@ The frontend chooses the layout. The host supplies the relationship between call
 ## Checks for implementation
 
 - Run a valid shell call directly and through Code Mode with the bundled defaults. Verify both start without prompting in terminal and headless sessions. Install a check that rejects the call and verify neither path starts the process.
-- Replace the reader once. Check that direct calls, a Luau reviewer and Code Mode all reach it. Block one path and verify no implementation runs for that request.
+- Replace the reader once. Check that direct calls, a Lua 5.4 reviewer and Code Mode all reach it. Block one path and verify no implementation runs for that request.
 - Let the reviewer handle a denied read and succeed. Check that the denial stays visible after resume without adding a second model result.
 - Finish two parallel reads in reverse order. Check parent IDs, one model result and the compact history after resume. Run headlessly and with a grouped view.
 - Block an MCP lookup from a script and verify that the server receives no call. Allow it and check that the caller receives the translated result.

@@ -231,7 +231,7 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
         "cache": scene["cache"],
         "stalled": scene["stalled"],
         "entries": entries,
-        "plugins": "bundled defaults (no init.luau)",
+        "plugins": "bundled defaults (no init.lua)",
         "spawn_to_first_prompt_ms": None,
         "spawn_to_sentinel_echo_ms": None,
         "sentinel_echo_latency_ms": None,
@@ -445,7 +445,7 @@ def report_environment(binary, tmp_root, width, height, entries, runs):
     print(f"terminal: real PTY pty.fork + crossterm/ratatui; TERM=xterm-256color; "
           f"size={width}x{height}")
     print(f"history_entries: {entries}")
-    print("plugins: bundled defaults (no init.luau)")
+    print("plugins: bundled defaults (no init.lua)")
 
 
 def main(argv):

@@ -1414,13 +1414,24 @@ mod terminal_management {
     }
 }
 
+fn isolated_mote_command(root: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mote"));
+    command
+        .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+        .env("XDG_DATA_HOME", root.join("xdg-data"))
+        .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+        .env("HOME", root.join("home"))
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENCODE_GO_API_KEY");
+    command
+}
+
 #[test]
 fn cli_list_models_returns_before_creating_any_session_store() {
     let root = TempDir::new().unwrap();
-    let xdg = root.path().join("xdg");
     let session_store = root.path().join("session-store");
-    std::fs::create_dir_all(&xdg).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mote"))
+    let output = isolated_mote_command(root.path())
         .args([
             "--models",
             "--store",
@@ -1428,11 +1439,6 @@ fn cli_list_models_returns_before_creating_any_session_store() {
             "--dir",
             root.path().to_str().unwrap(),
         ])
-        .env("XDG_DATA_HOME", &xdg)
-        .env("HOME", root.path())
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("OPENCODE_GO_API_KEY")
         .output()
         .expect("run mote --models");
     assert!(
@@ -1450,6 +1456,81 @@ fn cli_list_models_returns_before_creating_any_session_store() {
     assert!(
         !session_store.exists(),
         "--models must return before session store setup"
+    );
+}
+
+#[test]
+fn cli_list_models_test_is_isolated_from_hostile_ambient_xdg_dirs() {
+    let root = TempDir::new().unwrap();
+    let hostile = root.path().join("hostile");
+    let config = hostile.join("config");
+    let cache = hostile.join("cache");
+    let data = hostile.join("data");
+    let home = hostile.join("home");
+    for dir in [&config, &cache, &data, &home] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let settings = config.join("mote/settings.json");
+    let models_cache = cache.join("mote/models-cache.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(models_cache.parent().unwrap()).unwrap();
+    let settings_sentinel = b"{not json config sentinel";
+    let cache_sentinel = b"{not json cache sentinel";
+    let data_sentinel = b"hostile data sentinel";
+    std::fs::write(&settings, settings_sentinel).unwrap();
+    std::fs::write(&models_cache, cache_sentinel).unwrap();
+    let data_marker = data.join("sentinel");
+    std::fs::write(&data_marker, data_sentinel).unwrap();
+
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "cli_list_models_returns_before_creating_any_session_store",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("XDG_CACHE_HOME", &cache);
+    for key in ["PATH", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let output = command.output().expect("run isolated CLI test");
+    assert!(
+        output.status.success(),
+        "child test failed under hostile ambient XDG dirs:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&settings).unwrap(),
+        settings_sentinel,
+        "hostile ambient config sentinel changed"
+    );
+    assert_eq!(
+        std::fs::read(&models_cache).unwrap(),
+        cache_sentinel,
+        "hostile ambient cache sentinel changed"
+    );
+    assert_eq!(
+        std::fs::read(&data_marker).unwrap(),
+        data_sentinel,
+        "hostile ambient data sentinel changed"
+    );
+    assert!(
+        !data.join("mote").exists(),
+        "hostile ambient data root must not be used"
+    );
+    assert!(
+        !home.join(".config").exists()
+            && !home.join(".cache").exists()
+            && !home.join(".local").exists(),
+        "hostile ambient HOME must not be used"
     );
 }
 

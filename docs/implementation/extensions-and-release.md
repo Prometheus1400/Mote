@@ -2,7 +2,7 @@
 
 **Complete · 2026-12-22 · 547 offline tests passed, including 7 release contracts repeated in release mode** · [Delivery order](../implementation-plan.md#6-exercise-the-full-extension-and-provider-contracts) · [Extension host](../design/extension-host.md) · [Frontend](../design/frontend.md)
 
-Exercise public Luau contracts, add a second provider through the shared Rust crate and package a release that runs outside the source tree. Tests use scripted providers and fixture transports only, with no real model calls, live authentication or external services.
+Exercise public Lua 5.4 contracts, add a second provider through the shared Rust crate and package a release that runs outside the source tree. Tests use scripted providers and fixture transports only, with no real model calls, live authentication or external services.
 
 Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker.
 
@@ -10,13 +10,13 @@ Astra 6.3 gives 6A to a setup worker. After its interfaces compile, dispatch 6B 
 
 ## 6A · Host and release interfaces
 
-Own `src/contracts.rs`, `src/extensions/assets.rs`, the manifests and module declarations. Use phase 2’s plugin loader for both source locations. For each bundled ID, read embedded Luau source in release builds and disk source in development. User plugins still load from disk. Verify setup rollback, conflict warnings, cached discovery and a fresh VM after entering a fork.
+Own `src/contracts.rs`, `src/extensions/assets.rs`, the manifests and module declarations. Use phase 2’s plugin loader for both source locations. For each bundled ID, read embedded Lua 5.4 source in release builds and disk source in development. User plugins still load from disk. Verify setup rollback, conflict warnings, cached discovery and a fresh VM after entering a fork.
 
 Expose view registration, refresh requests and named actions through the public extension API. Keep session state in the session and editing state in Rust. Exercise pending callbacks during reload before handing the interface to 6B.
 
 ## 6B · Editor and extension views
 
-Own `src/frontend/composer.rs`, `src/frontend/views.rs`, `bundled/ui/` and `tests/support/extensions.rs`. Route each key through local shortcuts, focused input, global shortcuts and default behavior. Stop on a handled key or binding tie. Expose a shared draft, selection and grouped undo. Implement a fixture Vim plugin in Luau. Allow independent suggestion contributors and filters, then run one selected ranker.
+Own `src/frontend/composer.rs`, `src/frontend/views.rs`, `bundled/ui/` and `tests/support/extensions.rs`. Route each key through local shortcuts, focused input, global shortcuts and default behavior. Stop on a handled key or binding tie. Expose a shared draft, selection and grouped undo. Implement a fixture Vim plugin in Lua 5.4. Allow independent suggestion contributors and filters, then run one selected ranker.
 
 Use the [view contract](../design/frontend.md#what-a-view-returns). Cache unchanged views, redraw the live area and route actions against the displayed identity. Exercise these cases with captured input.
 
@@ -42,7 +42,7 @@ Launch the release binary from a fresh temporary directory with an isolated conf
 
 ## Exit evidence
 
-The same Luau `lookup` tool and widget ran headless and in the captured terminal with OpenAI Responses and Anthropic. Resize committed no extra rows. A broken plugin produced a diagnostic without leaving its tool or view registered. Editing a development asset changed the next VM; the embedded copy stayed fixed.
+The same Lua 5.4 `lookup` tool and widget ran headless and in the captured terminal with OpenAI Responses and Anthropic. Resize committed no extra rows. A broken plugin produced a diagnostic without leaving its tool or view registered. Editing a development asset changed the next VM; the embedded copy stayed fixed.
 
 OpenAI used a fixture transport. `genai` 0.7.7 does not expose an injectable Anthropic transport, so the tests checked request conversion and synthetic stream events separately. [Offline tests](../decisions/0080-offline-model-tests.md) leave the live wire protocol, authentication and service compatibility unverified.
 

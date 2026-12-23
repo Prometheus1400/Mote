@@ -55,7 +55,7 @@ The [frontend investigation](terminal-rendering.md#where-should-customization-st
 
 ## Registration conflicts
 
-The [extension host](../design/diagrams/README.md#mote-replaceable-behavior-draft) should warn when two plugins claim the same active role, naming the role and both plugins. Two listeners, two checks or an intentional replacement of a bundled default should coexist without a warning. Having two stores installed is fine when only one is selected.
+The [extension host](../design/architecture.md#how-extensions-participate) should warn when two plugins claim the same active role, naming the role and both plugins. Two listeners, two checks or an intentional replacement of a bundled default should coexist without a warning. Having two stores installed is fine when only one is selected.
 
 [Pi uses registration order](references/pi-extension-contracts.md#replacing-implementations) to resolve duplicate extension tools. [Mote selects a sole replacement automatically](../decisions/0042-select-replacements.md) and uses an explicit owner when several compete. The [editor example](../design/extension-host.md#selecting-a-replacement) illustrates the difference.
 

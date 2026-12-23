@@ -16,7 +16,7 @@ if (a.status !== 'succeeded' || b.status !== 'succeeded') return [a.status, b.st
 return a.content === b.content;
 ```
 
-Pass `--mcp 'github=["my-server","--stdio"]'` to launch a local server. Its `edit` tool is `github__edit`; native `edit` stays separate. `--hide-tool github__edit` blocks the server tool both directly and in scripts. Luau plugins can register `mote.tool_filter(function(info) return info.source ~= "mcp" end)` to exclude every MCP tool. Filters run at listing and dispatch; action checks run only at dispatch.
+Pass `--mcp 'github=["my-server","--stdio"]'` to launch a local server. Its `edit` tool is `github__edit`; native `edit` stays separate. `--hide-tool github__edit` blocks the server tool both directly and in scripts. Lua 5.4 plugins can register `mote.tool_filter(function(info) return info.source ~= "mcp" end)` to exclude every MCP tool. Filters run at listing and dispatch; action checks run only at dispatch.
 
 ## 5A · Extend the registry
 
@@ -29,7 +29,7 @@ invoke(parent_id, scope, name, args) -> child_id, progress, final outcome
 
 Astra 6.3 reviews the shared build. The same worker then updates `src/tools.rs` while separate workers implement 5B and 5C.
 
-Implement registration resolution, tool definitions and dispatch checks for native, Luau and MCP sources. Namespace MCP names with the server, such as `github__edit`, and keep source identity separate so a server tool cannot replace native `edit`. Apply configuration and dynamic filters consistently to direct definitions, Code Mode bindings and dispatch. Recheck availability at dispatch. Make Code Mode unavailable throughout its own descendant call chain, including indirect calls through another tool.
+Implement registration resolution, tool definitions and dispatch checks for native, Lua 5.4 and MCP sources. Namespace MCP names with the server, such as `github__edit`, and keep source identity separate so a server tool cannot replace native `edit`. Apply configuration and dynamic filters consistently to direct definitions, Code Mode bindings and dispatch. Recheck availability at dispatch. Make Code Mode unavailable throughout its own descendant call chain, including indirect calls through another tool.
 
 Test matching advertised and callable sets under one filter, a namespaced MCP collision that leaves native `edit` selected, and an indirect Code Mode rejection. Unknown or filtered tools, invalid arguments, rejected checks and cancellation return errors before disallowed work starts.
 
@@ -56,6 +56,6 @@ After 5A–5C the integration worker wires `src/session.rs` and `src/tools.rs` a
 On 2026-12-21 the working tree passed `cargo fmt --check`, `cargo check --locked --all-targets` and `cargo test --locked` (472 passed, none ignored). `cargo test --locked --test nested_tools` passed all nine tests in three consecutive runs. Cargo ran offline and the macOS sandbox denied outbound connections during tests.
 
 - [QuickJS tests](../../src/tools/codemode.rs) started two reads before releasing either. The second finished first; the parent waited for the first.
-- [Integration tests](../../tests/nested_tools.rs) held an unawaited MCP edit. Neither the parent result nor the next direct call appeared before release. A filtered server tool received zero invocations, and indirect recursion through Luau was rejected.
+- [Integration tests](../../tests/nested_tools.rs) held an unawaited MCP edit. Neither the parent result nor the next direct call appeared before release. A filtered server tool received zero invocations, and indirect recursion through Lua 5.4 was rejected.
 - The frontend saw a successful read and a denial. Both survived JSONL reopen. The next model request contained one parent result with no child records. A delayed child reported only to its original turn.
 - [MCP tests](../../src/tools/mcp.rs) used a local stdio process and an in-memory server. No hosted service or real model was exercised.

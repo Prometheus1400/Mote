@@ -1,12 +1,12 @@
 //! Session backend adapter: the selected backend is invoked through the
 //! host with owned DTOs, and [`BackendWriter`] adapts any
 //! [`SessionBackend`] to the append-only [`Store`] used by the session
-//! writer. The JSONL policy lives in `bundled/store/jsonl.luau` and uses
+//! writer. The JSONL policy lives in `bundled/store/jsonl.lua` and uses
 //! the `ByteStore` primitives exposed as `mote.store.io.*` (exclusive
 //! creation, listing, buffered reads at byte offsets, appends, sync
 //! returning the confirmed byte count).
 //!
-//! Luau contract: the selected backend owner exports
+//! Lua contract: the selected backend owner exports
 //! `store.list`, `store.create(id, directory)`, `store.open(id)`,
 //! `store.read(id, first, last)`, `store.fork(req)` and
 //! `store.append(record)` returning the DTOs in `crate::contracts`
@@ -32,16 +32,16 @@ use crate::contracts::{
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 
-pub struct LuauSessionBackend {
+pub struct LuaSessionBackend {
     host: HostHandle,
     owner: String,
     store_io: Option<Arc<dyn ByteStore>>,
     direct_model: Option<Arc<dyn DirectModel>>,
 }
 
-impl LuauSessionBackend {
-    pub fn new(host: HostHandle, owner: impl Into<String>) -> LuauSessionBackend {
-        LuauSessionBackend {
+impl LuaSessionBackend {
+    pub fn new(host: HostHandle, owner: impl Into<String>) -> LuaSessionBackend {
+        LuaSessionBackend {
             host,
             owner: owner.into(),
             store_io: None,
@@ -72,7 +72,7 @@ impl LuauSessionBackend {
     }
 }
 
-impl SessionBackend for LuauSessionBackend {
+impl SessionBackend for LuaSessionBackend {
     fn list(&self) -> Pending<'_, ResultOf<Vec<SessionDescriptor>>> {
         let host = self.host.clone();
         let req = self.request("store.list", CallbackKind::StoreList, vec![]);
@@ -187,7 +187,7 @@ pub fn bundled_with_root(root: &std::path::Path) -> Vec<(String, String)> {
 
 /// Byte/read counters snapshot for the rooted [`FileByteStore`]. Comparing
 /// a cold scan with a warm range read shows how much rescan work the
-/// Luau index avoids: cold open reads the whole file, warm reads only
+/// Lua index avoids: cold open reads the whole file, warm reads only
 /// the requested record ranges.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ByteStoreCounters {
@@ -237,7 +237,7 @@ struct OpenFile {
 /// are rejected), handles are issued only for files under the root, and
 /// `sync` flushes durably (`sync_all`) returning the confirmed byte
 /// length, so a confirmed length is always a contiguous durable prefix.
-/// Handles live until `close`; the Luau `mote.store.io` surface has no
+/// Handles live until `close`; the Lua `mote.store.io` surface has no
 /// close, so policy-opened handles live for the load's lifetime.
 /// Every filesystem operation runs on Tokio blocking pool via
 /// run_blocking, never inline on the async executor.
@@ -658,9 +658,9 @@ mod tests {
     use tempfile::TempDir;
 
     /// Load the real extension host with only the bundled store spec and
-    /// drive it through [`LuauSessionBackend`], exactly as production
-    /// wiring does. No test-only Luau shim.
-    async fn backend(store: Arc<FileByteStore>) -> (Loaded, LuauSessionBackend) {
+    /// drive it through [`LuaSessionBackend`], exactly as production
+    /// wiring does. No test-only Lua shim.
+    async fn backend(store: Arc<FileByteStore>) -> (Loaded, LuaSessionBackend) {
         let loaded = load_host(None, bundled()).await.unwrap();
         assert!(
             loaded.diagnostics.is_empty(),
@@ -669,7 +669,7 @@ mod tests {
         );
         assert_eq!(loaded.selected(ROLE_SESSION_STORE), Some(BUNDLED_OWNER));
         let backend =
-            LuauSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER).with_store_io(store);
+            LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER).with_store_io(store);
         (loaded, backend)
     }
 
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(specs[0].0, BUNDLED_OWNER);
         assert!(specs[0].1.contains("register_store"));
         let disk = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/store/jsonl.luau"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/store/jsonl.lua"),
         )
         .unwrap();
         assert_eq!(specs[0].1, disk);
@@ -793,7 +793,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn luau_policy_create_append_read_and_counters() {
+    async fn lua_policy_create_append_read_and_counters() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("store");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
@@ -895,7 +895,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn luau_policy_fork_boundaries_and_summaries() {
+    async fn lua_policy_fork_boundaries_and_summaries() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("store");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
@@ -1041,7 +1041,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn luau_policy_torn_tail_recovers() {
+    async fn lua_policy_torn_tail_recovers() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("sessions");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
@@ -1080,7 +1080,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn luau_policy_corrupt_interior_fails() {
+    async fn lua_policy_corrupt_interior_fails() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("sessions");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
@@ -1174,11 +1174,11 @@ mod tests {
     #[tokio::test]
     async fn direct_model_builder_attaches_to_store_requests() {
         let host = crate::runtime::spawn_owner(NullOwner);
-        let bare = LuauSessionBackend::new(host.clone(), "owner");
+        let bare = LuaSessionBackend::new(host.clone(), "owner");
         let req = bare.request("store.list", CallbackKind::StoreList, vec![]);
         assert!(req.services.direct_model.is_none());
 
-        let wired = LuauSessionBackend::new(host, "owner")
+        let wired = LuaSessionBackend::new(host, "owner")
             .with_direct_model(Arc::new(NullDirectModel) as Arc<dyn DirectModel>);
         let req = wired.request("store.list", CallbackKind::StoreList, vec![]);
         assert!(req.services.direct_model.is_some());

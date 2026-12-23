@@ -3,7 +3,7 @@
 //!
 //! Rust owns the shared editing state (decision 0026): the draft,
 //! cursor and selection (Unicode scalar indices), grouped undo/redo
-//! and the autocomplete menu. Luau extensions replace *interpretation*
+//! and the autocomplete menu. Lua extensions replace *interpretation*
 //! only: the selected editor (`composer.editor`) receives each key
 //! as one table argument through `Loaded::handle_editor_input` and
 //! replies with requested edits, an undo-group directive and an
@@ -1629,10 +1629,12 @@ pub struct ComposerPresentation {
     pub prompt: String,
     pub placeholder: String,
     pub cursor: String,
+    pub cursor_blink: bool,
     pub border: bool,
     pub border_glyph: String,
     pub max_rows: usize,
     pub menu_rows: usize,
+    pub gap_above: usize,
     pub menu_selected: String,
     pub menu_unselected: String,
     pub background: Option<String>,
@@ -1646,10 +1648,12 @@ impl Default for ComposerPresentation {
             prompt: "›".to_string(),
             placeholder: "Write a message…".to_string(),
             cursor: "▌".to_string(),
+            cursor_blink: false,
             border: true,
             border_glyph: "─".to_string(),
             max_rows: 6,
             menu_rows: 5,
+            gap_above: 0,
             menu_selected: "▌".to_string(),
             menu_unselected: " ".to_string(),
             background: None,
@@ -1705,6 +1709,11 @@ impl ComposerPresentation {
                 _ => return Err("composer field 'placeholder' must be a string".to_string()),
             };
         }
+        if let Some(value) = object.get("cursor_blink") {
+            config.cursor_blink = value
+                .as_bool()
+                .ok_or_else(|| "composer field 'cursor_blink' must be a boolean".to_string())?;
+        }
         if let Some(value) = object.get("border") {
             config.border = value
                 .as_bool()
@@ -1758,6 +1767,11 @@ impl ComposerPresentation {
         if let Some(value) = object.get("menu_rows") {
             config.menu_rows = value.as_u64().ok_or_else(|| {
                 "composer field 'menu_rows' must be a non-negative integer".to_string()
+            })? as usize;
+        }
+        if let Some(value) = object.get("gap_above") {
+            config.gap_above = value.as_u64().ok_or_else(|| {
+                "composer field 'gap_above' must be a non-negative integer".to_string()
             })? as usize;
         }
         if let Some(value) = object.get("markers") {
@@ -1872,10 +1886,12 @@ pub fn parse_composer_style(value: &Value) -> Result<ComposerStyle, String> {
                 "prompt",
                 "placeholder",
                 "cursor",
+                "cursor_blink",
                 "border",
                 "border_glyph",
                 "max_rows",
                 "menu_rows",
+                "gap_above",
                 "markers",
                 "tokens",
                 "background",
@@ -2138,7 +2154,7 @@ fn layout_width(grapheme: &str, column: usize) -> usize {
         return 4 - (column % 4);
     }
     if grapheme.chars().any(char::is_control) {
-        return super::styled::display_width(grapheme);
+        return crate::terminal::frontend::styled::display_width(grapheme);
     }
     unicode_width::UnicodeWidthStr::width(grapheme)
 }
@@ -2152,7 +2168,7 @@ fn layout_grapheme(grapheme: &str, column: usize) -> (String, usize) {
         .chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect();
-    let width = super::styled::display_width(&sanitized);
+    let width = crate::terminal::frontend::styled::display_width(&sanitized);
     (sanitized, width)
 }
 
@@ -2218,6 +2234,16 @@ impl Composer {
         width: usize,
         height: usize,
         presentation: &ComposerPresentation,
+    ) -> ComposerFrame {
+        self.styled_frame_with_cursor(width, height, presentation, true)
+    }
+
+    pub(crate) fn styled_frame_with_cursor(
+        &self,
+        width: usize,
+        height: usize,
+        presentation: &ComposerPresentation,
+        cursor_visible: bool,
     ) -> ComposerFrame {
         let width = width.max(1);
         let usable_height = height.max(1);
@@ -2294,7 +2320,7 @@ impl Composer {
         };
         let max_prefix = inner_width.saturating_sub(1);
         let prompt_prefix = truncate_width(&prompt, max_prefix);
-        let prompt_width = super::styled::display_width(&prompt_prefix);
+        let prompt_width = crate::terminal::frontend::styled::display_width(&prompt_prefix);
         let prefix_text = if prompt_prefix.is_empty() {
             String::new()
         } else if prompt_width + 1 <= max_prefix {
@@ -2302,7 +2328,7 @@ impl Composer {
         } else {
             prompt_prefix
         };
-        let prefix_width = super::styled::display_width(&prefix_text);
+        let prefix_width = crate::terminal::frontend::styled::display_width(&prefix_text);
         let continuation = " ".repeat(prefix_width);
         let content_width = inner_width.saturating_sub(prefix_width).max(1);
 
@@ -2310,7 +2336,12 @@ impl Composer {
         let char_len = draft.chars().count();
         let cursor_scalar = self.cursor.min(char_len);
         let selected_range = self.selected_range();
-        let cursor_width = super::styled::display_width(&cursor_glyph).max(1);
+        let cursor_width = crate::terminal::frontend::styled::display_width(&cursor_glyph).max(1);
+        let cursor_text = if cursor_visible {
+            cursor_glyph.clone()
+        } else {
+            " ".repeat(cursor_width)
+        };
 
         let layout = ComposerLayout::new(draft, content_width, cursor_scalar, cursor_width);
         self.layout_width.set(content_width);
@@ -2359,7 +2390,7 @@ impl Composer {
                 let mut cursor_seen = false;
                 for cell in row {
                     if cell.marker {
-                        cursor_span.push_str(&cursor_glyph);
+                        cursor_span.push_str(&cursor_text);
                         cursor_seen = true;
                     }
                 }
@@ -2407,7 +2438,7 @@ impl Composer {
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
                     run_token = presentation.tokens.cursor.clone();
                     run_selected = false;
-                    run_text.push_str(&cursor_glyph);
+                    run_text.push_str(&cursor_text);
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
                     continue;
                 }
@@ -2453,7 +2484,7 @@ impl Composer {
                 spans.push(Span::new(prefix.clone(), Token::new(token.clone())));
             }
             spans.push(Span::new(
-                cursor_glyph.clone(),
+                cursor_text.clone(),
                 Token::new(presentation.tokens.cursor.clone()),
             ));
             let line = StyledLine::new(spans);
@@ -2899,7 +2930,7 @@ pub fn command_argument_suggestions(
 }
 
 /// Dynamic argument completions through the command registry
-/// (static lists and Luau completers both answer here). The wiring
+/// (static lists and Lua completers both answer here). The wiring
 /// worker calls this on Tab / menu refresh for `/command` drafts.
 pub async fn command_argument_suggestions_dynamic(
     registry: &CommandRegistry,
@@ -2925,7 +2956,7 @@ pub async fn command_argument_suggestions_dynamic(
         .collect())
 }
 
-/// Test-only Luau fixtures live in `tests/support/` and are
+/// Test-only Lua fixtures live in `tests/support/` and are
 /// shared with integration tests; never compiled into
 /// production.
 #[cfg(test)]
@@ -2933,7 +2964,7 @@ pub async fn command_argument_suggestions_dynamic(
 pub(crate) mod editor_fixtures;
 
 // ---------------------------------------------------------------------------
-// Tests (offline: scripted Luau fixtures only, ADR 0080)
+// Tests (offline: scripted Lua fixtures only, ADR 0080)
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -3475,5 +3506,78 @@ end }
         assert_eq!(out, RouteOutcome::Submit);
         assert_eq!(c.take_draft(), "x");
         assert_eq!(c.draft(), "");
+    }
+
+    #[test]
+    fn cursor_blink_option_defaults_false_and_requires_a_boolean() {
+        let default = parse_composer_style(&json!({"prompt": "›"})).unwrap();
+        let ComposerStyle::Structured(default) = default else {
+            panic!("structured composer");
+        };
+        assert!(!default.cursor_blink);
+
+        let blinking = parse_composer_style(&json!({"cursor_blink": true})).unwrap();
+        let ComposerStyle::Structured(blinking) = blinking else {
+            panic!("structured composer");
+        };
+        assert!(blinking.cursor_blink);
+        assert!(
+            parse_composer_style(&json!({"cursor_blink": "yes"}))
+                .unwrap_err()
+                .contains("cursor_blink")
+        );
+    }
+
+    #[test]
+    fn hidden_cursor_preserves_geometry_and_keeps_public_frame_visible() {
+        let mut composer = Composer::new();
+        assert!(composer.replace_range(0, 0, "abc"));
+        let mut presentation = ComposerPresentation::default();
+        presentation.cursor = "▏".to_string();
+        let visible = composer.styled_frame(24, 6, &presentation);
+        let hidden = composer.styled_frame_with_cursor(24, 6, &presentation, false);
+
+        assert_eq!(hidden.cursor, visible.cursor);
+        assert_eq!(hidden.lines().len(), visible.lines().len());
+        assert!(
+            visible
+                .lines()
+                .iter()
+                .any(|line| line.plain_text().contains('▏'))
+        );
+        assert!(
+            !hidden
+                .lines()
+                .iter()
+                .any(|line| line.plain_text().contains('▏'))
+        );
+        for (visible, hidden) in visible.lines().iter().zip(hidden.lines()) {
+            assert_eq!(
+                crate::terminal::frontend::styled::display_width(&hidden.plain_text()),
+                crate::terminal::frontend::styled::display_width(&visible.plain_text())
+            );
+        }
+        let visible_row = &visible.content_rows[0];
+        let hidden_row = &hidden.content_rows[0];
+        assert_eq!(
+            hidden_row.plain_text(),
+            visible_row.plain_text().replace('▏', " ")
+        );
+        assert_eq!(hidden_row.spans.len(), visible_row.spans.len());
+        for (visible_span, hidden_span) in visible_row.spans.iter().zip(&hidden_row.spans) {
+            assert_eq!(hidden_span.token, visible_span.token);
+            assert_eq!(hidden_span.background, visible_span.background);
+            assert_eq!(hidden_span.text, visible_span.text.replace('▏', " "));
+        }
+        assert!(visible_row.spans.iter().any(|span| span.text == "▏"));
+        assert!(hidden_row.spans.iter().all(|span| !span.text.contains('▏')));
+
+        let public = composer.styled_frame(24, 6, &presentation);
+        assert!(
+            public
+                .lines()
+                .iter()
+                .any(|line| line.plain_text().contains('▏'))
+        );
     }
 }

@@ -26,6 +26,7 @@ use mote::contracts::{
     ResultOf, TurnId,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
+use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
 use mote::providers::catalog::management::ModelKey;
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
@@ -72,7 +73,9 @@ Options:
   --dir DIR            Working directory recorded for new sessions,
                        resolved to an absolute path (created if
                        needed; default: current directory).
-  --init PATH          Plugin init file (Luau { \"./plugin.luau\", ... }).
+  --init PATH          Plugin init file (Lua { \"./plugin.lua\", ... }).
+                       Defaults to $XDG_CONFIG_HOME/mote/init.lua
+                       (~/.config/mote/init.lua) when present.
   --home DIR           Plugin home directory.
   --mcp NAME=[\"program\",\"arg\",...]
                        Configure an MCP server over stdio;
@@ -96,8 +99,8 @@ Options:
                        chatgpt the id must be discovered for the
                        signed-in account.
   --login chatgpt      Browser sign-in for ChatGPT (siwc). The
-                       credential is stored in the per-user
-                       application store (XDG_DATA_HOME/mote or
+                       credential is stored in the per-user data
+                       directory ($XDG_DATA_HOME/mote or
                        ~/.local/share/mote), independent of this
                        project. Exits after sign-in unless
                        --connection/--model or --list-models are also
@@ -109,6 +112,14 @@ Options:
                        opening a session, refreshing discovery first.
                        --models is an alias.
   -h, --help           Print this usage and exit.
+
+Per-user files:
+  config  $XDG_CONFIG_HOME/mote or ~/.config/mote
+          settings.json, theme.json, init.lua
+  data    $XDG_DATA_HOME/mote or ~/.local/share/mote
+          ChatGPT accounts and private API-key credentials
+  cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
+          cached model catalogs
 ";
 
 /// An explicit production provider route ([`Cli::connection`]).
@@ -393,73 +404,8 @@ impl ModelResolver for ScriptedResolver {
     }
 }
 
-/// Per-user application store for production credentials, independent
-/// of any project directory: `$XDG_DATA_HOME/mote`, else
-/// `~/.local/share/mote`.
-fn usable_store_base(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let path = PathBuf::from(value.filter(|value| !value.is_empty())?);
-    if path.is_absolute()
-        && !path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        Some(path)
-    } else {
-        None
-    }
-}
-
-/// Resolve the per-user application store under an absolute
-/// `XDG_DATA_HOME` or `HOME`. Relative or `..`-containing values are
-/// never used, and there is no relative fallback: without an absolute
-/// base this is an error rather than a project-local store.
-fn application_store_dir_from(
-    xdg: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-) -> Result<PathBuf, String> {
-    if let Some(base) = usable_store_base(xdg) {
-        return Ok(base.join("mote"));
-    }
-    if let Some(home) = usable_store_base(home) {
-        return Ok(home.join(".local").join("share").join("mote"));
-    }
-    Err(
-        "cannot determine a private per-user application store directory; \
-         set XDG_DATA_HOME or HOME to an absolute path"
-            .to_string(),
-    )
-}
-
-fn application_store_dir() -> Result<PathBuf, String> {
-    application_store_dir_from(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-}
-
-/// Create only the *parent* of the resolved private store directory
-/// (the user's data directory, e.g. `~/.local/share` or
-/// `XDG_DATA_HOME`) when it is missing, so a fresh home works. The
-/// final `mote` component is never created here: siwc
-/// `PrivateFiles::open` creates it owner-only (0700 on Unix), and a
-/// directory we created with umask permissions would fail its
-/// privacy check.
-fn ensure_store_parent(dir: &Path) -> Result<(), String> {
-    let parent = dir
-        .parent()
-        .ok_or_else(|| "application store directory has no parent".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|error| {
-        format!(
-            "cannot create application store parent {}: {error}",
-            parent.display()
-        )
-    })
-}
-
-fn siwc_backend() -> Result<Arc<SiwcBackend>, String> {
-    let dir = application_store_dir()?;
-    ensure_store_parent(&dir)?;
-    SiwcBackend::private_files("mote", &dir)
+fn siwc_backend(data_root: &Path) -> Result<Arc<SiwcBackend>, String> {
+    SiwcBackend::private_files("mote", data_root)
         .map(Arc::new)
         .map_err(|failure| launcher::auth_message(&failure))
 }
@@ -505,8 +451,9 @@ fn browser_open_error(failure: &AuthFailure) -> String {
     )
 }
 
-async fn run_login(account: Option<&str>) -> Result<String, String> {
-    let backend = siwc_backend()?;
+async fn run_login(account: Option<&str>, paths: &AppPaths) -> Result<String, String> {
+    paths.ensure_data_parent()?;
+    let backend = siwc_backend(&paths.data)?;
     let cancel = CancelToken::new();
     let begin_id: Option<String> = match account {
         Some(id) => Some(id.to_string()),
@@ -699,16 +646,13 @@ impl launcher::runtime::BrowserLogin for SiwcBrowser {
 }
 
 fn open_production_runtime(
-    settings_root: PathBuf,
+    paths: &AppPaths,
     session_root: PathBuf,
     conversation: String,
     headless: bool,
 ) -> Result<Arc<launcher::runtime::Runtime>, String> {
-    ensure_store_parent(&settings_root)?;
-    let backend = Arc::new(
-        SiwcBackend::private_files("mote", &settings_root)
-            .map_err(|failure| launcher::auth_message(&failure))?,
-    );
+    paths.ensure_data_parent()?;
+    let backend = siwc_backend(&paths.data)?;
     let deps = launcher::runtime::RuntimeDeps {
         accounts: backend.clone(),
         discovery: backend.clone(),
@@ -719,8 +663,16 @@ fn open_production_runtime(
         anthropic_http: Arc::new(|| anthropic_http_client()),
         browser: Arc::new(SiwcBrowser { backend }),
     };
-    launcher::runtime::Runtime::open(settings_root, session_root, conversation, headless, deps)
-        .map_err(|error| error.to_string())
+    launcher::runtime::Runtime::open_paths(
+        paths.config.clone(),
+        paths.data.clone(),
+        paths.cache.clone(),
+        session_root,
+        conversation,
+        headless,
+        deps,
+    )
+    .map_err(|error| error.to_string())
 }
 
 enum PlannedSession {
@@ -744,10 +696,11 @@ async fn run() -> Result<(), String> {
             return Ok(());
         }
     };
+    let paths = AppPaths::resolve()?;
     // `--login chatgpt` runs before listing or any session work; with
     // a chatgpt connection it also pins this run.
     let login_account = if cli.login.is_some() {
-        let signed_in = run_login(cli.account.as_deref()).await?;
+        let signed_in = run_login(cli.account.as_deref(), &paths).await?;
         if !cli.list_models && cli.connection.is_none() {
             return Ok(());
         }
@@ -756,13 +709,8 @@ async fn run() -> Result<(), String> {
         None
     };
     if cli.list_models {
-        let settings_root = application_store_dir()?;
-        let runtime = open_production_runtime(
-            settings_root,
-            PathBuf::new(),
-            "mote-list-models".to_string(),
-            true,
-        )?;
+        let runtime =
+            open_production_runtime(&paths, PathBuf::new(), "mote-list-models".to_string(), true)?;
         let entries = match runtime.list_models(true).await {
             Ok(entries) => entries,
             Err(fault) => {
@@ -810,10 +758,8 @@ async fn run() -> Result<(), String> {
         (None, None) => PlannedSession::Create(generated_session_id()),
     };
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, planned.id());
-    let settings_root = application_store_dir()?;
-    let terminal_settings_root = settings_root.clone();
-    let runtime =
-        open_production_runtime(settings_root, cli.store.clone(), conversation, cli.headless)?;
+    let terminal_settings_root = paths.config.clone();
+    let runtime = open_production_runtime(&paths, cli.store.clone(), conversation, cli.headless)?;
     let explicit_key = match (cli.connection, &cli.model) {
         (Some(connection), Some(model)) => {
             let account = if connection == ConnectionArg::ChatGpt {
@@ -884,9 +830,10 @@ async fn run() -> Result<(), String> {
             return Err(error);
         }
     };
+    let init = paths.resolve_init(cli.init.as_deref());
     let mut headless = PersistentHeadless::new_with_tools(
         PersistentConfig {
-            init: cli.init.clone(),
+            init,
             home: cli.home.clone(),
             store_root: cli.store.clone(),
             directory,
@@ -1231,31 +1178,6 @@ mod tests {
     }
 
     #[test]
-    fn application_store_dir_requires_absolute_bases_without_parent_components() {
-        let xdg = std::ffi::OsString::from("/data");
-        let home = std::ffi::OsString::from("/home/user");
-        assert_eq!(
-            application_store_dir_from(Some(&xdg), Some(&home)).unwrap(),
-            PathBuf::from("/data/mote")
-        );
-        // A relative XDG value is never used; an absolute HOME wins.
-        let relative = std::ffi::OsString::from("relative/data");
-        assert_eq!(
-            application_store_dir_from(Some(&relative), Some(&home)).unwrap(),
-            PathBuf::from("/home/user/.local/share/mote")
-        );
-        // No absolute base anywhere: an error, never a relative path.
-        assert!(application_store_dir_from(Some(&relative), None).is_err());
-        let relative_home = std::ffi::OsString::from("relative/home");
-        assert!(application_store_dir_from(None, Some(&relative_home)).is_err());
-        let parent = std::ffi::OsString::from("/data/../etc");
-        assert!(application_store_dir_from(Some(&parent), None).is_err());
-        let empty = std::ffi::OsString::from("");
-        assert!(application_store_dir_from(Some(&empty), Some(&empty)).is_err());
-        assert!(application_store_dir_from(None, None).is_err());
-    }
-
-    #[test]
     fn fresh_home_parent_is_created_then_private_files_creates_owner_only_store() {
         // A temp "empty home": nothing under it exists yet. No
         // environment is read or changed and no client/login runs —
@@ -1269,24 +1191,26 @@ mod tests {
             std::process::id()
         ));
         let home = root.join("home");
-        let dir = application_store_dir_from(None, Some(home.as_os_str())).unwrap();
-        assert!(!dir.parent().unwrap().exists());
+        let paths = AppPaths::resolve_from(None, None, None, Some(home.as_os_str())).unwrap();
+        assert!(!paths.data.parent().unwrap().exists());
 
-        ensure_store_parent(&dir).unwrap();
-        assert!(dir.parent().unwrap().is_dir());
-        assert!(!dir.exists(), "the store dir itself is left to siwc");
+        paths.ensure_data_parent().unwrap();
+        assert!(paths.data.parent().unwrap().is_dir());
+        assert!(!paths.data.exists(), "the data dir itself is left to siwc");
+        assert!(!paths.config.exists());
+        assert!(!paths.cache.exists());
 
         // PrivateFiles creates the final component and rejects
         // anything less than owner-only, so a successful open here
         // proves the permissions it created are private.
-        let backend = SiwcBackend::private_files("mote", &dir).unwrap();
+        let backend = SiwcBackend::private_files("mote", &paths.data).unwrap();
         drop(backend);
-        assert!(dir.is_dir());
+        assert!(paths.data.is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700, "store directory must be owner-only");
+            let mode = std::fs::metadata(&paths.data).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "data directory must be owner-only");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

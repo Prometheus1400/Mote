@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::context::{LuauContextManager, ModelInfo, compact_and_append};
+use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
     Appender, CallbackFailure, CancelToken, CharEstimator, CompactContext, ContextManager,
     Definition, DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits,
@@ -265,7 +265,7 @@ fn push_within_budget(
 }
 
 // ---------------------------------------------------------------------------
-// ContextAdapter: the Prepare implementation wired to the selected Luau
+// ContextAdapter: the Prepare implementation wired to the selected Lua
 // context manager and prompt builder. Per agent step it collects prompt
 // contributions once, calls the prompt builder, hands the guidance and
 // the Rust-computed budget to the manager, and resolves the returned
@@ -314,7 +314,7 @@ impl Drop for GateGuard {
 
 impl ContextAdapter {
     /// Adapter over the host: the selected manager owner (if any) runs
-    /// through `LuauContextManager` with this adapter's model info.
+    /// through `LuaContextManager` with this adapter's model info.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: HostHandle,
@@ -330,7 +330,7 @@ impl ContextAdapter {
     ) -> ContextAdapter {
         let info = ModelInfo::new(model.clone(), connection.clone(), limits.clone());
         let manager: Option<Arc<dyn ContextManager>> = manager_owner.map(|owner| {
-            Arc::new(LuauContextManager::new(host.clone(), owner).with_model_info(info))
+            Arc::new(LuaContextManager::new(host.clone(), owner).with_model_info(info))
                 as Arc<dyn ContextManager>
         });
         ContextAdapter::with_manager(
@@ -1633,7 +1633,7 @@ return {
             .expect("retriever must be selected as context.manager")
             .to_string();
         assert_eq!(selected, "test.retriever");
-        let manager = LuauContextManager::new(loaded.host.clone(), selected);
+        let manager = LuaContextManager::new(loaded.host.clone(), selected);
         // Strict and empty: any model request (e.g. a bundled summary
         // call) fails this test.
         let direct = ScriptedDirect::new(Vec::new());
@@ -1709,7 +1709,7 @@ return {
         .await
         .unwrap();
         let selected = loaded.selected("context.manager").unwrap().to_string();
-        let manager = LuauContextManager::new(loaded.host.clone(), selected);
+        let manager = LuaContextManager::new(loaded.host.clone(), selected);
         let entries = Arc::new(Mutex::new(Vec::new()));
         let adapter = ContextAdapter::with_manager(
             "scripted".into(),

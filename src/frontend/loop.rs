@@ -10,12 +10,12 @@
 //! - Control and invoke calls are awaited inline (they are
 //!   acknowledgements, not turn execution); an error reply restores
 //!   the draft in the core.
-//! - Spinner ticks come from one interval sleep pinned for the
-//!   whole run (reset only when it fires, never on input): while a
-//!   turn is active it synthesizes a `Tick` per interval. Idle, the
-//!   tick branch is disabled in `select!`, so an idle terminal
-//!   never spins. The injected clock remains available to the
-//!   sink/tests for timestamps.
+//! - Spinner and caret-blink ticks come from one interval sleep
+//!   pinned for the whole run (reset only when it fires, never on
+//!   input): a turn active or an enabled cursor blink synthesizes a
+//!   `Tick` per interval. Idle without blinking, the tick branch is
+//!   disabled in `select!`. The injected clock drives blink phase
+//!   and remains available to the sink/tests for timestamps.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -415,6 +415,45 @@ fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_the
     }
 }
 
+async fn resolve_live_frame<S: OutputSink>(
+    bridge: &mut UiBridge,
+    core: &mut TerminalCore,
+    sink: &mut S,
+    pointer_capture: &mut bool,
+    lines: &[String],
+) -> Result<Vec<StyledLine>, Fault> {
+    if bridge.has_host() && core.viewer().is_none() {
+        // Refresh only when dirty (or, inside `refresh`, when a turn
+        // drives the spinner); then render the core frame with bridge
+        // rows folded in. While idle and clean this is a recompute of
+        // the same frame — no Lua callbacks, no spinner work.
+        bridge.refresh(core).await;
+        // Gate mouse capture on interactive views: enabled only while
+        // at least one registered view is focusable.
+        let interactive = bridge
+            .views()
+            .registrations()
+            .iter()
+            .any(|registration| registration.focusable);
+        if interactive != *pointer_capture {
+            sink.set_pointer_capture(interactive)
+                .map_err(|error| Fault::Read(error.to_string()))?;
+            *pointer_capture = interactive;
+        }
+        let _ = core.take_styled_live();
+        Ok(bridge.compose_live_frame(core))
+    } else {
+        if *pointer_capture {
+            sink.set_pointer_capture(false)
+                .map_err(|error| Fault::Read(error.to_string()))?;
+            *pointer_capture = false;
+        }
+        Ok(core
+            .take_styled_live()
+            .unwrap_or_else(|| crate::terminal::frontend::styled::from_plain_lines(lines)))
+    }
+}
+
 /// Run the terminal until input ends, the session closes, or the
 /// core requests quit (idle Ctrl-C with an empty draft).
 pub async fn run_terminal<P, I, S>(
@@ -431,7 +470,7 @@ where
 {
     // Tests and embedders using this entry point never read or write
     // ambient preferences: resolution starts from the loaded host's
-    // definitions and init.luau selection only.
+    // definitions and init.lua selection only.
     run_terminal_with_theme(
         port,
         input,
@@ -463,6 +502,7 @@ where
     S: OutputSink,
 {
     let mut core = TerminalCore::new(config.width, config.height);
+    core.set_clock(clock.clone());
     sink.set_color_capability(capability);
     // Phase 6B UI bridge: inert while the port reports no host
     // (`ui_host() == None` keeps the legacy terminal exactly).
@@ -519,6 +559,7 @@ where
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
+    let mut pending_closing_commits: Vec<Vec<StyledLine>> = Vec::new();
     // Inline transcript rebuild scheduling. Resize waits for 75 ms of
     // geometry quiet; reload and a saved theme change schedule immediate
     // work. All request deadlines use the injected clock so manual
@@ -630,9 +671,18 @@ where
             }
         }
         drop(current_host);
-        if !pending_effects.is_empty() {
+        if !pending_effects.is_empty() || !pending_closing_commits.is_empty() {
             let effects = std::mem::take(&mut pending_effects);
+            let mut commit_batches = std::mem::take(&mut pending_closing_commits);
             for effect in effects {
+                if !matches!(&effect, Effect::Commit(_) | Effect::Live(_))
+                    && !commit_batches.is_empty()
+                {
+                    for commit in commit_batches.drain(..) {
+                        sink.commit_styled(&commit)
+                            .map_err(|error| Fault::Read(error.to_string()))?;
+                    }
+                }
                 match effect {
                     Effect::Attach => {
                         let first_attach = attached_session.is_none();
@@ -722,8 +772,12 @@ where
                                         pending_reflow.or(previous_initial_deadline).or(Some(now))
                                     };
                                     initial_reflow_until = preserved;
+                                    core.set_session_fresh(port.session_fresh());
+                                    bridge.mark_dirty();
                                     pending_effects.extend(core.on_attached_replaying(snapshot));
                                 } else {
+                                    core.set_session_fresh(port.session_fresh());
+                                    bridge.mark_dirty();
                                     if initial_resume_pending {
                                         initial_resume_pending = false;
                                         initial_resume_error = false;
@@ -976,51 +1030,27 @@ where
                         pending_effects.extend(core.on_completions(reply));
                     }
                     Effect::Commit(lines) => {
-                        if let Some(styled) = core.take_styled_commit() {
-                            sink.commit_styled(&styled)
-                        } else {
-                            sink.commit(&lines)
-                        }
-                        .map_err(|error| Fault::Read(error.to_string()))?;
+                        let styled = core.take_styled_commit().unwrap_or_else(|| {
+                            crate::terminal::frontend::styled::from_plain_lines(&lines)
+                        });
+                        commit_batches.push(styled);
                     }
                     Effect::Live(lines) => {
-                        if bridge.has_host() && core.viewer().is_none() {
-                            // Refresh only when dirty (or, inside
-                            // `refresh`, when a turn drives the
-                            // spinner); then render the core frame
-                            // with bridge rows folded in. While
-                            // idle and clean this is a recompute of
-                            // the same frame — no Luau callbacks,
-                            // no spinner work.
-                            bridge.refresh(&mut core).await;
-                            // Gate mouse capture on interactive
-                            // views: enabled only while at least
-                            // one registered view is focusable.
-                            let interactive = bridge
-                                .views()
-                                .registrations()
-                                .iter()
-                                .any(|registration| registration.focusable);
-                            if interactive != pointer_capture {
-                                sink.set_pointer_capture(interactive)
-                                    .map_err(|error| Fault::Read(error.to_string()))?;
-                                pointer_capture = interactive;
-                            }
-                            let _ = core.take_styled_live();
-                            let frame = bridge.compose_live_frame(&core);
+                        let frame = resolve_live_frame(
+                            &mut bridge,
+                            &mut core,
+                            &mut sink,
+                            &mut pointer_capture,
+                            &lines,
+                        )
+                        .await?;
+                        if commit_batches.is_empty() {
                             sink.live_styled(&frame)
                                 .map_err(|error| Fault::Read(error.to_string()))?;
                         } else {
-                            if pointer_capture {
-                                sink.set_pointer_capture(false)
-                                    .map_err(|error| Fault::Read(error.to_string()))?;
-                                pointer_capture = false;
-                            }
-                            let styled = core.take_styled_live().unwrap_or_else(|| {
-                                crate::terminal::frontend::styled::from_plain_lines(&lines)
-                            });
-                            sink.live_styled(&styled)
+                            sink.commit_styled_with_live(&commit_batches, &frame)
                                 .map_err(|error| Fault::Read(error.to_string()))?;
+                            commit_batches.clear();
                         }
                         // Record the geometry the sink actually
                         // drew (its area, clipping start, drawn
@@ -1084,6 +1114,12 @@ where
                         let _ = sink.finish();
                         return Err(fault);
                     }
+                }
+            }
+            if !commit_batches.is_empty() {
+                for commit in commit_batches.drain(..) {
+                    sink.commit_styled(&commit)
+                        .map_err(|error| Fault::Read(error.to_string()))?;
                 }
             }
             continue;
@@ -1410,8 +1446,7 @@ where
                                         .on_assistant_text_styled_loaded(loaded, text)
                                         .await;
                                     if !closing.is_empty() {
-                                        sink.commit_styled(&closing)
-                                            .map_err(|error| Fault::Read(error.to_string()))?;
+                                        pending_closing_commits.push(closing);
                                     }
                                     false
                                 }
@@ -1425,9 +1460,7 @@ where
                                                 )
                                                 .await;
                                             if !closing.is_empty() {
-                                                sink.commit_styled(&closing).map_err(|error| {
-                                                    Fault::Read(error.to_string())
-                                                })?;
+                                                pending_closing_commits.push(closing);
                                             }
                                         }
                                     }
@@ -1440,8 +1473,7 @@ where
                                         .on_turn_end_styled_loaded(loaded)
                                         .await;
                                     if !closing.is_empty() {
-                                        sink.commit_styled(&closing)
-                                            .map_err(|error| Fault::Read(error.to_string()))?;
+                                        pending_closing_commits.push(closing);
                                     }
                                     false
                                 }
@@ -1515,8 +1547,11 @@ where
                 tick_sleep
                     .as_mut()
                     .reset(tokio::time::Instant::now() + interval);
-                bridge.mark_dirty();
-                pending_effects.extend(core.on_input(InputEvent::Tick));
+                let effects = core.on_input(InputEvent::Tick);
+                if !effects.is_empty() {
+                    bridge.mark_dirty();
+                    pending_effects.extend(effects);
+                }
             }
         }
 
@@ -2409,7 +2444,7 @@ mod tests {
         initial.host = Some(
             load_host(&[(
                 "bundled.status",
-                include_str!("../../bundled/ui/status.luau"),
+                include_str!("../../bundled/ui/status.lua"),
             )])
             .await,
         );

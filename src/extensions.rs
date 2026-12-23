@@ -1,4 +1,4 @@
-//! Plugin loading root: shared, pure resolution logic. The Luau host
+//! Plugin loading root: shared, pure resolution logic. The Lua host
 //! (`src/extensions/host.rs`) drives the VM and calls these helpers so
 //! replacement/conflict rules are settled centrally.
 

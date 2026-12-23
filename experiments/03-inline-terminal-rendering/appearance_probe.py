@@ -80,7 +80,7 @@ def bundled_theme_names():
     pattern = re.compile(
         r'(?:register_theme\(\s*|name\s*=\s*)"([^"]+)"')
     themes_dir = os.path.join(REPO_ROOT, "bundled", "ui", "themes")
-    for path in sorted(glob.glob(os.path.join(themes_dir, "*.luau"))):
+    for path in sorted(glob.glob(os.path.join(themes_dir, "*.lua"))):
         with open(path, "r", encoding="utf-8") as fh:
             names.update(pattern.findall(fh.read()))
     return tuple(sorted(names))
@@ -187,6 +187,12 @@ def row_text(row):
 
 def row_blank(row):
     return not row_text(row).strip()
+
+
+def row_unpainted_blank(row):
+    """True for a blank row with only default (unpainted) cell styles."""
+    default_style = (None, None, ())
+    return row_blank(row) and all(style == default_style for _, style in row)
 
 
 def uniform_row_background(row):
@@ -302,14 +308,16 @@ def empty_composer_style_check(styled, width):
 
 
 def band_follows_marker(styled, expected_marker):
-    """True when the last transcript row is expected_marker directly above
-    the composer's padded top row (no default-blank gap)."""
+    """True when exactly one unpainted blank gap row separates the final
+    transcript row expected_marker from the composer's padded top row."""
     lines, start, _, _ = live_band_bounds(styled)
-    if start is None or start == 0:
+    if start is None or start < 2:
         return False
-    previous = lines[start - 1]
+    gap = lines[start - 1]
+    previous = lines[start - 2]
     return (
-        row_text(previous).rstrip() == " " + expected_marker
+        row_unpainted_blank(gap)
+        and row_text(previous).rstrip() == " " + expected_marker
         and uniform_row_background(previous) is None
     )
 
@@ -322,6 +330,8 @@ def transcript_layout_checks(styled, width):
     viewport is ignored.
     """
     lines, start, _, composer_bg = live_band_bounds(styled)
+    if start is None:
+        start = len(lines)
     users = []
     bad_users = []
     assistants = []
@@ -371,7 +381,21 @@ def transcript_layout_checks(styled, width):
             if not row_blank(separator) or uniform_row_background(separator) is not None:
                 issues.append("assistant lacks default blank leading separator")
             following = lines[index + 1]
-            if (
+            if index + 1 == start:
+                issues.append("assistant lacks unpainted gap before composer band")
+            elif index + 2 == start:
+                band_top = lines[index + 2]
+                if not row_unpainted_blank(following):
+                    issues.append(
+                        "assistant gap before composer is not one unpainted blank row")
+                elif (
+                    len(band_top) != width
+                    or uniform_row_background(band_top) != composer_bg
+                    or not row_blank(band_top)
+                ):
+                    issues.append(
+                        "assistant gap is not followed by padded composer band")
+            elif (
                 len(following) != width
                 or uniform_row_background(following) != composer_bg
                 or not row_blank(following)
@@ -902,8 +926,9 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                             artifact_dir, stages, width, height, timeout,
                             assertion, require):
     """Prove a short transcript is not bottom-pinned and grows/shrinks its
-    composer band directly after the final reply, leaving unused rows below
-    the footer rather than as a gap above the composer."""
+    composer band after exactly one unpainted gap row below the final reply,
+    leaving unused rows below the footer rather than as extra gaps above the
+    composer."""
     root = os.path.join(runtime_root, "short-history")
     store = os.path.join(root, "store")
     work = os.path.join(root, "work")
@@ -929,7 +954,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
         require("short history renders padded borderless composer",
                 base_band is not None,
                 f"band={live_frame_plain(styled)}")
-        require("short history composer follows final reply without gap",
+        require("short history composer follows final reply after one unpainted gap",
                 band_follows_marker(styled, tail),
                 f"tail={tail} band={live_frame_plain(styled)}")
         plain_lines = strip_ansi(styled).split("\n")
@@ -967,7 +992,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                 composer_band_rows(menu_styled, width) is not None
                 and menu_looks_open(menu_plain),
                 f"plain={menu_plain}")
-        require("open menu keeps transcript touching composer band",
+        require("open menu keeps one unpainted gap before composer band",
                 band_follows_marker(menu_styled, tail),
                 f"band={live_frame_plain(menu_styled)}")
         tmux.send_key("short", "Escape")
@@ -978,7 +1003,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                 and not menu_looks_open(plain)
                 and composer_matches_width(styled, width)),
             "short history menu dismissal", timeout)
-        require("menu dismissal keeps composer directly after transcript",
+        require("menu dismissal keeps one unpainted gap before composer band",
                 band_follows_marker(escaped_styled, tail),
                 f"band={live_frame_plain(escaped_styled)}")
         tmux.send_key("short", "C-c")
@@ -996,7 +1021,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                 f"cleared={live_frame_plain(cleared_styled)}")
 
         # Wrapping a long draft adds a padded band row; Ctrl-C shrinks it
-        # back with no latent blank gap and no footer misplacement.
+        # back with no latent extra gap and no footer misplacement.
         long_draft = "x" * (width + 8)
         tmux.send_literal("short", long_draft)
         wrapped_styled, wrapped_plain = wait_stable(
@@ -1008,7 +1033,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                 > len(base_band)),
             "short history wrapped draft", timeout)
         save_frame(artifact_dir, "short-wrapped", wrapped_styled, stages)
-        require("wrapped draft expands composer band after transcript",
+        require("wrapped draft expands composer band after one unpainted gap",
                 band_follows_marker(wrapped_styled, tail),
                 f"band={live_frame_plain(wrapped_styled)}")
         tmux.send_key("short", "C-c")
@@ -1019,7 +1044,7 @@ def run_short_history_probe(tmux, runtime_root, binary, init_path,
                 and composer_matches_width(styled, width)),
             "short history draft shrink", timeout)
         save_frame(artifact_dir, "short-draft-shrink", restored_styled, stages)
-        require("draft shrink restores short live frame without gap",
+        require("draft shrink restores short live frame with one unpainted gap",
                 normalize(restored_styled) == baseline
                 and band_follows_marker(restored_styled, tail),
                 f"baseline={live_frame_plain(styled)} "
@@ -1091,7 +1116,7 @@ def run_probe(args, report):
     try:
         binary = report["binary"]["realpath"]
         init_dir = os.path.join(runtime_root, "plugins")
-        init_path = rp.write_plugin(init_dir, "empty.luau", "return {}\n")
+        init_path = rp.write_plugin(init_dir, "empty.lua", "return {}\n")
         report["init"] = init_path
         store = os.path.join(runtime_root, "store")
         work = os.path.join(runtime_root, "work")
@@ -1108,6 +1133,42 @@ def run_probe(args, report):
         theme_info = discover_theme_command(
             tmux, runtime_root, binary, init_path, args.timeout)
         report["theme"] = theme_info
+
+        # A truly empty transcript must start the composer band at the top
+        # of the live frame with no leading unpainted gap row.
+        empty_root = os.path.join(runtime_root, "empty")
+        empty_store = os.path.join(empty_root, "store")
+        empty_work = os.path.join(empty_root, "work")
+        rp.seed_store(empty_store, empty_work, 0)
+        empty_args = ["--session", "s1", "--store", empty_store,
+                      "--dir", empty_work, "--init", init_path, "--home",
+                      os.path.join(empty_root, "home")]
+        tmux.start_session("empty", args.cols, args.rows, empty_work)
+        tmux.respawn("empty", empty_work, binary, empty_args)
+        try:
+            empty_styled, _ = wait_stable(
+                tmux, "empty",
+                lambda plain, styled: (
+                    CURSOR in plain and PLACEHOLDER in plain
+                    and composer_matches_width(styled, args.cols)),
+                "empty startup composer", args.timeout)
+            save_frame(artifact_dir, "empty-startup", empty_styled, stages)
+            _, empty_band_start, _, _ = live_band_bounds(empty_styled)
+            report["empty_startup"] = {
+                "composer_band_start_row": empty_band_start,
+            }
+            assertion(
+                "empty transcript has no unpainted gap before composer band",
+                empty_band_start == 0,
+                f"composer band start row={empty_band_start}; "
+                f"frame={live_frame_plain(empty_styled)}")
+        except ProbeFailure as err:
+            assertion("empty startup composer is visible", False, str(err))
+        finally:
+            try:
+                tmux.run("kill-session", "-t", "empty")
+            except Exception:
+                pass
 
         main_args = ["--session", "s1", "--store", store, "--dir", work,
                      "--init", init_path, "--home",
@@ -1163,7 +1224,7 @@ def run_probe(args, report):
         assertion("assistant replies use one-space inset and default blank separator",
                   bool(assistants) and not bad_assistants,
                   f"assistants={assistants} bad={bad_assistants}")
-        assertion("composer band directly follows transcript without blank gap",
+        assertion("composer band follows transcript after exactly one unpainted gap",
                   band_follows_marker(styled, seed_tail)
                   and not (problems and any("no fully visible" in p for p in problems)),
                   f"marker={seed_tail} band={live_frame_plain(styled)}")
@@ -1209,7 +1270,7 @@ def run_probe(args, report):
                   composer_slash_present(plain)
                   and not menu_looks_open(plain),
                   "menu closed, draft '/' still visible")
-        assertion("composer band touches transcript after menu dismissal",
+        assertion("composer band keeps exactly one unpainted gap after menu dismissal",
                   band_follows_marker(styled, seed_tail),
                   f"tail={seed_tail} band={live_frame_plain(styled)}")
 
@@ -1382,7 +1443,7 @@ def run_probe(args, report):
                       bool(before_live) and cancel_live == before_live,
                       f"baseline={live_frame_plain(before_styled)} "
                       f"cancel={live_frame_plain(cancel_styled)}")
-            assertion("theme cancel keeps composer band after transcript",
+            assertion("theme cancel keeps exactly one unpainted gap before composer band",
                       band_follows_marker(cancel_styled, seed_tail),
                       f"tail={seed_tail} band={live_frame_plain(cancel_styled)}")
             cancel_history_plain = strip_ansi(

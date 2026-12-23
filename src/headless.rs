@@ -1,6 +1,6 @@
 //! Headless driver: the one-shot Phase-1 entry point plus the
 //! persistent multi-turn lifecycle (create / list / resume / fork /
-//! switch / reload) over a real Luau extension host and the JSONL
+//! switch / reload) over a real Lua extension host and the JSONL
 //! session store.
 //!
 //! Lifecycle rules enforced here:
@@ -53,7 +53,7 @@ use crate::prepare::ContextAdapter;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
-use crate::store::{FileByteStore, LuauSessionBackend};
+use crate::store::{FileByteStore, LuaSessionBackend};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 
@@ -239,12 +239,13 @@ pub struct PersistentConfig {
 
 struct State {
     loaded: Option<Arc<Loaded>>,
-    backend: Option<Arc<LuauSessionBackend>>,
+    backend: Option<Arc<LuaSessionBackend>>,
     byte_store: Option<Arc<FileByteStore>>,
     direct_model: Option<Arc<dyn DirectModel>>,
     tools: Option<CheckedTools>,
     session: Option<Arc<Session>>,
     session_id: Option<String>,
+    session_fresh: bool,
     session_epoch: u64,
     directory: PathBuf,
     /// The one active model route: identity, model, resolver and
@@ -311,6 +312,7 @@ impl PersistentHeadless {
                 tools: None,
                 session: None,
                 session_id: None,
+                session_fresh: false,
                 session_epoch: 0,
                 directory,
                 route: None,
@@ -573,6 +575,10 @@ impl HeadlessCore {
         self.state.lock().unwrap().session_id.clone()
     }
 
+    pub fn session_fresh(&self) -> bool {
+        self.state.lock().unwrap().session_fresh
+    }
+
     pub fn directory(&self) -> PathBuf {
         self.state.lock().unwrap().directory.clone()
     }
@@ -716,7 +722,7 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("headless core is not initialized".to_string()))?,
         });
         let backend = Arc::new(
-            LuauSessionBackend::new(loaded.host.clone(), store_owner)
+            LuaSessionBackend::new(loaded.host.clone(), store_owner)
                 .with_store_io(byte_store.clone() as Arc<dyn crate::contracts::ByteStore>)
                 .with_direct_model(Arc::clone(&direct_model)),
         );
@@ -818,6 +824,7 @@ impl HeadlessCore {
             let mut state = self.state.lock().unwrap();
             state.commands = None;
             state.session_id = None;
+            state.session_fresh = false;
             state.last_recovery = Vec::new();
             let session = state.session.take();
             if let Some(session) = &session {
@@ -848,7 +855,7 @@ impl HeadlessCore {
     /// at its descriptor directory, and run tail recovery exactly
     /// once for this open. Bumps the session epoch so appenders built
     /// for a previous session can never write into this one.
-    async fn open_session(&self, id: &str) -> ResultOf<SessionDescriptor> {
+    async fn open_session(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
         let (backend, loaded, direct_model) = {
             let state = self.state.lock().unwrap();
             (
@@ -917,6 +924,7 @@ impl HeadlessCore {
         state.tools = Some(tools);
         state.session = Some(Arc::clone(&session));
         state.session_id = Some(id.to_string());
+        state.session_fresh = fresh;
         state.directory = descriptor.directory.clone();
         state.last_recovery = recovery;
         drop(state);
@@ -932,7 +940,7 @@ impl HeadlessCore {
 
     /// Internal enter: shut down, retire, fresh VM, open. Callers
     /// hold the operation guard; never calls another public operation.
-    async fn enter(&self, id: &str) -> ResultOf<SessionDescriptor> {
+    async fn enter(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
@@ -941,7 +949,7 @@ impl HeadlessCore {
             self.finish_retirement().await;
             return Err(fault);
         }
-        self.open_session(id).await
+        self.open_session(id, fresh).await
     }
 
     // -- public lifecycle -------------------------------------------
@@ -960,7 +968,7 @@ impl HeadlessCore {
             .clone()
             .expect("backend installed by open_vm");
         let descriptor = backend.create(id, &self.cfg.directory).await?;
-        self.open_session(&descriptor.id).await
+        self.open_session(&descriptor.id, true).await
     }
 
     /// List sessions known to the selected store.
@@ -981,7 +989,7 @@ impl HeadlessCore {
     /// tail exactly once.
     pub async fn resume(&self, id: &str) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        self.enter(id).await
+        self.enter(id, false).await
     }
 
     /// Fork the current session at a confirmed boundary and enter
@@ -1010,7 +1018,7 @@ impl HeadlessCore {
                 directory_override,
             })
             .await?;
-        self.enter(&child.id).await
+        self.enter(&child.id, false).await
     }
 
     /// Reload: retire the VM (idle callbacks cancelled), shut the
@@ -1021,7 +1029,8 @@ impl HeadlessCore {
         let id = self
             .session_id()
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
-        self.enter(&id).await?;
+        let fresh = self.state.lock().unwrap().session_fresh;
+        self.enter(&id, fresh).await?;
         Ok(())
     }
 
@@ -2344,6 +2353,10 @@ impl crate::terminal::SessionPort for PersistentHeadless {
 
     fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
         HeadlessCore::session_appearance(&self.core)
+    }
+
+    fn session_fresh(&self) -> bool {
+        HeadlessCore::session_fresh(&self.core)
     }
 }
 

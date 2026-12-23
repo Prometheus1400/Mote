@@ -230,10 +230,16 @@ def main(argv):
     with tempfile.TemporaryDirectory(prefix="mote-first-frame-") as tmp:
         home = os.path.join(tmp, "home")
         work = os.path.join(tmp, "work")
-        os.makedirs(home)
-        os.makedirs(work)
+        xdg_config = os.path.join(tmp, "xdg-config")
+        xdg_data = os.path.join(tmp, "xdg-data")
+        xdg_cache = os.path.join(tmp, "xdg-cache")
+        for path in (home, work, xdg_config, xdg_data, xdg_cache):
+            os.makedirs(path)
         env = dict(os.environ)
         env["HOME"] = home
+        env["XDG_CONFIG_HOME"] = xdg_config
+        env["XDG_DATA_HOME"] = xdg_data
+        env["XDG_CACHE_HOME"] = xdg_cache
         env.setdefault("TERM", "xterm-256color")
 
         t0 = time.monotonic()

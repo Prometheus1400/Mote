@@ -56,12 +56,12 @@ pub struct McpServerEntry {
 }
 
 /// Which source a resolved tool came from — reported to dynamic
-/// Luau filters and used for routing (never derived by parsing
+/// Lua filters and used for routing (never derived by parsing
 /// the advertised name at dispatch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolSourceKind {
     Native,
-    Luau,
+    Lua,
     Mcp,
     CodeMode,
 }
@@ -76,7 +76,7 @@ struct ResolvedTool {
     /// overrides/hidden restrictions are applied.
     availability: Availability,
     kind: ToolSourceKind,
-    /// Selected Luau definition, for `ToolSourceKind::Luau`.
+    /// Selected Lua definition, for `ToolSourceKind::Lua`.
     plugin: Option<ToolDef>,
     /// `(McpServerEntry index, tool reference)` for
     /// `ToolSourceKind::Mcp` — the server and original
@@ -89,7 +89,7 @@ impl ToolSourceKind {
     fn as_str(self) -> &'static str {
         match self {
             ToolSourceKind::Native => "native",
-            ToolSourceKind::Luau => "luau",
+            ToolSourceKind::Lua => "lua",
             ToolSourceKind::Mcp => "mcp",
             ToolSourceKind::CodeMode => "code_mode",
         }
@@ -98,11 +98,11 @@ impl ToolSourceKind {
 
 /// Tool routing with independent pre-dispatch checks and plugin
 /// tools. Every dispatch — top-level from the agent loop and nested
-/// from a Luau callback through `mote.tools.call` — runs the exact
+/// from a Lua callback through `mote.tools.call` — runs the exact
 /// and wildcard checks for the tool name first; a rejected or failed
 /// check becomes a recorded outcome and the tool never runs. Names
 /// registered by plugins (`tool_defs`, export `tool.<name>`) route to
-/// Luau; everything else goes to the inner (native) tools. Check and
+/// Lua; everything else goes to the inner (native) tools. Check and
 /// plugin callbacks receive the live history view and this router as
 /// their nested-call service, so nested calls are checked too and
 /// carry the parent call id in their [`ToolContext`].
@@ -331,8 +331,8 @@ impl CheckedTools {
     /// native inner definitions, selected plugin definitions
     /// (replacing a same-name native entry, as before),
     /// discovered MCP tools (never shadowing an existing name),
-    /// and the `codemode` entry (a selected Luau replacement
-    /// keeps the Luau source; otherwise the engine owns the
+    /// and the `codemode` entry (a selected Lua replacement
+    /// keeps the Lua source; otherwise the engine owns the
     /// name). Source is tracked structurally — dispatch never
     /// parses or guesses from the advertised name.
     fn resolved_tools(&self) -> Vec<ResolvedTool> {
@@ -358,7 +358,7 @@ impl CheckedTools {
                 name: def.name.clone(),
                 schema: def.schema.clone(),
                 availability: def.availability,
-                kind: ToolSourceKind::Luau,
+                kind: ToolSourceKind::Lua,
                 plugin: Some(def.clone()),
                 mcp: None,
             };
@@ -386,7 +386,7 @@ impl CheckedTools {
         }
         let codemode_name = codemode::CODEMODE_TOOL_NAME;
         match resolved.iter_mut().find(|e| e.name == codemode_name) {
-            Some(existing) if existing.kind == ToolSourceKind::Luau => {}
+            Some(existing) if existing.kind == ToolSourceKind::Lua => {}
             Some(existing) => {
                 existing.kind = ToolSourceKind::CodeMode;
                 existing.plugin = None;
@@ -821,7 +821,7 @@ impl CheckedTools {
             };
         }
         // The codemode tool's own descendants (engine children,
-        // a Luau replacement's nested calls, and the checks for
+        // a Lua replacement's nested calls, and the checks for
         // this call) run inside Code Mode — but only after the
         // filters above have seen the caller's scope, exactly as
         // scoped listing presents it, so listing and dispatch
@@ -866,11 +866,11 @@ impl CheckedTools {
         }
         // Route by the structurally resolved source.
         match resolved.kind {
-            ToolSourceKind::Luau => {
+            ToolSourceKind::Lua => {
                 let def = resolved
                     .plugin
                     .clone()
-                    .expect("luau resolution carries its def");
+                    .expect("lua resolution carries its def");
                 self.run_plugin_tool(&def, &call, &ctx).await
             }
             ToolSourceKind::Mcp => {
@@ -1147,7 +1147,7 @@ mod tests {
                 &dir,
                 Some(host),
                 vec![ToolCheckRef {
-                    owner: "./guard.luau".to_string(),
+                    owner: "./guard.lua".to_string(),
                     tool: "read".to_string(),
                     export: "check_tool".to_string(),
                 }],
@@ -1397,10 +1397,10 @@ mod tests {
         assert!(reports.lock().unwrap().is_empty());
     }
 
-    /// Load a real Luau extension (through the host loader) whose
+    /// Load a real Lua extension (through the host loader) whose
     /// `mote.check_tool` rejects one tool by name, and build the
     /// checked router over the native tools with its live checks.
-    async fn checked_with_luau_check(
+    async fn checked_with_lua_check(
         dir: &tempfile::TempDir,
         tool: &str,
         reason: &str,
@@ -1423,10 +1423,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn real_luau_check_rejects_shell_before_side_effect() {
+    async fn real_lua_check_rejects_shell_before_side_effect() {
         let dir = tempdir().unwrap();
         let (tools, _loaded) =
-            checked_with_luau_check(&dir, "shell", "blocked: shell is disabled").await;
+            checked_with_lua_check(&dir, "shell", "blocked: shell is disabled").await;
         let outcome = tools
             .run(call("s1", "shell", json!({"command": "touch ran.txt"})))
             .await;
@@ -1440,10 +1440,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn real_luau_write_rejection_leaves_native_shell_working() {
+    async fn real_lua_write_rejection_leaves_native_shell_working() {
         let dir = tempdir().unwrap();
         let (tools, _loaded) =
-            checked_with_luau_check(&dir, "write", "blocked: write is disabled").await;
+            checked_with_lua_check(&dir, "write", "blocked: write is disabled").await;
         let rejected = tools
             .run(call(
                 "w1",
@@ -2412,7 +2412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn luau_codemode_replacement_excluded_inside_and_forced_inside_scope() {
+    async fn lua_codemode_replacement_excluded_inside_and_forced_inside_scope() {
         use crate::contracts::ToolScope;
         let (host, _allow, calls) = registry_host();
         let generation = host.generation();
@@ -2433,7 +2433,7 @@ mod tests {
             vec![("codemode".to_string(), "plug".to_string())],
             ToolOptions::default(),
         );
-        // Outside: the Luau replacement runs, with descendants scoped inside.
+        // Outside: the Lua replacement runs, with descendants scoped inside.
         let outside = tools.run(call("l1", "codemode", json!({}))).await;
         assert_eq!(outside.status, Status::Succeeded);
         assert_eq!(outside.content, "ran");

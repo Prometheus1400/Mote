@@ -1,7 +1,7 @@
 //! Phase 3D acceptance (independent): the real terminal loop over
 //! the real `PersistentHeadless` session port must agree with the
 //! headless client on history, outcomes, and closure — including
-//! each Phase 2 `init.luau` replacement, save-failure exit, live
+//! each Phase 2 `init.lua` replacement, save-failure exit, live
 //! interruption without replay, and a true shutdown + reopen that
 //! recovers a missing saved result without replay. Overflow, stale pages, and
 //! resize are exercised through the real `TerminalCore` where the
@@ -9,7 +9,7 @@
 //! exercised through the running loop against a gated model.
 //!
 //! Everything is offline and deterministic: strict scripted models
-//! (an unexpected attempt panics), real Luau plugins and stores,
+//! (an unexpected attempt panics), real Lua plugins and stores,
 //! injected input queues and a capturing sink. Waits are bounded
 //! polls on observable state (`yield_now`, never sleeps) under the
 //! parent fixture's deadlock guard.
@@ -368,7 +368,7 @@ async fn terminal_matches_headless_on_readme_scenario() {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 replacement 1: the Luau reader tool, through the terminal.
+// Phase 2 replacement 1: the Lua reader tool, through the terminal.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -376,7 +376,7 @@ async fn terminal_runs_phase2_reader_swap_in_parity_with_headless() {
     fn reader_init(fx: &Fixture) -> PathBuf {
         let readme_abs = fx.work.join("README.md");
         fx.write(
-            "plugins/reader.luau",
+            "plugins/reader.lua",
             &format!(
                 r#"return {{ setup = function()
     mote.register_tool("read", function(_call)
@@ -387,7 +387,7 @@ end }}"#,
                 readme_abs.display()
             ),
         );
-        fx.write("plugins/init.luau", r#"return { "./reader.luau" }"#)
+        fx.write("plugins/init.lua", r#"return { "./reader.lua" }"#)
     }
 
     let headless_fx = Fixture::new();
@@ -417,14 +417,14 @@ end }}"#,
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 replacement 2: the Luau context manager, through the terminal.
+// Phase 2 replacement 2: the Lua context manager, through the terminal.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn terminal_runs_phase2_context_manager_swap_in_parity_with_headless() {
     fn manager_init(fx: &Fixture) -> PathBuf {
         fx.write(
-            "plugins/manager.luau",
+            "plugins/manager.lua",
             r#"return { setup = function()
     mote.register_context({
         select = function(ctx)
@@ -439,7 +439,7 @@ async fn terminal_runs_phase2_context_manager_swap_in_parity_with_headless() {
     })
 end }"#,
         );
-        fx.write("plugins/init.luau", r#"return { "./manager.luau" }"#)
+        fx.write("plugins/init.lua", r#"return { "./manager.lua" }"#)
     }
 
     let headless_fx = Fixture::new();
@@ -468,11 +468,11 @@ end }"#,
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 replacement 3: a real Luau session store, through the
+// Phase 2 replacement 3: a real Lua session store, through the
 // terminal — plus its save-failure mode exiting the loop cleanly.
 // ---------------------------------------------------------------------------
 
-/// A minimal but real Luau session store over `mote.store.io`
+/// A minimal but real Lua session store over `mote.store.io`
 /// (file "c-<id>.dat": header line + RecordData lines). `fail_pos`
 /// makes the append of that position fail outright.
 fn custom_store_source(fail_pos: Option<u64>) -> String {
@@ -595,8 +595,8 @@ end }
 }
 
 fn custom_store_init(fx: &Fixture, fail_pos: Option<u64>) -> PathBuf {
-    fx.write("plugins/store.luau", &custom_store_source(fail_pos));
-    fx.write("plugins/init.luau", r#"return { "./store.luau" }"#)
+    fx.write("plugins/store.lua", &custom_store_source(fail_pos));
+    fx.write("plugins/init.lua", r#"return { "./store.lua" }"#)
 }
 
 #[tokio::test]
@@ -879,15 +879,16 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     // visible live while still uncommitted.
     wait_for(|| {
         explanation_gate.started.load(Ordering::SeqCst)
-            && latest_live_contains(&trace, "2 tool calls")
-            && latest_live_contains(&trace, "Replaced 1 occurrence")
+            && latest_live_contains(&trace, "README.md")
+            && latest_live_contains(&trace, "- teh")
+            && latest_live_contains(&trace, "+ the")
     })
     .await;
     assert!(
         !committed_lines(&trace)
             .iter()
-            .any(|line| line.contains("Replaced 1 occurrence")),
-        "edit outcome must stay uncommitted while the group is live: {:?}",
+            .any(|line| line.contains("+ the") || line.contains("- teh")),
+        "edit diff must stay uncommitted while the group is live: {:?}",
         committed_lines(&trace)
     );
     let committed_before_ticks = committed_lines(&trace);
@@ -966,7 +967,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     wait_for(|| {
         committed_lines(&trace)
             .iter()
-            .any(|line| line.contains("Replaced 1 occurrence"))
+            .any(|line| line.contains("+ the"))
     })
     .await;
     let committed_at_interrupt = committed_lines(&trace);
@@ -977,37 +978,52 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
             .filter(|line| line.contains(needle))
             .count()
     };
+    let read_rows = committed_at_interrupt
+        .iter()
+        .filter(|line| line.contains("read") && line.contains("README.md"))
+        .count();
+    let edit_rows = committed_at_interrupt
+        .iter()
+        .filter(|line| line.contains("edit") && line.contains("README.md"))
+        .count();
     assert_eq!(
-        count_containing("2 tool calls"),
-        1,
-        "group header committed exactly once on interrupt: {committed_at_interrupt:?}"
+        read_rows, 1,
+        "read summary committed exactly once on interrupt: {committed_at_interrupt:?}"
     );
     assert_eq!(
-        count_containing("Fix teh typo"),
-        1,
-        "read outcome committed exactly once: {committed_at_interrupt:?}"
+        edit_rows, 1,
+        "edit summary committed exactly once on interrupt: {committed_at_interrupt:?}"
     );
     assert_eq!(
-        count_containing("Replaced 1 occurrence"),
+        count_containing("- teh"),
         1,
-        "edit outcome committed exactly once: {committed_at_interrupt:?}"
+        "removed edit line committed exactly once on interrupt: {committed_at_interrupt:?}"
+    );
+    assert_eq!(
+        count_containing("+ the"),
+        1,
+        "added edit line committed exactly once on interrupt: {committed_at_interrupt:?}"
     );
     assert_eq!(
         count_containing("Explained (gated)."),
         0,
         "gated explanation never committed: {committed_at_interrupt:?}"
     );
-    let header_at = committed_at_interrupt
+    let read_at = committed_at_interrupt
         .iter()
-        .position(|line| line.contains("2 tool calls"))
-        .expect("group header committed on interrupt");
+        .position(|line| line.contains("read") && line.contains("README.md"))
+        .expect("read summary committed on interrupt");
     let edit_at = committed_at_interrupt
         .iter()
-        .position(|line| line.contains("Replaced 1 occurrence"))
-        .expect("edit outcome committed on interrupt");
+        .position(|line| line.contains("edit") && line.contains("README.md"))
+        .expect("edit summary committed on interrupt");
+    let added_at = committed_at_interrupt
+        .iter()
+        .position(|line| line.contains("+ the"))
+        .expect("added edit line committed on interrupt");
     assert!(
-        header_at < edit_at,
-        "group header precedes the edit row: header@{header_at} edit@{edit_at}"
+        read_at < edit_at && edit_at < added_at,
+        "group rows remain in call and diff order: read@{read_at} edit@{edit_at} added@{added_at}"
     );
 
     // Resume in the same terminal: one fresh attempt, no replay of

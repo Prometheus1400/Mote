@@ -10,7 +10,7 @@ The [component spec](../design/tool-system.md) proposes a result format. [Decisi
 
 ## One edit from request to result
 
-The [turn diagram](../design/diagrams/README.md#mote-a-turn-with-tool-use-draft) shows the successful path. [Pi’s extension contract](references/tool-execution.md#pi--the-extension-defines-the-tool) is the starting point for this split.
+The [successful turn walkthrough](../engineering-spec.md#follow-one-request) shows the successful path. [Pi’s extension contract](references/tool-execution.md#pi--the-extension-defines-the-tool) is the starting point for this split.
 
 | Who | Responsibility |
 | --- | --- |

@@ -3,6 +3,7 @@
 Status: Accepted
 Date: 2026-12-18
 Decision maker: Kaleb
+Partial supersession: [Decision 0082](0082-lua54-extension-runtime.md) replaces the `init.luau` filename and Luau language contract with `init.lua` and Lua 5.4; explicit configuration and setup behavior remains accepted.
 
 ## Context
 

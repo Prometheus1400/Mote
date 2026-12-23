@@ -36,7 +36,7 @@ The composer uses the [selected command registration](../decisions/0069-command-
 
 The terminal gathers missing arguments before invoking the command. Headless callers supply required arguments explicitly.
 
-On submission the terminal separates the command name and arguments. In the [Luau examples](../research/command-routing.md#follow-a-command-under-b), `/stash pop` restores a draft locally. A headless caller can invoke `goal` with the argument `fix tests` or send the literal text `/goal fix tests` as a prompt. Only the first path invokes the goal handler.
+On submission the terminal separates the command name and arguments. In the [Lua 5.4 examples](../research/command-routing.md#follow-a-command-under-b), `/stash pop` restores a draft locally. A headless caller can invoke `goal` with the argument `fix tests` or send the literal text `/goal fix tests` as a prompt. Only the first path invokes the goal handler.
 
 ## Three ways to open a view
 
@@ -68,7 +68,7 @@ On success, finish the remaining text once. Match the accepted message to the ex
 
 ## Refreshing live views
 
-Under [Decision 0048](../decisions/0048-reuse-live-views.md), Rust keeps the latest output of each independently registered live view. When a spinner ticks, only the working widget needs new content. Rust still assembles the whole live area in memory and writes the resulting terminal changes. [The comparison](../research/live-rendering.md) explains why this distinction matters.
+Under [Decision 0048](../decisions/0048-reuse-live-views.md), Rust keeps the latest output of each independently registered live view. When a spinner ticks, only the working widget needs new content. Rust still assembles the whole live area in memory and writes only changed terminal cells. Codex's retained-buffer diff and synchronized history-plus-live transaction are the implementation reference; the [delivery plan](../implementation/differential-live-rendering.md) tracks the adaptation and verification. Raw history operations invalidate affected buffers before the next diff. [The comparison](../research/live-rendering.md) explains why this distinction matters.
 
 | Change | Who requests new content? | What can be reused? |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ Rust requests a new view on first display and when a supplied input changes, inc
 
 ### When your extension needs a refresh
 
-**If you change private data that affects a visible view, request a refresh for that view.** For example, fetch prices outside the render callback. When the result arrives, save it and request a refresh. Assume `chart` is a registered widget. The Luau names below are illustrative.
+**If you change private data that affects a visible view, request a refresh for that view.** For example, fetch prices outside the render callback. When the result arrives, save it and request a refresh. Assume `chart` is a registered widget. The Lua 5.4 names below are illustrative.
 
 ```lua
 local prices = {}
@@ -103,16 +103,16 @@ Mote supplies the width again when the terminal narrows, so the chart can redraw
 
 ## What a view returns
 
-[Decision 0049](../decisions/0049-declarative-extension-views.md) keeps widget state and action handlers in Luau. On refresh, the extension returns one description of the current view to Rust. A composite widget [manages its own children](../research/extension-views.md#a-footer-with-three-sections).
+[Decision 0049](../decisions/0049-declarative-extension-views.md) keeps widget state and action handlers in Lua 5.4. On refresh, the extension returns one description of the current view to Rust. A composite widget [manages its own children](../research/extension-views.md#a-footer-with-three-sections).
 
 | Moment | What crosses the boundary |
 | --- | --- |
 | Register | The extension registers the view and its named actions once. Rust tracks the owner and focus target. |
-| Refresh | Rust supplies the available space, relevant data and display state. Luau can use Rust’s text measurement to choose a layout. |
-| Return | Luau returns built-in components, custom styled lines and references to registered actions. Rust takes a snapshot of that data, lays it out, clips overflow and caches it. |
-| Interact | Rust routes a local shortcut to the focused component’s named action. Luau reads its current selection and requests a refresh if the view changes. Rust also handles pointer targeting. |
+| Refresh | Rust supplies the available space, relevant data and display state. Lua 5.4 can use Rust’s text measurement to choose a layout. |
+| Return | Lua 5.4 returns built-in components, custom styled lines and references to registered actions. Rust takes a snapshot of that data, lays it out, clips overflow and caches it. |
+| Interact | Rust routes a local shortcut to the focused component’s named action. Lua 5.4 reads its current selection and requests a refresh if the view changes. Rust also handles pointer targeting. |
 
-The [terminal appearance design](terminal-appearance.md) uses this contract for a bundled Luau preset and independently selectable color themes. The [work orders](../implementation/terminal-appearance.md) cover styled output in the live region, history viewer and native scrollback.
+The [terminal appearance design](terminal-appearance.md) uses this contract for a bundled Lua 5.4 preset and independently selectable color themes. The [work orders](../implementation/terminal-appearance.md) cover styled output in the live region, history viewer and native scrollback.
 
 ### Work Dock after a row moves
 
@@ -124,7 +124,7 @@ Before                         After
 › Run tests    running
 ```
 
-The [dock keeps the selection](../research/references/extension-views.md#work-dock-keeps-selection-across-updates) by provider and job ID. Rust keeps the target ID of the displayed selection and validates it again on invocation. If the selected job has disappeared, refresh without acting on another job. Keep focus on the dock while it exists. If the focused component disappears, restore focus to a surviving parent or the composer. Default typing and submission require composer focus. Here is one possible Luau return value after the move. The helper names illustrate the contract.
+The [dock keeps the selection](../research/references/extension-views.md#work-dock-keeps-selection-across-updates) by provider and job ID. Rust keeps the target ID of the displayed selection and validates it again on invocation. If the selected job has disappeared, refresh without acting on another job. Keep focus on the dock while it exists. If the focused component disappears, restore focus to a surviving parent or the composer. Default typing and submission require composer focus. Here is one possible Lua 5.4 return value after the move. The helper names illustrate the contract.
 
 ```lua
 return ui.column({
@@ -140,7 +140,7 @@ return ui.column({
 })
 ```
 
-The list and heading are built-ins. The last line uses the currently bound shortcut label. When Enter is bound to Inspect and Work Dock has focus, Rust routes Inspect to the dock. The separately registered Luau handler reads the same selection the dock uses to highlight the row.
+The list and heading are built-ins. The last line uses the currently bound shortcut label. When Enter is bound to Inspect and Work Dock has focus, Rust routes Inspect to the dock. The separately registered Lua 5.4 handler reads the same selection the dock uses to highlight the row.
 
 ```lua
 dock:action("inspect", function()
@@ -154,7 +154,7 @@ end)
 
 **Inspect never changes the selection.** Here, `ci/tests` remains selected because a different job finished. If the selected job itself disappears, the dock decides how to handle the list update. It can clear the selection, select another job or close. With no current selection, Inspect does nothing.
 
-A resize can request the same view again without starting another inspection. A footer can likewise compose sections from other extensions in one return value while keeping their subscriptions in Luau. When the owner unloads, the host retires its actions and discards the cached view. Session history retains tool outcomes independently of the live widget.
+A resize can request the same view again without starting another inspection. A footer can likewise compose sections from other extensions in one return value while keeping their subscriptions in Lua 5.4. When the owner unloads, the host retires its actions and discards the cached view. Session history retains tool outcomes independently of the live widget.
 
 ## Input precedence
 
@@ -184,7 +184,7 @@ Hold the initial history read open and finish the edit on either side of connect
 
 Split a table header and its delimiter across updates. Widen the last column and resize the terminal before the table closes. Check that earlier prose appears once and the finished table aligns. Repeat with pipes inside literal code and a final line without a newline. Interrupt before and after the first printed block, then retry. Verify that the viewer shows one accepted answer. A spinner tick should visit zero printed blocks.
 
-For the spinner example, count the chart’s Luau calls after the first frame. Expect zero on unrelated ticks, a refresh on new data and a new layout on width change. Compare callbacks and terminal writes separately. Send several text fragments before a frame and confirm that all text appears in order.
+For the spinner example, count the chart’s Lua 5.4 calls after the first frame. Expect zero on unrelated ticks, a refresh on new data and a new layout on width change. Compare callbacks and terminal writes separately. Send several text fragments before a frame and confirm that all text appears in order.
 
 Select the second job, remove the first and press Inspect once. Verify that the provider receives the selected job’s ID once, including across a resize while inspection is pending. Clear the selection while another job remains and verify that pressing Enter leaves it unselected and calls no provider. Return focus to the composer and verify its Enter binding applies again.
 

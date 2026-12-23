@@ -532,7 +532,7 @@ fn semantic_styles_flow_through_inline_tokens_and_live_theme_changes() {
     assert!(
         all_spans
             .iter()
-            .any(|span| span.token == Token::new(tokens::MARKDOWN_CODE))
+            .any(|span| span.token == Token::new(tokens::MARKDOWN_INLINE_CODE))
     );
     assert!(
         all_spans

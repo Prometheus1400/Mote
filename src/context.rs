@@ -1,8 +1,8 @@
-//! Context preparation support: bundled Luau sources, Rust
+//! Context preparation support: bundled Lua sources, Rust
 //! filesystem/metadata discovery for guidance contributors, validation
-//! of manager-selected items, and the [`LuauContextManager`] adapter.
+//! of manager-selected items, and the [`LuaContextManager`] adapter.
 //!
-//! Luau contract: `mote.register_context({select, compact})` (role
+//! Lua contract: `mote.register_context({select, compact})` (role
 //! `context.manager`, exports `context.select`/`context.compact`),
 //! `mote.register_prompt(fn)` (role `prompt.builder`, export
 //! `prompt.build`), `mote.contribute(fn)` (export `prompt.contribute`),
@@ -11,9 +11,9 @@
 //! `mote.estimate(text)`, `mote.model.request({model?, input})`,
 //! `mote.json.encode/decode`, `mote.array()`, plus `mote.context.*`
 //! discovery installed by [`install_api`] (stateless primitives;
-//! caching lives in the Luau contributors, per VM).
+//! caching lives in the Lua contributors, per VM).
 //!
-//! Rust owns the summary owner: drafts from Luau always get the selected
+//! Rust owns the summary owner: drafts from Lua always get the selected
 //! manager's owner overwritten, and coverage beyond the bound is
 //! rejected. Request-only select items are never appended.
 
@@ -111,7 +111,7 @@ const MAX_GUIDANCE_FILES: usize = 32;
 /// resolving the user home from `$HOME`. Called once per owner
 /// (re)build. The primitives are stateless — every call recomputes —
 /// so a rebuilt VM never inherits stale results; caching, where a
-/// contributor wants it, lives in that contributor's Luau state.
+/// contributor wants it, lives in that contributor's Lua state.
 pub fn install_api(lua: &mlua::Lua, mote: &mlua::Table) -> mlua::Result<()> {
     install_api_with_home(lua, mote, home_dir())
 }
@@ -454,22 +454,22 @@ pub fn turn_appender(turn: Arc<dyn crate::contracts::ActiveTurn>) -> Arc<dyn App
     Arc::new(TurnAppender(turn))
 }
 
-pub struct LuauContextManager {
+pub struct LuaContextManager {
     host: HostHandle,
     owner: String,
     model_info: Option<ModelInfo>,
 }
 
-impl LuauContextManager {
-    pub fn new(host: HostHandle, owner: impl Into<String>) -> LuauContextManager {
-        LuauContextManager {
+impl LuaContextManager {
+    pub fn new(host: HostHandle, owner: impl Into<String>) -> LuaContextManager {
+        LuaContextManager {
             host,
             owner: owner.into(),
             model_info: None,
         }
     }
 
-    pub fn with_model_info(mut self, info: ModelInfo) -> LuauContextManager {
+    pub fn with_model_info(mut self, info: ModelInfo) -> LuaContextManager {
         self.model_info = Some(info);
         self
     }
@@ -499,7 +499,7 @@ impl LuauContextManager {
     }
 }
 
-impl ContextManager for LuauContextManager {
+impl ContextManager for LuaContextManager {
     fn owner(&self) -> &str {
         &self.owner
     }
@@ -685,7 +685,7 @@ mod tests {
             })]))),
             seen: seen.clone(),
         });
-        let manager = LuauContextManager::new(host.clone(), BUNDLED_CONTEXT_OWNER);
+        let manager = LuaContextManager::new(host.clone(), BUNDLED_CONTEXT_OWNER);
         let draft = manager
             .compact(compact_ctx(&host, 1))
             .await
@@ -713,7 +713,7 @@ mod tests {
             })]))),
             seen: Arc::new(Mutex::new(Vec::new())),
         });
-        let manager = LuauContextManager::new(host.clone(), BUNDLED_CONTEXT_OWNER);
+        let manager = LuaContextManager::new(host.clone(), BUNDLED_CONTEXT_OWNER);
         let err = manager.compact(compact_ctx(&host, 2)).await.unwrap_err();
         assert!(matches!(err, Fault::Invalid(_)), "{err:?}");
     }
@@ -761,7 +761,7 @@ mod tests {
         assert!(by_owner(BUNDLED_SKILL_GUIDANCE_OWNER).contains("mote.contribute"));
         // Debug builds read the working-tree files.
         let on_disk = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/context/manager.luau"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/context/manager.lua"),
         )
         .unwrap();
         assert_eq!(by_owner(BUNDLED_CONTEXT_OWNER), on_disk);
@@ -819,13 +819,13 @@ mod tests {
         assert!(skills[0]["path"].as_str().unwrap().ends_with("SKILL.md"));
 
         // No Rust-side cache: the primitives recompute on every call
-        // (caching is the Luau contributors' job, per VM).
+        // (caching is the Lua contributors' job, per VM).
         std::fs::write(dir.path().join("AGENTS.md"), "two").unwrap();
         let second = discover(&lua, &context);
         assert_eq!(agents_text(&second), "two");
     }
 
-    // ---- Real-Luau harness: host stubs around the bundled sources. ----
+    // ---- Real-Lua harness: host stubs around the bundled sources. ----
 
     struct Harness {
         lua: mlua::Lua,
@@ -1080,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_select_fits_without_compaction() {
+    fn lua_select_fits_without_compaction() {
         let h = harness(vec![user(1, "hello"), user(2, "world")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         let items = call_registered(&h, "bundled_select", select_ctx(2, 1000));
@@ -1100,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_select_warm_reads_are_incremental() {
+    fn lua_select_warm_reads_are_incremental() {
         let h = harness(
             vec![user(1, "a"), user(2, "b"), user(3, "c"), user(4, "d")],
             vec![],
@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_select_rewound_through_does_not_leak_records() {
+    fn lua_select_rewound_through_does_not_leak_records() {
         let h = harness(
             vec![user(1, "a"), user(2, "b"), user(3, "c"), user(4, "d")],
             vec![],
@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_select_cold_start_uses_latest_summary() {
+    fn lua_select_cold_start_uses_latest_summary() {
         let summary = record(
             1,
             Entry::Extension(ExtensionEntry {
@@ -1163,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_automatic_compaction_preserves_groups_and_feedback() {
+    fn lua_automatic_compaction_preserves_groups_and_feedback() {
         let records = vec![
             user(1, &"o".repeat(80)),
             record(
@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_manual_compact_returns_draft() {
+    fn lua_manual_compact_returns_draft() {
         let records = vec![
             user(1, &"o".repeat(80)),
             user(2, &"p".repeat(80)),
@@ -1292,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_manual_compact_short_history_still_summarizes() {
+    fn lua_manual_compact_short_history_still_summarizes() {
         // One short turn with a huge window: manual compaction must
         // still fold everything before the final record.
         let records = vec![
@@ -1339,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_manual_summary_applies_to_next_warm_step() {
+    fn lua_manual_summary_applies_to_next_warm_step() {
         let h = harness(
             vec![user(1, "a"), user(2, "b"), user(3, "c")],
             vec!["manual text"],
@@ -1370,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_latest_error_propagates() {
+    fn lua_latest_error_propagates() {
         let h = harness(vec![user(1, "a")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         h.latest_error.store(true, Ordering::SeqCst);
@@ -1379,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_record_extension_error_propagates() {
+    fn lua_record_extension_error_propagates() {
         let records = vec![
             user(1, &"o".repeat(80)),
             user(2, &"p".repeat(80)),
@@ -1394,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn luau_prompt_builder_with_real_contributors() {
+    fn lua_prompt_builder_with_real_contributors() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "Always run cargo fmt.").unwrap();
         let skill_dir = dir.path().join(".agents/skills/fmt");

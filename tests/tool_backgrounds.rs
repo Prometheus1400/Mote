@@ -130,84 +130,153 @@ async fn default_summary_and_full_view_render_compact_unboxed_tools() {
 
     let summary = summary_rows(&loaded, &records, 64).await;
     let full = full_rows(&loaded, &records, 64).await;
-    for (label, rows) in [("summary", &summary), ("full", &full)] {
-        assert_eq!(
-            rows.iter()
-                .filter(|line| line.plain_text().is_empty())
-                .count(),
-            1,
-            "{label}: only the grouping separator is blank; no boxed top/bottom padding"
-        );
-        assert!(
-            rows.first()
-                .is_some_and(|line| line.plain_text().is_empty()),
-            "{label}: grouping separator precedes the compact header"
-        );
-        assert!(
-            rows.last()
-                .is_some_and(|line| !line.plain_text().is_empty()),
-            "{label}: no bottom padding row"
-        );
-        assert!(
-            rows.iter().all(|line| {
-                line.padding.top == 0
-                    && line.padding.right == 0
-                    && line.padding.bottom == 0
-                    && line.padding.left <= 1
-            }),
-            "{label}: default tools add no vertical or right padding"
-        );
-        let header = rows
+
+    // The bundled quiet summary renders the file block: a compact edit header
+    // followed by gutter rows, with no blank framing rows.
+    assert_eq!(summary.len(), 3, "{summary:?}");
+    assert!(
+        summary.iter().all(|line| !line.plain_text().is_empty()),
+        "summary has no blank framing rows: {summary:?}"
+    );
+    assert!(
+        summary.iter().all(|line| {
+            line.padding.top == 0
+                && line.padding.right == 0
+                && line.padding.bottom == 0
+                && line.padding.left <= 1
+        }),
+        "default summary adds no vertical or right padding"
+    );
+    let header = &summary[0];
+    assert!(
+        header.plain_text().starts_with("󰏫 edit  src/lib.rs  +1 -1"),
+        "compact edit header keeps path and counts: {:?}",
+        header.plain_text()
+    );
+    assert_eq!(background(header), None, "header is unboxed");
+    assert_eq!(header.padding, Padding::new(0, 0, 0, 1));
+    assert!(
+        header
+            .spans
             .iter()
-            .find(|line| line.plain_text().starts_with("▸ edit src/lib.rs"))
-            .expect("default header");
-        assert!(
-            header.plain_text().contains("+1 -1"),
-            "{label}: compact summary remains beside the header: {:?}",
-            header.plain_text()
-        );
-        assert_eq!(background(header), None, "{label}: header is unboxed");
-        assert_eq!(
-            (
-                header.padding.top,
-                header.padding.right,
-                header.padding.bottom,
-                header.padding.left,
-            ),
-            (0, 0, 0, 1),
-            "{label}: compact header reserves one leading cell"
-        );
-        let removed = rows
+            .any(|span| span.text == "edit" && span.token.as_str() == tokens::TOOL_EDIT),
+        "edit title keeps its semantic token: {header:?}"
+    );
+    let removed = summary
+        .iter()
+        .find(|line| line.plain_text() == "│ 1 - old")
+        .expect("removed diff row with gutter");
+    assert_eq!(background(removed), None, "summary keeps line unboxed");
+    assert_eq!(removed.spans[0].token.as_str(), tokens::TEXT_MUTED);
+    assert_eq!(removed.spans[1].token.as_str(), tokens::DIFF_REMOVED);
+    assert_eq!(
+        removed.spans[1].background.as_ref().unwrap().as_str(),
+        tokens::DIFF_REMOVED_BACKGROUND
+    );
+    assert!(
+        removed.spans[1..]
             .iter()
-            .find(|line| line.plain_text() == "1 -old")
-            .expect("removed diff row");
-        assert_eq!(
-            background(removed),
-            Some(tokens::DIFF_REMOVED_BACKGROUND),
-            "{label}: explicit diff backgrounds remain"
-        );
-        let added = rows
+            .all(|span| span.background.as_ref().is_some_and(|background| {
+                matches!(
+                    background.as_str(),
+                    tokens::DIFF_REMOVED_BACKGROUND | tokens::DIFF_REMOVED_EMPHASIS
+                )
+            })),
+        "removed row keeps diff backgrounds on spans: {removed:?}"
+    );
+    let added = summary
+        .iter()
+        .find(|line| line.plain_text() == "╰ 1 + new")
+        .expect("added diff row with closing gutter");
+    assert_eq!(background(added), None, "summary keeps line unboxed");
+    assert_eq!(added.spans[0].token.as_str(), tokens::TEXT_MUTED);
+    assert_eq!(added.spans[1].token.as_str(), tokens::DIFF_ADDED);
+    assert_eq!(
+        added.spans[1].background.as_ref().unwrap().as_str(),
+        tokens::DIFF_ADDED_BACKGROUND
+    );
+    assert!(
+        added.spans[1..]
             .iter()
-            .find(|line| line.plain_text() == "1 +new")
-            .expect("added diff row");
-        assert_eq!(background(added), Some(tokens::DIFF_ADDED_BACKGROUND));
-        let detail = rows
+            .all(|span| span.background.as_ref().is_some_and(|background| {
+                matches!(
+                    background.as_str(),
+                    tokens::DIFF_ADDED_BACKGROUND | tokens::DIFF_ADDED_EMPHASIS
+                )
+            })),
+        "added row keeps diff backgrounds on spans: {added:?}"
+    );
+    assert!(
+        summary
             .iter()
-            .find(|line| line.plain_text().contains("Replaced 1 occurrence"))
-            .expect("bounded result row");
-        assert_eq!(
-            background(detail),
-            None,
-            "{label}: plain detail rows are unboxed"
-        );
-        assert!(
-            rows.iter().all(|line| !matches!(
-                background(line),
-                Some(TOOL_PENDING_BACKGROUND | TOOL_SUCCESS_BACKGROUND | TOOL_ERROR_BACKGROUND)
-            )),
-            "{label}: default tools never apply row background tokens"
-        );
-    }
+            .all(|line| !line.plain_text().contains("Replaced 1 occurrence")),
+        "compact summary leaves the full result detail to the history viewer"
+    );
+    assert!(
+        summary.iter().all(|line| !matches!(
+            background(line),
+            Some(TOOL_PENDING_BACKGROUND | TOOL_SUCCESS_BACKGROUND | TOOL_ERROR_BACKGROUND)
+        )),
+        "default summary never applies tool row background tokens"
+    );
+
+    // The full history viewer keeps the recorded diff and result detail.
+    assert_eq!(full.len(), 5, "{full:?}");
+    assert!(
+        full.first()
+            .is_some_and(|line| line.plain_text().is_empty()),
+        "full viewer keeps its one leading separator"
+    );
+    assert!(
+        full.last()
+            .is_some_and(|line| !line.plain_text().is_empty()),
+        "full viewer has no bottom padding row"
+    );
+    assert!(
+        full.iter().all(|line| {
+            line.padding.top == 0
+                && line.padding.right == 0
+                && line.padding.bottom == 0
+                && line.padding.left <= 1
+        }),
+        "default full details add no vertical or right padding"
+    );
+    let full_header = full
+        .iter()
+        .find(|line| line.plain_text().starts_with("▸ edit src/lib.rs"))
+        .expect("full viewer header");
+    assert!(
+        full_header.plain_text().contains("+1 -1"),
+        "full header keeps compact counts: {:?}",
+        full_header.plain_text()
+    );
+    assert_eq!(background(full_header), None, "full header is unboxed");
+    let full_removed = full
+        .iter()
+        .find(|line| line.plain_text() == "1 -old")
+        .expect("full removed diff row");
+    assert_eq!(
+        background(full_removed),
+        Some(tokens::DIFF_REMOVED_BACKGROUND),
+        "full viewer keeps recorded diff backgrounds"
+    );
+    let full_added = full
+        .iter()
+        .find(|line| line.plain_text() == "1 +new")
+        .expect("full added diff row");
+    assert_eq!(background(full_added), Some(tokens::DIFF_ADDED_BACKGROUND));
+    let detail = full
+        .iter()
+        .find(|line| line.plain_text().contains("Replaced 1 occurrence"))
+        .expect("full result detail row");
+    assert_eq!(background(detail), None, "plain detail rows are unboxed");
+    assert!(
+        full.iter().all(|line| !matches!(
+            background(line),
+            Some(TOOL_PENDING_BACKGROUND | TOOL_SUCCESS_BACKGROUND | TOOL_ERROR_BACKGROUND)
+        )),
+        "default full details never apply tool row background tokens"
+    );
 }
 
 #[tokio::test]
@@ -234,16 +303,19 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
     let rows = summary_rows(&loaded, &records, 64).await;
     let texts: Vec<String> = rows.iter().map(StyledLine::plain_text).collect();
     assert_eq!(
-        texts.len(),
-        6,
-        "two compact calls produce header/detail rows: {texts:?}"
+        rows.len(),
+        2,
+        "two compact calls share one grouped row: {texts:?}"
     );
-    assert_eq!(texts[0], "");
-    assert!(texts[1].starts_with("▸ read"), "{:?}", texts[1]);
-    assert_eq!(texts[2], "one");
-    assert_eq!(texts[3], "");
-    assert!(texts[4].starts_with("✗ read"), "{:?}", texts[4]);
-    assert_eq!(texts[5], "two");
+    assert!(
+        texts[0].starts_with("▸ ")
+            && texts[0].contains("read 2")
+            && texts[0].contains("a.rs")
+            && texts[0].contains("b.rs")
+            && texts[0].contains("1 failed"),
+        "grouped summary keeps count, basename and failure: {texts:?}"
+    );
+    assert_eq!(texts[1], "╰ two");
     assert!(
         rows.iter().all(|line| line.background.is_none()),
         "default tool rows are unboxed: {rows:#?}"
@@ -257,13 +329,25 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
         }),
         "default tool rows add no vertical or right padding: {rows:#?}"
     );
-    assert_eq!(rows[0].padding, Default::default());
-    assert_eq!(rows[3].padding, Default::default());
-    for row in [1, 2, 4, 5] {
-        assert_eq!(rows[row].padding, Padding::new(0, 0, 0, 1));
-    }
-    assert_eq!(rows[1].spans[0].token, Token::new("text.muted"));
-    assert_eq!(rows[4].spans[0].token, Token::new("tool.error"));
+    assert_eq!(rows[0].spans[0].token.as_str(), tokens::ACCENT);
+    assert!(
+        rows[0].spans.iter().any(|span| {
+            (span.text.contains("a.rs") || span.text.contains("b.rs"))
+                && span.token.as_str() == tokens::TEXT_SECONDARY
+        }),
+        "read basename keeps secondary text styling: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[0]
+            .spans
+            .iter()
+            .any(|span| span.text.contains("1 failed") && span.token.as_str() == "error"),
+        "failure count keeps error styling: {:?}",
+        rows[0]
+    );
+    assert_eq!(rows[1].spans[0].token.as_str(), tokens::TEXT_MUTED);
+    assert_eq!(rows[1].spans[1].token.as_str(), "error");
 }
 
 const COUNTING_DECORATED_TOOLS: &str = r##"return { setup = function()
@@ -472,33 +556,64 @@ async fn default_shell_header_uses_exit_only_and_output_appears_once_as_detail()
         "third-party callbacks keep the existing bounded summary"
     );
 
-    for (label, rows) in [
-        ("summary", summary_rows(&loaded, &records, 80).await),
-        ("full", full_rows(&loaded, &records, 80).await),
-    ] {
-        let header = rows
-            .iter()
-            .find(|line| line.plain_text().starts_with('▸'))
-            .expect("shell header");
-        let header_text = header.plain_text();
-        assert!(
-            header_text.contains("shell echo checked · exit 0"),
-            "{label} header shows exit without repeating output: {header_text:?}"
-        );
-        assert!(
-            !header_text.contains("first line"),
-            "{label} header must not repeat shell output: {header_text:?}"
-        );
-        for expected_once in ["first line", "second line", "warn once"] {
+    let summary = summary_rows(&loaded, &records, 80).await;
+    assert_eq!(summary.len(), 5, "{summary:?}");
+    let summary_header = &summary[0];
+    let header_text = summary_header.plain_text();
+    assert!(
+        header_text.contains("shell")
+            && header_text.contains("echo checked")
+            && header_text.contains("4 lines"),
+        "summary shell header keeps command and output count: {header_text:?}"
+    );
+    assert!(
+        !header_text.contains("first line"),
+        "summary header must not repeat shell output: {header_text:?}"
+    );
+    assert_eq!(summary[1].plain_text(), "│ first line");
+    assert_eq!(summary[2].plain_text(), "│ second line");
+    assert_eq!(summary[3].plain_text(), "│ [stderr]");
+    assert_eq!(summary[4].plain_text(), "╰ warn once");
+    for rows in [&summary] {
+        for expected_once in ["first line", "second line", "[stderr]", "warn once"] {
             let occurrences = rows
                 .iter()
                 .filter(|line| line.plain_text().contains(expected_once))
                 .count();
             assert_eq!(
                 occurrences, 1,
-                "{label} output {expected_once:?} renders once as detail"
+                "summary output {expected_once:?} renders once as detail"
             );
         }
+    }
+    assert!(
+        summary.iter().all(|line| background(line).is_none()),
+        "shell block rows stay unboxed"
+    );
+
+    let full = full_rows(&loaded, &records, 80).await;
+    let full_header = full
+        .iter()
+        .find(|line| line.plain_text().starts_with('▸'))
+        .expect("full shell header");
+    let full_header_text = full_header.plain_text();
+    assert!(
+        full_header_text.contains("shell echo checked · exit 0"),
+        "full header shows exit without repeating output: {full_header_text:?}"
+    );
+    assert!(
+        !full_header_text.contains("first line"),
+        "full header must not repeat shell output: {full_header_text:?}"
+    );
+    for expected_once in ["first line", "second line", "warn once"] {
+        let occurrences = full
+            .iter()
+            .filter(|line| line.plain_text().contains(expected_once))
+            .count();
+        assert_eq!(
+            occurrences, 1,
+            "full output {expected_once:?} renders once as detail"
+        );
     }
 
     let signal = outcome(

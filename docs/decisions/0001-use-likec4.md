@@ -1,6 +1,6 @@
 # 0001. Maintain architecture diagrams with LikeC4
 
-Status: Accepted
+Status: Superseded — LikeC4 removed by project-owner decision, 2026-12-23
 Date: 2026-12-16
 Decision maker: Kaleb
 
@@ -18,4 +18,4 @@ Mermaid remains useful for small standalone explanations. D2 was considered for 
 
 Component changes can propagate across views, and model validation can run in CI. The documentation workflow gains a Node dependency and a DSL to maintain. Validation checks the diagram model, not whether the implementation matches the architecture; keeping it current still requires updating it alongside design changes.
 
-See the [diagram workflow](../design/diagrams.md) for commands and conventions.
+On 2026-12-23 the project owner decided to remove LikeC4 and its diagram workflow from Mote. This record remains as history; no replacement decision record was needed because no architecture choice replaced it.

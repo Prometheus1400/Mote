@@ -105,7 +105,7 @@ fn seed_store(store_root: &Path, work: &Path, entries: usize) {
     std::fs::write(store_root.join("s1.jsonl"), text).unwrap();
 }
 
-const WIDGET_LUAU: &str = r#"return { setup = function()
+const WIDGET_LUA: &str = r#"return { setup = function()
     local renders = 0
     mote.register_view({ id = "probe", area = "above-composer", focusable = false,
         render = function(arg)
@@ -301,9 +301,9 @@ impl Fixture {
         for dir in [&work, &store_root, &home, &plugins] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        std::fs::write(plugins.join("probe_widget.luau"), WIDGET_LUAU).unwrap();
-        let init = plugins.join("init.luau");
-        std::fs::write(&init, "return { \"./probe_widget.luau\" }\n").unwrap();
+        std::fs::write(plugins.join("probe_widget.lua"), WIDGET_LUA).unwrap();
+        let init = plugins.join("init.lua");
+        std::fs::write(&init, "return { \"./probe_widget.lua\" }\n").unwrap();
         seed_store(&store_root, &work, entries);
         Fixture {
             _root: root,

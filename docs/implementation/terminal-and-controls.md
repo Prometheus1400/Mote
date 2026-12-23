@@ -40,7 +40,7 @@ The integration worker owns `src/main.rs`, `src/headless.rs` and `tests/terminal
 
 ## Exit evidence
 
-The [offline acceptance tests](../../tests/terminal_controls/acceptance.rs) compare terminal and headless history, outcomes and closure for the README edit with native defaults and each of the three Luau replacements. They also exercise interrupted resume, failed saves, overflow, stale pages and resize.
+The [offline acceptance tests](../../tests/terminal_controls/acceptance.rs) compare terminal and headless history, outcomes and closure for the README edit with native defaults and each of the three Lua 5.4 replacements. They also exercise interrupted resume, failed saves, overflow, stale pages and resize.
 
 On 2026-12-21, with the Phase 3 worktree based on `3815112`, three manual spinner ticks increased live writes from 45 to 48. Committed output stayed at five writes and seven lines. Reproduce with `cargo test --locked --test terminal_controls terminal_interrupt_resumes -- --nocapture`.
 

@@ -2,6 +2,8 @@
 
 **2026-12-23 · Phases 1–9 complete · Live provider compatibility unverified**
 
+**Lua 5.4 migration:** [runtime work order](implementation/lua-runtime.md) is complete: standard module loading, LuaLS types and native SQLite store acceptance checks passed.
+
 [Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Release checks and measurements](implementation/extensions-and-release.md#exit-evidence)
 
 **Astra 6.3 orchestrates.** All workers use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort. This pairing governs development of Mote. Users choose their own providers in the finished agent.
@@ -11,13 +13,13 @@
 | Phase and worker instructions | What changes | Offline integration target |
 | --- | --- | --- |
 | 1 · [First turn](implementation/first-turn.md) and [Rust interfaces](implementation/first-turn-contracts.md) | Headless session, loop, file tools, scripted requests | `readme_turn` |
-| 2 · [Extensions and storage](implementation/extensions-and-storage.md) | Luau setup, context policies, JSONL, resume and fork | `extensions_storage` |
+| 2 · [Extensions and storage](implementation/extensions-and-storage.md) | Lua 5.4 setup, context policies, JSONL, resume and fork | `extensions_storage` |
 | 3 · [Terminal and controls](implementation/terminal-and-controls.md) | CLI, commands, cancellation, scrollback and recovery | `terminal_controls` |
 | 4 · [Providers and shell](implementation/providers-and-shell.md) | OpenAI adapter, both connection types, write and shell | `provider_tools` |
 | 5 · [Code Mode and MCP](implementation/code-mode-and-mcp.md) | JavaScript, child calls and a native MCP client | `nested_tools` |
 | 6 · [Extensions and release](implementation/extensions-and-release.md) | Composer, widgets, second provider and packaging | `release_contracts` |
 | 7 · [Provider management](implementation/provider-management.md) | Persistent connections, model picker, OpenCode Go and nonblocking startup | `provider_management` |
-| 8 · [Terminal appearance](implementation/terminal-appearance.md) | Styled rendering, bundled Luau preset, themes and terminal interaction | `terminal_appearance` |
+| 8 · [Terminal appearance](implementation/terminal-appearance.md) | Styled rendering, bundled Lua 5.4 preset, themes and terminal interaction | `terminal_appearance` |
 | 9 · [Terminal reflow](implementation/terminal-reflow.md) | Rebuild retained scrollback on resize, reload and theme confirmation | `terminal_reflow` |
 
 The nine plans contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
@@ -36,17 +38,17 @@ The production executable can contact the selected provider during normal use. N
 
 ## Delivery order
 
-Integrate phases in order. After phase 1, a worker can prepare the synthetic OpenAI streams while others connect Luau.
+Integrate phases in order. After phase 1, a worker can prepare the synthetic OpenAI streams while others connect Lua 5.4.
 
 ### 1. A headless edit with a scripted model
 
-Follow the [first-turn assignments](implementation/first-turn.md). Workers build a small Rust application core using Tokio, a headless test client, native `read` and `edit`, and a scripted model that inspects each request. A controllable in-memory store exposes save timing.
+**Complete in `5b4eb08`.** The [first-turn assignments](implementation/first-turn.md) produced a small Rust application core using Tokio, a headless test client, native `read` and `edit`, and a scripted model that inspects each request. A controllable in-memory store exposes save timing.
 
-**Advance when** the actual file changes once, the six accepted entries line up, a retry never runs a previewed edit and completion waits for the final save. No account or terminal is needed.
+**Regression check** · Verify the actual file changes once, the six accepted entries line up, a retry never runs a previewed edit and completion waits for the final save. No account or terminal is needed.
 
 ### 2. Prove users can replace behavior
 
-**Complete.** The [persistent headless client](../src/headless.rs) runs Luau extensions, prepares context and saves sessions. The [offline integration suite](../tests/extensions_storage.rs) runs the README edit with the reader, context manager and store replaced one at a time via `init.luau`.
+**Complete.** The [persistent headless client](../src/headless.rs) runs Lua 5.4 extensions, prepares context and saves sessions. The [offline integration suite](../tests/extensions_storage.rs) runs the README edit with the reader, context manager and store replaced one at a time via `init.lua`.
 
 **Regression checks** · Run `cargo test --locked --test extensions_storage` alongside `readme_turn`.
 
@@ -58,23 +60,23 @@ Follow the [first-turn assignments](implementation/first-turn.md). Workers build
 
 **Complete.** The [CLI](../src/main.rs) runs an offline scripted model. The [terminal](design/frontend.md) and headless client share [turn controls](design/session-runtime-and-agent-loop.md), commands and history. The terminal keeps committed output in native scrollback and pages through history in a separate viewer.
 
-**Regression checks** · Run `cargo test --locked --test terminal_controls` for client parity, Luau replacements, interruption, failed saves and recovery without replay. The [render trace and startup measurements](implementation/terminal-and-controls.md#exit-evidence) show no committed writes during spinner ticks. The first launch after building exceeded 50 ms.
+**Regression checks** · Run `cargo test --locked --test terminal_controls` for client parity, Lua 5.4 replacements, interruption, failed saves and recovery without replay. The [render trace and startup measurements](implementation/terminal-and-controls.md#exit-evidence) show no committed writes during spinner ticks. The first launch after building exceeded 50 ms.
 
 ### 4. Connect providers and finish native file and shell tools
 
-**Complete.** The [launcher](implementation/providers-and-shell.md#running-mote) supports explicit API-key and ChatGPT connections through one OpenAI Responses adapter. Native `write` and `shell` use the same Luau checks and replacement rules as `read` and `edit`.
+**Complete.** The [launcher](implementation/providers-and-shell.md#running-mote) supports explicit API-key and ChatGPT connections through one OpenAI Responses adapter. Native `write` and `shell` use the same Lua 5.4 checks and replacement rules as `read` and `edit`.
 
-**Regression checks** · Run `cargo test --locked --test provider_tools` for [fixture routes and call counts](implementation/providers-and-shell.md#exit-evidence), retry identity, cancellation and direct Luau usage. A simulated plan limit left the file unchanged and made zero API-key requests. Live accounts were not tested.
+**Regression checks** · Run `cargo test --locked --test provider_tools` for [fixture routes and call counts](implementation/providers-and-shell.md#exit-evidence), retry identity, cancellation and direct Lua 5.4 usage. A simulated plan limit left the file unchanged and made zero API-key requests. Live accounts were not tested.
 
 ### 5. Add parallel and external tools
 
-**Complete.** [Code Mode and MCP](implementation/code-mode-and-mcp.md#using-the-tools) share a registry with native and Luau tools. Each script runs in a fresh QuickJS runtime. The frontend and session history retain child outcomes while the model receives one parent result.
+**Complete.** [Code Mode and MCP](implementation/code-mode-and-mcp.md#using-the-tools) share a registry with native and Lua 5.4 tools. Each script runs in a fresh QuickJS runtime. The frontend and session history retain child outcomes while the model receives one parent result.
 
 **Regression checks** · Run `cargo test --locked --test nested_tools` for [child settlement, cancellation and filtering](implementation/code-mode-and-mcp.md#exit-evidence). A gated, unawaited edit blocked the next direct call until release. A filtered MCP tool received zero calls.
 
 ### 6. Exercise the full extension and provider contracts
 
-The [composer and extension views](design/frontend.md) support Luau editors, suggestions, actions and cached widgets. The release embeds bundled Luau and loads user plugins from disk. Anthropic uses `genai` alongside the native OpenAI adapter.
+The [composer and extension views](design/frontend.md) support Lua 5.4 editors, suggestions, actions and cached widgets. The release embeds bundled Lua 5.4 and loads user plugins from disk. Anthropic uses `genai` alongside the native OpenAI adapter.
 
 **Regression checks** · Run `release_contracts` in debug and release. The same plugin ran across both adapters and both frontends. Resize preserved committed output. See the [outside-tree smoke test and performance measurements](implementation/extensions-and-release.md#exit-evidence) for startup misses and the unverified live transport.
 

@@ -10,7 +10,26 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use mote::terminal::{OutputSink, RatatuiSink, StyledLine, wrap_styled_line};
+use mote::terminal::{
+    Attributes, Color, OutputSink, Palette, RatatuiSink, ResolvedStyle, StyledLine, Token, tokens,
+    wrap_styled_line,
+};
+
+struct GeometryPalette;
+
+impl Palette for GeometryPalette {
+    fn resolve(&self, token: &Token) -> ResolvedStyle {
+        ResolvedStyle {
+            foreground: Color::Default,
+            background: if token.as_str() == tokens::DIFF_ADDED_BACKGROUND {
+                Color::Rgb(1, 2, 3)
+            } else {
+                Color::Default
+            },
+            attributes: Attributes::NONE,
+        }
+    }
+}
 use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Default)]
@@ -1042,6 +1061,38 @@ impl Write for FailOnceWriter {
     }
 }
 
+struct FailFlushWriter {
+    shared: SharedWriter,
+    fail_next_flush: Arc<Mutex<bool>>,
+}
+
+impl FailFlushWriter {
+    fn new(shared: SharedWriter) -> (FailFlushWriter, Arc<Mutex<bool>>) {
+        let fail_next_flush = Arc::new(Mutex::new(false));
+        (
+            FailFlushWriter {
+                shared,
+                fail_next_flush: fail_next_flush.clone(),
+            },
+            fail_next_flush,
+        )
+    }
+}
+
+impl Write for FailFlushWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.shared.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if std::mem::take(&mut *self.fail_next_flush.lock().unwrap()) {
+            Err(io::Error::other("scripted terminal flush failure"))
+        } else {
+            self.shared.flush()
+        }
+    }
+}
+
 fn replay_clear_count(bytes: &[u8]) -> usize {
     bytes
         .windows(REPLAY_CLEAR.len())
@@ -1175,7 +1226,12 @@ fn replay_rebuilds_scrollback_and_visible_rows_across_repeated_resizes() {
 
     term.feed(&writer.bytes()[seen..]);
     assert_eq!(replay_clear_count(&writer.bytes()), stages.len());
-    assert_eq!(term.synchronized_updates, stages.len());
+    assert!(
+        term.synchronized_updates >= stages.len(),
+        "each replay is a synchronized update: updates={} stages={}",
+        term.synchronized_updates,
+        stages.len()
+    );
     assert!(!term.synchronized_open);
     assert!(!term.synchronized_unbalanced);
     assert!(term.scrollback.is_empty());
@@ -1251,6 +1307,7 @@ fn replay_write_failure_restores_terminal_modes_without_querying_cursor() {
     pump(&mut term, &written, &mut seen);
 
     let before = written.bytes().len();
+    let updates_before = term.synchronized_updates;
     *fail_at.lock().unwrap() = Some(before + b"\x1b[?2026h".len() + REPLAY_CLEAR.len());
     let error = sink
         .replace_styled(&[StyledLine::plain("M-REPLAY-00".to_string())])
@@ -1266,8 +1323,26 @@ fn replay_write_failure_restores_terminal_modes_without_querying_cursor() {
     assert!(residue.contains("\x1b[?25h"));
     assert!(!residue.contains("\x1b[6n"));
     assert!(
-        term.synchronized_updates == 1 && !term.synchronized_open && !term.synchronized_unbalanced,
-        "failed replay closes its synchronized update"
+        term.synchronized_updates == updates_before + 1
+            && !term.synchronized_open
+            && !term.synchronized_unbalanced,
+        "failed replay closes its synchronized update: updates={} open={} unbalanced={} residue={:?}",
+        term.synchronized_updates,
+        term.synchronized_open,
+        term.synchronized_unbalanced,
+        residue
+    );
+    let rejected_before = written.bytes().len();
+    assert!(
+        sink.replace_styled(&[StyledLine::plain("M-REPLAY-NO-RETRY".to_string())])
+            .is_err()
+    );
+    assert!(sink.live(&["NO-LIVE-RECOVERY".to_string()]).is_err());
+    assert!(sink.resize(28, 6).is_err());
+    assert_eq!(
+        written.bytes().len(),
+        rejected_before,
+        "closed sink rejects all rendering without emitting bytes"
     );
     sink.finish().unwrap();
     pump(&mut term, &written, &mut seen);
@@ -1548,4 +1623,604 @@ fn explicit_visible_only_replay_keeps_newest_rows_above_live_without_scrolling_s
             "{omitted} present: {text:?}"
         );
     }
+}
+
+#[test]
+fn final_response_streaming_commit_keeps_answer_tail_above_short_live_frame() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(32, 10);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 10, 32, 10).unwrap();
+
+    // Pre-existing transcript: messages plus a tool call/result.
+    sink.commit_styled(&[StyledLine::plain("PRE-USER-MESSAGE")])
+        .unwrap();
+    sink.commit_styled(&[StyledLine::plain("PRE-ASSISTANT-REPLY")])
+        .unwrap();
+    sink.commit_styled(&[StyledLine::plain("TOOL-CALL-READ-FILE")])
+        .unwrap();
+    sink.commit_styled(&[StyledLine::plain("TOOL-RESULT-OK")])
+        .unwrap();
+
+    // Final answer streams in with a paragraph taller than the viewport,
+    // growing from a short preview to the clipped live frame.
+    let paragraph = format!(
+        "FINAL-PARA-START {} FINAL-PARA-END",
+        "overflow words ".repeat(24)
+    );
+    let paragraph_rows = wrap_styled_line(&StyledLine::plain(paragraph), 32);
+    assert!(
+        paragraph_rows.len() > 10,
+        "final paragraph must exceed the viewport: {}",
+        paragraph_rows.len()
+    );
+    let mut final_rows = vec![StyledLine::plain("FINAL-ANSWER-HEADER")];
+    final_rows.extend(paragraph_rows);
+    final_rows.push(StyledLine::plain("FINAL-ANSWER-TAIL"));
+    sink.live_styled(&final_rows[..2]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.live_styled(&final_rows[..5]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.live_styled(&final_rows).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    // Final answer accepted: commit it and replace the preview with the
+    // short composer live frame in one sink operation.
+    let composer = ["COMPOSER-PROMPT", "COMPOSER-STATUS"]
+        .into_iter()
+        .map(StyledLine::plain)
+        .collect::<Vec<_>>();
+    sink.commit_styled_with_live(std::slice::from_ref(&final_rows), &composer)
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let expected_visible = final_rows
+        .iter()
+        .skip(final_rows.len() - 8)
+        .map(|line| line.plain_text().trim().to_string())
+        .chain(
+            composer
+                .iter()
+                .map(|line| line.plain_text().trim().to_string()),
+        )
+        .collect::<Vec<_>>();
+    let visible = term
+        .main
+        .text_rows()
+        .iter()
+        .map(|row| row.trim().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible, expected_visible,
+        "committed final answer tail must stay directly above the short live frame with no blank jump rows"
+    );
+
+    // A later short answer streams and commits without disturbing the
+    // retained transcript or leaving gaps between history and live rows.
+    let short_rows = [
+        StyledLine::plain("SHORT-ANSWER-START"),
+        StyledLine::plain("SHORT-ANSWER-END"),
+    ];
+    sink.live_styled(&short_rows[..1]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.live_styled(&short_rows).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.commit_styled_with_live(&[short_rows.to_vec()], &composer)
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let expected_visible = final_rows
+        .iter()
+        .skip(final_rows.len() - 6)
+        .map(|line| line.plain_text().trim().to_string())
+        .chain(
+            short_rows
+                .iter()
+                .map(|line| line.plain_text().trim().to_string()),
+        )
+        .chain(
+            composer
+                .iter()
+                .map(|line| line.plain_text().trim().to_string()),
+        )
+        .collect::<Vec<_>>();
+    let visible = term
+        .main
+        .text_rows()
+        .iter()
+        .map(|row| row.trim().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible, expected_visible,
+        "short answer transition must keep committed rows contiguous above the live frame"
+    );
+
+    let text = term.main_text();
+    assert_once_in_order(
+        &text,
+        &[
+            "PRE-USER-MESSAGE",
+            "PRE-ASSISTANT-REPLY",
+            "TOOL-CALL-READ-FILE",
+            "TOOL-RESULT-OK",
+            "FINAL-ANSWER-HEADER",
+            "FINAL-PARA-START",
+            "FINAL-PARA-END",
+            "FINAL-ANSWER-TAIL",
+            "SHORT-ANSWER-START",
+            "SHORT-ANSWER-END",
+            "COMPOSER-PROMPT",
+            "COMPOSER-STATUS",
+        ],
+    );
+    assert!(!term.saw_purge_scrollback);
+}
+
+struct FailOnSequenceWriter {
+    shared: SharedWriter,
+    needle: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl FailOnSequenceWriter {
+    fn new(shared: SharedWriter) -> (FailOnSequenceWriter, Arc<Mutex<Option<Vec<u8>>>>) {
+        let needle = Arc::new(Mutex::new(None));
+        (
+            FailOnSequenceWriter {
+                shared,
+                needle: needle.clone(),
+            },
+            needle,
+        )
+    }
+}
+
+impl Write for FailOnSequenceWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut needle = self.needle.lock().unwrap();
+        if let Some(pattern) = needle.as_ref() {
+            if !pattern.is_empty() && buf.windows(pattern.len()).any(|window| window == pattern) {
+                *needle = None;
+                return Err(io::Error::other("scripted terminal write failure"));
+            }
+        }
+        drop(needle);
+        self.shared.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn differential_live_updates_only_changed_cells_and_skips_unchanged_frames() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 28, 8)
+        .unwrap()
+        .with_palette(GeometryPalette);
+    let background = StyledLine::plain("BACKGROUND-ROW")
+        .with_background(Token::new(tokens::DIFF_ADDED_BACKGROUND));
+    let frame = |spinner: &str| {
+        vec![
+            StyledLine::plain("STATIC-ROW-ONE"),
+            StyledLine::plain(format!("SPINNER {spinner}")),
+            background.clone(),
+            StyledLine::plain("STATIC-ROW-THREE"),
+        ]
+    };
+
+    sink.live_styled(&frame("/")).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert_eq!(term.main.text_rows()[0].trim(), "STATIC-ROW-ONE");
+    assert_eq!(term.main.text_rows()[1].trim(), "SPINNER /");
+    assert_eq!(term.main.text_rows()[3].trim(), "STATIC-ROW-THREE");
+
+    let before = writer.bytes().len();
+    let updates_before = term.synchronized_updates;
+    sink.live_styled(&frame("|")).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let segment = writer.bytes()[before..].to_vec();
+    let text = String::from_utf8_lossy(&segment);
+    assert!(segment.starts_with(b"\x1b[?2026h"));
+    assert!(segment.ends_with(b"\x1b[?2026l"));
+    assert_eq!(term.synchronized_updates, updates_before + 1);
+    assert!(text.contains('|'), "changed cell is painted: {text:?}");
+    for untouched in [
+        "STATIC-ROW-ONE",
+        "STATIC-ROW-THREE",
+        "BACKGROUND-ROW",
+        "SPINNER",
+        "\x1b[2K",
+    ] {
+        assert!(
+            !text.contains(untouched),
+            "unchanged row/cell was rewritten ({untouched}): {text:?}"
+        );
+    }
+    assert_eq!(term.main.text_rows()[1].trim(), "SPINNER |");
+
+    let before = writer.bytes().len();
+    sink.live_styled(&frame("|")).unwrap();
+    assert_eq!(
+        writer.bytes().len(),
+        before,
+        "identical frame emits no bytes"
+    );
+
+    let mut styled = frame("|");
+    styled[0] = styled[0]
+        .clone()
+        .with_background(Token::new(tokens::DIFF_ADDED_BACKGROUND));
+    let before = writer.bytes().len();
+    sink.live_styled(&styled).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let text = String::from_utf8_lossy(&writer.bytes()[before..]).to_string();
+    assert!(text.contains("STATIC-ROW-ONE"));
+    assert!(text.contains("48;"));
+    for untouched in ["SPINNER", "BACKGROUND-ROW", "STATIC-ROW-THREE"] {
+        assert!(
+            !text.contains(untouched),
+            "only styled row changed: {text:?}"
+        );
+    }
+    assert_eq!(term.main.text_rows()[0].trim(), "STATIC-ROW-ONE");
+}
+
+#[test]
+fn differential_live_handles_background_wide_glyphs_zwj_and_removed_tails() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(32, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 32, 8)
+        .unwrap()
+        .with_palette(GeometryPalette);
+    sink.live_styled(&[
+        StyledLine::plain("TAIL-OLD-END"),
+        StyledLine::plain("WIDE 中文 END"),
+        StyledLine::plain("EMOJI 👩‍💻 OLD"),
+        StyledLine::plain("UNCHANGED-ROW"),
+    ])
+    .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let before = writer.bytes().len();
+    sink.live_styled(&[
+        StyledLine::plain("TAIL-END"),
+        StyledLine::plain("WIDE 文 END"),
+        StyledLine::plain("EMOJI 👨‍💻 NEW")
+            .with_background(Token::new(tokens::DIFF_ADDED_BACKGROUND)),
+        StyledLine::plain("UNCHANGED-ROW"),
+    ])
+    .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let segment = writer.bytes()[before..].to_vec();
+    let text = String::from_utf8_lossy(&segment);
+    assert!(
+        text.contains("\x1b[K"),
+        "removed tail uses ClearToEnd: {text:?}"
+    );
+    assert!(
+        text.contains("48;"),
+        "changed background is emitted: {text:?}"
+    );
+    assert!(text.contains("👨‍💻"), "ZWJ grapheme is emitted: {text:?}");
+    assert!(text.contains("文"), "wide glyph is emitted: {text:?}");
+    assert!(!text.contains("UNCHANGED-ROW"));
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), "TAIL-END");
+    assert_eq!(rows[1].trim(), "WIDE 文 END");
+    assert!(
+        rows[2].contains("NEW") && !rows[2].contains("OLD"),
+        "{rows:?}"
+    );
+    assert_eq!(rows[3].trim(), "UNCHANGED-ROW");
+    assert!(!term.main_text().contains("TAIL-OLD"));
+}
+
+#[test]
+fn failed_mid_diff_sync_closes_sink_and_rejects_same_content_or_same_size_retries() {
+    let written = SharedWriter::default();
+    let (failing, needle) = FailOnSequenceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    let background = StyledLine::plain("BACKGROUND-ROW")
+        .with_background(Token::new(tokens::DIFF_ADDED_BACKGROUND));
+    let frame = |spinner: &str| {
+        vec![
+            StyledLine::plain("STATIC-ROW-ONE"),
+            StyledLine::plain(format!("SPINNER {spinner}")),
+            background.clone(),
+        ]
+    };
+    sink.live_styled(&frame("/")).unwrap();
+    pump(&mut term, &written, &mut seen);
+
+    let before_failure = written.bytes().len();
+    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
+    let error = sink.live_styled(&frame("|")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
+    assert!(
+        failed_segment.contains('|'),
+        "partial diff reached the terminal: {failed_segment:?}"
+    );
+    assert!(
+        failed_segment.contains("\x1b[?2026l"),
+        "failed live transaction emits End: {failed_segment:?}"
+    );
+    pump(&mut term, &written, &mut seen);
+
+    let before_retries = written.bytes().len();
+    assert!(
+        sink.live_styled(&frame("|")).is_err(),
+        "identical content must not take the no-op shortcut after failure"
+    );
+    assert!(sink.live_styled(&frame("*")).is_err());
+    assert!(sink.live_styled(&frame("/")).is_err());
+    assert!(sink.commit(&[]).is_err());
+    assert!(
+        sink.commit_styled(&[StyledLine::plain("NO-COMMIT")])
+            .is_err()
+    );
+    assert!(
+        sink.commit_styled_with_live(&[], &[StyledLine::plain("NO-COMBO")])
+            .is_err()
+    );
+    assert!(sink.resize(28, 8).is_err(), "same-size resize must fail");
+    assert!(
+        sink.replace_styled(&[StyledLine::plain("NO-REPLAY")])
+            .is_err()
+    );
+    assert!(sink.enter_viewer().is_err());
+    assert!(
+        sink.viewer_styled(&[StyledLine::plain("NO-VIEWER")])
+            .is_err()
+    );
+    assert!(sink.set_pointer_capture(false).is_err());
+    assert_eq!(
+        written.bytes().len(),
+        before_retries,
+        "closed sink must not emit any recovery bytes"
+    );
+
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
+    assert!(
+        cleanup.contains("\x1b[?25h"),
+        "finish still restores the cursor: {cleanup:?}"
+    );
+    assert!(!cleanup.contains("STATIC-ROW-ONE"));
+    assert!(!cleanup.contains("SPINNER"));
+    assert!(!cleanup.contains("NO-"));
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+}
+
+#[test]
+fn failed_initial_live_draw_closes_sink_and_rejects_retries() {
+    let written = SharedWriter::default();
+    let (failing, needle) = FailOnSequenceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    let initial = vec![
+        StyledLine::plain("INITIAL-ROW-ONE"),
+        StyledLine::plain("INITIAL-ROW-TWO"),
+    ];
+
+    let before_failure = written.bytes().len();
+    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
+    let error = sink.live_styled(&initial).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
+    assert!(failed_segment.contains("INITIAL-ROW-ONE"));
+    assert!(failed_segment.contains("\x1b[?2026l"));
+    pump(&mut term, &written, &mut seen);
+
+    let before_retries = written.bytes().len();
+    assert!(
+        sink.live_styled(&initial).is_err(),
+        "identical initial frame must not be skipped after failure"
+    );
+    assert!(
+        sink.live_styled(&[StyledLine::plain("RETRY-DIFFERENT")])
+            .is_err()
+    );
+    assert!(sink.resize(28, 8).is_err());
+    assert!(
+        sink.commit_styled(&[StyledLine::plain("NO-COMMIT")])
+            .is_err()
+    );
+    assert_eq!(written.bytes().len(), before_retries);
+
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
+    assert!(!cleanup.contains("INITIAL-ROW"));
+    assert!(!cleanup.contains("RETRY-DIFFERENT"));
+    assert!(cleanup.contains("\x1b[?25h"));
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+}
+
+#[test]
+fn synchronized_begin_failure_attempts_end_and_closes_sink() {
+    let written = SharedWriter::default();
+    let (failing, fail_at) = FailOnceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    sink.live(&["SETUP".to_string()]).unwrap();
+    pump(&mut term, &written, &mut seen);
+    let before = written.bytes().len();
+    *fail_at.lock().unwrap() = Some(before);
+    assert!(sink.live(&["BROKEN".to_string()]).is_err());
+    let residue = written.bytes()[before..].to_vec();
+    assert_eq!(
+        String::from_utf8_lossy(&residue),
+        "\x1b[?2026l",
+        "failed Begin still makes a best-effort End attempt"
+    );
+    let after_failure = written.bytes().len();
+    assert!(
+        sink.live(&["BROKEN".to_string()]).is_err(),
+        "same content must be rejected after failed Begin"
+    );
+    assert!(sink.live(&["RECOVERED".to_string()]).is_err());
+    assert!(sink.resize(28, 8).is_err());
+    assert_eq!(
+        written.bytes().len(),
+        after_failure,
+        "closed sink must not retry or redraw"
+    );
+    let bytes = written.bytes();
+    assert!(!String::from_utf8_lossy(&bytes[after_failure..]).contains("\x1b[?2026h"));
+    pump(&mut term, &written, &mut seen);
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    assert!(!term.synchronized_open);
+}
+
+#[test]
+fn synchronized_end_failure_best_effort_closes_and_sink_rejects_retries() {
+    let written = SharedWriter::default();
+    let (failing, needle) = FailOnSequenceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    sink.live(&["BEFORE-END".to_string()]).unwrap();
+    pump(&mut term, &written, &mut seen);
+
+    let before_failure = written.bytes().len();
+    *needle.lock().unwrap() = Some(b"\x1b[?2026l".to_vec());
+    let error = sink.live(&["AFTER-END-FAIL".to_string()]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let failed_bytes = written.bytes()[before_failure..].to_vec();
+    let failed_segment = String::from_utf8_lossy(&failed_bytes).to_string();
+    assert!(failed_segment.contains("\x1b[?2026h"));
+    assert!(
+        failed_segment.len() > "\x1b[?2026h\x1b[?2026l".len(),
+        "diff bytes preceded End failure: {failed_segment:?}"
+    );
+    assert_eq!(
+        failed_segment.matches("\x1b[?2026l").count(),
+        1,
+        "best-effort retry closes the synchronized update: {failed_segment:?}"
+    );
+    pump(&mut term, &written, &mut seen);
+
+    let before_retries = written.bytes().len();
+    assert!(sink.live(&["AFTER-END-FAIL".to_string()]).is_err());
+    assert!(sink.live(&["NO-RECOVERY".to_string()]).is_err());
+    assert!(sink.resize(28, 8).is_err());
+    assert_eq!(written.bytes().len(), before_retries);
+
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
+    assert!(!cleanup.contains("NO-RECOVERY"));
+    assert!(!cleanup.contains("AFTER-END-FAIL"));
+    assert!(cleanup.contains("\x1b[?25h"));
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+}
+
+#[test]
+fn synchronized_flush_failure_closes_sink_and_rejects_retries() {
+    let written = SharedWriter::default();
+    let (failing, fail_next_flush) = FailFlushWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    sink.live(&["BEFORE-FLUSH".to_string()]).unwrap();
+    pump(&mut term, &written, &mut seen);
+
+    let before_failure = written.bytes().len();
+    *fail_next_flush.lock().unwrap() = true;
+    let error = sink.live(&["AFTER-FLUSH-FAIL".to_string()]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
+    assert!(failed_segment.contains("\x1b[?2026h"));
+    assert!(failed_segment.contains("\x1b[?2026l"));
+    assert!(
+        failed_segment.len() > "\x1b[?2026h\x1b[?2026l".len(),
+        "diff bytes preceded flush failure: {failed_segment:?}"
+    );
+    pump(&mut term, &written, &mut seen);
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+
+    let before_retries = written.bytes().len();
+    assert!(sink.live(&["AFTER-FLUSH-FAIL".to_string()]).is_err());
+    assert!(sink.live(&["NO-RECOVERY".to_string()]).is_err());
+    assert!(sink.resize(28, 8).is_err());
+    assert!(sink.commit(&[]).is_err());
+    assert_eq!(written.bytes().len(), before_retries);
+
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
+    assert!(!cleanup.contains("NO-RECOVERY"));
+    assert!(!cleanup.contains("AFTER-FLUSH-FAIL"));
+    assert!(cleanup.contains("\x1b[?25h"));
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+}
+
+#[test]
+fn failed_viewer_sync_rejects_same_content_and_same_size_and_finish_restores_alt() {
+    let written = SharedWriter::default();
+    let (failing, needle) = FailOnSequenceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
+    let viewer = |label: &str| {
+        vec![
+            StyledLine::plain("VIEWER-HEADER"),
+            StyledLine::plain(format!("VIEWER-{label}")),
+        ]
+    };
+    sink.live(&["MAIN-LIVE".to_string()]).unwrap();
+    sink.enter_viewer().unwrap();
+    sink.viewer_styled(&viewer("A")).unwrap();
+    pump(&mut term, &written, &mut seen);
+
+    let before_failure = written.bytes().len();
+    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
+    let error = sink.viewer_styled(&viewer("B")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
+    assert!(
+        failed_segment.len() > "\x1b[?2026h\x1b[?2026l".len(),
+        "partial viewer diff reached the terminal: {failed_segment:?}"
+    );
+    assert!(failed_segment.contains("\x1b[?2026h"));
+    assert!(failed_segment.contains("\x1b[?2026l"));
+    pump(&mut term, &written, &mut seen);
+
+    let before_retries = written.bytes().len();
+    assert!(
+        sink.viewer_styled(&viewer("B")).is_err(),
+        "identical viewer content must not take the no-op shortcut after failure"
+    );
+    assert!(sink.viewer_styled(&viewer("A")).is_err());
+    assert!(sink.resize(28, 8).is_err(), "same-size resize must fail");
+    assert!(sink.exit_viewer().is_err());
+    assert!(sink.live(&["NO-LIVE".to_string()]).is_err());
+    assert!(sink.commit(&["NO-COMMIT".to_string()]).is_err());
+    assert_eq!(written.bytes().len(), before_retries);
+
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
+    assert!(cleanup.contains("\x1b[?25h"));
+    assert!(!cleanup.contains("VIEWER-HEADER"));
+    assert!(!cleanup.contains("NO-LIVE"));
+    assert!(term.alt.is_none(), "finish leaves the alternate screen");
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
 }

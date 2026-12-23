@@ -6,7 +6,7 @@ Historical review of decisions 0001–0031. See the [current specification revie
 
 **Start the first draft now.** The [eight components](../design/architecture.md#proposed-components) explain a successful request, who can replace what, and how a conversation survives a fork. The biggest remaining gaps appear when an operation finishes for one component while another is still waiting. Resolve those guarantees before handing the spec to an implementer.
 
-This review compares [decisions 0001–0031](../decisions/README.md) with the [component model and turn walkthrough](../design/diagrams/README.md). It checks ownership, information flow, extension authority and failure behavior. It adds no decisions. At the time of this review the Mote prototypes were unrun. A later [session experiment](../../experiments/05-session-loop/README.md) checked ordering with scripted reports.
+This review compares [decisions 0001–0031](../decisions/README.md) with the [component architecture](../design/architecture.md) and [turn walkthrough](../engineering-spec.md#follow-one-request). It checks ownership, information flow, extension authority and failure behavior. It adds no decisions. At the time of this review the Mote prototypes were unrun. A later [session experiment](../../experiments/05-session-loop/README.md) checked ordering with scripted reports.
 
 ## Follow one edit
 
@@ -20,7 +20,7 @@ A single “done” indicator can hide three separate milestones.
 | The session accepted the result. | The context manager can read it for the next step. | Has the store saved the result? |
 | The store confirmed the result. | The session can distinguish a confirmed save from a pending one. | What does that backend guarantee after a restart? |
 
-The [turn diagram](../design/diagrams/README.md#mote-a-turn-with-tool-use-draft) follows success. Three variations expose the decisions that matter most.
+The [turn walkthrough](../engineering-spec.md#follow-one-request) follows success. Three variations expose the decisions that matter most.
 
 ### 1. Cancel while the editor is finishing
 
@@ -50,7 +50,7 @@ Test the answer against [a crash after the write](event-sourcing.md#what-if-the-
 
 ## What the review clarified
 
-The [core diagram](../design/diagrams/README.md#mote-core-components-draft) now shows the extension host alongside the other seven components. The [turn walkthrough](../design/architecture.md#a-normal-turn) explains who supplies callable definitions. The tool system filters them, the context manager prepares the conversation, and the loop brings both to the model layer.
+The [component architecture](../design/architecture.md#proposed-components) now shows the extension host alongside the other seven components. The [turn walkthrough](../design/architecture.md#a-normal-turn) explains who supplies callable definitions. The tool system filters them, the context manager prepares the conversation, and the loop brings both to the model layer.
 
 Two apparent conflicts already have answers. [Shortcut precedence](../decisions/0023-shortcut-precedence.md) settles ties between registered shortcuts, leaving popup input open. [Forked history](../decisions/0004-extension-history-entries.md) includes an extension’s saved entries, while [subscriptions and exports](../decisions/0028-session-local-communication.md) belong to the live session.
 

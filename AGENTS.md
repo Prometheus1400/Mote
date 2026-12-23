@@ -1,8 +1,6 @@
 # Working on Mote
 
-Mote is in research and architecture design. Start with [the brief](docs/brief.md), [research queue](docs/research/README.md), and [proposed architecture](docs/design/architecture.md).
-
-Current priority: core components, responsibilities, state ownership, and high-level data flow. Derive extension APIs and targeted experiments from that design.
+Mote has a working headless core. Start with the [implementation plan](docs/implementation-plan.md) for the current phase and the [engineering specification](docs/engineering-spec.md) for component contracts. See [the brief](docs/brief.md), [research queue](docs/research/README.md) and [architecture](docs/design/architecture.md) for design context.
 
 Follow the [reference strategy](docs/brief.md#reference-strategy): Codex for TUI architecture and reusable Rust infrastructure; Pi as the starting point for extensibility and plugin/extension architecture. Explain departures against Mote's requirements.
 
@@ -10,7 +8,6 @@ Follow the [reference strategy](docs/brief.md#reference-strategy): Codex for TUI
 
 - Put question-driven investigations in `docs/research/`. Keep upstream walkthroughs in `docs/research/references/` and link them from the relevant question.
 - Maintain the coherent system proposal in `docs/design/architecture.md`. Add `docs/design/proposals/` when a substantial alternative needs a separate discussion.
-- Maintain component identities and structural relationships in `docs/design/diagrams/model.c4`, with views and scenarios in `views.c4`. Follow the [diagram workflow](docs/design/diagrams.md). Update architecture prose alongside the model; run `npm run diagrams:check` and `npm run diagrams:export` after changes. Never hand-edit the generated diagram README.
 - Record settled architectural choices in `docs/decisions/`, with rationale and evidence. A recommendation in research is not an accepted decision.
 - Put runnable prototypes in `experiments/`, each with a question, run instructions, and results. Let findings inform production crate boundaries.
 
@@ -30,6 +27,6 @@ Use the [implementation plan](docs/implementation-plan.md) to find the current p
 
 ## Scope and checks
 
-Preserve the project's stated Rust/Luau, extensibility, and native-scrollback direction. Surface conflicts with those goals explicitly. Keep the core execution mechanism separate from replaceable behavior; bundled defaults should use the same public extension contracts as user replacements.
+Preserve the project's stated Rust/Lua 5.4, extensibility, and native-scrollback direction. Surface conflicts with those goals explicitly. Keep the core execution mechanism separate from replaceable behavior; bundled defaults should use the same public extension contracts as user replacements.
 
 Keep documents short and linked. Check local Markdown links and `git diff --check` after documentation changes. Run and record appropriate build or benchmark commands when changing an experiment; do not imply that documentation work verified upstream code or performance.

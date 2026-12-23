@@ -1,12 +1,12 @@
 # First milestone · A real README edit
 
-**Milestone agreed · Implementation details proposed · 2026-12-21 · Unstarted**
+**Phase 1 complete · 2026-12-21 · `5b4eb08`**
 
 [Shared Rust interfaces](first-turn-contracts.md) · [Delivery plan](../implementation-plan.md) · [Six-entry example](../design/session-runtime-and-agent-loop.md#one-prompt-three-steps)
 
-Astra 6.3 assigns tasks 1A–1G to DeepSeek V4.1 Flash 1214 high subagents and independently verifies the combined result. The headless client submits a prompt to Mote. The loop sends its prepared requests to an in-memory script. [No test calls a real model](../decisions/0080-offline-model-tests.md). Native tools operate on a temporary file. Only the session accepts history and announces completion.
+The headless client submits a prompt to Mote. The loop sends its prepared requests to an in-memory script. [No test calls a real model](../decisions/0080-offline-model-tests.md). Native tools operate on a temporary file. Only the session accepts history and announces completion.
 
-The paths and commands below describe the proposed first implementation. Today the only Cargo project is [experiment 05](../../experiments/05-session-loop/README.md). Leave that fixture intact. Use one root package with a library entry point for the test client. Production crate boundaries and a public CLI can wait.
+The original assignments below describe the first milestone. The [root package](../../Cargo.toml) and [integration tests](../../tests/readme_turn.rs) are the baseline for [Phase 2](extensions-and-storage.md). The earlier [experiment](../../experiments/05-session-loop/README.md) stays separate.
 
 ## Agree on this trace before coding
 
@@ -53,15 +53,15 @@ Each module worker runs `cargo test --locked --lib`. The fixture worker runs `ca
 
 **1G · Integrate after 1B–1F.** The orchestrator reviews the patches against the trace. One integration worker combines them and connects the real session, preparation, loop and tools in `src/headless.rs`. It writes `tests/readme_turn.rs` using the scripted model and controlled store from test support. The client uses the submission and observation operations the terminal will use.
 
-Add `.github/workflows/rust.yml` alongside the existing diagram workflow. Fetch locked dependencies first. Run the acceptance commands in a test environment with no credentials and outbound connections disabled. Use a preloaded toolchain and dependency cache. The fixture harness must still reject unexpected requests on machines that have network access.
+Add `.github/workflows/rust.yml`. Fetch locked dependencies first. Run the acceptance commands in a test environment with no credentials and outbound connections disabled. Use a preloaded toolchain and dependency cache. The fixture harness must still reject unexpected requests on machines that have network access.
 
 ## Example assignment for 1C
 
-> DeepSeek V4.1 Flash 1214 high task 1C. Implement native read and checked edit in `src/tools.rs` using `src/contracts.rs`. Follow the direct edit walkthrough in `docs/design/tool-system.md`. Preserve each call ID. For the fixture, support a single unambiguous exact match. If the file changes between the editor’s read and write, return a conflict and preserve the other writer’s bytes. Add deterministic unit tests inside `tools::tests` for success and conflict. Run `cargo test --locked --lib tools::tests` and report the tests executed, changed files and any missing contract. Leave the manifest, shared types, loop, match-policy extensions and other tools untouched.
+> Task 1C. Implement native read and checked edit in `src/tools.rs` using `src/contracts.rs`. Follow the direct edit walkthrough in `docs/design/tool-system.md`. Preserve each call ID. For the fixture, support a single unambiguous exact match. If the file changes between the editor’s read and write, return a conflict and preserve the other writer’s bytes. Add deterministic unit tests inside `tools::tests` for success and conflict. Run `cargo test --locked --lib tools::tests` and report the tests executed, changed files and any missing contract. Leave the manifest, shared types, loop, match-policy extensions and other tools untouched.
 
 ## Orchestrator acceptance
 
-Run these proposed commands from the repository root after integration. Confirm the intended tests actually ran.
+Run these commands from the repository root after integration. Confirm the intended tests actually ran.
 
 ```sh
 cargo fmt --check
@@ -73,4 +73,4 @@ Require two tests in `tests/readme_turn.rs` named `confirmed_edit` and `retry_af
 
 For 1F, queue expected requests and replies. Exhaustion, an extra attempt or an unused reply fails the case. Hold the retry response on a channel while the test checks the file and event log. In the script for step 3, wait until the observer has seen `Confirmed(4)` before returning the explanation. Hold store acknowledgement 5 until entry 6 is accepted, then release 5 and observe `Confirmed(5)`. Release 6 only after checking that completion is still pending. Use a timeout only to detect a stalled test.
 
-Return a failing trace to the worker that owns the first divergence. Once both cases pass, preserve the tests and [swap in the first Luau reader](../implementation-plan.md#2-prove-users-can-replace-behavior). A passing first milestone establishes neither disk durability nor plugin compatibility.
+Return a failing trace to the worker that owns the first divergence. Once both cases pass, preserve the tests and [swap in the first Lua 5.4 reader](../implementation-plan.md#2-prove-users-can-replace-behavior). A passing first milestone establishes neither disk durability nor plugin compatibility.

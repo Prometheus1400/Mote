@@ -181,7 +181,7 @@ pub enum Availability {
 /// The Code Mode restriction carried explicitly by every dispatch
 /// context. Ordinary nesting outside Code Mode keeps
 /// `OutsideCodeMode`; every descendant of a Code Mode call — direct
-/// or indirect through Luau — inherits `InsideCodeMode` (Decision
+/// or indirect through Lua — inherits `InsideCodeMode` (Decision
 /// 0039). A child context never widens its parent's scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -479,7 +479,7 @@ pub enum Next {
 }
 
 // ---------------------------------------------------------------------------
-// Luau wire DTOs. These are the exact shapes exchanged across the Rust/Luau
+// Lua wire DTOs. These are the exact shapes exchanged across the Rust/Lua
 // boundary (via mlua `serde`): tagged by `kind`, snake_case, owned values.
 // Core types keep these shapes; adapters convert through these DTOs.
 // ---------------------------------------------------------------------------
@@ -545,7 +545,7 @@ impl From<ReplyData> for Reply {
 }
 
 /// Compile a JSON Schema document (as supplied by an MCP server
-/// or a Luau-registered tool). `jsonschema` is depended on with
+/// or a Lua-registered tool). `jsonschema` is depended on with
 /// `default-features = false`, so compilation never resolves
 /// `$ref`s over the network — offline by construction.
 pub fn compile_schema(schema: &str) -> Result<jsonschema::Validator, String> {
@@ -561,7 +561,7 @@ pub fn schema_is_valid(schema: &str) -> bool {
 }
 
 /// Validate an arguments JSON text against a compiled schema.
-/// This is the general validator for MCP/Luau tool arguments;
+/// This is the general validator for MCP/Lua tool arguments;
 /// the hand-rolled `validate_args` in the native file/shell
 /// tools remains only for their known fixed shapes.
 pub fn validate_against_schema(schema: &str, args: &str) -> Result<(), String> {
@@ -582,7 +582,7 @@ pub struct OutcomeData {
 
 impl From<&Outcome> for OutcomeData {
     fn from(outcome: &Outcome) -> OutcomeData {
-        // Deliberately drops `children`: the Luau wire DTO (and, by
+        // Deliberately drops `children`: the Lua wire DTO (and, by
         // the same path, anything derived from it) must not leak
         // compact child records into model-visible data.
         OutcomeData {
@@ -617,7 +617,7 @@ pub enum EntryData {
         outcome: OutcomeData,
         /// Compact child records for a persisted tool outcome.
         /// Kept as a sibling of `outcome` rather than inside
-        /// `OutcomeData` so the Luau/model DTO never carries them;
+        /// `OutcomeData` so the Lua/model DTO never carries them;
         /// serde-defaulted and omitted when empty, so legacy
         /// persisted rows deserialize unchanged.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -739,7 +739,7 @@ impl From<&Message> for MessageData {
 
 impl From<MessageData> for Message {
     fn from(data: MessageData) -> Message {
-        // Luau direct-model input arrives as MessageData whose
+        // Lua direct-model input arrives as MessageData whose
         // tool entries may carry sibling child records (restored
         // by `entry_from_data` for history fidelity); a model
         // must never receive them.
@@ -786,7 +786,7 @@ impl From<ItemData> for Item {
 
 // ---------------------------------------------------------------------------
 // Cancellation. Rust owns it: cancelling stops new dispatch and resumes any
-// suspended Luau callback with `Fault::Cancelled`. A token is checked at the
+// suspended Lua callback with `Fault::Cancelled`. A token is checked at the
 // boundary, never held across a lock.
 // ---------------------------------------------------------------------------
 
@@ -811,7 +811,7 @@ impl CancelToken {
     /// A token cancelled when this token is cancelled or when any
     /// parent is cancelled. The agent loop links the turn token with
     /// the host retirement token so one cancellation signal reaches
-    /// pending native and Luau operations without abandoning them.
+    /// pending native and Lua operations without abandoning them.
     pub fn linked(parents: impl IntoIterator<Item = CancelToken>) -> CancelToken {
         CancelToken(Arc::new(CancelInner {
             flag: AtomicBool::new(false),
@@ -1016,7 +1016,7 @@ impl ToolContext {
 
 /// Rust-assigned child call id: `<parent>:<seq>`. The caller (a
 /// router or the default trait implementation) owns the sequence;
-/// script/Luau/JS never supplies a child id.
+/// script/Lua/JS never supplies a child id.
 pub fn child_call_id(parent: &str, seq: u64) -> String {
     format!("{parent}:{seq}")
 }
@@ -1512,7 +1512,7 @@ pub trait CommandHandler: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// Token estimation (shared with Luau via the host bindings).
+// Token estimation (shared with Lua via the host bindings).
 // ---------------------------------------------------------------------------
 
 pub trait TokenEstimator: Send + Sync {
@@ -1578,7 +1578,7 @@ impl TokenEstimator for CharEstimator {
 }
 
 // ---------------------------------------------------------------------------
-// Direct model requests from Luau. The caller supplies instructions/input
+// Direct model requests from Lua. The caller supplies instructions/input
 // (and may name a model alias); no history, project prompt, tools, dispatch
 // or completion checks are added implicitly. Only the injected model runs.
 // ---------------------------------------------------------------------------
@@ -1591,7 +1591,7 @@ pub struct ModelAddress {
 
 pub trait ModelResolver: Send + Sync {
     /// `None` resolves the session default; an unknown alias is an error the
-    /// caller (Luau) may handle — billing is never silently switched.
+    /// caller (Lua) may handle — billing is never silently switched.
     fn resolve(&self, alias: Option<&str>) -> ResultOf<ModelAddress>;
 }
 
@@ -1706,8 +1706,8 @@ pub trait SessionBackend: Send + Sync {
 }
 
 /// Opaque handle for the buffered byte store exposed to the bundled store
-/// policy in Luau. Rust provides mechanism (reads, seeks via offsets,
-/// appends, sync/confirmation count); Luau policy decides the layout.
+/// policy in Lua. Rust provides mechanism (reads, seeks via offsets,
+/// appends, sync/confirmation count); Lua policy decides the layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreHandle(pub u64);
 
@@ -1743,7 +1743,7 @@ pub trait ByteStore: Send + Sync {
 //
 // These DTOs are the host<->frontend contract 6B consumes. Rust owns
 // registration metadata, layout, focus, the composer draft/cursor/
-// selection/undo and the autocomplete menu; Luau owns widget state
+// selection/undo and the autocomplete menu; Lua owns widget state
 // and returns one declarative description per refresh (decisions
 // 0026, 0048, 0049). A view snapshot's `tree` is opaque JSON to Rust:
 // the frontend interprets built-in components and styled lines.
@@ -1786,7 +1786,7 @@ pub struct ViewActionRegistration {
     pub export: String,
 }
 
-/// One rendered view returned by Luau for a refresh. `generation`
+/// One rendered view returned by Lua for a refresh. `generation`
 /// stamps the VM generation that produced it; `revision` increases
 /// per (owner, view) so the frontend can reuse unchanged output
 /// (decision 0048) and discard stale snapshots.
@@ -1942,7 +1942,7 @@ mod tests {
         let data: ReplyData = (&reply).into();
         let back: ReplyData = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(Reply::from(back), reply);
-        // The entry wire form (JSONL via the Luau store policy) also
+        // The entry wire form (JSONL via the Lua store policy) also
         // carries the fields when present.
         let entry: Entry =
             serde_json::from_value(serde_json::to_value(Entry::Assistant(reply.clone())).unwrap())
@@ -2026,7 +2026,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_children_serde_default_and_luau_dto_drops_children() {
+    fn outcome_children_serde_default_and_lua_dto_drops_children() {
         // Pre-existing persisted rows have no `children` field.
         let legacy: Outcome =
             serde_json::from_str(r#"{"id":"p1","status":"succeeded","content":"done"}"#).unwrap();
@@ -2046,7 +2046,7 @@ mod tests {
         assert!(wire.contains("p1:1"), "{wire}");
         let round_trip: Outcome = serde_json::from_str(&wire).unwrap();
         assert_eq!(round_trip.children.len(), 1);
-        // ...but never reach the Luau/model DTO.
+        // ...but never reach the Lua/model DTO.
         let data = OutcomeData::from(&parent);
         let dto = serde_json::to_string(&data).unwrap();
         assert!(!dto.contains("children") && !dto.contains("p1:1"), "{dto}");
@@ -2087,7 +2087,7 @@ mod tests {
         assert!(!wire.contains("\"args\""), "{wire}");
         let restored: Record = serde_json::from_str::<RecordData>(&wire).unwrap().into();
         assert_eq!(restored, record);
-        // ...while the model/Luau-facing DTO still drops them.
+        // ...while the model/Lua-facing DTO still drops them.
         let dto = serde_json::to_string(&OutcomeData::from(&parent)).unwrap();
         assert!(!dto.contains("children") && !dto.contains("p1:1"), "{dto}");
         // Legacy rows without the sibling field deserialize empty.
@@ -2109,13 +2109,13 @@ mod tests {
             Status::Succeeded,
         ));
         let message = Message::Conversation(Entry::Tool(parent.clone()));
-        // Model/Luau DTO direction: no child records on the wire.
+        // Model/Lua DTO direction: no child records on the wire.
         let wire = serde_json::to_string(&MessageData::from(&message)).unwrap();
         assert!(
             !wire.contains("children") && !wire.contains("p1:1"),
             "{wire}"
         );
-        // Luau direct-input direction: sibling children in an
+        // Lua direct-input direction: sibling children in an
         // incoming tool entry are stripped before a model sees it,
         // while the parent outcome itself is preserved.
         let incoming: MessageData = serde_json::from_str(

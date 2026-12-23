@@ -3,7 +3,7 @@
 //! store.
 //!
 //! Ownership rules every consumer relies on:
-//! - Exactly one task owns the Luau VM (the [`VmOwner`] run by
+//! - Exactly one task owns the Lua VM (the [`VmOwner`] run by
 //!   [`spawn_owner`]); all other code talks to it through [`HostHandle`]
 //!   with owned DTOs. No lock and no session inbox is held across an await.
 //! - Outstanding callback futures are multiplexed on the owner task, so a
@@ -28,7 +28,7 @@ use crate::contracts::{
 };
 
 /// Which kind of plugin callback an invoke targets. The host maps each
-/// kind to the Luau export it calls; the names are part of the shared
+/// kind to the Lua export it calls; the names are part of the shared
 /// contract.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -151,7 +151,7 @@ impl InvokeRequest {
 /// across an await inside the returned future.
 pub trait VmOwner: Send + 'static {
     fn invoke(&mut self, req: InvokeRequest) -> Pending<'static, ResultOf<JsonValue>>;
-    /// Best-effort cancellation notice for a retired generation. Luau
+    /// Best-effort cancellation notice for a retired generation. Lua
     /// threads suspended on host operations are resumed with a cancellation
     /// error through their operation futures; this is an additional hint.
     fn cancel(&mut self, _generation: Generation, _cancel: CancelToken) {}
@@ -329,7 +329,7 @@ pub fn spawn_owner(owner: impl VmOwner) -> HostHandle {
 }
 
 // ---------------------------------------------------------------------------
-// Injected direct model: the only path from Luau to a model.
+// Injected direct model: the only path from Lua to a model.
 // ---------------------------------------------------------------------------
 
 /// [`DirectModel`] over the injected [`Model`] plus an alias resolver.

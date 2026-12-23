@@ -1,4 +1,4 @@
-//! Test-only Luau fixture plugins for Phase 6B editor/input +
+//! Test-only Lua fixture plugins for Phase 6B editor/input +
 //! autocomplete tests (ADR 0080: offline, scripted sources only).
 //!
 //! Shared by the composer unit tests in `src/frontend/composer.rs`
@@ -9,7 +9,7 @@
 
 pub const VIM_EDITOR_OWNER: &str = "vim-fixture";
 
-/// A small deterministic Vim-mode editor in Luau, exercising the
+/// A small deterministic Vim-mode editor in Lua, exercising the
 /// real host contract: one table argument
 /// `{key, text, draft, cursor, selection, menu_open, ...}` and
 /// `{handled, ops, undo_group, menu}` results. Insert mode starts

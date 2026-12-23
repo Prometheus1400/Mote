@@ -3,7 +3,37 @@
 -- Palette source: lua/tokyonight/colors/{storm,moon,night,day}.lua and
 -- resolved extras/opencode/tokyonight_day.json (day inversion/blending).
 -- License and modifications: third_party/themes/tokyo-night/.
+
+---@class BundledTokyoNightColors
+---@field bg string
+---@field fg string
+---@field fg_dark string
+---@field comment string
+---@field blue string
+---@field green string
+---@field yellow string
+---@field red string
+---@field dark3 string
+---@field dark5 string
+---@field cyan string
+---@field magenta string
+
+---@class BundledTokyoNightPalette
+---@field name string
+---@field dark boolean
+---@field colors BundledTokyoNightColors
+
+---@class BundledTokyoNightTheme
+---@field colors table<string, string>
+
+---@param fg string
+---@param bg string
+---@param amount number
+---@return string
 local function mix(fg, bg, amount)
+    ---@param a number
+    ---@param b number
+    ---@return number
     local function channel(a, b)
         local x = tonumber(fg:sub(a, b), 16)
         local y = tonumber(bg:sub(a, b), 16)
@@ -13,6 +43,7 @@ local function mix(fg, bg, amount)
 end
 
 
+---@type BundledTokyoNightPalette[]
 local palettes = {
     { name = "tokyo-night", dark = true, colors = { bg = "#1a1b26", fg = "#c0caf5", fg_dark = "#a9b1d6", comment = "#565f89", blue = "#7aa2f7", green = "#9ece6a", yellow = "#e0af68", red = "#f7768e", dark3 = "#545c7e", dark5 = "#737aa2", cyan = "#7dcfff", magenta = "#bb9af7" } },
     { name = "tokyo-night-storm", dark = true, colors = { bg = "#24283b", fg = "#c0caf5", fg_dark = "#a9b1d6", comment = "#565f89", blue = "#7aa2f7", green = "#9ece6a", yellow = "#e0af68", red = "#f7768e", dark3 = "#545c7e", dark5 = "#737aa2", cyan = "#7dcfff", magenta = "#bb9af7" } },
@@ -23,11 +54,17 @@ local palettes = {
 return {
     setup = function()
         for _, palette in ipairs(palettes) do
+            ---@type BundledTokyoNightColors
             local c = palette.colors
             local added = mix(c.green, c.bg, palette.dark and 0.20 or 0.24)
             local removed = mix(c.red, c.bg, palette.dark and 0.20 or 0.24)
+            local added_emphasis = mix(c.green, c.bg, palette.dark and 0.36 or 0.30)
+            local removed_emphasis = mix(c.red, c.bg, palette.dark and 0.36 or 0.30)
             -- Row backgrounds tint the variant base on dark themes and white
             -- paper on light themes; derived accents keep rows at 3:1 or better.
+            ---@param color string
+            ---@param dark_amount number
+            ---@return string
             local function row_bg(color, dark_amount)
                 if palette.dark then
                     return mix(color, c.bg, dark_amount)
@@ -39,7 +76,8 @@ return {
             local success_bg = row_bg(c.green, 0.07)
             local error_bg = row_bg(c.red, 0.07)
             local muted = mix(c.comment, c.fg, 0.30)
-            mote.register_theme(palette.name, {
+            ---@type BundledTokyoNightTheme
+            local theme = {
                 colors = {
                     ["text.primary"] = c.fg,
                     ["text.secondary"] = c.fg_dark,
@@ -51,7 +89,7 @@ return {
                     ["composer.border"] = c.dark3,
                     ["composer.prompt"] = c.blue,
                     ["composer.placeholder"] = c.dark5,
-                    ["message.user"] = c.blue,
+                    ["message.user"] = c.fg,
                     ["message.userBackground"] = user_bg,
                     ["message.assistant"] = c.fg,
                     ["tool.name"] = c.cyan,
@@ -59,6 +97,11 @@ return {
                     ["tool.running"] = c.yellow,
                     ["tool.success"] = c.green,
                     ["tool.error"] = c.red,
+                    ["tool.read"] = c.blue,
+                    ["tool.shell"] = c.cyan,
+                    ["tool.edit"] = c.magenta,
+                    ["tool.write"] = c.green,
+                    ["tool.codemode"] = c.yellow,
                     ["tool.pendingBackground"] = pending_bg,
                     ["tool.successBackground"] = success_bg,
                     ["tool.errorBackground"] = error_bg,
@@ -66,16 +109,20 @@ return {
                     ["diff.removed"] = c.red,
                     ["diff.addedBackground"] = added,
                     ["diff.removedBackground"] = removed,
+                    ["diff.addedEmphasis"] = added_emphasis,
+                    ["diff.removedEmphasis"] = removed_emphasis,
                     ["markdown.heading"] = c.magenta,
                     ["markdown.link"] = c.blue,
-                    ["markdown.code"] = c.green,
+                    ["markdown.code"] = c.fg,
+                    ["markdown.inlineCode"] = c.cyan,
                     ["syntax.keyword"] = c.magenta,
                     ["syntax.string"] = c.green,
                     ["syntax.comment"] = c.comment,
                     ["syntax.function"] = c.blue,
                     ["syntax.type"] = c.cyan,
                 },
-            })
+            }
+            mote.register_theme(palette.name, theme)
         end
     end,
 }

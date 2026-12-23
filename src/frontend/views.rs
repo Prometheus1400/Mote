@@ -3,7 +3,7 @@
 //!
 //! Rust owns registration order, layout (wrap/clip), focus, pointer
 //! and shortcut routing, and the cache of each view's last output.
-//! Luau owns widget state: on refresh it returns one declarative
+//! Lua owns widget state: on refresh it returns one declarative
 //! description (the `tree` of a [`ViewSnapshot`]) and Rust snapshots,
 //! lays out, clips and caches it. Render callbacks are invoked only
 //! through the 6A host (`Loaded::refresh_view` / `invoke_action`),
@@ -22,7 +22,7 @@
 //! when a host input changes (width, row cap, theme, focus, or its
 //! `data`), or when it requests a refresh itself
 //! (`mote.request_refresh`, drained via `Loaded` each frame).
-//! Otherwise the cached rows are reused and the Luau callback is not
+//! Otherwise the cached rows are reused and the Lua callback is not
 //! called — a spinner tick re-renders only the spinner. Retiring a
 //! registration or a generation bump releases the cache.
 //!
@@ -48,9 +48,12 @@
 //! [`ViewActionRegistration`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{Value as JsonValue, json};
 
+use super::clock::Clock;
 use super::composer::{
     ShortcutResolution, ViewFocus, resolve_global_shortcut, resolve_local_shortcut,
 };
@@ -60,7 +63,7 @@ use super::styled::{
 };
 use super::tool_presentation::{
     PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
-    ToolStyleCache,
+    ToolStyleCache, render_timed_tool_group,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
@@ -216,7 +219,7 @@ pub struct ViewFrame {
     pub committed_rows: Vec<String>,
     /// Structured projection of committed tool-group rows.
     pub styled_committed_rows: Vec<StyledLine>,
-    /// Views whose Luau render callback ran this frame.
+    /// Views whose Lua render callback ran this frame.
     pub rendered: Vec<ViewKey>,
     /// Views served unchanged from cache (zero callbacks).
     pub reused: Vec<ViewKey>,
@@ -380,22 +383,35 @@ impl ToolGroup {
 }
 
 struct OpenGroup {
+    /// Render a leading separator when visible assistant prose precedes
+    /// this group in the live transcript.
+    preceded_by_prose: bool,
     /// Every activity in arrival order, children included.
     calls: Vec<CallActivity>,
     /// Accepted assistant calls by ID (recorded arguments only).
     accepted_calls: HashMap<String, Call>,
     /// Recorded tool outcomes in this turn, by call ID.
     outcomes: HashMap<String, Outcome>,
+    /// Call IDs observed in this group (live events or seeded history).
+    seen_calls: BTreeSet<String>,
+    /// Live-observed start times for calls that have not settled yet.
+    starts: HashMap<String, Instant>,
+    /// Observed live start-to-settlement durations by call ID.
+    elapsed_ms: HashMap<String, u64>,
     #[cfg(test)]
     snapshot_calls: std::cell::Cell<usize>,
 }
 
 impl OpenGroup {
-    fn new() -> OpenGroup {
+    fn new(preceded_by_prose: bool) -> OpenGroup {
         OpenGroup {
+            preceded_by_prose,
             calls: Vec::new(),
             accepted_calls: HashMap::new(),
             outcomes: HashMap::new(),
+            seen_calls: BTreeSet::new(),
+            starts: HashMap::new(),
+            elapsed_ms: HashMap::new(),
             #[cfg(test)]
             snapshot_calls: std::cell::Cell::new(0),
         }
@@ -409,7 +425,41 @@ impl OpenGroup {
         }
     }
 
-    fn feed_record(&mut self, record: &Record) -> bool {
+    fn observe_live_start(&mut self, id: &str, now: Option<Instant>) {
+        if self.seen_calls.insert(id.to_string()) {
+            if let Some(now) = now {
+                self.starts.insert(id.to_string(), now);
+            }
+        }
+    }
+
+    fn observe_settled(&mut self, id: &str, now: Option<Instant>) {
+        self.seen_calls.insert(id.to_string());
+        let Some(start) = self.starts.remove(id) else {
+            return;
+        };
+        if let Some(now) = now {
+            let elapsed = now.saturating_duration_since(start).as_millis();
+            self.elapsed_ms
+                .insert(id.to_string(), u64::try_from(elapsed).unwrap_or(u64::MAX));
+        }
+    }
+
+    fn upsert_live(&mut self, call: CallActivity, now: Option<Instant>) {
+        if call.state == crate::contracts::CallState::Settled || call.outcome.is_some() {
+            self.observe_settled(&call.id, now);
+        } else {
+            self.observe_live_start(&call.id, now);
+        }
+        self.upsert(call);
+    }
+
+    fn upsert_seeded(&mut self, call: CallActivity) {
+        self.seen_calls.insert(call.id.clone());
+        self.upsert(call);
+    }
+
+    fn feed_record(&mut self, record: &Record, now: Option<Instant>) -> bool {
         match &record.entry {
             Entry::User(_) => {
                 let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
@@ -422,6 +472,7 @@ impl OpenGroup {
                     return false;
                 }
                 for call in &reply.calls {
+                    self.observe_live_start(&call.id, now);
                     self.accepted_calls.insert(call.id.clone(), call.clone());
                 }
                 true
@@ -430,6 +481,7 @@ impl OpenGroup {
                 if let Some(activity) = self.calls.iter_mut().find(|call| call.id == outcome.id) {
                     self.outcomes.insert(outcome.id.clone(), outcome.clone());
                     activity.outcome = Some(outcome.clone());
+                    self.observe_settled(&outcome.id, now);
                     return true;
                 }
                 let Some(call) = self.accepted_calls.get(&outcome.id).cloned() else {
@@ -444,6 +496,7 @@ impl OpenGroup {
                     preview: None,
                     outcome: Some(outcome.clone()),
                 });
+                self.observe_settled(&outcome.id, now);
                 true
             }
             Entry::Extension(_) => false,
@@ -537,6 +590,22 @@ impl OpenGroup {
     ) -> Vec<StyledLine> {
         let width = width.max(1);
         let snapshot = self.snapshot(false);
+        let calls: Vec<&ToolPresentation> = snapshot
+            .calls
+            .iter()
+            .map(|entry| &entry.presentation)
+            .collect();
+        if let Some(lines) = render_timed_tool_group(
+            loaded,
+            &calls,
+            width,
+            &self.elapsed_ms,
+            self.preceded_by_prose,
+        )
+        .await
+        {
+            return lines;
+        }
         let mut out = Vec::new();
         if snapshot.calls.len() > 1 {
             let header = StyledLine::new(vec![Span::new(
@@ -575,6 +644,8 @@ pub struct ToolGroupTracker {
     closed: Vec<OpenGroup>,
     style_cache: ToolStyleCache,
     cached_open: Option<Vec<StyledLine>>,
+    clock: Option<Arc<dyn Clock>>,
+    preceding_prose: bool,
 }
 
 impl ToolGroupTracker {
@@ -585,7 +656,15 @@ impl ToolGroupTracker {
             closed: Vec::new(),
             style_cache: ToolStyleCache::default(),
             cached_open: None,
+            clock: None,
+            preceding_prose: false,
         }
+    }
+
+    /// Use the terminal loop's clock for live call timing. Timers start and
+    /// settle only on observed live events, never on refresh or replay.
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.clock = Some(clock);
     }
 
     pub fn set_width(&mut self, width: usize) {
@@ -607,7 +686,11 @@ impl ToolGroupTracker {
     /// the previous group (empty unless this call is presented
     /// separately — use [`Self::on_separate_call`] for that).
     pub fn on_call(&mut self, call: CallActivity) -> Vec<String> {
-        self.open.get_or_insert_with(OpenGroup::new).upsert(call);
+        let now = self.clock.as_ref().map(|clock| clock.now());
+        let preceded_by_prose = self.preceding_prose;
+        self.open
+            .get_or_insert_with(|| OpenGroup::new(preceded_by_prose))
+            .upsert_live(call, now);
         self.cached_open = None;
         Vec::new()
     }
@@ -617,27 +700,50 @@ impl ToolGroupTracker {
         Vec::new()
     }
 
+    /// Seed recorded or resumed activities without starting live timers.
+    pub fn seed_calls(&mut self, calls: &[CallActivity]) {
+        if calls.is_empty() {
+            return;
+        }
+        let open = self.open.get_or_insert_with(|| OpenGroup::new(false));
+        for call in calls {
+            open.upsert_seeded(call.clone());
+        }
+        self.cached_open = None;
+    }
+
     /// Feed one recorded entry. Accepted assistant call arguments and
     /// recorded outcomes are paired by call ID within the current turn;
     /// a new user record starts a fresh pairing scope. Recorded data is
     /// stored as-is for presentation and never dispatched or rewritten.
     pub fn feed_record(&mut self, record: &Record) -> bool {
+        let now = self.clock.as_ref().map(|clock| clock.now());
         match &record.entry {
             Entry::User(_) => {
+                self.preceding_prose = false;
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
-                let changed = open.feed_record(record);
+                let changed = open.feed_record(record, now);
                 if changed {
                     self.cached_open = None;
                 }
                 changed
             }
             Entry::Assistant(reply) if !reply.calls.is_empty() => {
-                let changed = self
+                let visible_text = !reply.text.trim().is_empty();
+                let preceded_by_prose = self.preceding_prose || visible_text;
+                let open = self
                     .open
-                    .get_or_insert_with(OpenGroup::new)
-                    .feed_record(record);
+                    .get_or_insert_with(|| OpenGroup::new(preceded_by_prose));
+                let mut changed = open.feed_record(record, now);
+                if visible_text && !open.preceded_by_prose {
+                    open.preceded_by_prose = true;
+                    changed = true;
+                }
+                if visible_text {
+                    self.preceding_prose = true;
+                }
                 if changed {
                     self.cached_open = None;
                 }
@@ -647,7 +753,7 @@ impl ToolGroupTracker {
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
-                let changed = open.feed_record(record);
+                let changed = open.feed_record(record, now);
                 if changed {
                     self.cached_open = None;
                 }
@@ -686,10 +792,12 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        self.preceding_prose = true;
         self.close_open_loaded(loaded).await
     }
 
     pub async fn on_turn_end_styled_loaded(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.preceding_prose = false;
         self.close_open_loaded(loaded).await
     }
 
@@ -731,6 +839,7 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        self.preceding_prose = true;
         self.close_open()
     }
 
@@ -738,14 +847,17 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        self.preceding_prose = true;
         self.close_open_styled()
     }
 
     pub fn on_turn_end(&mut self) -> Vec<String> {
+        self.preceding_prose = false;
         self.close_open()
     }
 
     pub fn on_turn_end_styled(&mut self) -> Vec<StyledLine> {
+        self.preceding_prose = false;
         self.close_open_styled()
     }
 
@@ -1926,6 +2038,10 @@ impl ViewManager {
         &mut self.tools
     }
 
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.tools.set_clock(clock);
+    }
+
     /// Retain active calls/groups but discard hook headers for a changed host.
     pub fn reset_tool_style_cache(&mut self) {
         self.tools.reset_style_cache();
@@ -1984,6 +2100,10 @@ impl ViewManager {
         call: CallActivity,
     ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
         self.tools.on_call_styled(call)
+    }
+
+    pub fn seed_tool_calls(&mut self, calls: &[CallActivity]) {
+        self.tools.seed_calls(calls);
     }
 
     pub fn on_tool_call_separate(&mut self, call: CallActivity) -> Vec<String> {
@@ -2502,7 +2622,7 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_status_widget_renders_spinner_and_queue_from_data() {
-        let source = include_str!("../../bundled/ui/status.luau");
+        let source = include_str!("../../bundled/ui/status.lua");
         let loaded = load(None, vec![("bundled.status".into(), source.to_string())])
             .await
             .unwrap();
@@ -2622,6 +2742,92 @@ mod tests {
         let inp2 = input(80).with_data(dock.clone(), json!({"jobs": [], "selected": null}));
         let _ = manager.update(&loaded, &inp2).await;
         assert_eq!(manager.focus(), &FocusOwner::View(dock.clone()));
+    }
+
+    #[tokio::test]
+    async fn live_group_uses_tool_group_hook_and_falls_back_when_missing() {
+        const LIVE_TOOL_GROUP: &str = r#"return { setup = function()
+            mote.ui.tool_group(function(ctx)
+                local names = {}
+                for _, call in ipairs(ctx.calls or {}) do
+                    names[#names + 1] = call.kind .. ":" .. call.name
+                end
+                return { lines = {
+                    { spans = { {
+                        text = "group " .. tostring(#names) .. " w=" .. tostring(ctx.width)
+                            .. " " .. table.concat(names, ","),
+                        token = "accent"
+                    } } }
+                } }
+            end)
+        end }"#;
+        let loaded = load(None, vec![("test.group".into(), LIVE_TOOL_GROUP.into())])
+            .await
+            .unwrap();
+        let call = |id: &str, name: &str, args: JsonValue| Call {
+            id: id.into(),
+            name: name.into(),
+            args: args.to_string(),
+        };
+        let mut tracker = ToolGroupTracker::new(80);
+        for (id, name) in [("live-read", "read"), ("live-edit", "edit")] {
+            tracker.on_call(CallActivity {
+                id: id.into(),
+                name: name.into(),
+                parent: None,
+                state: CallState::Accepted,
+                preview: None,
+                outcome: None,
+            });
+        }
+        assert!(tracker.feed_record(&Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                text: String::new(),
+                calls: vec![
+                    call("live-read", "read", json!({"path": "src/a.rs"})),
+                    call(
+                        "live-edit",
+                        "edit",
+                        json!({"path": "src/b.rs", "old": "a", "new": "b"}),
+                    ),
+                ],
+                usage: None,
+                metadata: None,
+            }),
+        }));
+        let rows = tracker.drain_live_rows_styled(&loaded).await;
+        assert_eq!(
+            rows.iter()
+                .map(|line| line.plain_text())
+                .collect::<Vec<_>>(),
+            vec!["group 2 w=80 read:read,edit:edit"]
+        );
+        tracker.set_width(12);
+        let wrapped = tracker.drain_live_rows_styled(&loaded).await;
+        assert!(
+            wrapped.len() > 1,
+            "tool_group rows wrap to width: {wrapped:?}"
+        );
+        assert!(
+            wrapped
+                .iter()
+                .all(|line| line.plain_text().trim_end().chars().count() <= 12),
+            "wrapped rows fit width: {wrapped:?}"
+        );
+
+        let fallback = load(None, vec![]).await.unwrap();
+        let mut tracker = ToolGroupTracker::new(80);
+        tracker.on_call(CallActivity {
+            id: "fallback-1".into(),
+            name: "read".into(),
+            parent: None,
+            state: CallState::Accepted,
+            preview: None,
+            outcome: None,
+        });
+        let rows = tracker.drain_live_rows_styled(&fallback).await;
+        assert_eq!(rows[0].plain_text(), "read");
     }
 
     #[tokio::test]
@@ -2768,5 +2974,106 @@ mod tests {
             entry: Entry::Tool(Outcome::new("ghost", Status::Succeeded, "orphan")),
         }));
         assert!(tracker.groups().is_empty());
+    }
+
+    #[tokio::test]
+    async fn settled_live_calls_report_injected_elapsed_without_tick_refresh() {
+        use crate::terminal::frontend::clock::ManualClock;
+        use crate::terminal::frontend::ui::UiBridge;
+        use std::time::Duration;
+
+        const TIMED_TOOL_GROUP: &str = r#"return { setup = function()
+            local renders = 0
+            mote.ui.tool_group(function(ctx)
+                renders = renders + 1
+                local parts = { "render#" .. tostring(renders) }
+                for _, call in ipairs(ctx.calls or {}) do
+                    parts[#parts + 1] = call.name .. "=" .. tostring(call.elapsed_ms)
+                end
+                return { lines = { { spans = { {
+                    text = table.concat(parts, " "), token = "accent"
+                } } } } }
+            end)
+        end }"#;
+        let loaded = load(
+            None,
+            vec![("test.timed-group".into(), TIMED_TOOL_GROUP.into())],
+        )
+        .await
+        .unwrap();
+        let clock = Arc::new(ManualClock::new());
+        let mut bridge = UiBridge::new();
+        bridge.set_clock(clock.clone());
+        let activity = |id: &str, name: &str, state, outcome| CallActivity {
+            id: id.into(),
+            name: name.into(),
+            parent: None,
+            state,
+            preview: None,
+            outcome,
+        };
+        let seeded = activity("seeded-1", "read", CallState::Accepted, None);
+        bridge.seed_tool_calls(std::slice::from_ref(&seeded));
+        assert!(bridge.feed_tool_record(&Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                text: String::new(),
+                calls: vec![
+                    Call {
+                        id: "live-read".into(),
+                        name: "read".into(),
+                        args: json!({"path": "src/a.rs"}).to_string(),
+                    },
+                    Call {
+                        id: "live-edit".into(),
+                        name: "edit".into(),
+                        args: json!({"path": "src/b.rs"}).to_string(),
+                    },
+                    Call {
+                        id: "seeded-1".into(),
+                        name: "read".into(),
+                        args: json!({"path": "src/c.rs"}).to_string(),
+                    },
+                ],
+                usage: None,
+                metadata: None,
+            }),
+        }));
+        bridge.on_tool_call(activity("live-running", "shell", CallState::Accepted, None));
+        clock.advance(Duration::from_millis(1250));
+        bridge.on_tool_call(activity(
+            "live-edit",
+            "edit",
+            CallState::Settled,
+            Some(Outcome::new("live-edit", Status::Succeeded, "patched")),
+        ));
+        assert!(bridge.feed_tool_record(&Record {
+            pos: 2,
+            entry: Entry::Tool(Outcome::new("live-read", Status::Succeeded, "contents")),
+        }));
+        assert!(bridge.feed_tool_record(&Record {
+            pos: 3,
+            entry: Entry::Tool(Outcome::new("seeded-1", Status::Succeeded, "contents")),
+        }));
+        clock.advance(Duration::from_millis(500));
+        let rows = bridge.drain_tool_live_rows_styled(&loaded).await;
+        let rendered = rows
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rendered,
+            vec!["render#1 read=nil shell=nil edit=1250 read=1250"]
+        );
+        clock.advance(Duration::from_millis(1000));
+        let cached = bridge.drain_tool_live_rows_styled(&loaded).await;
+        assert_eq!(
+            cached
+                .iter()
+                .map(|line| line.plain_text())
+                .collect::<Vec<_>>(),
+            rendered,
+            "tick drains reuse cached rows and never restart or recompute timers"
+        );
     }
 }

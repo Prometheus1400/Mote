@@ -1,7 +1,7 @@
 //! Shared fixtures for Phase 6B editor/input + autocomplete tests.
 //!
 //! Re-exports the real composer surface from
-//! `mote::terminal::frontend::composer`, plus the test-only Luau
+//! `mote::terminal::frontend::composer`, plus the test-only Lua
 //! fixture plugins from [`editor_fixtures`] (kept out of production
 //! code) and `load` helpers. All fixtures are offline and
 //! deterministic (ADR 0080): they run through the real extension
@@ -31,7 +31,7 @@ pub use editor_fixtures::{
 
 use mote::extensions::host::Loaded;
 
-/// Load bundled Luau fixture plugins through the real host. Pass
+/// Load bundled Lua fixture plugins through the real host. Pass
 /// `(owner, source)` pairs; the returned [`Loaded`] is ready for
 /// `Composer::route_key` / `refresh_suggestions`.
 pub async fn load_fixture_plugins(plugins: &[(&str, &str)]) -> Loaded {

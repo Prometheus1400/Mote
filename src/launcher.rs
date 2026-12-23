@@ -46,7 +46,7 @@ pub const PRODUCTION_LIMITS: Limits = Limits {
 };
 
 /// A built production route: the provider client as the turn model,
-/// the catalog as the [`ModelResolver`] the core/Luau contract
+/// the catalog as the [`ModelResolver`] the core/Lua contract
 /// resolves through (so direct requests take the same provider model),
 /// and the selected alias/limits for the session configuration.
 pub struct BuiltLauncher {

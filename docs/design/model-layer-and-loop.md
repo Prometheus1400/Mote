@@ -40,17 +40,17 @@ The [context manager’s output](../decisions/0077-context-input.md) can combine
 
 ### Provider authentication
 
-[Decision 0065](../decisions/0065-provider-authentication.md) requires API keys and subscription sign-in. The Rust model layer resolves credentials for the selected provider. The loop and Luau callers use the same account setup. Neither needs to implement a login flow.
+[Decision 0065](../decisions/0065-provider-authentication.md) requires API keys and subscription sign-in. The Rust model layer resolves credentials for the selected provider. The loop and Lua 5.4 callers use the same account setup. Neither needs to implement a login flow.
 
 For example, a user signs in with a subscription and starts an edit. The context manager can summarize earlier messages with that account before the edit proceeds. If the manager names a model from another provider, Rust checks access for that provider. The extension receives the response or an error without receiving credentials.
 
 [Decision 0066](../decisions/0066-openai-responses-adapter.md) puts one OpenAI Responses adapter behind this contract. It handles OpenAI API keys and ChatGPT plan access. A shared crate covers other providers.
 
-For example, the model proposes an edit and the [ChatGPT plan reaches a limit](../research/chatgpt-plan.md) before the response completes. The loop discards the proposed call and reports the limit. A direct request returns the same error to Luau. Even if an API key is configured, [switching to API billing requires an explicit user choice](../decisions/0067-explicit-billing-switch.md).
+For example, the model proposes an edit and the [ChatGPT plan reaches a limit](../research/chatgpt-plan.md) before the response completes. The loop discards the proposed call and reports the limit. A direct request returns the same error to Lua 5.4. Even if an API key is configured, [switching to API billing requires an explicit user choice](../decisions/0067-explicit-billing-switch.md).
 
-### Direct requests from Luau
+### Direct requests from Lua 5.4
 
-[Decision 0064](../decisions/0064-direct-model-requests.md) gives extensions a second way to reach the model layer. A Luau caller supplies its own instructions and input. Rust handles provider access and authentication, tracks usage separately from the conversation reply and ties cancellation to the calling operation. The response goes back to Luau. The session records no assistant message for that request.
+[Decision 0064](../decisions/0064-direct-model-requests.md) gives extensions a second way to reach the model layer. A Lua 5.4 caller supplies its own instructions and input. Rust handles provider access and authentication, tracks usage separately from the conversation reply and ties cancellation to the calling operation. The response goes back to Lua 5.4. The session records no assistant message for that request.
 
 The active conversation model is the default. An extension can name another configured model for one call. Each alias resolves to a model ID and connection ID. Rust exposes the connection type, capabilities and known limits. It never changes connections implicitly. If unavailable, Rust returns an error and the extension decides whether to try another configured reference.
 

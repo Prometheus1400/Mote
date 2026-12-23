@@ -8,14 +8,25 @@
 -- included here -- the model reads a SKILL.md through the ordinary read
 -- tool when a skill applies, so normal tool checks apply.
 --
--- The composed catalog is cached in this VM's Luau state, keyed by
+-- The composed catalog is cached in this VM's Lua state, keyed by
 -- directory; a VM rebuild (reload / session switch) starts empty.
 -- The Rust primitives themselves are stateless.
 
+---@class BundledSkillInfo
+---@field name string?
+---@field description string?
+---@field path string?
+
+---@class BundledSkillGuidanceContext
+---@field directory string?
+
 return {
+	---@param _opts table?
 	setup = function(_opts)
+		---@type table<string, string|false>
 		local cache = {}
-		mote.contribute(function(ctx)
+		---@type fun(ctx: BundledSkillGuidanceContext?): string?
+		local contribute = function(ctx)
 			if mote.context == nil then
 				return nil
 			end
@@ -28,11 +39,16 @@ return {
 			if hit ~= nil then
 				return hit or nil
 			end
+			---@type BundledSkillInfo[]
 			local skills = {}
 			if mote.context.list_skills ~= nil and mote.context.project_dirs ~= nil then
+				---@type table<string, BundledSkillInfo>
 				local by_name = {}
+				---@param dir string
 				local function add_from(dir)
-					for _, skill in ipairs(mote.context.list_skills(dir) or {}) do
+					---@type BundledSkillInfo[]
+					local listed = mote.context.list_skills(dir) or {}
+					for _, skill in ipairs(listed) do
 						if type(skill.name) == "string" then
 							by_name[skill.name] = skill
 						end
@@ -47,6 +63,7 @@ return {
 				for _, dir in ipairs(mote.context.project_dirs(directory) or {}) do
 					add_from(dir)
 				end
+				---@type string[]
 				local names = {}
 				for name in pairs(by_name) do
 					names[#names + 1] = name
@@ -62,6 +79,7 @@ return {
 				cache[key] = false
 				return nil
 			end
+			---@type string[]
 			local lines = {
 				"Available skills: when a skill applies to the task, read its SKILL.md "
 					.. "with the read tool before following it.",
@@ -77,6 +95,7 @@ return {
 			local composed = table.concat(lines, "\n")
 			cache[key] = composed
 			return composed
-		end)
+		end
+		mote.contribute(contribute)
 	end,
 }

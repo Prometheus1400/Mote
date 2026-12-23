@@ -43,7 +43,7 @@ This is why I’d give independently removable features separate entry points. T
 
 ## How to distribute the defaults
 
-[Decision 0057](../decisions/0057-embedded-luau-defaults.md) follows [Yazi’s packaging approach](references/bundled-defaults.md#yazi). Release builds embed readable Luau source. Development builds load those same files from the repository, so an idle reload picks up edits. The [host](../design/extension-host.md#where-the-host-gets-luau-source) applies the same rules to either source.
+[Decision 0057](../decisions/0057-embedded-luau-defaults.md) follows [Yazi’s packaging approach](references/bundled-defaults.md#yazi). Release builds embed readable Luau source. Development builds load those same files from the repository, so an idle reload picks up edits. The [host](../design/extension-host.md#where-the-host-gets-lua-54-source) applies the same rules to either source.
 
 A separate runtime directory like [Neovim’s](references/bundled-defaults.md#neovim) makes shipped files easier to inspect and edit locally. Embedding keeps the shipped source and executable in sync. Users can still supply their own replacements. A command to export bundled source remains an option.
 

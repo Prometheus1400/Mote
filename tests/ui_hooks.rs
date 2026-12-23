@@ -46,7 +46,7 @@ async fn load_ui_files(
     for (name, _) in files {
         returned.push_str(&format!("{{ \"./{name}\" }},\n"));
     }
-    let init = dir.path().join("init.luau");
+    let init = dir.path().join("init.lua");
     std::fs::write(&init, format!("{init_prefix}\nreturn {{\n{returned}}}\n")).unwrap();
     Arc::new(
         host::load_with_home(Some(&init), bundled_ui(), None)
@@ -368,13 +368,13 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
              mote.ui.{surface}(function(_ctx) return \"override-{surface}\" end)\n\
              end }}"
         );
-        let loaded = load_ui(&[("single.luau", &source)]).await;
+        let loaded = load_ui(&[("single.lua", &source)]).await;
         assert_eq!(
             loaded
                 .ui_component(surface)
                 .unwrap_or_else(|| panic!("{surface} override registered"))
                 .owner(),
-            Some("./single.luau"),
+            Some("./single.lua"),
             "{surface}"
         );
         for other in SURFACES {
@@ -397,7 +397,7 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
 async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
     let loaded = load_ui(&[
         (
-            "first.luau",
+            "first.lua",
             r##"return { setup = function()
                 mote.ui.status(function(_ctx) return "first footer" end)
                 mote.ui.tools(function(_ctx) return "first tools" end)
@@ -405,7 +405,7 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
             end }"##,
         ),
         (
-            "last.luau",
+            "last.lua",
             r##"return { setup = function()
                 mote.ui.tools(function(_ctx) return "stale tools" end)
                 mote.ui.status(function(_ctx) return { spans = {
@@ -418,15 +418,15 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
     .await;
     assert_eq!(
         loaded.ui_component("status").unwrap().owner(),
-        Some("./last.luau")
+        Some("./last.lua")
     );
     assert_eq!(
         loaded.ui_component("tools").unwrap().owner(),
-        Some("./last.luau")
+        Some("./last.lua")
     );
     assert_eq!(
         loaded.ui_component("messages").unwrap().owner(),
-        Some("./first.luau")
+        Some("./first.lua")
     );
     assert_eq!(
         parse_ui_lines(&surface_value(&loaded, "tools", json!({})).await)
@@ -482,7 +482,7 @@ end)
         },
 "#,
         &[(
-            "late.luau",
+            "late.lua",
             r#"return { setup = function()
                 mote.ui.picker({ title = "late picker" })
                 mote.ui.status(function(_ctx) return { text = "late footer", token = "accent" } end)
@@ -496,7 +496,7 @@ end)
     assert_eq!(loaded.ui_component("status").unwrap().owner(), Some("init"));
     assert_eq!(
         loaded.ui_component("tools").unwrap().owner(),
-        Some("./late.luau")
+        Some("./late.lua")
     );
     assert_eq!(
         parse_ui_lines(&surface_value(&loaded, "picker", json!({})).await).unwrap()[0].plain_text(),
@@ -526,7 +526,7 @@ end)
 #[tokio::test]
 async fn ordinary_plugin_spec_can_disable_bundled_ui_hooks() {
     let dir = tempfile::tempdir().unwrap();
-    let init = dir.path().join("init.luau");
+    let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
         r#"
@@ -567,14 +567,14 @@ return {
 async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
     let loaded = load_ui(&[
         (
-            "good.luau",
+            "good.lua",
             r##"return { setup = function()
                 mote.register_theme("good-theme", { colors = { accent = "#123456" } })
                 mote.ui.status(function(_ctx) return { text = "good footer" } end)
             end }"##,
         ),
         (
-            "rollback.luau",
+            "rollback.lua",
             r##"return { setup = function()
                 mote.ui.status(function(_ctx) return { text = "transient footer" } end)
                 mote.register_theme("transient-theme", { colors = { accent = "#abcdef" } })
@@ -585,12 +585,12 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
     .await;
     assert_eq!(
         loaded.ui_component("status").unwrap().owner(),
-        Some("./good.luau")
+        Some("./good.lua")
     );
     assert!(loaded.theme_definitions().get("transient-theme").is_none());
     assert!(loaded.theme_definitions().get("good-theme").is_some());
     let diagnostics = diagnostics_text(&loaded);
-    assert!(diagnostics.contains("./rollback.luau"), "{diagnostics}");
+    assert!(diagnostics.contains("./rollback.lua"), "{diagnostics}");
     assert!(diagnostics.contains("boom"), "{diagnostics}");
 
     let mut core = active_core();
@@ -606,7 +606,7 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
 #[tokio::test]
 async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_switching() {
     let loaded = load_ui(&[(
-        "footer.luau",
+        "footer.lua",
         r##"return { setup = function()
             local calls = 0
             mote.ui.status(function(ctx)
@@ -639,7 +639,7 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
             .selected_editor()
             .map(|editor| editor.owner)
             .as_deref(),
-        Some("./footer.luau")
+        Some("./footer.lua")
     );
     assert!(
         loaded
@@ -711,14 +711,14 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
             .selected_editor()
             .map(|editor| editor.owner)
             .as_deref(),
-        Some("./footer.luau")
+        Some("./footer.lua")
     );
 }
 
 #[tokio::test]
 async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
     let broken = load_ui(&[(
-        "broken.luau",
+        "broken.lua",
         r##"return { setup = function()
             mote.ui.status(function(_ctx) return { spans = "not an array" } end)
             mote.register_editor(function(_input)
@@ -752,7 +752,7 @@ async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
         1,
         "{diagnostics}"
     );
-    assert!(diagnostics.contains("./broken.luau"), "{diagnostics}");
+    assert!(diagnostics.contains("./broken.lua"), "{diagnostics}");
     assert!(
         diagnostics.contains("styled line 'spans' must be an array"),
         "{diagnostics}"
@@ -762,7 +762,7 @@ async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
             .selected_editor()
             .map(|editor| editor.owner)
             .as_deref(),
-        Some("./broken.luau")
+        Some("./broken.lua")
     );
     // Survives another refresh without duplicating the same diagnostic.
     bridge.mark_dirty();
@@ -775,7 +775,7 @@ async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
     );
 
     let recovered = load_ui(&[(
-        "recovered.luau",
+        "recovered.lua",
         r##"return { setup = function()
             mote.ui.status(function(_ctx) return { text = "recovered footer", token = "success" } end)
             mote.register_view({
@@ -864,7 +864,7 @@ fn structured_ui_lines_parse_strictly_into_typed_components() {
 #[tokio::test]
 async fn public_ui_hooks_accept_callbacks_and_static_tables() {
     let loaded = load_ui(&[(
-        "api.luau",
+        "api.lua",
         r#"return { setup = function()
             assert(type(mote.ui) == "table", "mote.ui table")
             for _, name in ipairs({"composer", "messages", "tools", "status", "picker", "markdown"}) do
@@ -882,7 +882,7 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
     );
     assert_eq!(
         loaded.ui_component("markdown").unwrap().owner(),
-        Some("./api.luau")
+        Some("./api.lua")
     );
     assert_eq!(
         parse_ui_lines(&surface_value(&loaded, "markdown", json!({})).await).unwrap()[0]
@@ -891,7 +891,7 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
     );
     assert_eq!(
         loaded.ui_component("composer").unwrap().owner(),
-        Some("./api.luau")
+        Some("./api.lua")
     );
     assert_eq!(
         surface_value(&loaded, "composer", json!({})).await,

@@ -16,7 +16,7 @@
 //!
 //! Invocation creates no chat entry and starts no turn by itself: a
 //! handler runs (a bound life-cycle closure for built-ins, the plugin's
-//! Luau callback with `HostServices` for plugin commands) and any state
+//! Lua callback with `HostServices` for plugin commands) and any state
 //! saving or work-starting is that handler's explicit business. Commands
 //! whose [`CommandTarget`] is `Frontend` are dispatchable only by a
 //! frontend that owns the UI surface, through
@@ -160,7 +160,7 @@ pub struct CommandDefinition {
 
 /// One plugin's committed command registration, as collected by the
 /// extension host from `mote.register_command`. The handler (and the
-/// optional completer) are Luau exports on the owning plugin; the
+/// optional completer) are Lua exports on the owning plugin; the
 /// registry never holds Lua values itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommand {

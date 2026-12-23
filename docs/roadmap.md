@@ -44,7 +44,7 @@ The [context and store draft](design/context-and-session-store.md) traces an edi
 
 [Decision 0059](decisions/0059-independent-prompt-builder.md) makes the [Luau prompt builder](research/instructions.md) independently configurable. [Decision 0060](decisions/0060-prompt-contributions.md) lets extensions contribute guidance. The builder combines contributions and the context manager chooses what reaches the model.
 
-[Decision 0061](decisions/0061-project-guidance.md) assigns project instructions and skill discovery to separate bundled Luau extensions. Rust supplies file operations and metadata parsing. [Decision 0062](decisions/0062-guidance-defaults.md) loads guidance once per session, refreshes it on idle reload and uses the ordinary reader for skill text.
+[Decision 0061](decisions/0061-project-guidance.md) assigns project instructions and skill discovery to separate bundled Lua 5.4 extensions. Rust supplies file operations and metadata parsing. [Decision 0062](decisions/0062-guidance-defaults.md) loads guidance once per session, refreshes it on idle reload and uses the ordinary reader for skill text.
 
 [Decision 0063](decisions/0063-full-tool-access.md) gives tools full access by default. [Optional extensions](research/tool-approvals.md) own blocking rules and any confirmation prompts.
 
@@ -126,7 +126,7 @@ The [cancellation comparison](research/cancellation.md) follows a README write a
 
 ## Seventeenth investigation — MCP client
 
-[Decision 0033](decisions/0033-native-mcp-client.md) makes MCP a native source of tools. [Pi’s integration and the Rust SDK](design/source-map.md#mcp-client) inform the implementation. Luau extensions can still filter tools, check calls and customize their presentation.
+[Decision 0033](decisions/0033-native-mcp-client.md) makes MCP a native source of tools. [Pi’s integration and the Rust SDK](design/source-map.md#mcp-client) inform the implementation. Lua 5.4 extensions can still filter tools, check calls and customize their presentation.
 
 ## Proposed sequence
 
@@ -137,7 +137,7 @@ These phases describe research coverage. They do not prescribe the build order. 
 | 1. Agent architecture | Who owns work within a turn, what survives across turns, and how control passes between components. |
 | 2. [Session and context](research/session-and-context.md) | What history preserves, what the model sees, and how resume and fork work with replaceable storage and external context. |
 | 3. Models and tools | How provider streams, tool requests, results, failures, and continuation fit together. |
-| 4. [Extensibility](research/replaceable-services.md) | What Rust guarantees and what bundled and user Luau extensions can observe, customize, or replace through the same public contracts. |
+| 4. [Extensibility](research/replaceable-services.md) | What Rust guarantees and what bundled and user Lua 5.4 extensions can observe, customize, or replace through the same public contracts. |
 | 5. [Frontend](research/terminal-rendering.md) | How terminal and headless clients follow execution, and how live output becomes native scrollback. |
 | 6. [Validation](../experiments/README.md) | Which assumptions need prototypes, what the measurements show, and which risks remain. |
 | 7. Engineering specification | How the contracts fit together across a normal turn, cancellation, failure, resume, and fork. |
@@ -146,7 +146,7 @@ These phases describe research coverage. They do not prescribe the build order. 
 
 Use Pi for extension design and modularity, and Codex for frontend separation, rendering, and reusable Rust infrastructure. Study Pi’s experimental durable harness separately from its standard CLI. Test proposals against the [brief](brief.md), especially how rendering and context preparation scale with session length.
 
-For each question, show the evidence, compare viable alternatives against the same criteria, and explain the recommendation. Pause for the project owner’s direction before treating a choice as settled. Record agreements in [decision records](decisions/README.md) and update the architecture and [diagrams](design/diagrams.md) together.
+For each question, show the evidence, compare viable alternatives against the same criteria, and explain the recommendation. Pause for the project owner’s direction before treating a choice as settled. Record agreements in [decision records](decisions/README.md) and update the architecture and engineering specification together.
 
 ## What belongs in a component contract
 
@@ -157,4 +157,4 @@ Each contract should answer four questions in plain language.
 - What can an extension replace, influence, or observe?
 - What happens to active work and saved state on failure or cancellation?
 
-Use diagrams and short walkthroughs to show how the contracts interact. Link to supporting research and measurements. Leave exact Rust traits, Luau signatures, event schemas, and crate layout for detailed design.
+Use short walkthroughs and small Mermaid diagrams where they clarify how the contracts interact. Link to supporting research and measurements. Leave exact Rust traits, Lua 5.4 signatures, event schemas, and crate layout for detailed design.

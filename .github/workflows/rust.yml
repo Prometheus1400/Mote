@@ -19,16 +19,22 @@ jobs:
         run: |
           docker volume create mote-rustup
           docker volume create mote-cargo-registry
-          docker run --rm --network bridge \
+          docker run --name mote-prepare --network bridge \
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work \
             -v mote-rustup:/usr/local/rustup \
             -v mote-cargo-registry:/usr/local/cargo/registry \
             rust:1-bookworm \
             sh -eu -c '
+              apt-get update
+              apt-get install -y --no-install-recommends libsqlite3-dev
+              apt-get clean
+              rm -rf /var/lib/apt/lists/*
               rustup component add rustfmt
               cargo fetch --locked
             '
+          docker commit mote-prepare mote-rust-sqlite:bookworm
+          docker rm mote-prepare
 
       - name: Run acceptance checks offline
         run: |
@@ -38,7 +44,7 @@ jobs:
             -v mote-rustup:/usr/local/rustup \
             -v mote-cargo-registry:/usr/local/cargo/registry \
             -e CARGO_NET_OFFLINE=true \
-            rust:1-bookworm \
+            mote-rust-sqlite:bookworm \
             sh -eu -c '
               cargo fmt --check
               cargo test --locked --test readme_turn

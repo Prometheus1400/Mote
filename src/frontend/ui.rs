@@ -14,7 +14,7 @@
 //! - **Frames**: the loop marks the bridge dirty on input/live/
 //!   tick/resize events and calls [`UiBridge::refresh`] before
 //!   rendering a live frame. Unchanged views are served from the
-//!   manager's cache with zero Luau callbacks (decision 0048); the
+//!   manager's cache with zero Lua callbacks (decision 0048); the
 //!   bundled status widgets receive the core's spinner/queue data
 //!   so the core suppresses its own copies (decision 0025).
 //! - **Keys** (decision 0052): with a view focused, local actions
@@ -78,6 +78,11 @@ pub fn valid_semantic_token(token: &str) -> bool {
             | "tool.running"
             | "tool.success"
             | "tool.error"
+            | "tool.read"
+            | "tool.shell"
+            | "tool.edit"
+            | "tool.write"
+            | "tool.codemode"
             | "tool.pendingBackground"
             | "tool.successBackground"
             | "tool.errorBackground"
@@ -85,9 +90,12 @@ pub fn valid_semantic_token(token: &str) -> bool {
             | "diff.removed"
             | "diff.addedBackground"
             | "diff.removedBackground"
+            | "diff.addedEmphasis"
+            | "diff.removedEmphasis"
             | "markdown.heading"
             | "markdown.link"
             | "markdown.code"
+            | "markdown.inlineCode"
             | "syntax.keyword"
             | "syntax.string"
             | "syntax.comment"
@@ -116,7 +124,7 @@ pub struct StatusDisplay {
 }
 
 /// One field selected by a UI hook for the footer. Rust owns its formatting and
-/// availability; Luau chooses the field list, order, labels and semantic tokens.
+/// availability; Lua chooses the field list, order, labels and semantic tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusField {
     Cwd,
@@ -563,6 +571,15 @@ struct UiStatusKey {
     queued_count: usize,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct UiStartupKey {
+    revision: u64,
+    theme: String,
+    width: usize,
+    height: usize,
+    appearance: SessionAppearance,
+}
+
 #[derive(Clone)]
 struct StyleStatusSnapshot {
     width: usize,
@@ -614,6 +631,9 @@ pub struct UiBridge {
     style_rows: Vec<StyledLine>,
     ui_status_key: Option<UiStatusKey>,
     status_output: Option<CachedStatusOutput>,
+    ui_startup_key: Option<UiStartupKey>,
+    startup_rows: Vec<StyledLine>,
+    startup_was_active: bool,
     last_ui_diagnostic: Option<String>,
     appearance: SessionAppearance,
     /// Monotonic clock shared with the terminal loop's scheduler. Work
@@ -625,7 +645,7 @@ pub struct UiBridge {
     /// Set whenever something that can change a view's inputs
     /// happened (key, live event, tick, resize, refresh wake,
     /// host change). While clean and idle, `refresh` is a no-op
-    /// and no Luau callback is checked beyond the host's own
+    /// and no Lua callback is checked beyond the host's own
     /// `wait_for_refresh` registration in the loop.
     dirty: bool,
     /// Drawn geometry of that frame as reported by the sink:
@@ -645,6 +665,9 @@ impl UiBridge {
             style_rows: Vec::new(),
             ui_status_key: None,
             status_output: None,
+            ui_startup_key: None,
+            startup_rows: Vec::new(),
+            startup_was_active: false,
             last_ui_diagnostic: None,
             appearance: SessionAppearance::default(),
             clock: Arc::new(SystemClock),
@@ -673,7 +696,8 @@ impl UiBridge {
     /// Use the same clock as the terminal loop. Tests inject a manual clock;
     /// elapsed work is always measured from the real active-turn timestamp.
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
-        self.clock = clock;
+        self.clock = clock.clone();
+        self.views.set_clock(clock);
         self.work_started = None;
         self.last_work_active = false;
         self.dirty = true;
@@ -759,6 +783,9 @@ impl UiBridge {
         self.style_rows.clear();
         self.ui_status_key = None;
         self.status_output = None;
+        self.ui_startup_key = None;
+        self.startup_rows.clear();
+        self.startup_was_active = false;
         self.last_ui_diagnostic = None;
         core.set_footer_height(0);
         self.work_started = None;
@@ -767,6 +794,7 @@ impl UiBridge {
         core.on_ui_host_changed();
         if self.host.is_none() {
             core.set_above_composer_rows(Vec::new());
+            core.set_above_composer_styled_rows(Vec::new());
         }
     }
 
@@ -806,8 +834,10 @@ impl UiBridge {
             Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
         };
-        if !self.dirty && !ui_input_changed && core.active_turn().is_none() {
-            // No Luau callbacks while clean and idle — but the
+        let startup_active = core.startup_active();
+        let startup_changed = self.startup_was_active != startup_active;
+        if !self.dirty && !ui_input_changed && !startup_changed && core.active_turn().is_none() {
+            // No Lua callbacks while clean and idle — but the
             // pure-Rust tracker rows are still synced, so seeded
             // or just-closed tool groups never hide behind the
             // core's suppressed call lines.
@@ -866,6 +896,10 @@ impl UiBridge {
             queued_count: core.pending_input().len(),
             elapsed_millis,
         };
+        let startup_warning = self
+            .refresh_ui_startup(&loaded, startup_active, core.width(), core.height())
+            .await;
+        self.startup_was_active = startup_active;
         let style_warning = self
             .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
@@ -874,6 +908,9 @@ impl UiBridge {
         self.frame = frame;
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
+        if let Some(warning) = startup_warning {
+            warnings.push(warning);
+        }
         if let Some(warning) = style_warning {
             warnings.push(warning);
         }
@@ -899,6 +936,77 @@ impl UiBridge {
         loaded.report_diagnostic(owner, message.clone());
         self.last_ui_diagnostic = Some(message.clone());
         Some(message)
+    }
+
+    /// Invoke the public `startup` hook only while the core reports a fresh,
+    /// empty, undismissed startup session. Display-only facts are supplied
+    /// from the port's cached appearance; missing facts stay absent.
+    async fn refresh_ui_startup(
+        &mut self,
+        loaded: &Loaded,
+        startup_active: bool,
+        width: usize,
+        height: usize,
+    ) -> Option<String> {
+        if !startup_active {
+            self.startup_rows.clear();
+            self.ui_startup_key = None;
+            return None;
+        }
+        let component = loaded.ui_component("startup");
+        let Some(component) = component else {
+            self.startup_rows.clear();
+            self.ui_startup_key = None;
+            return None;
+        };
+        let key = UiStartupKey {
+            revision: loaded.ui_revision(),
+            theme: self.theme.clone(),
+            width,
+            height,
+            appearance: self.appearance.clone(),
+        };
+        if self.ui_startup_key.as_ref() == Some(&key) {
+            return None;
+        }
+        let arg = json!({
+            "surface": "startup",
+            "width": width,
+            "height": height,
+            "theme": self.theme,
+            "version": env!("CARGO_PKG_VERSION"),
+            "cwd": self.appearance.cwd,
+            "branch": self.appearance.branch,
+            "provider": self.appearance.provider,
+            "model": self.appearance.model,
+            "context_window": self.appearance.context_window,
+            "context_used": self.appearance.context_used,
+        });
+        let owner = component.owner().map(str::to_string);
+        let result = loaded
+            .invoke_ui_component(&component, vec![arg], None)
+            .await;
+        self.ui_startup_key = Some(key);
+        self.startup_rows.clear();
+        match result {
+            Ok(value) => match parse_ui_lines(&value) {
+                Ok(lines) => {
+                    self.startup_rows = lines
+                        .into_iter()
+                        .map(|line| clip_footer_line(line, width))
+                        .collect();
+                    None
+                }
+                Err(error) => {
+                    let message = format!("ui.startup callback returned invalid data: {error}");
+                    self.note_ui_error(loaded, owner.as_deref(), message)
+                }
+            },
+            Err(fault) => {
+                let message = format!("ui.startup callback failed: {fault:?}");
+                self.note_ui_error(loaded, owner.as_deref(), message)
+            }
+        }
     }
 
     /// Invoke the independent `status` UI hook with structured read-only
@@ -1014,7 +1122,8 @@ impl UiBridge {
     /// the frame splice, so they are correct even between view
     /// refreshes.
     fn sync_above_rows(&mut self, core: &mut TerminalCore) {
-        let mut rows = self.views.tool_live_rows_styled();
+        let mut rows = self.startup_rows.clone();
+        rows.extend(self.views.tool_live_rows_styled());
         for view in &self.frame.views {
             rows.extend(view.styled_rows.iter().cloned());
         }
@@ -1275,9 +1384,7 @@ impl UiBridge {
     }
 
     pub fn seed_tool_calls(&mut self, calls: &[CallActivity]) {
-        for call in calls {
-            self.views.on_tool_call(call.clone());
-        }
+        self.views.seed_tool_calls(calls);
     }
 
     /// Feed one recorded turn entry into the tool tracker so recorded call
@@ -1377,5 +1484,27 @@ fn tie_text(resolution: &ShortcutResolution, key: &str) -> String {
     match resolution {
         ShortcutResolution::Tie { warning, .. } => warning.clone(),
         _ => tie_warning(key, &[]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_semantic_token;
+
+    #[test]
+    fn semantic_tokens_include_tool_roles_and_diff_emphasis() {
+        for token in [
+            "tool.read",
+            "tool.shell",
+            "tool.edit",
+            "tool.write",
+            "tool.codemode",
+            "diff.addedEmphasis",
+            "diff.removedEmphasis",
+            "markdown.inlineCode",
+        ] {
+            assert!(valid_semantic_token(token), "{token} must be accepted");
+        }
+        assert!(!valid_semantic_token("tool.unknown"));
     }
 }

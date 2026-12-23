@@ -1,7 +1,8 @@
-//! Luau VM host: the single owner of one `mlua::Lua` instance.
+//! Lua VM host: the single owner of one `mlua::Lua` instance.
 //!
 //! Invariants this implementation upholds:
-//! - Exactly one `mlua::Lua` (features `luau,async,serde,send`) is created
+//! - Exactly one `mlua::Lua` (Lua 5.4 via features `lua54,vendored,async,serde,send`)
+//!   is created
 //!   during [`load`] and moved to the owner task spawned by
 //!   `runtime::spawn_owner`; it is never shared. Outstanding callback
 //!   futures are multiplexed by the owner task, and dropping a callback
@@ -9,13 +10,19 @@
 //! - Specs, enablement, options and explicit role choices are resolved
 //!   *before* any `setup(opts)` runs (see `extensions::resolve_role`);
 //!   disabled owners never run; a failed setup discards that owner's
-//!   pending registrations and reports owner+error. Inline `init.luau`
+//!   pending registrations and reports owner+error. Inline `init.lua`
 //!   registrations follow the same transactional rules under owner
 //!   `init`. Files that are not named (or explicitly imported) never
 //!   load: there is no directory scan.
-//! - Each plugin evaluates in a private globals table whose only extra
-//!   bindings are its own `mote` table and an ordinary `require` scoped
-//!   to that plugin. The public `mote` API is installed from
+//! - Each plugin entry evaluates in a private globals table whose only extra
+//!   bindings are its own `mote` table and metatable access to the standard
+//!   globals (`package`, standard `require`). Mote inserts a `package.searchers`
+//!   entry after preload and before the standard filesystem searchers for exact
+//!   embedded keys and explicit relative `./x.lua`/`../x.lua` modules;
+//!   conventional module names reach the ordinary Lua package loader so
+//!   package.path/package.cpath native modules work. Extensions are trusted:
+//!   loading native modules grants in-process native access (no sandbox),
+//!   while the debug library stays excluded. The public `mote` API is installed from
 //!   `req.services` for each invoke: read-only `mote.history` over
 //!   `services.history`, `mote.record_extension(kind,payload)` over
 //!   `services.appender` stamped with the invoking owner,
@@ -23,12 +30,12 @@
 //!   with a context derived from `services.tool_context` (preserving the
 //!   parent chain), and `mote.model.request(...)` over
 //!   `services.direct_model` only.
-//! - Services are keyed by Luau thread: an invoke registers its
+//! - Services are keyed by Lua thread: an invoke registers its
 //!   `HostServices` under its coroutine's pointer for exactly the
 //!   lifetime of the suspended thread, so concurrent callbacks of the
 //!   same plugin that yield on host operations never overwrite each
 //!   other's services.
-//! - Callbacks run on explicit Luau threads driven by mlua async, so a
+//! - Callbacks run on explicit Lua threads driven by mlua async, so a
 //!   callback awaiting a host op suspends its coroutine without blocking
 //!   nested callbacks in the same VM (a reviewer check calling a reader
 //!   tool re-enters through the handle and completes). Queued custom
@@ -46,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
 use crate::commands::{
@@ -77,7 +84,7 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
-/// Owner attributed to inline registrations made directly by `init.luau`.
+/// Owner attributed to inline registrations made directly by `init.lua`.
 pub const INIT_OWNER: &str = "init";
 
 /// A load-time problem attributed to an owner (`None` for host-level
@@ -431,12 +438,22 @@ impl Loaded {
 
     /// The committed component for one UI surface, if any.
     pub fn ui_component(&self, surface: &str) -> Option<UiComponent> {
-        self.shared
-            .ui
-            .lock()
-            .unwrap()
-            .get(surface)
-            .map(|selection| selection.component.clone())
+        let ui = self.shared.ui.lock().unwrap();
+        if surface == "tool_group" {
+            let group = ui.get("tool_group")?;
+            let Some(tools) = ui.get("tools") else {
+                return Some(group.component.clone());
+            };
+            let same_owner = group.component.owner().is_some()
+                && group.component.owner() == tools.component.owner();
+            let tools_suppress_group =
+                tools.rank > group.rank || (tools.rank == group.rank && tools.order > group.order);
+            if !same_owner && tools_suppress_group {
+                return None;
+            }
+            return Some(group.component.clone());
+        }
+        ui.get(surface).map(|selection| selection.component.clone())
     }
 
     /// Invoke or read one UI component. Callback errors are returned to the
@@ -599,7 +616,7 @@ impl Loaded {
     /// Render one registered view (kind `ViewRender`). The displayed
     /// target identity is re-validated against the live registration
     /// before invoking; invoking an unregistered/removed view is an
-    /// `Invalid` fault and Luau is never called. The returned
+    /// `Invalid` fault and Lua is never called. The returned
     /// snapshot carries a fresh per-(owner, view) revision.
     pub async fn refresh_view(
         &self,
@@ -753,7 +770,7 @@ impl Loaded {
 }
 
 // ---------------------------------------------------------------------------
-// Shared registry state. Luau closures capture `Arc<PluginCtx>`; the VM
+// Shared registry state. Lua closures capture `Arc<PluginCtx>`; the VM
 // owner and the event drainer share the same `Arc<Shared>`. Only owned
 // handles (`Function`, DTOs, strings) live here — never borrowed Lua
 // state — so nothing can form a reference cycle back into itself.
@@ -801,10 +818,17 @@ struct PendingRegs {
     selected_theme: Option<String>,
 }
 
-/// Surface names a UI hook can replace. These are the only fields of
-/// `mote.ui`.
-const UI_SURFACES: [&str; 6] = [
-    "composer", "messages", "tools", "status", "picker", "markdown",
+/// Surface names a UI hook can replace. These are the fields of
+/// `mote.ui` that accept components; `display_width` is a helper.
+const UI_SURFACES: [&str; 8] = [
+    "composer",
+    "messages",
+    "tools",
+    "tool_group",
+    "startup",
+    "status",
+    "picker",
+    "markdown",
 ];
 
 /// One theme registered through `mote.register_theme`. `definition` is
@@ -853,6 +877,7 @@ struct PendingUi {
 struct UiSelection {
     rank: UiRank,
     component: UiComponent,
+    order: u64,
 }
 
 struct ListenerInfo {
@@ -882,7 +907,7 @@ struct EventQueue {
 }
 
 struct Shared {
-    /// Per-coroutine services, keyed by Luau thread pointer.
+    /// Per-coroutine services, keyed by Lua thread pointer.
     services: Mutex<HashMap<usize, Arc<HostServices>>>,
     main_key: OnceLock<usize>,
     functions: Mutex<BTreeMap<(String, String), Value>>,
@@ -1181,14 +1206,15 @@ impl Shared {
                     self.insert_function(callback_owner, export, callback);
                 }
             }
+            let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             ui.insert(
                 registration.surface,
                 UiSelection {
                     rank: registration.rank,
                     component: registration.component,
+                    order,
                 },
             );
-            self.ui_revision.fetch_add(1, Ordering::SeqCst);
         }
         if let Some(theme) = pending.selected_theme {
             *self.selected_theme.lock().unwrap() = Some(theme);
@@ -1314,7 +1340,7 @@ impl PluginCtx {
     fn add_use(&self, role: String, owner: String) -> mlua::Result<()> {
         if !self.allow_use {
             return Err(runtime_err(
-                "mote.use may only be called from init.luau configuration",
+                "mote.use may only be called from init.lua configuration",
             ));
         }
         let mut pending = self.pending.lock().unwrap();
@@ -1324,7 +1350,7 @@ impl PluginCtx {
                 Ok(())
             }
             None => Err(runtime_err(
-                "mote.use may only be called during init.luau configuration",
+                "mote.use may only be called during init.lua configuration",
             )),
         }
     }
@@ -1739,7 +1765,7 @@ fn services_or_err(shared: &Shared, lua: &Lua) -> mlua::Result<Arc<HostServices>
 }
 
 // ---------------------------------------------------------------------------
-// JSON <-> Luau conversion. Arrays produced from JSON (or marked with
+// JSON <-> Lua conversion. Arrays produced from JSON (or marked with
 // `mote.array()`) keep their array identity through empty tables, so
 // `[]` and `{}` stay distinguishable in both directions.
 // ---------------------------------------------------------------------------
@@ -1912,7 +1938,7 @@ fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
 }
 
 /// Tool roles with a native Rust baseline implementation. Every other
-/// tool name is Luau-only: competing registrations activate none of
+/// tool name is Lua-only: competing registrations activate none of
 /// them rather than being reported as retaining a native tool.
 const NATIVE_TOOL_NAMES: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
 
@@ -1922,7 +1948,7 @@ fn native_tool_role(role: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// An empty Luau table where an array is expected decodes as an empty
+/// An empty Lua table where an array is expected decodes as an empty
 /// array, not as a missing list.
 fn json_as_array(value: JsonValue) -> JsonValue {
     match value {
@@ -2136,7 +2162,8 @@ fn schema_from_value(value: &Value) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_str()?.to_string()),
         Value::Table(_) => {
-            let json = lua_to_json(value).map_err(runtime_err)?;
+            let mut json = lua_to_json(value).map_err(runtime_err)?;
+            json.sort_all_objects();
             serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
         }
         Value::Nil => Ok("{}".to_string()),
@@ -2599,6 +2626,12 @@ fn make_mote_table(
                 })?,
             )?;
         }
+        ui.raw_set(
+            "display_width",
+            lua.create_function(|_lua, text: String| {
+                Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
+            })?,
+        )?;
         mote.raw_set("ui", ui)?;
     }
     {
@@ -3308,59 +3341,145 @@ fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
         .ok_or_else(|| runtime_err("no byte store in this callback"))
 }
 
-// ---------------------------------------------------------------------------
-// Private environments and ordinary require.
-// ---------------------------------------------------------------------------
+fn new_lua_vm() -> Lua {
+    // SAFETY: Mote hosts trusted extensions, matching the Lua 5.4 runtime
+    // policy. The VM still excludes the DEBUG library via ALL_SAFE; loading
+    // native modules grants in-process native access with no sandbox.
+    unsafe { Lua::unsafe_new_with(StdLib::ALL_SAFE, LuaOptions::default()) }
+}
 
-fn make_require(
-    lua: &Lua,
-    env: Table,
-    base_dir: Option<PathBuf>,
-    bundled: Arc<BTreeMap<String, String>>,
-    cache: Arc<Mutex<BTreeMap<String, Value>>>,
-) -> mlua::Result<Function> {
-    lua.create_function(move |lua, path: String| {
-        let (key, source, name) = if let Some(text) = bundled.get(&path) {
-            (format!("bundled:{path}"), text.clone(), path.clone())
-        } else {
-            let Some(base) = base_dir.as_ref() else {
-                return Err(runtime_err(format!(
-                    "cannot require '{path}': no base directory"
-                )));
-            };
-            let candidate = base.join(&path);
-            let text = std::fs::read_to_string(&candidate)
-                .map_err(|err| runtime_err(format!("cannot require '{path}': {err}")))?;
-            (
-                candidate.display().to_string(),
-                text,
-                format!("@{}", candidate.display()),
-            )
-        };
-        if let Some(cached) = cache.lock().unwrap().get(&key) {
-            return Ok(cached.clone());
+fn absolute_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn is_explicit_module_path(name: &str) -> bool {
+    name.starts_with("./") || name.starts_with("../") || Path::new(name).is_absolute()
+}
+
+fn resolve_embedded_module(owner: &str, name: &str) -> Option<String> {
+    let owner = owner.replace('\\', "/");
+    let base = owner.rsplit_once('/').map(|(base, _)| base).unwrap_or("");
+    let name = name.replace('\\', "/");
+    if name.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in base.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
         }
-        let value: Value = lua
-            .load(&source)
-            .set_name(name)
-            .set_environment(env.clone())
-            .call(())
-            .map_err(|err| runtime_err(format!("require '{path}' failed: {err}")))?;
-        let value = if matches!(value, Value::Nil) {
-            Value::Boolean(true)
-        } else {
-            value
+    }
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn caller_origin(lua: &Lua, bundled: &BTreeMap<String, String>) -> Option<ModuleOrigin> {
+    for level in 0..64 {
+        if let Some(source) =
+            lua.inspect_stack(level, |debug| debug.source().source.map(|s| s.into_owned()))
+        {
+            let Some(source) = source else { continue };
+            if let Some(path) = source.strip_prefix('@') {
+                if bundled.contains_key(path) {
+                    return Some(ModuleOrigin::Bundled(path.to_string()));
+                }
+                return Some(ModuleOrigin::File(PathBuf::from(path)));
+            }
+        }
+    }
+    None
+}
+
+enum ModuleOrigin {
+    File(PathBuf),
+    Bundled(String),
+}
+
+fn make_module_loader(lua: &Lua, name: &str, chunk: &str, source: &str) -> mlua::Result<Function> {
+    lua.load(source)
+        .set_name(format!("@{chunk}"))
+        .into_function()
+        .map_err(|err| runtime_err(format!("require '{name}' failed: {err}")))
+}
+
+fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let package: Table = globals.get("package")?;
+    let searchers: Table = package.get("searchers")?;
+    let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Value> {
+        if let Some(source) = bundled.get(&name) {
+            let loader = make_module_loader(lua, &name, &name, source)?;
+            return Ok(Value::Function(loader));
+        }
+        if !is_explicit_module_path(&name) {
+            return Ok(Value::String(
+                lua.create_string(format!("\n\tno Mote module '{name}'"))?,
+            ));
+        }
+        let Some(origin) = caller_origin(lua, &bundled) else {
+            return Err(runtime_err(format!(
+                "cannot require '{name}': no base directory"
+            )));
         };
-        cache.lock().unwrap().insert(key, value.clone());
-        Ok(value)
-    })
+        match origin {
+            ModuleOrigin::Bundled(owner) => {
+                let resolved = resolve_embedded_module(&owner, &name).ok_or_else(|| {
+                    runtime_err(format!("cannot require '{name}': no embedded module"))
+                })?;
+                let source = bundled.get(&resolved).ok_or_else(|| {
+                    runtime_err(format!("cannot require '{name}': no embedded module"))
+                })?;
+                let loader = make_module_loader(lua, &name, &resolved, source)?;
+                Ok(Value::Function(loader))
+            }
+            ModuleOrigin::File(source_path) => {
+                let parent = source_path.parent().unwrap_or_else(|| Path::new(""));
+                let candidate = parent.join(&name);
+                let source = std::fs::read_to_string(&candidate)
+                    .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
+                let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                let loader =
+                    make_module_loader(lua, &name, &resolved.display().to_string(), &source)?;
+                Ok(Value::Function(loader))
+            }
+        }
+    })?;
+    // Insert after the preload searcher and before the standard
+    // filesystem searchers, preserving the order of later searchers.
+    let len = searchers.raw_len() as i64;
+    let insert_at = if len >= 1 { 2 } else { 1 };
+    for index in (insert_at..=len).rev() {
+        let entry: Value = searchers.raw_get(index)?;
+        searchers.raw_set(index + 1, entry)?;
+    }
+    searchers.raw_set(insert_at, searcher)?;
+    Ok(())
 }
 
 fn make_env(
     lua: &Lua,
     ctx: &Arc<PluginCtx>,
-    base_dir: Option<PathBuf>,
-    bundled: Arc<BTreeMap<String, String>>,
     install_home: Option<Option<PathBuf>>,
 ) -> mlua::Result<Table> {
     let env = lua.create_table()?;
@@ -3368,11 +3487,6 @@ fn make_env(
     let lua_table = lua.create_table()?;
     lua_table.raw_set("null", null_sentinel(lua)?)?;
     env.raw_set("lua", lua_table)?;
-    let cache = Arc::new(Mutex::new(BTreeMap::new()));
-    env.raw_set(
-        "require",
-        make_require(lua, env.clone(), base_dir, bundled, cache)?,
-    )?;
     env.raw_set("_G", env.clone())?;
     let meta = lua.create_table()?;
     meta.raw_set("__index", lua.globals())?;
@@ -3381,7 +3495,7 @@ fn make_env(
 }
 
 // ---------------------------------------------------------------------------
-// Running Luau functions on threads with per-coroutine services.
+// Running Lua functions on threads with per-coroutine services.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -3390,11 +3504,11 @@ fn make_env(
 
 struct Spec {
     owner: String,
+    path: Option<PathBuf>,
     source: Option<String>,
     inline: Option<(Function, Table)>,
     enabled: bool,
     opts: JsonValue,
-    base_dir: Option<PathBuf>,
 }
 
 fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
@@ -3416,16 +3530,16 @@ fn upsert_named_spec(
         }
         return;
     }
-    let candidate = if Path::new(name).is_absolute() {
+    let candidate = absolute_path(&if Path::new(name).is_absolute() {
         PathBuf::from(name)
     } else {
         base_dir.join(name)
-    };
+    });
     match std::fs::read_to_string(&candidate) {
         Ok(text) => {
             specs.push(Spec {
                 owner: name.to_string(),
-                base_dir: candidate.parent().map(Path::to_path_buf),
+                path: Some(std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone())),
                 source: Some(text),
                 inline: None,
                 enabled,
@@ -3527,7 +3641,7 @@ fn process_spec_value(
         shared.diagnostic(
             Some(INIT_OWNER),
             format!(
-                "init.luau must return a list of specs, got {}",
+                "init.lua must return a list of specs, got {}",
                 value.type_name()
             ),
         );
@@ -3585,11 +3699,11 @@ fn process_spec_entry(
             let env = inline_env_for(lua, &func, init_env);
             specs.push(Spec {
                 owner,
+                path: None,
                 source: None,
                 inline: Some((func, env)),
                 enabled: true,
                 opts: json!({}),
-                base_dir: Some(base_dir.to_path_buf()),
             });
         }
         Value::Table(table) => {
@@ -3619,11 +3733,11 @@ fn process_spec_entry(
                 } else {
                     specs.push(Spec {
                         owner,
+                        path: None,
                         source: None,
                         inline: Some((func, env)),
                         enabled,
                         opts: opts.unwrap_or_else(|| json!({})),
-                        base_dir: Some(base_dir.to_path_buf()),
                     });
                 }
                 return;
@@ -3643,7 +3757,7 @@ fn process_spec_entry(
                 Some(name) => upsert_named_spec(specs, shared, &name, enabled, opts, base_dir),
                 None => shared.diagnostic(
                     Some(INIT_OWNER),
-                    "unrecognized extension spec entry in init.luau",
+                    "unrecognized extension spec entry in init.lua",
                 ),
             }
         }
@@ -3676,18 +3790,18 @@ fn process_import(
             base_dir.to_path_buf(),
         )
     } else {
-        let candidate = if Path::new(import).is_absolute() {
+        let candidate = absolute_path(&if Path::new(import).is_absolute() {
             PathBuf::from(import)
         } else {
             base_dir.join(import)
-        };
-        // `{ import = "plugins" }` resolves `plugins.luau` when no
+        });
+        // `{ import = "plugins" }` resolves `plugins.lua` when no
         // exact file exists.
         let read_exact = std::fs::read_to_string(&candidate);
         let (candidate, text) = match read_exact {
             Ok(text) => (candidate, text),
             Err(err) => {
-                let with_extension = candidate.with_extension("luau");
+                let with_extension = candidate.with_extension("lua");
                 let fallback = if with_extension != candidate {
                     std::fs::read_to_string(&with_extension)
                         .ok()
@@ -3707,10 +3821,11 @@ fn process_import(
                 }
             }
         };
+        let resolved = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
         (
             candidate.display().to_string(),
             text,
-            format!("@{}", candidate.display()),
+            format!("@{}", resolved.display()),
             candidate
                 .parent()
                 .map(Path::to_path_buf)
@@ -3761,7 +3876,7 @@ pub struct LuaHostOwner {
 impl LuaHostOwner {
     pub fn new() -> LuaHostOwner {
         LuaHostOwner {
-            lua: Lua::new(),
+            lua: new_lua_vm(),
             shared: Arc::new(Shared::new()),
             generation: 1,
         }
@@ -3823,12 +3938,12 @@ impl VmOwner for LuaHostOwner {
                 );
             }
             let services = Arc::new(req.services.clone());
-            let result = call_luau_services(&lua, &shared, services, &func, args).await;
+            let result = call_lua_services(&lua, &shared, services, &func, args).await;
             let value = result.map_err(|message| Fault::extension(owner.clone(), message))?;
             let mut json =
                 lua_to_json(&value).map_err(|err| Fault::extension(owner.clone(), err))?;
             // An empty table returned where a list is expected is an
-            // empty list (Luau cannot distinguish the two empty forms
+            // empty list (Lua cannot distinguish the two empty forms
             // unless the plugin marks it with `mote.array()`).
             if matches!(kind, CallbackKind::ContextSelect | CallbackKind::StoreList) {
                 json = json_as_array(json);
@@ -3843,9 +3958,9 @@ impl VmOwner for LuaHostOwner {
     }
 }
 
-/// Runs one Luau function on a fresh thread with `services` registered
+/// Runs one Lua function on a fresh thread with `services` registered
 /// under that thread for the duration of the call.
-async fn call_luau_services(
+async fn call_lua_services(
     lua: &Lua,
     shared: &Arc<Shared>,
     services: Arc<HostServices>,
@@ -3880,7 +3995,7 @@ async fn call_luau_services(
 // ---------------------------------------------------------------------------
 
 /// Load the extension host from `bundled` (owner, source) registry
-/// entries plus the optional `init.luau` at `init`.
+/// entries plus the optional `init.lua` at `init`.
 ///
 /// The returned [`Loaded`] owns the live `HostHandle`; dropping it (and
 /// the last handle clone) closes the owner channel. Reload/session
@@ -3910,7 +4025,7 @@ async fn load_inner(
     bundled: Vec<(String, String)>,
     install_home: Option<Option<PathBuf>>,
 ) -> ResultOf<Loaded> {
-    let lua = Lua::new();
+    let lua = new_lua_vm();
     let shared = Arc::new(Shared::new());
 
     let main_key = lua.current_thread().to_pointer() as usize;
@@ -3930,41 +4045,43 @@ async fn load_inner(
     let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
     let bundled_names: BTreeSet<String> = bundled_map.keys().cloned().collect();
 
+    install_mote_searcher(&lua, bundled_map.clone()).map_err(|err| {
+        Fault::extension(
+            INIT_OWNER,
+            format!("installing module searchers failed: {err}"),
+        )
+    })?;
+
     let mut specs: Vec<Spec> = Vec::new();
     for (owner, source) in &bundled {
         if spec_index(&specs, owner).is_none() {
             specs.push(Spec {
                 owner: owner.clone(),
+                path: None,
                 source: Some(source.clone()),
                 inline: None,
                 enabled: true,
                 opts: json!({}),
-                base_dir: None,
             });
         }
     }
 
-    // --- init.luau: inline registrations + declarative specs ---
+    // --- init.lua: inline registrations + declarative specs ---
     if let Some(init_path) = init {
-        let base_dir = init_path
+        let resolved_init = absolute_path(init_path);
+        let base_dir = resolved_init
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         match std::fs::read_to_string(init_path) {
             Ok(source) => {
                 let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
-                let env_result = make_env(
-                    &lua,
-                    &init_ctx,
-                    Some(base_dir.clone()),
-                    bundled_map.clone(),
-                    install_home.clone(),
-                );
+                let env_result = make_env(&lua, &init_ctx, install_home.clone());
                 match env_result {
                     Ok(env) => {
                         let chunk = lua
                             .load(&source)
-                            .set_name(format!("@{}", init_path.display()))
+                            .set_name(format!("@{}", resolved_init.display()))
                             .set_environment(env.clone());
                         match chunk.call::<Value>(()) {
                             Ok(returned) => {
@@ -3985,7 +4102,7 @@ async fn load_inner(
                             Err(err) => {
                                 shared.diagnostic(
                                     Some(INIT_OWNER),
-                                    format!("init.luau failed: {err}"),
+                                    format!("init.lua failed: {err}"),
                                 );
                             }
                         }
@@ -4028,22 +4145,21 @@ async fn load_inner(
                 (Some(func.clone()), Value::Nil)
             } else {
                 let source = spec.source.clone().unwrap_or_default();
-                let env = make_env(
-                    &lua,
-                    &ctx,
-                    spec.base_dir.clone(),
-                    bundled_map.clone(),
-                    install_home.clone(),
-                )
-                .map_err(|err| err.to_string())?;
+                let env =
+                    make_env(&lua, &ctx, install_home.clone()).map_err(|err| err.to_string())?;
+                let chunk_name = spec
+                    .path
+                    .as_ref()
+                    .map(|path| format!("@{}", path.display()))
+                    .unwrap_or_else(|| format!("@{}", spec.owner));
                 let chunk_fn = lua
                     .load(&source)
-                    .set_name(format!("@{}", spec.owner))
+                    .set_name(chunk_name)
                     .set_environment(env)
                     .into_function()
                     .map_err(|err| err.to_string())?;
                 let returned =
-                    call_luau_services(&lua, &shared, load_services.clone(), &chunk_fn, Vec::new())
+                    call_lua_services(&lua, &shared, load_services.clone(), &chunk_fn, Vec::new())
                         .await?;
                 let setup_fn = match &returned {
                     Value::Function(func) => Some(func.clone()),
@@ -4059,7 +4175,7 @@ async fn load_inner(
             let _ = returned;
             if let Some(setup_fn) = setup_fn {
                 let opts = json_to_lua(&lua, &spec.opts).map_err(|err| err.to_string())?;
-                call_luau_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
+                call_lua_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
                     .await?;
             }
             Ok(())
@@ -4526,12 +4642,12 @@ mod tests {
 local count = 0
 return {
     setup = function(opts)
-        count += 1
+        count = count + 1
         local current = opts.start or 0
         mote.provide("counter", {
             setup_count = function() return count end,
             bump = function()
-                current += 1
+                current = current + 1
                 return current
             end,
         })
@@ -4545,12 +4661,12 @@ return {
         // An unlisted file sitting next to init must never load.
         write_file(
             dir.path(),
-            "unlisted.luau",
+            "unlisted.lua",
             r#"return { setup = function() mote.provide("x", { v = function() return 1 end }) end }"#,
         );
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"return {
                 { "counter", opts = { start = 40 } },
                 { "off-plugin", enabled = false },
@@ -4612,7 +4728,7 @@ return {
                 .host
                 .invoke(req(
                     &loaded,
-                    "unlisted.luau",
+                    "unlisted.lua",
                     "x.v",
                     CallbackKind::Export,
                     vec![]
@@ -4628,14 +4744,14 @@ return {
         let dir = tempfile::tempdir().unwrap();
         write_file(
             dir.path(),
-            "fmt.luau",
+            "fmt.lua",
             r#"return { shout = function(s) return s .. "!" end }"#,
         );
         write_file(
             dir.path(),
-            "helper.luau",
+            "helper.lua",
             r#"
-local fmt = require("./fmt.luau")
+local fmt = require("./fmt.lua")
 return {
     setup = function(opts)
         mote.provide("helper", {
@@ -4647,16 +4763,16 @@ return {
         );
         write_file(
             dir.path(),
-            "specs.luau",
-            r#"return { { "./helper.luau", opts = { msg = "hi" } } }"#,
+            "specs.lua",
+            r#"return { { "./helper.lua", opts = { msg = "hi" } } }"#,
         );
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"
 mote.provide("inline-top", { v = function() return "top" end })
 return {
-    { import = "specs.luau" },
+    { import = "specs.lua" },
     {
         name = "inline-entry-owner",
         setup = function(_opts)
@@ -4694,7 +4810,7 @@ return {
         assert_eq!(
             call_ok(
                 &loaded,
-                "./helper.luau",
+                "./helper.lua",
                 "helper.get",
                 CallbackKind::Export,
                 vec![]
@@ -4707,7 +4823,7 @@ return {
                 .host
                 .invoke(req(
                     &loaded,
-                    "./fmt.luau",
+                    "./fmt.lua",
                     "shout",
                     CallbackKind::Export,
                     vec![json!("x")]
@@ -4715,6 +4831,375 @@ return {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn standard_loader_honors_package_path_and_reports_missing_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "plainmod.lua",
+            r#"return { value = "from-package-path" }"#,
+        );
+        let legacy_ext = ["l", "u", "a", "u"].concat();
+        write_file(
+            dir.path(),
+            &format!("legacy.{legacy_ext}"),
+            r#"return { value = "legacy-must-not-load" }"#,
+        );
+        let init_text = format!(
+            r#"
+package.path = "{}/?.lua"
+package.cpath = ""
+local plain = require("plainmod")
+return {{
+    {{ name = "loader-probe", setup = function()
+        local _, missing_native = pcall(require, "mote_missing_native_module")
+        local _, missing_path = pcall(require, "./missing.lua")
+        local _, missing_source = pcall(require, "./legacy.lua")
+        mote.provide("probe", {{
+            check = function()
+                return {{
+                    plain = plain.value,
+                    missing_native = tostring(missing_native),
+                    missing_path = tostring(missing_path),
+                    missing_source = tostring(missing_source),
+                    loadlib = type(package.loadlib),
+                    searchers = #package.searchers,
+                    debug_type = type(debug),
+                }}
+            end,
+        }})
+    end }},
+}}
+"#,
+            dir.path().display()
+        );
+        let init = write_file(dir.path(), "init.lua", &init_text);
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        let probe = call_ok(
+            &loaded,
+            "loader-probe",
+            "probe.check",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe["plain"], json!("from-package-path"));
+        let missing_native = probe["missing_native"].as_str().unwrap();
+        assert!(
+            missing_native.contains("module 'mote_missing_native_module' not found"),
+            "{missing_native}"
+        );
+        let missing_path = probe["missing_path"].as_str().unwrap();
+        assert!(
+            missing_path.contains("cannot require './missing.lua'"),
+            "{missing_path}"
+        );
+        let missing_source = probe["missing_source"].as_str().unwrap();
+        assert!(
+            missing_source.contains("cannot require './legacy.lua'"),
+            "{missing_source}"
+        );
+        assert!(
+            !missing_source.contains("legacy-must-not-load"),
+            "{missing_source}"
+        );
+        assert_eq!(probe["loadlib"], json!("function"));
+        assert!(probe["searchers"].as_u64().unwrap() >= 5);
+        assert_eq!(probe["debug_type"], json!("nil"));
+    }
+
+    #[tokio::test]
+    async fn embedded_relative_requires_normalize_nested_paths() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "bundle/main.lua",
+                    r#"
+local fmt = require("./fmt.lua")
+local nested = require("./nested/helper.lua")
+local shared = require("../shared.lua")
+return {
+    setup = function()
+        local escaped_ok, escaped_err = pcall(require, "../../escape.lua")
+        mote.provide("bundle", {
+            read = function()
+                return {
+                    fmt = fmt.value,
+                    nested = nested.value,
+                    shared = shared.value,
+                    escaped = escaped_ok,
+                    escape_error = tostring(escaped_err),
+                }
+            end,
+        })
+    end,
+}
+"#,
+                ),
+                ("bundle/fmt.lua", r#"return { value = "fmt" }"#),
+                (
+                    "bundle/nested/local.lua",
+                    r#"return { value = "nested-fmt" }"#,
+                ),
+                (
+                    "bundle/nested/helper.lua",
+                    r#"
+local nested_fmt = require("./local.lua")
+local root_fmt = require("../fmt.lua")
+return { value = nested_fmt.value .. ":" .. root_fmt.value }
+"#,
+                ),
+                ("shared.lua", r#"return { value = "shared" }"#),
+            ]),
+        )
+        .await
+        .unwrap();
+        let probe = call_ok(
+            &loaded,
+            "bundle/main.lua",
+            "bundle.read",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe["fmt"], json!("fmt"));
+        assert_eq!(probe["nested"], json!("nested-fmt:fmt"));
+        assert_eq!(probe["shared"], json!("shared"));
+        assert_eq!(probe["escaped"], json!(false));
+        let escape_error = probe["escape_error"].as_str().unwrap();
+        assert!(
+            escape_error.contains("cannot require '../../escape.lua'"),
+            "{escape_error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn require_uses_standard_package_loaded_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "cached.lua", r#"return {}"#);
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+package.path = ""
+package.cpath = ""
+package.loaded["preset/loaded.lua"] = { value = "preset" }
+local first = require("./cached.lua")
+local second = require("./cached.lua")
+local exact_first = require("cached/exact.lua")
+local exact_second = require("cached/exact.lua")
+local preset = require("preset/loaded.lua")
+return {
+    {
+        name = "cache-probe",
+        setup = function()
+            mote.provide("cache", {
+                check = function()
+                    return {
+                        same = first == second,
+                        relative_loaded = package.loaded["./cached.lua"] == first,
+                        exact_same = exact_first == exact_second,
+                        exact_loaded = package.loaded["cached/exact.lua"] == exact_first,
+                        preset = preset.value,
+                        preset_loaded = package.loaded["preset/loaded.lua"] == preset,
+                    }
+                end,
+            })
+        end,
+    },
+}
+"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[
+                ("cached/exact.lua", r#"return {}"#),
+                ("preset/loaded.lua", r#"return { value = "embedded" }"#),
+            ]),
+        )
+        .await
+        .unwrap();
+        let probe = call_ok(
+            &loaded,
+            "cache-probe",
+            "cache.check",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe["same"], json!(true));
+        assert_eq!(probe["relative_loaded"], json!(true));
+        assert_eq!(probe["exact_same"], json!(true));
+        assert_eq!(probe["exact_loaded"], json!(true));
+        assert_eq!(probe["preset"], json!("preset"));
+        assert_eq!(probe["preset_loaded"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn preload_takes_priority_over_mote_searcher() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "preload.lua", r#"return { value = "file" }"#);
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+package.path = ""
+package.cpath = ""
+package.preload["pkg/preload.lua"] = function()
+    return { value = "preload-exact" }
+end
+package.preload["./preload.lua"] = function()
+    return { value = "preload-relative" }
+end
+local exact = require("pkg/preload.lua")
+local relative = require("./preload.lua")
+return {
+    {
+        name = "preload-probe",
+        setup = function()
+            mote.provide("preload", {
+                check = function()
+                    return {
+                        exact = exact.value,
+                        relative = relative.value,
+                    }
+                end,
+            })
+        end,
+    },
+}
+"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[("pkg/preload.lua", r#"return { value = "embedded" }"#)]),
+        )
+        .await
+        .unwrap();
+        let probe = call_ok(
+            &loaded,
+            "preload-probe",
+            "preload.check",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe["exact"], json!("preload-exact"));
+        assert_eq!(probe["relative"], json!("preload-relative"));
+    }
+
+    #[tokio::test]
+    async fn relative_source_wins_over_package_path_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "shadow.lua",
+            r#"return { value = "relative-source" }"#,
+        );
+        write_file(
+            dir.path(),
+            "shadow.lua.lua",
+            r#"return { value = "package-path" }"#,
+        );
+        let init_text = format!(
+            r#"
+package.path = "{}/?.lua"
+package.cpath = ""
+local shadow = require("./shadow.lua")
+return {{
+    {{
+        name = "shadow-probe",
+        setup = function()
+            mote.provide("shadow", {{
+                check = function() return shadow.value end,
+            }})
+        end,
+    }},
+}}
+"#,
+            dir.path().display()
+        );
+        let init = write_file(dir.path(), "init.lua", &init_text);
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        let probe = call_ok(
+            &loaded,
+            "shadow-probe",
+            "shadow.check",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe, json!("relative-source"));
+    }
+
+    #[tokio::test]
+    async fn malformed_modules_report_errors_without_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "broken.lua", "return {");
+        write_file(
+            dir.path(),
+            "broken.lua.lua",
+            r#"return { value = "package-path" }"#,
+        );
+        let init_text = format!(
+            r#"
+package.path = "{}/?.lua"
+package.cpath = ""
+local embedded_ok, embedded_err = pcall(require, "broken/embedded.lua")
+local relative_ok, relative_err = pcall(require, "./broken.lua")
+return {{
+    {{
+        name = "malformed-probe",
+        setup = function()
+            mote.provide("malformed", {{
+                check = function()
+                    return {{
+                        embedded_ok = embedded_ok,
+                        embedded_error = tostring(embedded_err),
+                        embedded_loaded = package.loaded["broken/embedded.lua"] ~= nil,
+                        relative_ok = relative_ok,
+                        relative_error = tostring(relative_err),
+                        relative_loaded = package.loaded["./broken.lua"] ~= nil,
+                    }}
+                end,
+            }})
+        end,
+    }},
+}}
+"#,
+            dir.path().display()
+        );
+        let init = write_file(dir.path(), "init.lua", &init_text);
+        let loaded = load(Some(&init), bundled(&[("broken/embedded.lua", "return {")]))
+            .await
+            .unwrap();
+        let probe = call_ok(
+            &loaded,
+            "malformed-probe",
+            "malformed.check",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe["embedded_ok"], json!(false));
+        let embedded_error = probe["embedded_error"].as_str().unwrap();
+        assert!(
+            embedded_error.contains("require 'broken/embedded.lua' failed"),
+            "{embedded_error}"
+        );
+        assert!(!embedded_error.contains("package-path"), "{embedded_error}");
+        assert_eq!(probe["embedded_loaded"], json!(false));
+        assert_eq!(probe["relative_ok"], json!(false));
+        let relative_error = probe["relative_error"].as_str().unwrap();
+        assert!(
+            relative_error.contains("require './broken.lua' failed"),
+            "{relative_error}"
+        );
+        assert!(!relative_error.contains("package-path"), "{relative_error}");
+        assert_eq!(probe["relative_loaded"], json!(false));
     }
 
     #[tokio::test]
@@ -4782,7 +5267,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"
 mote.use("context.manager", "b-plugin")
 return {}
@@ -4818,14 +5303,10 @@ return {}
         let dir = tempfile::tempdir().unwrap();
         write_file(
             dir.path(),
-            "userctx.luau",
+            "userctx.lua",
             &CONTEXT_PLUGIN.replace("SELTAG", "from-user"),
         );
-        let init = write_file(
-            dir.path(),
-            "init.luau",
-            r#"return { { "./userctx.luau" } }"#,
-        );
+        let init = write_file(dir.path(), "init.lua", r#"return { { "./userctx.lua" } }"#);
         for bundled_first in [true, false] {
             let pair: Vec<(String, String)> = if bundled_first {
                 vec![
@@ -4841,7 +5322,7 @@ return {}
             let loaded = load(Some(&init), pair).await.unwrap();
             assert_eq!(
                 loaded.selected("context.manager"),
-                Some("./userctx.luau"),
+                Some("./userctx.lua"),
                 "sole user candidate must win over bundled default"
             );
         }
@@ -4852,18 +5333,18 @@ return {}
         assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
         // Sole user candidate with no bundled default is automatic too.
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("context.manager"), Some("./userctx.luau"));
+        assert_eq!(loaded.selected("context.manager"), Some("./userctx.lua"));
         // Two unselected user candidates: warn and retain the bundled
         // default (order-independent).
         write_file(
             dir.path(),
-            "userctx2.luau",
+            "userctx2.lua",
             &CONTEXT_PLUGIN.replace("SELTAG", "from-user-2"),
         );
         let init_two = write_file(
             dir.path(),
-            "init-two.luau",
-            r#"return { { "./userctx.luau" }, { "./userctx2.luau" } }"#,
+            "init-two.lua",
+            r#"return { { "./userctx.lua" }, { "./userctx2.lua" } }"#,
         );
         let loaded = load(Some(&init_two), bundled(&[("bundled.ctx", &bundled_ctx)]))
             .await
@@ -4871,14 +5352,14 @@ return {}
         assert_eq!(loaded.selected("context.manager"), Some("bundled.ctx"));
         assert!(loaded.diagnostics.iter().any(|d| {
             d.message.contains("context.manager")
-                && d.message.contains("./userctx.luau")
-                && d.message.contains("./userctx2.luau")
+                && d.message.contains("./userctx.lua")
+                && d.message.contains("./userctx2.lua")
         }));
         // Missing explicit selection is reported even when nothing at
         // all registered for the role.
         let init_ghost = write_file(
             dir.path(),
-            "init-ghost.luau",
+            "init-ghost.lua",
             r#"mote.use("context.manager", "ghost") return {}"#,
         );
         let loaded = load(Some(&init_ghost), bundled(&[])).await.unwrap();
@@ -4899,7 +5380,7 @@ return {}
         // reported (explicit names join the resolved role set).
         let init_ghost_tool = write_file(
             dir.path(),
-            "init-ghost-tool.luau",
+            "init-ghost-tool.lua",
             r#"mote.use("tool.read", "ghost-tool") return {}"#,
         );
         let loaded = load(Some(&init_ghost_tool), bundled(&[])).await.unwrap();
@@ -4919,14 +5400,14 @@ return {}
                 r#"return {{ setup = function() mote.register_tool("read", function() return "{tag}" end) end }}"#
             )
         };
-        write_file(dir.path(), "reader-a.luau", &tool_plugin("a"));
-        write_file(dir.path(), "reader-b.luau", &tool_plugin("b"));
+        write_file(dir.path(), "reader-a.lua", &tool_plugin("a"));
+        write_file(dir.path(), "reader-b.lua", &tool_plugin("b"));
         // Two user candidates for a native tool: warn, retain native
-        // (no Luau owner selected).
+        // (no Lua owner selected).
         let init = write_file(
             dir.path(),
-            "init.luau",
-            r#"return { { "./reader-a.luau" }, { "./reader-b.luau" } }"#,
+            "init.lua",
+            r#"return { { "./reader-a.lua" }, { "./reader-b.lua" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert_eq!(loaded.selected("tool.read"), None);
@@ -4935,17 +5416,17 @@ return {}
                 .diagnostics
                 .iter()
                 .any(|d| d.message.contains("tool.read")
-                    && d.message.contains("./reader-a.luau")
-                    && d.message.contains("./reader-b.luau"))
+                    && d.message.contains("./reader-a.lua")
+                    && d.message.contains("./reader-b.lua"))
         );
         // A sole user candidate for a native tool wins automatically.
         let init_one = write_file(
             dir.path(),
-            "init-one.luau",
-            r#"return { { "./reader-a.luau" } }"#,
+            "init-one.lua",
+            r#"return { { "./reader-a.lua" } }"#,
         );
         let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.read"), Some("./reader-a.luau"));
+        assert_eq!(loaded.selected("tool.read"), Some("./reader-a.lua"));
     }
 
     #[tokio::test]
@@ -4957,10 +5438,10 @@ return {}
             )
         };
         for (file, name) in [
-            ("writer-a.luau", "write"),
-            ("writer-b.luau", "write"),
-            ("shell-a.luau", "shell"),
-            ("shell-b.luau", "shell"),
+            ("writer-a.lua", "write"),
+            ("writer-b.lua", "write"),
+            ("shell-a.lua", "shell"),
+            ("shell-b.lua", "shell"),
         ] {
             write_file(dir.path(), file, &tool_plugin(name, "x"));
         }
@@ -4969,8 +5450,8 @@ return {}
         // diagnostic naming the native tool (not "activating none").
         let init = write_file(
             dir.path(),
-            "init-competing.luau",
-            r#"return { { "./writer-a.luau" }, { "./writer-b.luau" }, { "./shell-a.luau" }, { "./shell-b.luau" } }"#,
+            "init-competing.lua",
+            r#"return { { "./writer-a.lua" }, { "./writer-b.lua" }, { "./shell-a.lua" }, { "./shell-b.lua" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         for role in ["tool.write", "tool.shell"] {
@@ -4992,21 +5473,21 @@ return {}
         // the other native tools stay native (unselected).
         let init_write = write_file(
             dir.path(),
-            "init-write.luau",
-            r#"return { { "./writer-a.luau" } }"#,
+            "init-write.lua",
+            r#"return { { "./writer-a.lua" } }"#,
         );
         let loaded = load(Some(&init_write), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.write"), Some("./writer-a.luau"));
+        assert_eq!(loaded.selected("tool.write"), Some("./writer-a.lua"));
         for role in ["tool.read", "tool.edit", "tool.shell"] {
             assert_eq!(loaded.selected(role), None, "{role}");
         }
         let init_shell = write_file(
             dir.path(),
-            "init-shell.luau",
-            r#"return { { "./shell-a.luau" } }"#,
+            "init-shell.lua",
+            r#"return { { "./shell-a.lua" } }"#,
         );
         let loaded = load(Some(&init_shell), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.shell"), Some("./shell-a.luau"));
+        assert_eq!(loaded.selected("tool.shell"), Some("./shell-a.lua"));
         for role in ["tool.read", "tool.edit", "tool.write"] {
             assert_eq!(loaded.selected(role), None, "{role}");
         }
@@ -5156,14 +5637,14 @@ return {}
                 r#"return {{ setup = function() mote.register_tool("codemode", function() return "{tag}" end) end }}"#
             )
         };
-        write_file(dir.path(), "mode-a.luau", &tool_plugin("a"));
-        write_file(dir.path(), "mode-b.luau", &tool_plugin("b"));
+        write_file(dir.path(), "mode-a.lua", &tool_plugin("a"));
+        write_file(dir.path(), "mode-b.lua", &tool_plugin("b"));
         // Two competing candidates: the native codemode baseline is
-        // retained (no Luau owner selected), like the other natives.
+        // retained (no Lua owner selected), like the other natives.
         let init = write_file(
             dir.path(),
-            "init-mode.luau",
-            r#"return { { "./mode-a.luau" }, { "./mode-b.luau" } }"#,
+            "init-mode.lua",
+            r#"return { { "./mode-a.lua" }, { "./mode-b.lua" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert_eq!(loaded.selected("tool.codemode"), None);
@@ -5176,11 +5657,52 @@ return {}
         // A sole candidate replaces the native baseline.
         let init_one = write_file(
             dir.path(),
-            "init-mode-one.luau",
-            r#"return { { "./mode-a.luau" } }"#,
+            "init-mode-one.lua",
+            r#"return { { "./mode-a.lua" } }"#,
         );
         let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.codemode"), Some("./mode-a.luau"));
+        assert_eq!(loaded.selected("tool.codemode"), Some("./mode-a.lua"));
+    }
+
+    #[tokio::test]
+    async fn table_tool_schema_serialization_is_recursively_sorted() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "schema-sort-guard",
+                r#"
+return {
+    setup = function()
+        mote.register_tool({
+            name = "nested-schema",
+            schema = {
+                type = "object",
+                title = "Nested",
+                required = { "zed" },
+                properties = {
+                    zed = { type = "string", description = "z" },
+                    alpha = { description = "a", type = "number" },
+                },
+            },
+            execute = function(_call) return "ok" end,
+        })
+    end,
+}
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let defs = loaded.tool_definitions();
+        let schema = &defs
+            .iter()
+            .find(|def| def.name == "nested-schema")
+            .unwrap()
+            .schema;
+        assert_eq!(
+            schema,
+            "{\"properties\":{\"alpha\":{\"description\":\"a\",\"type\":\"number\"},\"zed\":{\"description\":\"z\",\"type\":\"string\"}},\"required\":[\"zed\"],\"title\":\"Nested\",\"type\":\"object\"}"
+        );
     }
 
     #[tokio::test]
@@ -5252,7 +5774,7 @@ return {
     setup = function()
         mote.on("tool_result_accepted", function(result)
             if result.status == "succeeded" then
-                accepted += 1
+                accepted = accepted + 1
             end
             return result.name
         end)
@@ -5333,7 +5855,7 @@ local seen = 0
 return {
     setup = function()
         mote.on("ping", function(_payload)
-            seen += 1
+            seen = seen + 1
             mote.record_extension("pinged", {})
         end)
         mote.provide("state", { seen = function() return seen end })
@@ -5407,7 +5929,7 @@ local seen = 0
 return {
     setup = function()
         mote.on("evt", function(_payload)
-            seen += 1
+            seen = seen + 1
         end)
         mote.provide("state", { seen = function() return seen end })
     end,
@@ -5918,7 +6440,7 @@ return {
     setup = function()
         mote.provide("worker", {
             bump = function()
-                counter += 1
+                counter = counter + 1
                 return counter
             end,
             block = function()
@@ -6208,7 +6730,7 @@ return {
             loaded.contribution_exports(),
             &[("everything".to_string(), "prompt.contribute".to_string())]
         );
-        // Empty Luau arrays read back as JSON arrays through the host.
+        // Empty Lua arrays read back as JSON arrays through the host.
         assert_eq!(
             call_ok(
                 &loaded,
@@ -6302,7 +6824,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let init_bad = write_file(
             dir.path(),
-            "init-bad.luau",
+            "init-bad.lua",
             r#"mote.use("context.manager", "ghost") error("init boom")"#,
         );
         let loaded = load(Some(&init_bad), bundled(&[("bundled.ctx", &bundled_ctx)]))
@@ -6325,7 +6847,7 @@ return {
         // discards only its own pending selection.
         let init_inline = write_file(
             dir.path(),
-            "init-inline.luau",
+            "init-inline.lua",
             r#"
 return {
     {
@@ -6360,7 +6882,7 @@ local seen = 0
 return {
     setup = function()
         mote.on("evt", function(_payload)
-            seen += 1
+            seen = seen + 1
         end)
         mote.provide("state", { seen = function() return seen end })
     end,
@@ -6558,12 +7080,12 @@ return {
                 r#"return {{ setup = function() mote.register_tool("fetch", function() return "{tag}" end) end }}"#
             )
         };
-        write_file(dir.path(), "fetcher-a.luau", &tool_plugin("a"));
-        write_file(dir.path(), "fetcher-b.luau", &tool_plugin("b"));
+        write_file(dir.path(), "fetcher-a.lua", &tool_plugin("a"));
+        write_file(dir.path(), "fetcher-b.lua", &tool_plugin("b"));
         let init = write_file(
             dir.path(),
-            "init.luau",
-            r#"return { { "./fetcher-a.luau" }, { "./fetcher-b.luau" } }"#,
+            "init.lua",
+            r#"return { { "./fetcher-a.lua" }, { "./fetcher-b.lua" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert_eq!(loaded.selected("tool.fetch"), None);
@@ -6632,7 +7154,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         // Nonexistent init path: quiet bundled defaults.
         let loaded = load(
-            Some(&dir.path().join("does-not-exist.luau")),
+            Some(&dir.path().join("does-not-exist.lua")),
             bundled(&[("counter", COUNTER)]),
         )
         .await
@@ -6651,7 +7173,7 @@ return {
         );
         drop(loaded);
         // Empty init file: quiet.
-        let empty = write_file(dir.path(), "init.luau", "");
+        let empty = write_file(dir.path(), "init.lua", "");
         let loaded = load(Some(&empty), bundled(&[("counter", COUNTER)]))
             .await
             .unwrap();
@@ -6661,7 +7183,7 @@ return {
         // and its inline registrations are live.
         let side_effect = write_file(
             dir.path(),
-            "init-side.luau",
+            "init-side.lua",
             r#"mote.provide("top", { v = function() return "top" end })"#,
         );
         let loaded = load(Some(&side_effect), bundled(&[("counter", COUNTER)]))
@@ -6675,16 +7197,16 @@ return {
     }
 
     #[tokio::test]
-    async fn import_bare_name_falls_back_to_luau_extension() {
+    async fn import_bare_name_falls_back_to_lua_extension() {
         let dir = tempfile::tempdir().unwrap();
         write_file(
             dir.path(),
-            "plugins.luau",
+            "plugins.lua",
             r#"return { { "counter", opts = { start = 41 } } }"#,
         );
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"return { { import = "plugins" } }"#,
         );
         let loaded = load(Some(&init), bundled(&[("counter", COUNTER)]))
@@ -6714,7 +7236,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"
 mote.provide("top", {
     go = function() return mote.record_extension("top-kind", {}) end,
@@ -6842,7 +7364,7 @@ return {
     async fn entry_data_shapes_round_trip() {
         // Sanity anchor for the DTO shapes the host converts: an
         // extension record produced by a fake view keeps its tagged
-        // entry shape when it crosses into Luau.
+        // entry shape when it crosses into Lua.
         let view: Arc<dyn HistoryView> = FakeView::new(vec![ext_record(
             7,
             "someone",
@@ -6919,7 +7441,260 @@ return {
     }
 
     #[tokio::test]
-    async fn plugin_command_runs_luau_with_services_and_no_automatic_history() {
+    async fn ui_tool_group_precedence_prefers_custom_registrations() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled_group = r#"return { setup = function()
+            mote.ui.tool_group(function(_ctx) return "bundled group" end)
+        end }"#;
+        let custom_tools = r#"return { setup = function()
+            mote.ui.tools(function(_ctx) return "custom tools" end)
+        end }"#;
+        let custom_group = r#"return { setup = function()
+            mote.ui.tool_group(function(_ctx) return "custom group" end)
+        end }"#;
+        write_file(dir.path(), "custom-tools.lua", custom_tools);
+        write_file(dir.path(), "custom-group.lua", custom_group);
+
+        let init_tools = write_file(
+            dir.path(),
+            "init-tools.lua",
+            r#"return { { "./custom-tools.lua" } }"#,
+        );
+        let loaded = load(
+            Some(&init_tools),
+            bundled(&[("bundled.preset.default", bundled_group)]),
+        )
+        .await
+        .unwrap();
+        let selected = loaded.ui_component("tool_group");
+        assert!(
+            selected.is_none(),
+            "bundled group must yield to custom tools: {selected:?}"
+        );
+
+        let init_group = write_file(
+            dir.path(),
+            "init-group.lua",
+            r#"return { { "./custom-tools.lua" }, { "./custom-group.lua" } }"#,
+        );
+        let loaded = load(
+            Some(&init_group),
+            bundled(&[("bundled.preset.default", bundled_group)]),
+        )
+        .await
+        .unwrap();
+        let selected = loaded
+            .ui_component("tool_group")
+            .expect("tool group selected");
+        assert_eq!(selected.owner(), Some("./custom-group.lua"));
+        assert_eq!(
+            loaded
+                .invoke_ui_component(&selected, vec![json!({})], None)
+                .await
+                .unwrap(),
+            json!("custom group")
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_tool_group_respects_registration_order_and_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = r#"return { setup = function()
+            mote.ui.tool_group(function(_ctx) return "group" end)
+        end }"#;
+        let tools = r#"return { setup = function()
+            mote.ui.tools(function(_ctx) return "tools" end)
+        end }"#;
+
+        let loaded = load(
+            None,
+            bundled(&[("bundled.preset.default", group), ("bundled.tools", tools)]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            loaded.ui_component("tool_group").is_none(),
+            "same-tier tools registered after the group suppress it"
+        );
+
+        let loaded = load(
+            None,
+            bundled(&[("bundled.tools", tools), ("bundled.preset.default", group)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            loaded
+                .ui_component("tool_group")
+                .and_then(|component| component.owner().map(str::to_string)),
+            Some("bundled.preset.default".to_string()),
+            "same-tier group registered after tools remains selected"
+        );
+
+        write_file(
+            dir.path(),
+            "own.lua",
+            r#"return { setup = function()
+                mote.ui.tool_group(function(_ctx) return "own group" end)
+                mote.ui.tools(function(_ctx) return "own tools" end)
+            end }"#,
+        );
+        let init = write_file(dir.path(), "own-init.lua", r#"return { { "./own.lua" } }"#);
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(
+            loaded
+                .ui_component("tool_group")
+                .and_then(|component| component.owner().map(str::to_string)),
+            Some("./own.lua".to_string()),
+            "the same owner registering tools and a group keeps the group"
+        );
+
+        write_file(dir.path(), "custom-group.lua", group);
+        write_file(dir.path(), "custom-tools.lua", tools);
+        let init = write_file(
+            dir.path(),
+            "order-init.lua",
+            r#"return { { "./custom-group.lua" }, { "./custom-tools.lua" } }"#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert!(
+            loaded.ui_component("tool_group").is_none(),
+            "plugin tools registered after a plugin group suppress it"
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_tool_group_inline_tools_outrank_plugin_group() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "plugin-group.lua",
+            r#"return { setup = function()
+                mote.ui.tool_group(function(_ctx) return "plugin group" end)
+            end }"#,
+        );
+        write_file(
+            dir.path(),
+            "plugin-tools.lua",
+            r#"return { setup = function()
+                mote.ui.tools(function(_ctx) return "plugin tools" end)
+            end }"#,
+        );
+
+        let init = write_file(
+            dir.path(),
+            "inline-tools.lua",
+            r#"
+            mote.ui.tools(function(_ctx) return "inline tools" end)
+            return { { "./plugin-group.lua" } }
+            "#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert!(
+            loaded.ui_component("tool_group").is_none(),
+            "inline tools outrank and suppress a plugin group"
+        );
+
+        let init = write_file(
+            dir.path(),
+            "inline-group.lua",
+            r#"
+            mote.ui.tool_group(function(_ctx) return "inline group" end)
+            return { { "./plugin-tools.lua" } }
+            "#,
+        );
+        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
+        assert_eq!(
+            loaded
+                .ui_component("tool_group")
+                .and_then(|component| component.owner().map(str::to_string)),
+            Some("init".to_string()),
+            "plugin tools do not suppress an inline group"
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_tool_group_selection_resets_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled_group = r#"return { setup = function()
+            mote.ui.tool_group(function(_ctx) return "bundled group" end)
+        end }"#;
+        let custom_tools = r#"return { setup = function()
+            mote.ui.tools({ title = "custom tools" })
+        end }"#;
+        write_file(dir.path(), "custom-tools.lua", custom_tools);
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return { { "./custom-tools.lua" } }"#,
+        );
+
+        let first = load(
+            Some(&init),
+            bundled(&[("bundled.preset.default", bundled_group)]),
+        )
+        .await
+        .unwrap();
+        let selected = first.ui_component("tool_group");
+        assert!(
+            selected.is_none(),
+            "bundled group must yield to custom tools: {selected:?}"
+        );
+        drop(first);
+
+        write_file(dir.path(), "init.lua", "return {}");
+        let reloaded = load(
+            Some(&init),
+            bundled(&[("bundled.preset.default", bundled_group)]),
+        )
+        .await
+        .unwrap();
+        let selected = reloaded
+            .ui_component("tool_group")
+            .expect("bundled group selected");
+        assert_eq!(selected.owner(), Some("bundled.preset.default"));
+        assert_eq!(
+            reloaded
+                .invoke_ui_component(&selected, vec![json!({})], None)
+                .await
+                .unwrap(),
+            json!("bundled group")
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_display_width_uses_styled_width() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "width.plugin",
+                r#"return { setup = function()
+                    assert(mote.ui.display_width("") == 0)
+                    assert(mote.ui.display_width("asdf") == 4)
+                    assert(mote.ui.display_width("界") == 2)
+                    mote.provide("width", { probe = function()
+                        return mote.ui.display_width("ab界")
+                    end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "width.plugin",
+                "width.probe",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await,
+            json!(4)
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_command_runs_lua_with_services_and_no_automatic_history() {
         let (appender, entries) = FakeAppender::new();
         let loaded = load(
             None,
@@ -6947,13 +7722,13 @@ return {
         assert_eq!(definition.target, CommandTarget::Session);
         assert_eq!(definition.required_args, 1);
         assert_eq!(definition.completions, ["fix", "test"]);
-        // Missing args never reach Luau, and nothing is recorded.
+        // Missing args never reach Lua, and nothing is recorded.
         assert_eq!(
             registry.invoke("goal", &[]).await.unwrap(),
             crate::contracts::InvokeOutcome::MissingArgs
         );
         assert!(entries.lock().unwrap().is_empty());
-        // Actual async Luau execution with services: exactly the one
+        // Actual async Lua execution with services: exactly the one
         // entry the handler itself recorded (invocation adds none).
         assert_eq!(
             registry
@@ -7008,7 +7783,7 @@ return {
             crate::contracts::InvokeOutcome::Handled
         );
         assert_eq!(entries.lock().unwrap().len(), 1);
-        // Dynamic completer runs in Luau; results are prefix-filtered.
+        // Dynamic completer runs in Lua; results are prefix-filtered.
         let factory = command_services(&loaded, None, None);
         assert_eq!(
             registry
@@ -7086,7 +7861,7 @@ return {
             builtin_seen.lock().unwrap().as_slice(),
             [vec!["1".to_string()]]
         );
-        // Neither competing Luau handler ran.
+        // Neither competing Lua handler ran.
         assert!(entries.lock().unwrap().is_empty());
     }
 
@@ -7095,7 +7870,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let init = write_file(
             dir.path(),
-            "init.luau",
+            "init.lua",
             r#"mote.use("command.fork", "zeta") return {}"#,
         );
         let (appender, entries) = FakeAppender::new();
@@ -7312,7 +8087,7 @@ return {
                 .unwrap(),
             json!("refreshed")
         );
-        // Unregistered targets never reach Luau.
+        // Unregistered targets never reach Lua.
         assert!(matches!(
             loaded.refresh_view("bad", "doomed", vec![], None).await,
             Err(Fault::Invalid(_))

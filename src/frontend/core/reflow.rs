@@ -484,13 +484,21 @@ async fn render_replay_rows(
     let mut tail_rows = Vec::new();
     if let (Some(loaded), Some(summary)) = (host, summary) {
         summary.clear_pending_calls();
+        let mut breaks: Vec<Pos> = snapshot
+            .notices
+            .iter()
+            .filter(|notice| notice.session == snapshot.boundary.session)
+            .map(|notice| notice.after)
+            .collect();
+        breaks.extend(selected_streams.iter().map(|(stream, _)| stream.after));
         let blocks = summary
-            .render_page_styled(
+            .render_page_styled_with_breaks(
                 loaded,
                 &filtered_records,
                 width,
                 &snapshot.markdown_style,
                 &snapshot.prefixes,
+                &breaks,
             )
             .await;
         for block in blocks {

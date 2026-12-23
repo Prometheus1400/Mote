@@ -383,7 +383,7 @@ def run_timing_once(binary_copy: str, tmp: str, entries: int, width: int,
     work = os.path.join(tmp, "work")
     rp.seed_store(store, work, entries)
     init = rp.write_plugin(os.path.join(tmp, "plugins"),
-                           "noop.luau", "return {}\n")
+                           "noop.lua", "return {}\n")
     env = rp.scrubbed_env(tmp)
     args = [binary_copy, "--session", "s1", "--store", store,
             "--dir", work, "--init", init, "--home",
@@ -752,7 +752,7 @@ def _matrix_launch_argv(case_dir: Path, binary_copy: str) -> list[str]:
     work = case_dir / "work"
     home = case_dir / "home"
     store = case_dir / "store"
-    init = case_dir / "plugins" / "init.luau"
+    init = case_dir / "plugins" / "init.lua"
     fixture_home = case_dir / "fixture-home"
     for directory in (work, home, store, fixture_home, case_dir / "plugins"):
         directory.mkdir(parents=True, exist_ok=True)
@@ -943,7 +943,7 @@ def run_matrix_case(terminal: str, entries: int, binary_copy: str,
         (case_dir / sub).mkdir(exist_ok=True)
     expected = seed_store_marked(
         str(case_dir / "store"), str(case_dir / "work"), entries)
-    rp.write_plugin(str(case_dir / "plugins"), "noop.luau", "return {}\n")
+    rp.write_plugin(str(case_dir / "plugins"), "noop.lua", "return {}\n")
     driver = replay.DRIVERS[terminal](
         case_dir, start_width, start_height)
     stages = []

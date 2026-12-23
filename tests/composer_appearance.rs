@@ -222,6 +222,16 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     };
     assert_eq!(banded.background.as_deref(), Some("message.userBackground"));
     assert_eq!(banded.padding, Padding::new(1, 2, 0, 3));
+    let spaced = parse_composer_style(&json!({"gap_above": 1})).unwrap();
+    let ComposerStyle::Structured(spaced) = spaced else {
+        panic!("gap_above configures the structured composer");
+    };
+    assert_eq!(spaced.gap_above, 1);
+    assert!(
+        parse_composer_style(&json!({"gap_above": -1}))
+            .unwrap_err()
+            .contains("non-negative integer")
+    );
     let unbanded = parse_composer_style(&json!({"background": null})).unwrap();
     let ComposerStyle::Structured(unbanded) = unbanded else {
         panic!("explicit null background stays structured");
@@ -276,6 +286,7 @@ fn default_ui_composer_is_banded_inset_and_keeps_menu_and_short_cursor_visible()
         };
         assert_eq!(presentation.prompt, "");
         assert_eq!(presentation.cursor, "▏");
+        assert!(presentation.cursor_blink);
         assert!(!presentation.border);
         assert_eq!(presentation.tokens.placeholder, "composer.placeholder");
         assert_eq!(presentation.tokens.cursor, "composer.prompt");
@@ -668,6 +679,7 @@ fn default_ui_provides_structured_composer_and_picker_presentations() {
             Some("message.userBackground")
         );
         assert_eq!(composer.padding, Padding::new(1, 1, 1, 1));
+        assert_eq!(composer.gap_above, 1);
         assert_eq!(frame.padding_top.len(), 1);
         assert_eq!(frame.padding_bottom.len(), 1);
         assert!(
