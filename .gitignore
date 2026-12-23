@@ -3,3 +3,4 @@ dist/
 /target/
 .mote/
 .zed/
+.DS_Store
