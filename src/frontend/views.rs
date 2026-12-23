@@ -47,15 +47,22 @@
 //! supplies the focus owner/view and invokes the selected
 //! [`ViewActionRegistration`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value as JsonValue, json};
 
 use super::composer::{
     ShortcutResolution, ViewFocus, resolve_global_shortcut, resolve_local_shortcut,
 };
-use super::render::{render_call, wrap_line};
-use crate::contracts::{CallActivity, Fault};
+use super::render::{render_call, render_call_styled, wrap_line};
+use super::styled::{
+    Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
+};
+use super::tool_presentation::{
+    PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
+    ToolStyleCache,
+};
+use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
 
 pub use crate::contracts::{
@@ -181,6 +188,9 @@ pub struct DisplayedView {
     pub key: ViewKey,
     pub area: String,
     pub rows: Vec<String>,
+    /// Structured semantic rows (same count as `rows`), preserved for
+    /// the live sink and committed closing rows.
+    pub styled_rows: Vec<StyledLine>,
     pub revision: Option<u64>,
     /// Displayed selection validated against the pointer targets
     /// actually on screen; `None` when the selected target is gone
@@ -201,7 +211,11 @@ pub struct DisplayedView {
 pub struct ViewFrame {
     pub views: Vec<DisplayedView>,
     pub rows: Vec<String>,
+    /// Structured projection of `rows` (tool groups then views).
+    pub styled_rows: Vec<StyledLine>,
     pub committed_rows: Vec<String>,
+    /// Structured projection of committed tool-group rows.
+    pub styled_committed_rows: Vec<StyledLine>,
     /// Views whose Luau render callback ran this frame.
     pub rendered: Vec<ViewKey>,
     /// Views served unchanged from cache (zero callbacks).
@@ -274,6 +288,8 @@ pub struct ToolCallSnapshot {
     /// children not represented as activities.
     pub children: Vec<CallActivity>,
     pub child_records: Vec<crate::contracts::ChildCallRecord>,
+    /// Recorded call arguments paired with the recorded/live outcome by ID.
+    pub presentation: ToolPresentation,
 }
 
 /// One live or closed group of adjacent top-level calls.
@@ -321,14 +337,70 @@ impl ToolGroup {
             .flat_map(|line| wrap_line(line, width))
             .collect()
     }
+
+    /// Structured counterpart of [`Self::rows`].
+    pub fn styled_rows(&self, width: usize) -> Vec<StyledLine> {
+        let width = width.max(1);
+        let mut logical: Vec<StyledLine> = Vec::new();
+        if self.calls.len() > 1 {
+            logical.push(StyledLine::new(vec![Span::new(
+                format!("⚙ {} tool calls", self.calls.len()),
+                Token::new(tokens::ACCENT),
+            )]));
+        }
+        for entry in &self.calls {
+            logical.push(render_call_styled(&entry.call));
+            let activity_ids: BTreeSet<&str> = entry
+                .children
+                .iter()
+                .map(|child| child.id.as_str())
+                .collect();
+            for child in &entry.children {
+                let mut line =
+                    StyledLine::new(vec![Span::new("  ", Token::new(tokens::TEXT_MUTED))]);
+                line.spans.extend(render_call_styled(child).spans);
+                logical.push(line);
+            }
+            if let Some(outcome) = &entry.call.outcome {
+                for record in &outcome.children {
+                    if !activity_ids.contains(record.id.as_str()) {
+                        logical.push(StyledLine::new(vec![Span::new(
+                            format!("  ↳ {} · {} · {:?}", record.id, record.name, record.status),
+                            Token::new(tokens::TEXT_MUTED),
+                        )]));
+                    }
+                }
+            }
+        }
+        logical
+            .iter()
+            .flat_map(|line| wrap_styled_line(line, width))
+            .collect()
+    }
 }
 
 struct OpenGroup {
     /// Every activity in arrival order, children included.
     calls: Vec<CallActivity>,
+    /// Accepted assistant calls by ID (recorded arguments only).
+    accepted_calls: HashMap<String, Call>,
+    /// Recorded tool outcomes in this turn, by call ID.
+    outcomes: HashMap<String, Outcome>,
+    #[cfg(test)]
+    snapshot_calls: std::cell::Cell<usize>,
 }
 
 impl OpenGroup {
+    fn new() -> OpenGroup {
+        OpenGroup {
+            calls: Vec::new(),
+            accepted_calls: HashMap::new(),
+            outcomes: HashMap::new(),
+            #[cfg(test)]
+            snapshot_calls: std::cell::Cell::new(0),
+        }
+    }
+
     fn upsert(&mut self, call: CallActivity) {
         if let Some(existing) = self.calls.iter_mut().find(|c| c.id == call.id) {
             *existing = call;
@@ -337,7 +409,92 @@ impl OpenGroup {
         }
     }
 
+    fn feed_record(&mut self, record: &Record) -> bool {
+        match &record.entry {
+            Entry::User(_) => {
+                let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
+                self.accepted_calls.clear();
+                self.outcomes.clear();
+                changed
+            }
+            Entry::Assistant(reply) => {
+                if reply.calls.is_empty() {
+                    return false;
+                }
+                for call in &reply.calls {
+                    self.accepted_calls.insert(call.id.clone(), call.clone());
+                }
+                true
+            }
+            Entry::Tool(outcome) => {
+                if let Some(activity) = self.calls.iter_mut().find(|call| call.id == outcome.id) {
+                    self.outcomes.insert(outcome.id.clone(), outcome.clone());
+                    activity.outcome = Some(outcome.clone());
+                    return true;
+                }
+                let Some(call) = self.accepted_calls.get(&outcome.id).cloned() else {
+                    return false;
+                };
+                self.outcomes.insert(outcome.id.clone(), outcome.clone());
+                self.calls.push(CallActivity {
+                    id: call.id,
+                    name: call.name,
+                    parent: None,
+                    state: crate::contracts::CallState::Settled,
+                    preview: None,
+                    outcome: Some(outcome.clone()),
+                });
+                true
+            }
+            Entry::Extension(_) => false,
+        }
+    }
+
+    fn presentation_for(
+        &self,
+        call: &CallActivity,
+        child_activities: &[CallActivity],
+    ) -> ToolPresentation {
+        let recorded_call = self
+            .accepted_calls
+            .get(&call.id)
+            .cloned()
+            .unwrap_or_else(|| Call {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                args: String::new(),
+            });
+        let outcome = self.outcomes.get(&call.id).or(call.outcome.as_ref());
+        let mut presentation = ToolPresentation::from_recorded(&recorded_call, outcome);
+        let mut seen: BTreeSet<String> = presentation
+            .children
+            .iter()
+            .map(|child| child.call_id.clone())
+            .collect();
+        for child in child_activities {
+            if !seen.insert(child.id.clone()) {
+                continue;
+            }
+            let state = child
+                .outcome
+                .as_ref()
+                .map(|outcome| ToolState::from_status(&outcome.status))
+                .unwrap_or(ToolState::Running);
+            presentation.children.push(ToolChild {
+                call_id: child.id.clone(),
+                name: child.name.clone(),
+                parent: child.parent.clone().unwrap_or_else(|| call.id.clone()),
+                kind: ToolKind::from_name(&child.name),
+                state,
+            });
+        }
+        presentation
+    }
+
     fn snapshot(&self, closed: bool) -> ToolGroup {
+        #[cfg(test)]
+        self.snapshot_calls
+            .set(self.snapshot_calls.get().saturating_add(1));
         let top: Vec<&CallActivity> = self.calls.iter().filter(|c| c.parent.is_none()).collect();
         let calls = top
             .iter()
@@ -355,6 +512,7 @@ impl OpenGroup {
                     .unwrap_or_default();
                 ToolCallSnapshot {
                     call: (*call).clone(),
+                    presentation: self.presentation_for(call, &children),
                     children,
                     child_records,
                 }
@@ -365,6 +523,43 @@ impl OpenGroup {
 
     fn rows(&self, width: usize) -> Vec<String> {
         self.snapshot(false).rows(width)
+    }
+
+    fn styled_rows(&self, width: usize) -> Vec<StyledLine> {
+        self.snapshot(false).styled_rows(width)
+    }
+
+    async fn render_styled(
+        &self,
+        loaded: &Loaded,
+        cache: &mut ToolStyleCache,
+        width: usize,
+    ) -> Vec<StyledLine> {
+        let width = width.max(1);
+        let snapshot = self.snapshot(false);
+        let mut out = Vec::new();
+        if snapshot.calls.len() > 1 {
+            let header = StyledLine::new(vec![Span::new(
+                format!("⚙ {} tool calls", snapshot.calls.len()),
+                Token::new(tokens::ACCENT),
+            )]);
+            out.extend(wrap_styled_line(&header, width));
+        }
+        let limits = PresentationLimits::default();
+        for entry in &snapshot.calls {
+            out.extend(
+                cache
+                    .render_tool(
+                        loaded,
+                        &entry.presentation,
+                        ToolDetailLevel::Summary,
+                        width,
+                        &limits,
+                    )
+                    .await,
+            );
+        }
+        out
     }
 }
 
@@ -378,6 +573,8 @@ pub struct ToolGroupTracker {
     width: usize,
     open: Option<OpenGroup>,
     closed: Vec<OpenGroup>,
+    style_cache: ToolStyleCache,
+    cached_open: Option<Vec<StyledLine>>,
 }
 
 impl ToolGroupTracker {
@@ -386,27 +583,143 @@ impl ToolGroupTracker {
             width: width.max(1),
             open: None,
             closed: Vec::new(),
+            style_cache: ToolStyleCache::default(),
+            cached_open: None,
         }
     }
 
     pub fn set_width(&mut self, width: usize) {
-        self.width = width.max(1);
+        let width = width.max(1);
+        if self.width != width {
+            self.width = width;
+            self.cached_open = None;
+        }
+    }
+
+    /// Drop style-derived header and live caches while retaining active
+    /// recorded calls and groups. Call after swapping or reloading the host.
+    pub fn reset_style_cache(&mut self) {
+        self.style_cache = ToolStyleCache::default();
+        self.cached_open = None;
     }
 
     /// Record one call activity. Returns rows committed by closing
     /// the previous group (empty unless this call is presented
     /// separately — use [`Self::on_separate_call`] for that).
     pub fn on_call(&mut self, call: CallActivity) -> Vec<String> {
-        self.open
-            .get_or_insert_with(|| OpenGroup { calls: Vec::new() })
-            .upsert(call);
+        self.open.get_or_insert_with(OpenGroup::new).upsert(call);
+        self.cached_open = None;
         Vec::new()
+    }
+
+    pub fn on_call_styled(&mut self, call: CallActivity) -> Vec<StyledLine> {
+        let _ = self.on_call(call);
+        Vec::new()
+    }
+
+    /// Feed one recorded entry. Accepted assistant call arguments and
+    /// recorded outcomes are paired by call ID within the current turn;
+    /// a new user record starts a fresh pairing scope. Recorded data is
+    /// stored as-is for presentation and never dispatched or rewritten.
+    pub fn feed_record(&mut self, record: &Record) -> bool {
+        match &record.entry {
+            Entry::User(_) => {
+                let Some(open) = self.open.as_mut() else {
+                    return false;
+                };
+                let changed = open.feed_record(record);
+                if changed {
+                    self.cached_open = None;
+                }
+                changed
+            }
+            Entry::Assistant(reply) if !reply.calls.is_empty() => {
+                let changed = self
+                    .open
+                    .get_or_insert_with(OpenGroup::new)
+                    .feed_record(record);
+                if changed {
+                    self.cached_open = None;
+                }
+                changed
+            }
+            Entry::Tool(_) => {
+                let Some(open) = self.open.as_mut() else {
+                    return false;
+                };
+                let changed = open.feed_record(record);
+                if changed {
+                    self.cached_open = None;
+                }
+                changed
+            }
+            Entry::Assistant(_) | Entry::Extension(_) => false,
+        }
+    }
+
+    /// Re-render the open group's styled rows from cached style headers and
+    /// current recorded data. Invokes the `tools` style callback only for a
+    /// changed call/context, never for resize or repeated frames.
+    pub async fn refresh_style(&mut self, loaded: &Loaded) {
+        if self.open.is_none() {
+            self.cached_open = None;
+            return;
+        }
+        let source_changed = self.style_cache.source_changed(loaded);
+        if self.cached_open.is_some() && !source_changed {
+            return;
+        }
+        let open = self.open.as_ref().expect("checked open above");
+        let rows = open
+            .render_styled(loaded, &mut self.style_cache, self.width)
+            .await;
+        self.cached_open = Some(rows);
+    }
+
+    /// Style, close, and return the open group's rows. A no-op for blank
+    /// visible-text checks unless the caller calls a close method.
+    pub async fn on_assistant_text_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        text: &str,
+    ) -> Vec<StyledLine> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        self.close_open_loaded(loaded).await
+    }
+
+    pub async fn on_turn_end_styled_loaded(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.close_open_loaded(loaded).await
+    }
+
+    pub async fn on_separate_call_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        call: CallActivity,
+    ) -> Vec<StyledLine> {
+        let committed = self.close_open_loaded(loaded).await;
+        let _ = self.on_call(call);
+        committed
+    }
+
+    /// Render current live rows directly from `loaded` without consuming
+    /// them. Used by `ViewManager::update` and frame drains.
+    pub async fn drain_live_rows_styled(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.refresh_style(loaded).await;
+        self.live_rows_styled()
     }
 
     /// A call the extension presents separately: closes the open
     /// group first (returned rows commit before this call's rows).
     pub fn on_separate_call(&mut self, call: CallActivity) -> Vec<String> {
         let committed = self.close_open();
+        let _ = self.on_call(call);
+        committed
+    }
+
+    pub fn on_separate_call_styled(&mut self, call: CallActivity) -> Vec<StyledLine> {
+        let committed = self.close_open_styled();
         let _ = self.on_call(call);
         committed
     }
@@ -421,8 +734,19 @@ impl ToolGroupTracker {
         self.close_open()
     }
 
+    pub fn on_assistant_text_styled(&mut self, text: &str) -> Vec<StyledLine> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        self.close_open_styled()
+    }
+
     pub fn on_turn_end(&mut self) -> Vec<String> {
         self.close_open()
+    }
+
+    pub fn on_turn_end_styled(&mut self) -> Vec<StyledLine> {
+        self.close_open_styled()
     }
 
     fn close_open(&mut self) -> Vec<String> {
@@ -436,10 +760,49 @@ impl ToolGroupTracker {
         }
     }
 
+    fn close_open_styled(&mut self) -> Vec<StyledLine> {
+        let cached = self.cached_open.take();
+        match self.open.take() {
+            Some(group) if !group.calls.is_empty() => {
+                let rows = cached.unwrap_or_else(|| group.styled_rows(self.width));
+                self.closed.push(group);
+                rows
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    async fn close_open_loaded(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.cached_open = None;
+        let Some(group) = self.open.take() else {
+            return Vec::new();
+        };
+        if group.calls.is_empty() {
+            return Vec::new();
+        }
+        let rows = group
+            .render_styled(loaded, &mut self.style_cache, self.width)
+            .await;
+        let call_ids = group.calls.iter().map(|call| call.id.clone());
+        self.style_cache.discard_calls(call_ids);
+        self.closed.push(group);
+        rows
+    }
+
     pub fn live_rows(&self) -> Vec<String> {
         self.open
             .as_ref()
             .map(|group| group.rows(self.width))
+            .unwrap_or_default()
+    }
+
+    pub fn live_rows_styled(&self) -> Vec<StyledLine> {
+        if let Some(cached) = &self.cached_open {
+            return cached.clone();
+        }
+        self.open
+            .as_ref()
+            .map(|group| group.styled_rows(self.width))
             .unwrap_or_default()
     }
 
@@ -494,6 +857,7 @@ struct RawTarget {
 
 struct LogicalLine {
     text: String,
+    styled: Option<StyledLine>,
     targets: Vec<RawTarget>,
 }
 
@@ -521,10 +885,207 @@ fn action_name(value: &JsonValue) -> Option<String> {
     }
 }
 
+fn parse_attributes(value: &JsonValue) -> Attributes {
+    let Some(object) = value.as_object() else {
+        return Attributes::NONE;
+    };
+    let nested = object
+        .get("attributes")
+        .and_then(JsonValue::as_object)
+        .unwrap_or(object);
+    let flag = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| nested.get(*key).and_then(JsonValue::as_bool))
+            .unwrap_or(false)
+            || keys
+                .iter()
+                .find_map(|key| object.get(*key).and_then(JsonValue::as_bool))
+                .unwrap_or(false)
+    };
+    Attributes {
+        bold: flag(&["bold"]),
+        dim: flag(&["dim"]),
+        italic: flag(&["italic"]),
+        underline: flag(&["underline"]),
+    }
+}
+
+fn parse_span(value: &JsonValue) -> Option<Span> {
+    match value {
+        JsonValue::String(text) => Some(Span::plain(text.clone())),
+        JsonValue::Object(object) => {
+            let text = object_str(object, &["text", "content", "label"])?.to_string();
+            let token = object_str(object, &["token", "role"])
+                .map(Token::new)
+                .unwrap_or_default();
+            let mut span = Span::new(text, token).with_attributes(parse_attributes(value));
+            if let Some(background) = object_str(object, &["background", "background_token"]) {
+                span.background = Some(Token::new(background));
+            }
+            Some(span)
+        }
+        _ => None,
+    }
+}
+
+fn parse_alignment(value: Option<&str>) -> Alignment {
+    match value.unwrap_or_default() {
+        "center" => Alignment::Center,
+        "right" => Alignment::Right,
+        _ => Alignment::Left,
+    }
+}
+
+fn parse_padding(object: &serde_json::Map<String, JsonValue>) -> Padding {
+    let Some(padding) = object.get("padding").and_then(JsonValue::as_object) else {
+        return Padding::default();
+    };
+    let number = |key: &str| padding.get(key).and_then(JsonValue::as_u64).unwrap_or(0) as usize;
+    Padding {
+        top: number("top"),
+        right: number("right"),
+        bottom: number("bottom"),
+        left: number("left"),
+    }
+}
+
+fn styled_line_from_object(object: &serde_json::Map<String, JsonValue>) -> Option<StyledLine> {
+    let spans_value = object.get("spans")?.as_array()?;
+    let spans: Vec<Span> = spans_value.iter().filter_map(parse_span).collect();
+    let mut line = StyledLine::new(spans)
+        .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
+        .with_padding(parse_padding(object));
+    if let Some(background) = object_str(object, &["background", "background_token"]) {
+        line.background = Some(Token::new(background));
+    }
+    Some(line)
+}
+
+fn styled_label(object: &serde_json::Map<String, JsonValue>, text: &str) -> Option<StyledLine> {
+    let token = object_str(object, &["token", "role"]);
+    let attributes = parse_attributes(&JsonValue::Object(object.clone()));
+    let background = object_str(object, &["background", "background_token"]);
+    let has_style = token.is_some()
+        || background.is_some()
+        || attributes != Attributes::NONE
+        || object.contains_key("alignment")
+        || object.contains_key("align")
+        || object.contains_key("padding");
+    if !has_style {
+        return None;
+    }
+    let mut span = Span::new(text.to_string(), token.map(Token::new).unwrap_or_default())
+        .with_attributes(attributes);
+    if let Some(background) = background {
+        span.background = Some(Token::new(background));
+    }
+    let mut line = StyledLine::new(vec![span])
+        .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
+        .with_padding(parse_padding(object));
+    if let Some(background) = background {
+        line.background = Some(Token::new(background));
+    }
+    Some(line)
+}
+
 fn interpret(tree: &JsonValue) -> Interpreted {
     let mut out = Interpreted::default();
     walk(tree, None, None, &mut out);
     out
+}
+
+/// Parse a style component's structured return value into typed [`StyledLine`]s.
+/// Unlike view trees, style output is validated: malformed data is reported so
+/// the bridge can emit a diagnostic and show a readable fallback instead of
+/// silently dropping part of the interface.
+pub fn parse_style_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
+    let mut lines = Vec::new();
+    collect_style_lines(value, &mut lines)?;
+    Ok(lines)
+}
+
+fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(), String> {
+    match value {
+        JsonValue::Null => Err("style component returned nil".to_string()),
+        JsonValue::Bool(_) => Err("style component returned a boolean".to_string()),
+        JsonValue::Number(number) => {
+            out.push(StyledLine::plain(number.to_string()));
+            Ok(())
+        }
+        JsonValue::String(text) => {
+            for line in text.split('\n') {
+                out.push(StyledLine::plain(line));
+            }
+            Ok(())
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                collect_style_lines(item, out)?;
+            }
+            Ok(())
+        }
+        JsonValue::Object(object) => {
+            if let Some(spans) = object.get("spans") {
+                let spans = spans
+                    .as_array()
+                    .ok_or_else(|| "styled line 'spans' must be an array".to_string())?;
+                let mut parsed = Vec::with_capacity(spans.len());
+                for (index, span) in spans.iter().enumerate() {
+                    parsed.push(parse_span(span).ok_or_else(|| {
+                        format!("styled line span {index} needs text or a string")
+                    })?);
+                }
+                let mut line = StyledLine::new(parsed)
+                    .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
+                    .with_padding(parse_padding(object));
+                if let Some(background) = object_str(object, &["background", "background_token"]) {
+                    line.background = Some(Token::new(background));
+                }
+                out.push(line);
+                return Ok(());
+            }
+            if let Some(lines) = object.get("lines") {
+                let lines = lines
+                    .as_array()
+                    .ok_or_else(|| "styled component 'lines' must be an array".to_string())?;
+                for line in lines {
+                    collect_style_lines(line, out)?;
+                }
+                return Ok(());
+            }
+            let kind = object_str(object, &["type", "kind"]).unwrap_or_default();
+            if kind == "blank" || kind == "spacer" {
+                out.push(StyledLine::plain(String::new()));
+                return Ok(());
+            }
+            if let Some(label) = object_str(object, &["text", "label", "title", "heading"]) {
+                let mut text = label.to_string();
+                if let Some(status) = object_str(object, &["status"]) {
+                    if !text.contains(status) {
+                        text.push_str("  ");
+                        text.push_str(status);
+                    }
+                }
+                let styled = styled_label(object, &text);
+                for part in text.split('\n') {
+                    let line = if part == text {
+                        styled.clone()
+                    } else {
+                        styled_label(object, part)
+                    };
+                    out.push(line.unwrap_or_else(|| StyledLine::plain(part)));
+                }
+                return Ok(());
+            }
+            if object.is_empty() || (kind == "empty") {
+                return Ok(());
+            }
+            Err(
+                "style line object needs spans, text, label, title, heading, lines or blank"
+                    .to_string(),
+            )
+        }
+    }
 }
 
 fn walk(
@@ -537,12 +1098,14 @@ fn walk(
         JsonValue::Null | JsonValue::Bool(_) => {}
         JsonValue::Number(number) => out.lines.push(LogicalLine {
             text: number.to_string(),
+            styled: None,
             targets: Vec::new(),
         }),
         JsonValue::String(text) => {
             for line in text.split('\n') {
                 out.lines.push(LogicalLine {
                     text: line.to_string(),
+                    styled: None,
                     targets: Vec::new(),
                 });
             }
@@ -569,9 +1132,28 @@ fn walk(
             let kind = object_str(object, &["type", "kind"]).unwrap_or_default();
             let start = out.lines.len();
 
+            if let Some(styled) = styled_line_from_object(object) {
+                out.lines.push(LogicalLine {
+                    text: styled.plain_text(),
+                    styled: Some(styled),
+                    targets: Vec::new(),
+                });
+                if let Some(id) = own_id {
+                    let label = out.lines[start].text.clone();
+                    out.lines[start].targets.push(RawTarget {
+                        target_id: id,
+                        action: own_action.or(action_ctx),
+                        label,
+                        parent_id: parent_id.map(str::to_string),
+                    });
+                }
+                return;
+            }
+
             if kind == "blank" || kind == "spacer" {
                 out.lines.push(LogicalLine {
                     text: String::new(),
+                    styled: None,
                     targets: Vec::new(),
                 });
             }
@@ -583,13 +1165,20 @@ fn walk(
                         line.push_str(status);
                     }
                 }
+                let label_style = styled_label(object, &line);
                 for part in label.split('\n') {
+                    let styled = if part == label {
+                        label_style.clone()
+                    } else {
+                        styled_label(object, part)
+                    };
                     out.lines.push(LogicalLine {
                         text: if part == label {
                             line.clone()
                         } else {
                             part.to_string()
                         },
+                        styled,
                         targets: Vec::new(),
                     });
                 }
@@ -617,6 +1206,7 @@ fn walk(
                     if let Some(text) = text {
                         out.lines.push(LogicalLine {
                             text,
+                            styled: None,
                             targets: Vec::new(),
                         });
                     }
@@ -643,13 +1233,34 @@ fn lay_out(
     interpreted: Interpreted,
     width: usize,
     max_height: Option<usize>,
-) -> (Vec<String>, Vec<PointerTarget>, Option<String>) {
+) -> (
+    Vec<String>,
+    Vec<StyledLine>,
+    Vec<PointerTarget>,
+    Option<String>,
+) {
     let width = width.max(1);
     let mut rows: Vec<String> = Vec::new();
+    let mut styled_rows: Vec<StyledLine> = Vec::new();
     let mut targets: Vec<PointerTarget> = Vec::new();
     for line in &interpreted.lines {
         let row = rows.len();
-        for (index, wrapped) in wrap_line(&line.text, width).into_iter().enumerate() {
+        let (wrapped, styled): (Vec<String>, Vec<StyledLine>) = match &line.styled {
+            Some(styled) => {
+                let wrapped = wrap_styled_line(styled, width);
+                let plain: Vec<String> = wrapped.iter().map(StyledLine::plain_text).collect();
+                (plain, wrapped)
+            }
+            None => {
+                let wrapped = wrap_line(&line.text, width);
+                let styled = wrapped
+                    .iter()
+                    .map(|text| StyledLine::plain(text.clone()))
+                    .collect();
+                (wrapped, styled)
+            }
+        };
+        for (index, (wrapped, styled)) in wrapped.into_iter().zip(styled).enumerate() {
             if let Some(cap) = max_height {
                 if rows.len() >= cap {
                     break;
@@ -668,6 +1279,7 @@ fn lay_out(
                 }
             }
             rows.push(wrapped);
+            styled_rows.push(styled);
         }
         if max_height.is_some_and(|cap| rows.len() >= cap) {
             break;
@@ -676,7 +1288,7 @@ fn lay_out(
     let selected = interpreted
         .selected
         .filter(|selected| targets.iter().any(|t| &t.target_id == selected));
-    (rows, targets, selected)
+    (rows, styled_rows, targets, selected)
 }
 
 // ---------------------------------------------------------------------
@@ -697,6 +1309,7 @@ struct CacheEntry {
     key: CacheKey,
     snapshot: ViewSnapshot,
     rows: Vec<String>,
+    styled_rows: Vec<StyledLine>,
     targets: Vec<PointerTarget>,
     selected: Option<String>,
 }
@@ -948,6 +1561,7 @@ impl ViewManager {
     /// and returns live rows for the real frontend.
     pub async fn update(&mut self, loaded: &Loaded, input: &ViewFrameInput) -> ViewFrame {
         self.tools.set_width(input.width);
+        self.tools.refresh_style(loaded).await;
         self.sync_registrations(&loaded.view_registrations());
         let forced: BTreeSet<ViewKey> = loaded
             .drain_refresh_requests()
@@ -973,11 +1587,12 @@ impl ViewManager {
             let cached = self.cache.get(&key);
             let reuse =
                 cached.is_some_and(|entry| entry.key == cache_key) && !forced.contains(&key);
-            let (rows, targets, selected, revision) = if reuse {
+            let (rows, styled_rows, targets, selected, revision) = if reuse {
                 let entry = self.cache.get(&key).unwrap();
                 frame.reused.push(key.clone());
                 (
                     entry.rows.clone(),
+                    entry.styled_rows.clone(),
                     entry.targets.clone(),
                     entry.selected.clone(),
                     Some(entry.snapshot.revision),
@@ -999,7 +1614,7 @@ impl ViewManager {
                     Ok(snapshot) => {
                         frame.rendered.push(key.clone());
                         let interpreted = interpret(&snapshot.tree);
-                        let (rows, targets, selected) =
+                        let (rows, styled_rows, targets, selected) =
                             lay_out(&key, interpreted, input.width.max(1), input.max_height);
                         self.cache.insert(
                             key.clone(),
@@ -1007,11 +1622,18 @@ impl ViewManager {
                                 key: cache_key,
                                 snapshot: snapshot.clone(),
                                 rows: rows.clone(),
+                                styled_rows: styled_rows.clone(),
                                 targets: targets.clone(),
                                 selected: selected.clone(),
                             },
                         );
-                        (rows, targets, selected, Some(snapshot.revision))
+                        (
+                            rows,
+                            styled_rows,
+                            targets,
+                            selected,
+                            Some(snapshot.revision),
+                        )
                     }
                     Err(fault) => {
                         frame
@@ -1022,6 +1644,7 @@ impl ViewManager {
                                 frame.reused.push(key.clone());
                                 (
                                     entry.rows.clone(),
+                                    entry.styled_rows.clone(),
                                     entry.targets.clone(),
                                     entry.selected.clone(),
                                     Some(entry.snapshot.revision),
@@ -1029,7 +1652,7 @@ impl ViewManager {
                             }
                             _ => {
                                 self.cache.remove(&key);
-                                (Vec::new(), Vec::new(), None, None)
+                                (Vec::new(), Vec::new(), Vec::new(), None, None)
                             }
                         }
                     }
@@ -1047,12 +1670,16 @@ impl ViewManager {
                 key: key.clone(),
                 area: registration.area.clone(),
                 rows,
+                styled_rows,
                 revision,
                 selected_target: selected,
                 pointer_targets: targets,
                 focused,
             };
             frame.rows.extend(displayed.rows.iter().cloned());
+            frame
+                .styled_rows
+                .extend(displayed.styled_rows.iter().cloned());
             frame.views.push(displayed.clone());
             new_displayed.insert(key, displayed);
         }
@@ -1061,9 +1688,12 @@ impl ViewManager {
 
         // Tool-group live rows precede the widgets (where the core
         // puts calls) in the flattened live area.
+        let mut styled_rows = self.tools.live_rows_styled();
         let mut rows = self.tools.live_rows();
         rows.extend(frame.rows.iter().cloned());
+        styled_rows.extend(frame.styled_rows.iter().cloned());
         frame.rows = rows;
+        frame.styled_rows = styled_rows;
         frame
     }
 
@@ -1296,10 +1926,64 @@ impl ViewManager {
         &mut self.tools
     }
 
+    /// Retain active calls/groups but discard style headers for a changed host.
+    pub fn reset_tool_style_cache(&mut self) {
+        self.tools.reset_style_cache();
+    }
+
+    pub fn feed_tool_record(&mut self, record: &Record) -> bool {
+        self.tools.feed_record(record)
+    }
+
+    pub async fn refresh_tool_style(&mut self, loaded: &Loaded) {
+        self.tools.refresh_style(loaded).await;
+    }
+
+    pub async fn on_tool_separate_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        call: CallActivity,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools
+            .on_separate_call_styled_loaded(loaded, call)
+            .await
+    }
+
+    pub async fn on_assistant_text_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        text: &str,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools
+            .on_assistant_text_styled_loaded(loaded, text)
+            .await
+    }
+
+    pub async fn on_turn_end_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.on_turn_end_styled_loaded(loaded).await
+    }
+
+    pub async fn drain_tool_live_rows_styled(
+        &mut self,
+        loaded: &Loaded,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.drain_live_rows_styled(loaded).await
+    }
+
     /// Record a call; returns any rows committed by closing the
     /// previous group (none for ordinary adjacent calls).
     pub fn on_tool_call(&mut self, call: CallActivity) -> Vec<String> {
         self.tools.on_call(call)
+    }
+
+    pub fn on_tool_call_styled(
+        &mut self,
+        call: CallActivity,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.on_call_styled(call)
     }
 
     pub fn on_tool_call_separate(&mut self, call: CallActivity) -> Vec<String> {
@@ -1312,12 +1996,27 @@ impl ViewManager {
         self.tools.on_assistant_text(text)
     }
 
+    pub fn on_assistant_text_styled(
+        &mut self,
+        text: &str,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.on_assistant_text_styled(text)
+    }
+
     pub fn on_turn_end(&mut self) -> Vec<String> {
         self.tools.on_turn_end()
     }
 
+    pub fn on_turn_end_styled(&mut self) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.on_turn_end_styled()
+    }
+
     pub fn tool_live_rows(&self) -> Vec<String> {
         self.tools.live_rows()
+    }
+
+    pub fn tool_live_rows_styled(&self) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.tools.live_rows_styled()
     }
 
     pub fn tool_groups(&self) -> Vec<ToolGroup> {
@@ -1334,7 +2033,7 @@ fn _refresh_request_shape(req: &RefreshRequest) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{CallState, Outcome, Status};
+    use crate::contracts::{CallState, Outcome, Reply, Status};
     use crate::extensions::host::load;
 
     fn key(owner: &str, view: &str) -> ViewKey {
@@ -1923,5 +2622,151 @@ mod tests {
         let inp2 = input(80).with_data(dock.clone(), json!({"jobs": [], "selected": null}));
         let _ = manager.update(&loaded, &inp2).await;
         assert_eq!(manager.focus(), &FocusOwner::View(dock.clone()));
+    }
+
+    #[tokio::test]
+    async fn clean_style_refresh_reuses_cached_open_without_rebuilding_presentations() {
+        let loaded = load(None, vec![]).await.unwrap();
+        let other = load(None, vec![]).await.unwrap();
+        let call = Call {
+            id: "clean-1".into(),
+            name: "read".into(),
+            args: json!({"path": "src/a.rs"}).to_string(),
+        };
+        let mut tracker = ToolGroupTracker::new(80);
+        tracker.on_call(CallActivity {
+            id: "clean-1".into(),
+            name: "read".into(),
+            parent: None,
+            state: CallState::Accepted,
+            preview: None,
+            outcome: None,
+        });
+        assert!(tracker.feed_record(&Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                text: String::new(),
+                calls: vec![call.clone()],
+                usage: None,
+                metadata: None,
+            }),
+        }));
+        let snapshots = |tracker: &ToolGroupTracker| {
+            tracker
+                .open
+                .as_ref()
+                .expect("open group")
+                .snapshot_calls
+                .get()
+        };
+
+        let rows = tracker.drain_live_rows_styled(&loaded).await;
+        assert_eq!(rows[0].plain_text(), "read src/a.rs");
+        let first = snapshots(&tracker);
+        assert_eq!(first, 1);
+
+        for _ in 0..4 {
+            assert_eq!(
+                tracker.drain_live_rows_styled(&loaded).await[0].plain_text(),
+                "read src/a.rs"
+            );
+        }
+        assert_eq!(
+            snapshots(&tracker),
+            first,
+            "identical clean refreshes reuse the cached styled group"
+        );
+
+        tracker.set_width(40);
+        let _ = tracker.drain_live_rows_styled(&loaded).await;
+        assert_eq!(snapshots(&tracker), first + 1, "width change rerenders");
+
+        tracker.on_call(CallActivity {
+            id: "clean-1".into(),
+            name: "read".into(),
+            parent: None,
+            state: CallState::Accepted,
+            preview: Some("running".into()),
+            outcome: None,
+        });
+        let _ = tracker.drain_live_rows_styled(&loaded).await;
+        assert_eq!(snapshots(&tracker), first + 2, "call change rerenders");
+
+        let outcome = Outcome::new("clean-1", Status::Succeeded, "one\ntwo\n");
+        assert!(tracker.feed_record(&Record {
+            pos: 2,
+            entry: Entry::Tool(outcome),
+        }));
+        let _ = tracker.drain_live_rows_styled(&loaded).await;
+        assert_eq!(snapshots(&tracker), first + 3, "outcome change rerenders");
+
+        let _ = tracker.drain_live_rows_styled(&other).await;
+        assert_eq!(snapshots(&tracker), first + 4, "host switch rerenders");
+    }
+
+    #[test]
+    fn recorded_outcome_materializes_only_linked_skipped_calls_once() {
+        let call = Call {
+            id: "skipped-1".into(),
+            name: "read".into(),
+            args: json!({"path": "src/a.rs"}).to_string(),
+        };
+        let assistant = Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                text: String::new(),
+                calls: vec![call],
+                usage: None,
+                metadata: None,
+            }),
+        };
+
+        let mut tracker = ToolGroupTracker::new(80);
+        assert!(tracker.feed_record(&assistant));
+        assert!(tracker.feed_record(&Record {
+            pos: 2,
+            entry: Entry::Tool(Outcome::new("skipped-1", Status::Cancelled, "skipped")),
+        }));
+        let group = tracker.groups().pop().expect("materialized group");
+        assert_eq!(group.calls.len(), 1);
+        let activity = &group.calls[0].call;
+        assert_eq!(activity.parent, None);
+        assert_eq!(activity.state, CallState::Settled);
+        assert_eq!(activity.outcome.as_ref().unwrap().status, Status::Cancelled);
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("skipped"), "{rows:?}");
+
+        let mut tracker = ToolGroupTracker::new(80);
+        tracker.on_call(CallActivity {
+            id: "skipped-1".into(),
+            name: "read".into(),
+            parent: None,
+            state: CallState::Accepted,
+            preview: None,
+            outcome: None,
+        });
+        assert!(tracker.feed_record(&assistant));
+        assert!(tracker.feed_record(&Record {
+            pos: 2,
+            entry: Entry::Tool(Outcome::new("skipped-1", Status::Succeeded, "done")),
+        }));
+        let group = tracker.groups().pop().expect("existing group");
+        assert_eq!(group.calls.len(), 1, "existing activity is not duplicated");
+        assert_eq!(
+            tracker
+                .live_rows()
+                .iter()
+                .filter(|row| row.contains("done"))
+                .count(),
+            1
+        );
+
+        let mut tracker = ToolGroupTracker::new(80);
+        assert!(!tracker.feed_record(&Record {
+            pos: 1,
+            entry: Entry::Tool(Outcome::new("ghost", Status::Succeeded, "orphan")),
+        }));
+        assert!(tracker.groups().is_empty());
     }
 }

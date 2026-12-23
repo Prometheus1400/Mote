@@ -1,0 +1,26 @@
+row 00:
+  [fg=#b3b3b3 bg=default attrs=-] "[viewer #1] session appearance-preview through 3 — q/Esc close, r retry, PgUp/PgDn pages"
+row 01:
+  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
+row 02:
+  [fg=#c0caf5 bg=#1a283f attrs=-] "› run the tests"
+  [fg=default bg=#1a283f attrs=-] "                                                                                                         "
+row 03:
+  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
+row 04:
+  [fg=#e6e6e6 bg=default attrs=-] "Running the shell command."
+row 05:
+  [fg=default bg=#312026 attrs=-] "                                                                                                                        "
+row 06:
+  [fg=default bg=#312026 attrs=-] " "
+  [fg=#f7768e bg=#312026 attrs=-] "✗ "
+  [fg=#7dcfff bg=#312026 attrs=-] "shell"
+  [fg=#7a7a7a bg=#312026 attrs=-] " "
+  [fg=#a9b1d6 bg=#312026 attrs=-] "cargo test"
+  [fg=default bg=#312026 attrs=-] "                                                                                                     "
+row 07:
+  [fg=default bg=#312026 attrs=-] " "
+  [fg=#7a7a7a bg=#312026 attrs=-] "exit status 1: stderr line"
+  [fg=default bg=#312026 attrs=-] "                                                                                             "
+row 08:
+  [fg=default bg=#312026 attrs=-] "                                                                                                                        "

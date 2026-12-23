@@ -328,6 +328,7 @@ impl PersistentHeadless {
             weak_self: Mutex::new(None),
             provider_actions: Mutex::new(None),
             launch_model: Mutex::new(None),
+            branch_cache: Mutex::new(None),
         });
         *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
         PersistentHeadless { core }
@@ -408,6 +409,9 @@ pub struct HeadlessCore {
     /// upgrade per call, so the registry installed on a session never
     /// keeps the headless (or the session) alive.
     weak_self: Mutex<Option<Weak<HeadlessCore>>>,
+    /// `(directory, branch)` cached once per directory for the terminal
+    /// appearance footer. Filesystem metadata is never read per frame.
+    branch_cache: Mutex<Option<(PathBuf, Option<String>)>>,
 }
 
 impl HeadlessCore {
@@ -2074,6 +2078,88 @@ impl HeadlessCore {
         let actions = self.require_provider_actions()?;
         actions.logout(arguments).await
     }
+
+    /// Cached read-only appearance metadata for the live terminal footer.
+    /// Only the current directory, git branch (cached per directory), route
+    /// identity and configured context window are known; token usage is not
+    /// tracked by this core and is reported as `None` rather than invented.
+    pub fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
+        let (directory, provider, model, context_window) = {
+            let state = self.state.lock().unwrap();
+            let directory = state.directory.clone();
+            let route = state.route.as_ref();
+            let provider = route.map(|route| {
+                route
+                    .key
+                    .as_ref()
+                    .map(|key| key.connection.clone())
+                    .unwrap_or_else(|| route.address.connection.clone())
+            });
+            let model = route.map(|route| {
+                route
+                    .key
+                    .as_ref()
+                    .map(|key| key.model.clone())
+                    .unwrap_or_else(|| route.address.model.clone())
+            });
+            let context_window = route
+                .map(|route| route.limits.window as u64)
+                .filter(|window| *window > 0);
+            (directory, provider, model, context_window)
+        };
+        let branch = {
+            let mut cache = self.branch_cache.lock().unwrap();
+            let needs_refresh = cache
+                .as_ref()
+                .is_none_or(|(cached_dir, _)| *cached_dir != directory);
+            if needs_refresh {
+                *cache = Some((directory.clone(), read_git_branch(&directory)));
+            }
+            cache.as_ref().and_then(|(_, branch)| branch.clone())
+        };
+        crate::terminal::frontend::session_port::SessionAppearance {
+            cwd: Some(directory.to_string_lossy().into_owned()),
+            branch,
+            provider,
+            model,
+            context_window,
+            context_used: None,
+        }
+    }
+}
+
+/// Read `HEAD` from a repository or linked worktree without invoking git.
+/// The result is cached by the caller per directory, so this never runs on
+/// the terminal frame path.
+fn read_git_branch(directory: &std::path::Path) -> Option<String> {
+    let dot_git = directory.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let contents = std::fs::read_to_string(&dot_git).ok()?;
+        let target = contents.trim().strip_prefix("gitdir:")?.trim();
+        let path = std::path::Path::new(target);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            directory.join(path)
+        }
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        Some(
+            reference
+                .strip_prefix("refs/heads/")
+                .unwrap_or(reference)
+                .to_string(),
+        )
+    } else if head.is_empty() {
+        None
+    } else {
+        Some(head.chars().take(12).collect())
+    }
 }
 
 /// Production terminal port over the persistent headless.
@@ -2254,6 +2340,10 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         // the installed `Arc<Loaded>` (a fresh identity after any
         // reload/fork/resume), taken without holding the state lock.
         PersistentHeadless::ui_host(self)
+    }
+
+    fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
+        HeadlessCore::session_appearance(&self.core)
     }
 }
 

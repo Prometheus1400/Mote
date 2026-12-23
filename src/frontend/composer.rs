@@ -39,6 +39,8 @@
 
 use serde_json::{Value, json};
 
+use super::styled::{Alignment, Attributes, Span, StyledLine, Token};
+
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
 use crate::contracts::{ActionScope, JsonValue, ViewActionRegistration};
@@ -618,11 +620,7 @@ impl Composer {
     pub fn apply_default_key(&mut self, stroke: &KeyStroke) -> DefaultAction {
         let key = stroke.key.as_str();
         if stroke.is_printable()
-            || (key == "paste"
-                && stroke
-                    .text
-                    .as_ref()
-                    .is_some_and(|t| !t.is_empty() && !t.contains('\n')))
+            || (key == "paste" && stroke.text.as_ref().is_some_and(|t| !t.is_empty()))
         {
             let text = stroke.text.clone().expect("printable text");
             if key == "paste" {
@@ -1486,6 +1484,723 @@ impl MenuState {
     }
     fn take_selected(&mut self) -> Option<Suggestion> {
         self.suggestions.get(self.selected?).cloned()
+    }
+}
+
+/// Presentation choices for the structured composer. Tokens are semantic
+/// names resolved by the active theme; the Rust renderer owns wrapping,
+/// clipping, cursor placement, viewport scrolling and selection highlighting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerTokens {
+    pub prompt: String,
+    pub text: String,
+    pub placeholder: String,
+    pub cursor: String,
+    pub border: String,
+    pub continuation: String,
+    pub selection_background: String,
+    pub menu_marker: String,
+    pub menu_label: String,
+    pub menu_detail: String,
+    pub menu_source: String,
+}
+
+impl Default for ComposerTokens {
+    fn default() -> Self {
+        ComposerTokens {
+            prompt: "composer.prompt".to_string(),
+            text: "text.primary".to_string(),
+            placeholder: "composer.placeholder".to_string(),
+            cursor: "composer.prompt".to_string(),
+            border: "composer.border".to_string(),
+            continuation: "text.muted".to_string(),
+            selection_background: "accent".to_string(),
+            menu_marker: "accent".to_string(),
+            menu_label: "text.primary".to_string(),
+            menu_detail: "text.muted".to_string(),
+            menu_source: "text.secondary".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerPresentation {
+    pub prompt: String,
+    pub placeholder: String,
+    pub cursor: String,
+    pub border: bool,
+    pub border_glyph: String,
+    pub max_rows: usize,
+    pub menu_rows: usize,
+    pub menu_selected: String,
+    pub menu_unselected: String,
+    pub tokens: ComposerTokens,
+}
+
+impl Default for ComposerPresentation {
+    fn default() -> Self {
+        ComposerPresentation {
+            prompt: "›".to_string(),
+            placeholder: "Write a message…".to_string(),
+            cursor: "▌".to_string(),
+            border: true,
+            border_glyph: "─".to_string(),
+            max_rows: 6,
+            menu_rows: 5,
+            menu_selected: "▌".to_string(),
+            menu_unselected: " ".to_string(),
+            tokens: ComposerTokens::default(),
+        }
+    }
+}
+
+impl ComposerPresentation {
+    pub fn from_json(value: &Value) -> Result<ComposerPresentation, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "composer style must be an object".to_string())?;
+        let mut config = ComposerPresentation::default();
+        for (field, target) in [
+            ("prompt", &mut config.prompt),
+            ("cursor", &mut config.cursor),
+            ("border_glyph", &mut config.border_glyph),
+            ("menu_selected", &mut config.menu_selected),
+            ("menu_unselected", &mut config.menu_unselected),
+        ] {
+            if let Some(value) = object.get(field) {
+                *target = value
+                    .as_str()
+                    .ok_or_else(|| format!("composer field '{field}' must be a string"))?
+                    .to_string();
+            }
+        }
+        // `placeholder` may be a string or `{ text = "...", token = "..." }`.
+        let mut placeholder_token = None;
+        if let Some(value) = object.get("placeholder") {
+            config.placeholder = match value {
+                Value::String(text) => text.clone(),
+                Value::Object(fields) => {
+                    if let Some(token) = fields.get("token") {
+                        let token = token.as_str().ok_or_else(|| {
+                            "composer placeholder token must be a string".to_string()
+                        })?;
+                        if !super::ui::valid_semantic_token(token) {
+                            return Err(format!(
+                                "composer placeholder references unknown token '{token}'"
+                            ));
+                        }
+                        placeholder_token = Some(token.to_string());
+                    }
+                    fields
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "composer placeholder needs string 'text'".to_string())?
+                        .to_string()
+                }
+                _ => return Err("composer field 'placeholder' must be a string".to_string()),
+            };
+        }
+        if let Some(value) = object.get("border") {
+            config.border = value
+                .as_bool()
+                .ok_or_else(|| "composer field 'border' must be a boolean".to_string())?;
+        }
+        if let Some(value) = object.get("max_rows") {
+            config.max_rows = value
+                .as_u64()
+                .ok_or_else(|| {
+                    "composer field 'max_rows' must be a non-negative integer".to_string()
+                })?
+                .max(1) as usize;
+        }
+        if let Some(value) = object.get("menu_rows") {
+            config.menu_rows = value.as_u64().ok_or_else(|| {
+                "composer field 'menu_rows' must be a non-negative integer".to_string()
+            })? as usize;
+        }
+        if let Some(value) = object.get("markers") {
+            let markers = value
+                .as_object()
+                .ok_or_else(|| "composer field 'markers' must be an object".to_string())?;
+            for (key, target) in [
+                ("selected", &mut config.menu_selected),
+                ("unselected", &mut config.menu_unselected),
+            ] {
+                if let Some(marker) = markers.get(key) {
+                    *target = marker
+                        .as_str()
+                        .ok_or_else(|| format!("composer marker '{key}' must be a string"))?
+                        .to_string();
+                }
+            }
+        }
+        if let Some(value) = object.get("tokens") {
+            let tokens = value
+                .as_object()
+                .ok_or_else(|| "composer field 'tokens' must be an object".to_string())?;
+            for (key, value) in tokens {
+                let token = value
+                    .as_str()
+                    .ok_or_else(|| format!("composer token '{key}' must be a string"))?;
+                if !super::ui::valid_semantic_token(token) {
+                    return Err(format!(
+                        "composer token '{key}' references unknown token '{token}'"
+                    ));
+                }
+                let slot = match key.as_str() {
+                    "prompt" => &mut config.tokens.prompt,
+                    "text" => &mut config.tokens.text,
+                    "placeholder" => &mut config.tokens.placeholder,
+                    "cursor" => &mut config.tokens.cursor,
+                    "border" => &mut config.tokens.border,
+                    "continuation" => &mut config.tokens.continuation,
+                    "selection_background" => &mut config.tokens.selection_background,
+                    "menu_marker" => &mut config.tokens.menu_marker,
+                    "menu_label" => &mut config.tokens.menu_label,
+                    "menu_detail" => &mut config.tokens.menu_detail,
+                    "menu_source" => &mut config.tokens.menu_source,
+                    other => return Err(format!("composer unknown token role '{other}'")),
+                };
+                *slot = token.to_string();
+            }
+        }
+        if let Some(token) = placeholder_token {
+            config.tokens.placeholder = token;
+        }
+        Ok(config)
+    }
+}
+
+/// One rendered visual line of the composer/menu and the cursor position
+/// inside the content rows (relative to `content_rows`, not including border
+/// or menu rows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerFrame {
+    pub border_top: Option<StyledLine>,
+    pub content_rows: Vec<StyledLine>,
+    pub menu_rows: Vec<StyledLine>,
+    pub border_bottom: Option<StyledLine>,
+    pub cursor: Option<ComposerCursor>,
+    pub scroll: usize,
+    pub total_rows: usize,
+}
+
+impl ComposerFrame {
+    pub fn lines(&self) -> Vec<StyledLine> {
+        let mut lines = Vec::new();
+        if let Some(line) = &self.border_top {
+            lines.push(line.clone());
+        }
+        lines.extend(self.content_rows.iter().cloned());
+        lines.extend(self.menu_rows.iter().cloned());
+        if let Some(line) = &self.border_bottom {
+            lines.push(line.clone());
+        }
+        lines
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerCursor {
+    /// Row relative to the content rows (0 is the first visible content row).
+    pub row: usize,
+    /// Column relative to the full terminal row.
+    pub column: usize,
+    /// Cursor offset in content rows before viewport clipping.
+    pub absolute_row: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposerStyle {
+    Structured(ComposerPresentation),
+    Legacy(Vec<StyledLine>),
+}
+
+/// Parse the `composer` style component. A legacy component returning styled
+/// lines/spans keeps working; structured keys enable the native composer.
+pub fn parse_composer_style(value: &Value) -> Result<ComposerStyle, String> {
+    let structured = value.as_object().is_some_and(|object| {
+        [
+            "prompt",
+            "placeholder",
+            "cursor",
+            "border",
+            "border_glyph",
+            "max_rows",
+            "menu_rows",
+            "markers",
+            "tokens",
+        ]
+        .iter()
+        .any(|key| object.contains_key(*key))
+    });
+    if structured {
+        Ok(ComposerStyle::Structured(ComposerPresentation::from_json(
+            value,
+        )?))
+    } else {
+        super::views::parse_style_lines(value).map(ComposerStyle::Legacy)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DisplayCell {
+    ch: char,
+    index: usize,
+    selected: bool,
+    width: usize,
+}
+
+fn display_width_char(ch: char) -> usize {
+    use unicode_width::UnicodeWidthChar as _;
+    if ch.is_control() {
+        1
+    } else {
+        ch.width().unwrap_or(0)
+    }
+}
+
+fn sanitize_char(ch: char) -> char {
+    if ch.is_control() && ch != '\n' && ch != '\r' {
+        ' '
+    } else {
+        ch
+    }
+}
+
+impl Composer {
+    /// Native structured composer view. The draft is wrapped and clipped by
+    /// Rust; only display text and semantic tokens reach the frame. Pasting
+    /// and multiline editing stay in this editing state.
+    pub fn styled_frame(
+        &self,
+        width: usize,
+        height: usize,
+        presentation: &ComposerPresentation,
+    ) -> ComposerFrame {
+        let width = width.max(1);
+        let usable_height = height.max(1);
+        let show_borders = presentation.border && usable_height >= 3;
+        let chrome = if show_borders { 2 } else { 0 };
+        let available = usable_height.saturating_sub(chrome).max(1);
+        let menu_open = self.menu.is_open() && presentation.menu_rows > 0;
+        let menu_budget = if menu_open {
+            presentation
+                .menu_rows
+                .min(self.menu.suggestions.len())
+                .min(available.saturating_sub(1))
+        } else {
+            0
+        };
+        let content_budget = presentation
+            .max_rows
+            .max(1)
+            .min(available.saturating_sub(menu_budget).max(1));
+
+        // Prefix is the Luau-selected prompt on the first visual row and
+        // continuation indentation on wrapped rows. Leave at least one column
+        // for content even in a narrow terminal.
+        let prompt = super::styled::sanitize_text(&presentation.prompt);
+        let cursor_glyph = super::styled::sanitize_text(&presentation.cursor);
+        let cursor_glyph = if cursor_glyph.is_empty() {
+            "▌".to_string()
+        } else {
+            cursor_glyph
+        };
+        let max_prefix = width.saturating_sub(1);
+        let prompt_prefix = truncate_width(&prompt, max_prefix);
+        let prompt_width = super::styled::display_width(&prompt_prefix);
+        let prefix_width = prompt_width + usize::from(prompt_width + 1 <= max_prefix);
+        let prefix_text = if prefix_width > prompt_width {
+            format!("{prompt_prefix} ")
+        } else {
+            prompt_prefix
+        };
+        let prefix_width = super::styled::display_width(&prefix_text);
+        let continuation = " ".repeat(prefix_width);
+        let content_width = width.saturating_sub(prefix_width).max(1);
+
+        let draft = self.draft.replace('\r', "");
+        let chars: Vec<char> = draft.chars().collect();
+        let cursor = self.cursor.min(chars.len());
+        let selected_range = self.selected_range();
+        let cursor_width = super::styled::display_width(&cursor_glyph).max(1);
+
+        // Build logical rows of display cells, inserting the cursor marker in
+        // the character stream before wrapping so it never disappears at the
+        // right or bottom edge. Wrapping is hard (multiline drafts preserve
+        // explicit newlines and fill the bounded width).
+        let mut rows: Vec<Vec<DisplayCell>> = Vec::new();
+        let mut current: Vec<DisplayCell> = Vec::new();
+        let mut used = 0usize;
+        let mut cursor_row = 0usize;
+        let mut cursor_inserted = false;
+
+        let push_marker = |current: &mut Vec<DisplayCell>,
+                           used: &mut usize,
+                           row: &mut usize,
+                           rows: &mut Vec<Vec<DisplayCell>>| {
+            let marker_width = cursor_width;
+            if *used > 0 && *used + marker_width > content_width {
+                rows.push(std::mem::take(current));
+                *used = 0;
+                *row += 1;
+            }
+            // Marker cells are normal display cells with a synthetic index
+            // `usize::MAX`; renderer recognizes them as cursor glyphs.
+            for ch in cursor_glyph.chars() {
+                current.push(DisplayCell {
+                    ch,
+                    index: usize::MAX,
+                    selected: false,
+                    width: display_width_char(ch).max(1),
+                });
+            }
+            *used += marker_width;
+        };
+
+        let mut index = 0usize;
+        while index <= chars.len() {
+            if !cursor_inserted && cursor == index {
+                push_marker(&mut current, &mut used, &mut cursor_row, &mut rows);
+                cursor_inserted = true;
+            }
+            if index == chars.len() {
+                break;
+            }
+            let ch = sanitize_char(chars[index]);
+            if ch == '\n' {
+                rows.push(std::mem::take(&mut current));
+                used = 0;
+                cursor_row += 1;
+                index += 1;
+                continue;
+            }
+            let ch_width = display_width_char(ch).max(if ch == '\t' { 1 } else { 0 });
+            // Preserve zero-width combining characters with the current cell.
+            if ch_width > 0 && used > 0 && used + ch_width > content_width {
+                rows.push(std::mem::take(&mut current));
+                used = 0;
+                cursor_row += 1;
+            }
+            let selected = selected_range.is_some_and(|(start, end)| index >= start && index < end);
+            current.push(DisplayCell {
+                ch,
+                index,
+                selected,
+                width: ch_width,
+            });
+            used += ch_width;
+            index += 1;
+        }
+        if !cursor_inserted {
+            push_marker(&mut current, &mut used, &mut cursor_row, &mut rows);
+        }
+        if !current.is_empty() || rows.is_empty() {
+            rows.push(current);
+        }
+
+        // Account for rows after the marker: `cursor_row` tracks only wraps
+        // before the marker. Find the marker row directly to keep wrapping
+        // after the cursor from affecting its position.
+        let mut marker_row = None;
+        let mut marker_column = None;
+        for (row_index, row) in rows.iter().enumerate() {
+            if let Some(marker_pos) = row.iter().position(|cell| cell.index == usize::MAX) {
+                marker_row = Some(row_index);
+                let mut column = 0usize;
+                for cell in &row[..marker_pos] {
+                    column += cell.width;
+                }
+                marker_column = Some(column);
+                break;
+            }
+        }
+        let marker_row = marker_row.unwrap_or(rows.len().saturating_sub(1));
+        let marker_column = marker_column.unwrap_or(0);
+
+        let total_rows = rows.len().max(1);
+        let scroll = if marker_row >= content_budget {
+            marker_row + 1 - content_budget
+        } else if total_rows <= content_budget {
+            0
+        } else {
+            // Keep a full initial viewport while the cursor is near the top.
+            0
+        };
+
+        let placeholder = super::styled::sanitize_text(&presentation.placeholder);
+        let mut content_rows: Vec<StyledLine> = Vec::new();
+        let is_empty = chars.is_empty();
+        for row_index in scroll..total_rows.min(scroll + content_budget) {
+            let prefix = if row_index == 0 {
+                &prefix_text
+            } else {
+                &continuation
+            };
+            let prefix_token = if row_index == 0 {
+                &presentation.tokens.prompt
+            } else {
+                &presentation.tokens.continuation
+            };
+            let mut spans: Vec<Span> = Vec::new();
+            if !prefix.is_empty() {
+                if row_index == 0 {
+                    // Prompt token; keep trailing space in same span.
+                    spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
+                } else {
+                    spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
+                }
+            }
+            let row = rows.get(row_index).cloned().unwrap_or_default();
+            if is_empty && row.iter().all(|cell| cell.index == usize::MAX) {
+                // Empty draft: cursor marker followed by placeholder.
+                let mut cursor_span = String::new();
+                let mut cursor_seen = false;
+                for cell in &row {
+                    if cell.index == usize::MAX {
+                        cursor_span.push(cell.ch);
+                        cursor_seen = true;
+                    }
+                }
+                if cursor_seen {
+                    spans.push(Span::new(
+                        cursor_span,
+                        Token::new(presentation.tokens.cursor.clone()),
+                    ));
+                }
+                if !placeholder.is_empty() {
+                    spans.push(Span::new(" ", Token::new(presentation.tokens.text.clone())));
+                    spans.push(Span::new(
+                        placeholder.clone(),
+                        Token::new(presentation.tokens.placeholder.clone()),
+                    ));
+                }
+                let line = StyledLine::new(spans).with_alignment(Alignment::Left);
+                content_rows.push(clip_styled_line(&line, width));
+                continue;
+            }
+            let mut run_text = String::new();
+            let mut run_token = String::new();
+            let mut run_selected = false;
+            let flush = |spans: &mut Vec<Span>,
+                         run_text: &mut String,
+                         run_token: &mut String,
+                         run_selected: &mut bool| {
+                if run_text.is_empty() {
+                    return;
+                }
+                let mut span = Span::new(std::mem::take(run_text), Token::new(run_token.clone()));
+                if *run_selected {
+                    span.attributes = Attributes {
+                        underline: true,
+                        ..Attributes::default()
+                    };
+                    span.background =
+                        Some(Token::new(presentation.tokens.selection_background.clone()));
+                }
+                spans.push(span);
+                *run_selected = false;
+            };
+            for cell in &row {
+                if cell.index == usize::MAX {
+                    flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+                    run_token = presentation.tokens.cursor.clone();
+                    run_selected = false;
+                    run_text.push(cell.ch);
+                    flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+                    continue;
+                }
+                let token = if cell.selected {
+                    presentation.tokens.text.clone()
+                } else {
+                    presentation.tokens.text.clone()
+                };
+                if run_text.is_empty() {
+                    run_token = token;
+                    run_selected = cell.selected;
+                } else if run_selected != cell.selected || run_token != token {
+                    flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+                    run_token = token;
+                    run_selected = cell.selected;
+                }
+                run_text.push(cell.ch);
+            }
+            flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+            let line = StyledLine::new(spans).with_alignment(Alignment::Left);
+            content_rows.push(clip_styled_line(&line, width));
+        }
+        if content_rows.is_empty() {
+            // Extremely small frame: show the cursor alone at the current row.
+            let prefix = if marker_row == 0 {
+                &prefix_text
+            } else {
+                &continuation
+            };
+            let token = if marker_row == 0 {
+                &presentation.tokens.prompt
+            } else {
+                &presentation.tokens.continuation
+            };
+            let line = StyledLine::new(vec![
+                Span::new(prefix.clone(), Token::new(token.clone())),
+                Span::new(
+                    cursor_glyph.clone(),
+                    Token::new(presentation.tokens.cursor.clone()),
+                ),
+            ]);
+            content_rows.push(clip_styled_line(&line, width));
+        }
+
+        let cursor = ComposerCursor {
+            row: marker_row.saturating_sub(scroll),
+            column: prefix_width
+                .saturating_add(marker_column)
+                .min(width.saturating_sub(1)),
+            absolute_row: marker_row,
+        };
+
+        let mut menu_rows = Vec::new();
+        if menu_open && menu_budget > 0 {
+            let menu_total = self.menu.suggestions.len();
+            let selected = self
+                .menu
+                .selected
+                .unwrap_or(0)
+                .min(menu_total.saturating_sub(1));
+            let menu_scroll = if selected >= menu_budget {
+                selected + 1 - menu_budget
+            } else {
+                0
+            };
+            for (row_index, suggestion) in self
+                .menu
+                .suggestions
+                .iter()
+                .enumerate()
+                .skip(menu_scroll)
+                .take(menu_budget)
+            {
+                let selected_row = row_index == selected;
+                let marker = if selected_row {
+                    &presentation.menu_selected
+                } else {
+                    &presentation.menu_unselected
+                };
+                let mut spans = vec![Span::new(
+                    format!("{} ", super::styled::sanitize_text(marker)),
+                    Token::new(if selected_row {
+                        presentation.tokens.menu_marker.clone()
+                    } else {
+                        presentation.tokens.menu_detail.clone()
+                    }),
+                )];
+                spans.push(Span::new(
+                    super::styled::sanitize_text(&suggestion.label),
+                    Token::new(presentation.tokens.menu_label.clone()),
+                ));
+                if let Some(detail) = &suggestion.detail {
+                    spans.push(Span::new(
+                        format!(" — {}", super::styled::sanitize_text(detail)),
+                        Token::new(presentation.tokens.menu_detail.clone()),
+                    ));
+                }
+                if !suggestion.source.is_empty() {
+                    spans.push(Span::new(
+                        format!(" ({})", super::styled::sanitize_text(&suggestion.source)),
+                        Token::new(presentation.tokens.menu_source.clone()),
+                    ));
+                }
+                let line = StyledLine::new(spans).with_alignment(Alignment::Left);
+                menu_rows.push(clip_styled_line(&line, width));
+            }
+        }
+
+        let border_glyph = super::styled::sanitize_text(&presentation.border_glyph);
+        let border_glyph = if border_glyph.is_empty() {
+            "─".to_string()
+        } else {
+            border_glyph
+        };
+        let border_line = || {
+            StyledLine::new(vec![Span::new(
+                border_glyph.repeat(width),
+                Token::new(presentation.tokens.border.clone()),
+            )])
+        };
+        let (border_top, border_bottom) = if show_borders {
+            (Some(border_line()), Some(border_line()))
+        } else {
+            (None, None)
+        };
+        ComposerFrame {
+            border_top,
+            content_rows,
+            menu_rows,
+            border_bottom,
+            cursor: Some(cursor),
+            scroll,
+            total_rows,
+        }
+    }
+}
+
+pub(crate) fn truncate_width(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        use unicode_width::UnicodeWidthChar as _;
+        let w = if ch.is_control() {
+            1
+        } else {
+            ch.width().unwrap_or(0)
+        };
+        if w > 0 && used + w > width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn clip_styled_line(line: &StyledLine, width: usize) -> StyledLine {
+    if width == 0 {
+        return StyledLine::default();
+    }
+    let mut used = 0usize;
+    let mut spans = Vec::new();
+    'outer: for span in &line.spans {
+        let mut text = String::new();
+        for ch in span.text.chars() {
+            use unicode_width::UnicodeWidthChar as _;
+            let w = if ch.is_control() {
+                1
+            } else {
+                ch.width().unwrap_or(0)
+            };
+            if w > 0 && used + w > width {
+                if !text.is_empty() {
+                    spans.push(Span {
+                        text,
+                        ..span.clone()
+                    });
+                }
+                break 'outer;
+            }
+            used += w;
+            text.push(ch);
+        }
+        if !text.is_empty() {
+            spans.push(Span {
+                text,
+                ..span.clone()
+            });
+        }
+    }
+    StyledLine {
+        spans,
+        ..line.clone()
     }
 }
 

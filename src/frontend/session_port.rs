@@ -24,6 +24,20 @@ use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
 };
 
+/// Cached display metadata for the terminal status footer. The session port
+/// supplies it from session configuration/state; `branch` is read from git
+/// metadata once per directory, never per frame, and usage is `None` when the
+/// session has no authoritative token accounting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionAppearance {
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub context_window: Option<u64>,
+    pub context_used: Option<u64>,
+}
+
 /// A live-event stream independent of the concrete receiver type, so
 /// test doubles can feed scripted events (including `PendingInput`
 /// and `Interrupted`) without the crate-private receiver constructor.
@@ -111,6 +125,13 @@ pub trait SessionPort: Send + Sync {
     /// `Arc` and never hold their lock across the call.
     fn ui_host(&self) -> Option<Arc<Loaded>> {
         None
+    }
+
+    /// Synchronous cached display metadata for the status footer. Never
+    /// performs work on the render path; implementations cache filesystem
+    /// metadata and stay safe to call on every frame.
+    fn session_appearance(&self) -> SessionAppearance {
+        SessionAppearance::default()
     }
 
     /// Catalog and preference snapshot for the model picker.

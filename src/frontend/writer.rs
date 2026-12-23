@@ -19,9 +19,14 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect, Size};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::style::{Color as RatColor, Modifier, Style};
+use ratatui::text::{Line as RatLine, Span as RatSpan, Text as RatText};
+use ratatui::widgets::Widget;
 
 use crate::terminal::frontend::clock::Clock;
+use crate::terminal::frontend::styled::{
+    self, Color, Palette, ResolvedStyle, StyledLine, sanitize_styled_lines,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WriteKind {
@@ -47,6 +52,15 @@ pub struct TraceEntry {
     pub at: Instant,
 }
 
+/// Typed capture of one write, retaining semantic spans and resolved
+/// presentation input for cell snapshots. Plain `TraceEntry` remains the
+/// compatibility projection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedTraceEntry {
+    pub kind: WriteKind,
+    pub lines: Vec<StyledLine>,
+    pub at: Instant,
+}
 pub trait OutputSink: Send {
     fn commit(&mut self, lines: &[String]) -> io::Result<()>;
     fn live(&mut self, lines: &[String]) -> io::Result<()>;
@@ -73,6 +87,29 @@ pub trait OutputSink: Send {
     fn set_pointer_capture(&mut self, _enabled: bool) -> io::Result<()> {
         Ok(())
     }
+    /// Install the active theme palette. Sinks that do not project colors
+    /// (capture/testing sinks) return false; an explicitly configured
+    /// palette also wins over theme injection. Returns whether accepted.
+    fn set_palette(&mut self, _palette: Box<dyn Palette + Send + Sync>) -> bool {
+        false
+    }
+    /// Report the terminal's color capability to a concrete sink.
+    fn set_color_capability(
+        &mut self,
+        _capability: crate::terminal::frontend::theme::ColorCapability,
+    ) {
+    }
+    /// Styled output seam. Defaults project through the plain methods
+    /// above so existing sinks and test fakes keep working unchanged.
+    fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.commit(&styled::to_plain_lines(lines))
+    }
+    fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.live(&styled::to_plain_lines(lines))
+    }
+    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.viewer(&styled::to_plain_lines(lines))
+    }
 }
 
 /// Capturing writer for tests: records every write with its kind and
@@ -80,6 +117,7 @@ pub trait OutputSink: Send {
 /// exit evidence asks for (spinner redraws vs. committed writes).
 pub struct CaptureSink {
     trace: Arc<Mutex<Vec<TraceEntry>>>,
+    typed: Arc<Mutex<Vec<TypedTraceEntry>>>,
     clock: Arc<dyn Clock>,
     pointer_capture_calls: Arc<Mutex<Vec<bool>>>,
 }
@@ -88,6 +126,7 @@ impl CaptureSink {
     pub fn new(clock: Arc<dyn Clock>) -> CaptureSink {
         CaptureSink {
             trace: Arc::new(Mutex::new(Vec::new())),
+            typed: Arc::new(Mutex::new(Vec::new())),
             clock,
             pointer_capture_calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -111,6 +150,44 @@ impl CaptureSink {
     /// has moved into the event loop.
     pub fn trace_handle(&self) -> Arc<Mutex<Vec<TraceEntry>>> {
         Arc::clone(&self.trace)
+    }
+
+    /// Typed semantic trace alongside the plain compatibility trace.
+    pub fn typed_trace(&self) -> Vec<TypedTraceEntry> {
+        self.typed
+            .lock()
+            .expect("typed trace lock poisoned")
+            .clone()
+    }
+
+    pub fn typed_trace_handle(&self) -> Arc<Mutex<Vec<TypedTraceEntry>>> {
+        Arc::clone(&self.typed)
+    }
+
+    pub fn styled_committed(&self) -> Vec<StyledLine> {
+        self.typed_trace()
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Committed)
+            .flat_map(|entry| entry.lines.clone())
+            .collect()
+    }
+
+    pub fn styled_live(&self) -> Vec<StyledLine> {
+        self.typed_trace()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Live)
+            .map(|entry| entry.lines.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn styled_viewer(&self) -> Vec<StyledLine> {
+        self.typed_trace()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Viewer)
+            .map(|entry| entry.lines.clone())
+            .unwrap_or_default()
     }
 
     pub fn committed(&self) -> Vec<String> {
@@ -145,25 +222,58 @@ impl CaptureSink {
     }
 
     fn record(&self, kind: WriteKind, lines: &[String]) {
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|line| styled::sanitize_text(line))
+            .collect();
         self.trace
             .lock()
             .expect("capture trace lock poisoned")
             .push(TraceEntry {
-                kind,
-                lines: lines.to_vec(),
+                kind: kind.clone(),
+                lines,
                 at: self.clock.now(),
             });
+        self.typed
+            .lock()
+            .expect("typed trace lock poisoned")
+            .push(TypedTraceEntry {
+                kind,
+                lines: Vec::new(),
+                at: self.clock.now(),
+            });
+    }
+
+    fn record_styled(&mut self, kind: WriteKind, lines: &[StyledLine]) {
+        let clean = sanitize_styled_lines(lines);
+        self.record(kind, &styled::to_plain_lines(&clean));
+        if let Some(entry) = self
+            .typed
+            .lock()
+            .expect("typed trace lock poisoned")
+            .last_mut()
+        {
+            entry.lines = clean;
+        }
     }
 }
 
 impl OutputSink for CaptureSink {
     fn commit(&mut self, lines: &[String]) -> io::Result<()> {
-        self.record(WriteKind::Committed, lines);
-        Ok(())
+        self.commit_styled(&styled::from_plain_lines(lines))
     }
 
     fn live(&mut self, lines: &[String]) -> io::Result<()> {
-        self.record(WriteKind::Live, lines);
+        self.live_styled(&styled::from_plain_lines(lines))
+    }
+
+    fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.record_styled(WriteKind::Committed, lines);
+        Ok(())
+    }
+
+    fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.record_styled(WriteKind::Live, lines);
         Ok(())
     }
 
@@ -184,12 +294,16 @@ impl OutputSink for CaptureSink {
     }
 
     fn enter_viewer(&mut self) -> io::Result<()> {
-        self.record(WriteKind::EnterViewer, &[]);
+        self.record_styled(WriteKind::EnterViewer, &[]);
         Ok(())
     }
 
     fn viewer(&mut self, lines: &[String]) -> io::Result<()> {
-        self.record(WriteKind::Viewer, lines);
+        self.viewer_styled(&styled::from_plain_lines(lines))
+    }
+
+    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.record_styled(WriteKind::Viewer, lines);
         Ok(())
     }
 
@@ -219,6 +333,120 @@ impl OutputSink for CaptureSink {
 /// ever consumed by a reply wait. The first ask instead puts the
 /// cursor at a known position unilaterally: it clears the visible
 /// screen (`ESC[2J` only — scrollback is preserved, never purged
+/// Translate crossterm's 256-color sequences for the 16 basic colors to
+/// classic SGR codes when the terminal advertises only 16-color support.
+struct BasicAnsiWriter<W: Write> {
+    inner: W,
+    basic: Arc<std::sync::atomic::AtomicBool>,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> BasicAnsiWriter<W> {
+    fn transform(&mut self, bytes: &[u8], at_end: bool) -> Vec<u8> {
+        self.pending.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(self.pending.len());
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index] != 0x1b {
+                if let Some(next) = self.pending[index..].iter().position(|b| *b == 0x1b) {
+                    out.extend_from_slice(&self.pending[index..index + next]);
+                    index += next;
+                } else {
+                    out.extend_from_slice(&self.pending[index..]);
+                    index = self.pending.len();
+                }
+                continue;
+            }
+            // CSI ... m is the only sequence carrying colors we rewrite.
+            if index + 1 >= self.pending.len() {
+                break;
+            }
+            if self.pending[index + 1] != b'[' {
+                out.push(0x1b);
+                index += 1;
+                continue;
+            }
+            let end = self.pending[index + 2..]
+                .iter()
+                .position(|b| (0x40..=0x7e).contains(b))
+                .map(|offset| index + 2 + offset);
+            let Some(end) = end else {
+                break;
+            };
+            if self.pending[end] != b'm' {
+                out.extend_from_slice(&self.pending[index..=end]);
+                index = end + 1;
+                continue;
+            }
+            let params = std::str::from_utf8(&self.pending[index + 2..end]).unwrap_or("");
+            let mut converted = Vec::new();
+            let mut parts = params.split(';').peekable();
+            let mut changed = false;
+            while let Some(part) = parts.next() {
+                if part == "38" || part == "48" {
+                    if parts.peek() == Some(&"5") {
+                        parts.next();
+                        if let Some(value) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                            if value < 16 {
+                                let code = if part == "38" {
+                                    if value < 8 {
+                                        30 + value
+                                    } else {
+                                        90 + value - 8
+                                    }
+                                } else if value < 8 {
+                                    40 + value
+                                } else {
+                                    100 + value - 8
+                                };
+                                converted.push(code.to_string());
+                                changed = true;
+                                continue;
+                            }
+                            converted.push(format!("38;5;{value}"));
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                converted.push(part.to_string());
+            }
+            out.extend_from_slice(b"\x1b[");
+            if changed {
+                let params = converted.join(";");
+                out.extend_from_slice(&params.as_bytes());
+            } else {
+                out.extend_from_slice(&self.pending[index + 2..end]);
+            }
+            out.push(b'm');
+            index = end + 1;
+        }
+        if index < self.pending.len() && !at_end {
+            self.pending.drain(..index);
+        } else {
+            self.pending.clear();
+        }
+        out
+    }
+}
+
+impl<W: Write> Write for BasicAnsiWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let out = if self.basic.load(std::sync::atomic::Ordering::Relaxed) {
+            self.transform(buf, false)
+        } else {
+            self.pending.clear();
+            buf.to_vec()
+        };
+        self.inner.write_all(&out)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// with `ESC[3J`) and homes the cursor to the top-left, then
 /// reports that position. The inline viewport therefore anchors
 /// at the top of the screen instead of a screenful of blank
@@ -233,7 +461,8 @@ impl OutputSink for CaptureSink {
 /// cursor in the terminal) save and restore it here.
 
 pub struct TrackedBackend<W: Write> {
-    inner: CrosstermBackend<W>,
+    inner: CrosstermBackend<BasicAnsiWriter<W>>,
+    basic_ansi: Arc<std::sync::atomic::AtomicBool>,
     /// Last known cursor position, established by the first
     /// clear+home anchor and updated by every move.
     cursor: Option<Position>,
@@ -247,12 +476,23 @@ pub struct TrackedBackend<W: Write> {
 
 impl<W: Write> TrackedBackend<W> {
     pub fn new(writer: W) -> TrackedBackend<W> {
+        let basic_ansi = Arc::new(std::sync::atomic::AtomicBool::new(false));
         TrackedBackend {
-            inner: CrosstermBackend::new(writer),
+            inner: CrosstermBackend::new(BasicAnsiWriter {
+                inner: writer,
+                basic: Arc::clone(&basic_ansi),
+                pending: Vec::new(),
+            }),
+            basic_ansi,
             cursor: None,
             alternate_saved: None,
             size_override: None,
         }
+    }
+
+    fn set_basic_ansi(&mut self, basic: bool) {
+        self.basic_ansi
+            .store(basic, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn known_size(&self) -> Option<Size> {
@@ -399,8 +639,10 @@ impl<W: Write> Backend for TrackedBackend<W> {
 /// Real inline terminal on top of crossterm + Ratatui.
 pub struct RatatuiSink<W: Write> {
     terminal: Terminal<TrackedBackend<W>>,
-    live_lines: Vec<String>,
-    pending_commits: Vec<String>,
+    live_lines: Vec<StyledLine>,
+    pending_commits: Vec<StyledLine>,
+    palette: Box<dyn Palette + Send + Sync>,
+    explicit_palette: bool,
     in_viewer: bool,
     clear_live_first: bool,
     /// Geometry of the last drawn live frame:
@@ -418,6 +660,99 @@ pub struct RatatuiSink<W: Write> {
 }
 
 impl<W: Write> RatatuiSink<W> {
+    /// Use an alternate palette for token resolution (Phase 8B seam).
+    pub fn with_palette<P: Palette + Send + Sync + 'static>(mut self, palette: P) -> Self {
+        self.palette = Box::new(palette);
+        self.explicit_palette = true;
+        self
+    }
+
+    fn numeric_to_color(color: Color) -> RatColor {
+        match color {
+            Color::Default => RatColor::Reset,
+            // Indices 0..=15 are the terminal's ANSI palette; emit the
+            // protocol-level basic colors so named ANSI theme colors are
+            // not forced through 256-color index sequences.
+            Color::Indexed(index @ 0..=15) => match index {
+                0 => RatColor::Black,
+                1 => RatColor::Red,
+                2 => RatColor::Green,
+                3 => RatColor::Yellow,
+                4 => RatColor::Blue,
+                5 => RatColor::Magenta,
+                6 => RatColor::Cyan,
+                7 => RatColor::Gray,
+                8 => RatColor::DarkGray,
+                9 => RatColor::LightRed,
+                10 => RatColor::LightGreen,
+                11 => RatColor::LightYellow,
+                12 => RatColor::LightBlue,
+                13 => RatColor::LightMagenta,
+                14 => RatColor::LightCyan,
+                _ => RatColor::White,
+            },
+            Color::Indexed(index) => RatColor::Indexed(index),
+            Color::Rgb(r, g, b) => RatColor::Rgb(r, g, b),
+        }
+    }
+
+    fn resolved_to_style(style: ResolvedStyle) -> Style {
+        let mut modifiers = Modifier::empty();
+        if style.attributes.bold {
+            modifiers |= Modifier::BOLD;
+        }
+        if style.attributes.dim {
+            modifiers |= Modifier::DIM;
+        }
+        if style.attributes.italic {
+            modifiers |= Modifier::ITALIC;
+        }
+        if style.attributes.underline {
+            modifiers |= Modifier::UNDERLINED;
+        }
+        Style::default()
+            .fg(Self::numeric_to_color(style.foreground))
+            .bg(Self::numeric_to_color(style.background))
+            .add_modifier(modifiers)
+    }
+
+    fn styled_text(lines: &[StyledLine], width: u16, palette: &dyn Palette) -> RatText<'static> {
+        let typed = styled::layout_styled_lines(lines, width.max(1) as usize, palette);
+        let rendered: Vec<RatLine<'static>> = typed
+            .into_iter()
+            .map(|cells| {
+                let mut spans: Vec<RatSpan<'static>> = Vec::new();
+                let mut current_style: Option<ResolvedStyle> = None;
+                let mut current_text = String::new();
+                let flush = |spans: &mut Vec<RatSpan<'static>>,
+                             text: &mut String,
+                             style: Option<ResolvedStyle>| {
+                    if let Some(style) = style {
+                        if !text.is_empty() {
+                            spans.push(RatSpan::styled(
+                                std::mem::take(text),
+                                Self::resolved_to_style(style),
+                            ));
+                        }
+                    }
+                };
+                for cell in cells {
+                    if cell.symbol.is_empty() {
+                        continue;
+                    }
+                    if current_style != Some(cell.style) {
+                        flush(&mut spans, &mut current_text, current_style);
+                        current_style = Some(cell.style);
+                    }
+                    current_text.push_str(&cell.symbol);
+                }
+                flush(&mut spans, &mut current_text, current_style);
+                RatLine::from(spans)
+            })
+            .collect();
+        RatText::from(rendered)
+    }
+
     pub fn new(writer: W, inline_height: u16) -> io::Result<RatatuiSink<W>> {
         RatatuiSink::new_with_startup_lines(writer, inline_height, &[])
     }
@@ -428,6 +763,19 @@ impl<W: Write> RatatuiSink<W> {
     /// so those lines are committed to scrollback immediately
     /// after the anchor — visible above the live prompt instead
     /// of erased by the clear.
+    /// Build a sink against a fixed terminal size. Used by offline render
+    /// fixtures; the writer must implement `Write` (for example a buffer).
+    pub fn new_with_size(
+        writer: W,
+        inline_height: u16,
+        width: u16,
+        height: u16,
+    ) -> io::Result<RatatuiSink<W>> {
+        let mut backend = TrackedBackend::new(writer);
+        backend.size_override = Some(Size { width, height });
+        RatatuiSink::with_backend(backend, inline_height, &[])
+    }
+
     pub fn new_with_startup_lines(
         writer: W,
         inline_height: u16,
@@ -442,6 +790,7 @@ impl<W: Write> RatatuiSink<W> {
         startup_lines: &[String],
     ) -> io::Result<RatatuiSink<W>> {
         let cap_height = inline_height.max(1);
+        let startup_width = backend.size()?.width.max(1) as usize;
         let options = ratatui::TerminalOptions {
             viewport: ratatui::Viewport::Inline(cap_height),
         };
@@ -450,6 +799,8 @@ impl<W: Write> RatatuiSink<W> {
             terminal,
             live_lines: Vec::new(),
             pending_commits: Vec::new(),
+            palette: Box::new(styled::DefaultPalette),
+            explicit_palette: false,
             in_viewer: false,
             clear_live_first: false,
             last_live: None,
@@ -460,8 +811,16 @@ impl<W: Write> RatatuiSink<W> {
         if !startup_lines.is_empty() {
             // The terminal is constructed (and the visible screen
             // cleared/homed) before this commit, so the replayed
-            // lines land in scrollback above the live area.
-            sink.commit_lines(startup_lines)?;
+            // lines land in scrollback above the live area. Wrap
+            // each startup row at the actual terminal width here;
+            // ordinary commits keep their existing behavior.
+            let wrapped = startup_lines
+                .iter()
+                .flat_map(|line| {
+                    styled::wrap_styled_line(&StyledLine::plain(line.clone()), startup_width)
+                })
+                .collect::<Vec<_>>();
+            sink.commit_lines(&wrapped)?;
         }
         Ok(sink)
     }
@@ -478,35 +837,44 @@ impl<W: Write> RatatuiSink<W> {
     /// The last `height` lines: the composer is always the final
     /// live line, so clipping keeps it visible while older live
     /// lines (above the viewport, i.e. in scrollback room) drop.
-    fn clipped<'a>(&self, lines: &'a [String]) -> &'a [String] {
-        clip_lines(lines, self.height)
+    fn clipped<'a>(&self, lines: &'a [StyledLine]) -> &'a [StyledLine] {
+        clip_styled_lines(lines, self.height)
     }
 
     fn draw_live(&mut self) -> io::Result<()> {
-        let lines: Vec<String> = self.clipped(&self.live_lines.clone()).to_vec();
-        let start = self.live_lines.len() - lines.len();
+        let lines: Vec<StyledLine> = self.clipped(&self.live_lines).to_vec();
+        let start = self.live_lines.len().saturating_sub(lines.len());
         self.draw_lines_at(&lines, Some(start))
     }
 
-    fn draw_lines(&mut self, lines: &[String]) -> io::Result<()> {
+    fn draw_lines(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.draw_lines_at(lines, None)
     }
 
-    fn draw_lines_at(&mut self, lines: &[String], live_start: Option<usize>) -> io::Result<()> {
-        let owned: Vec<String> = lines.to_vec();
+    fn draw_styled_at(
+        &mut self,
+        lines: &[StyledLine],
+        live_start: Option<usize>,
+    ) -> io::Result<()> {
+        let owned = lines.to_vec();
         let drawn_y = std::cell::Cell::new(0u16);
         let drawn_rows = std::cell::Cell::new(0usize);
+        let palette = self.palette.as_ref();
         self.terminal.draw(|frame| {
             let area = frame.area();
             drawn_y.set(area.y);
             drawn_rows.set((area.height as usize).min(owned.len()));
-            let text = owned.join("\n");
-            Paragraph::new(text).render(area, frame.buffer_mut());
+            let text = Self::styled_text(&owned, area.width, palette);
+            text.render(area, frame.buffer_mut());
         })?;
         if let Some(start) = live_start {
             self.last_live = Some((drawn_y.get(), start, drawn_rows.get()));
         }
         Ok(())
+    }
+
+    fn draw_lines_at(&mut self, lines: &[StyledLine], live_start: Option<usize>) -> io::Result<()> {
+        self.draw_styled_at(lines, live_start)
     }
 
     fn flush_commits(&mut self) -> io::Result<()> {
@@ -515,7 +883,7 @@ impl<W: Write> RatatuiSink<W> {
         }
         let lines = std::mem::take(&mut self.pending_commits);
         let height = lines.len() as u16;
-        let owned = lines.clone();
+        let palette = self.palette.as_ref();
         self.terminal.insert_before(height, |buf: &mut Buffer| {
             let area = Rect {
                 x: 0,
@@ -523,7 +891,8 @@ impl<W: Write> RatatuiSink<W> {
                 width: buf.area.width,
                 height: height.min(buf.area.height),
             };
-            Paragraph::new(owned.join("\n")).render(area, buf);
+            let text = Self::styled_text(&lines, area.width, palette);
+            text.render(area, buf);
         })?;
         Ok(())
     }
@@ -535,7 +904,7 @@ fn clamp_height(cap: u16, reported: u16) -> u16 {
     reported.min(cap).max(1)
 }
 
-/// The last `limit` lines of a live frame (see `RatatuiSink`).
+#[cfg(test)]
 fn clip_lines(lines: &[String], limit: u16) -> &[String] {
     let limit = limit as usize;
     if lines.len() > limit {
@@ -545,8 +914,17 @@ fn clip_lines(lines: &[String], limit: u16) -> &[String] {
     }
 }
 
+fn clip_styled_lines(lines: &[StyledLine], limit: u16) -> &[StyledLine] {
+    let limit = limit as usize;
+    if lines.len() > limit {
+        &lines[lines.len() - limit..]
+    } else {
+        lines
+    }
+}
+
 impl<W: Write> RatatuiSink<W> {
-    fn commit_lines(&mut self, lines: &[String]) -> io::Result<()> {
+    fn commit_lines(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
         }
@@ -568,11 +946,37 @@ impl<W: Write> RatatuiSink<W> {
 }
 
 impl<W: Write + Send> OutputSink for RatatuiSink<W> {
+    fn set_palette(&mut self, palette: Box<dyn Palette + Send + Sync>) -> bool {
+        if self.explicit_palette {
+            return false;
+        }
+        self.palette = palette;
+        true
+    }
+
+    fn set_color_capability(
+        &mut self,
+        capability: crate::terminal::frontend::theme::ColorCapability,
+    ) {
+        self.terminal.backend_mut().set_basic_ansi(matches!(
+            capability,
+            crate::terminal::frontend::theme::ColorCapability::Ansi16
+        ));
+    }
+
     fn commit(&mut self, lines: &[String]) -> io::Result<()> {
+        self.commit_styled(&styled::from_plain_lines(lines))
+    }
+
+    fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.commit_lines(lines)
     }
 
     fn live(&mut self, lines: &[String]) -> io::Result<()> {
+        self.live_styled(&styled::from_plain_lines(lines))
+    }
+
+    fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.live_lines = lines.to_vec();
         if self.in_viewer {
             return Ok(());
@@ -615,6 +1019,10 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
     }
 
     fn viewer(&mut self, lines: &[String]) -> io::Result<()> {
+        self.viewer_styled(&styled::from_plain_lines(lines))
+    }
+
+    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         if !self.in_viewer {
             return Ok(());
         }
@@ -918,5 +1326,157 @@ mod tests {
             !bytes.windows(4).any(|w| w == b"\x1b[6n"),
             "no ESC[6n cursor query may be sent"
         );
+    }
+
+    fn strip_terminal_escapes(bytes: &[u8]) -> String {
+        let mut text = String::new();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == 0x1b {
+                index += 1;
+                if index < bytes.len() && bytes[index] == b'[' {
+                    index += 1;
+                    while index < bytes.len() {
+                        let byte = bytes[index];
+                        index += 1;
+                        if (0x40..=0x7e).contains(&byte) {
+                            break;
+                        }
+                    }
+                } else if index < bytes.len() {
+                    index += 1;
+                }
+            } else {
+                text.push(bytes[index] as char);
+                index += 1;
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn narrow_startup_wraps_full_rows_at_terminal_width_and_keeps_boundaries() {
+        let (mut backend, written) = tracked_backend();
+        backend.size_override = Some(Size {
+            width: 24,
+            height: 24,
+        });
+        let startup = [
+            "mote: offline scripted model - no provider is configured; connect one with /login"
+                .to_string(),
+            "mote: diagnostic: bundled.context: context store failed".to_string(),
+        ];
+        let mut sink = RatatuiSink::with_backend(backend, 2, &startup).unwrap();
+        sink.live(&["> ".to_string()]).unwrap();
+        let bytes = written_bytes(&written);
+        let clear_at = bytes
+            .windows(4)
+            .position(|window| window == b"\x1b[2J")
+            .expect("startup clear anchor");
+        let text = strip_terminal_escapes(&bytes[clear_at..]);
+        let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        for expected in &startup {
+            let expected: String = expected.chars().filter(|ch| !ch.is_whitespace()).collect();
+            assert!(
+                compact.contains(&expected),
+                "wrapped startup kept complete row: {expected:?}; rendered {text:?}"
+            );
+        }
+        assert!(
+            !bytes.windows(4).any(|w| w == b"\x1b[6n"),
+            "wrapping must not query the cursor"
+        );
+        // Wrapping each row independently preserves row boundaries. A trailing
+        // breakable space may hang one cell past the width in the wrapped model;
+        // layout clips it at the terminal width.
+        let palette = styled::DefaultPalette;
+        let wrapped = startup
+            .iter()
+            .flat_map(|line| styled::wrap_styled_line(&StyledLine::plain(line.clone()), 24))
+            .collect::<Vec<_>>();
+        assert!(wrapped.len() > startup.len());
+        assert!(
+            wrapped
+                .iter()
+                .any(|line| line.plain_text().contains("offline"))
+        );
+        assert!(
+            wrapped
+                .iter()
+                .any(|line| line.plain_text().contains("bundled.context"))
+        );
+        for line in &wrapped {
+            let laid_out = styled::layout_styled_line(line, 24, &palette);
+            let visible: usize = laid_out
+                .cells
+                .iter()
+                .map(|cell| styled::display_width(&cell.symbol))
+                .sum();
+            assert!(visible <= 24, "rendered cells fit terminal width");
+        }
+    }
+
+    #[test]
+    fn resize_after_wrapped_startup_preserves_startup_above_first_live_draw() {
+        let (mut backend, written) = tracked_backend();
+        backend.size_override = Some(Size {
+            width: 80,
+            height: 24,
+        });
+        let startup = [
+            "mote: offline scripted model - no provider is configured; connect one with /login"
+                .to_string(),
+            "mote: session 0123456789abcdef0123456789abcdef0123 (resume with --session 0123456789abcdef0123456789abcdef0123)".to_string(),
+        ];
+        let mut sink = RatatuiSink::with_backend(backend, 23, &startup).unwrap();
+        let first = styled::from_plain_lines(&[
+            "older live".to_string(),
+            "› ▌ Write a message…".to_string(),
+            "~/proj · main".to_string(),
+        ]);
+        sink.live_styled(&first).unwrap();
+        let resize_at = written_bytes(&written).len();
+        sink.terminal.backend_mut().size_override = Some(Size {
+            width: 117,
+            height: 60,
+        });
+        sink.resize(117, 60).unwrap();
+        let second = styled::from_plain_lines(&[
+            "› ▌ Write a message…".to_string(),
+            "~/proj · main".to_string(),
+        ]);
+        sink.live_styled(&second).unwrap();
+        let bytes = written_bytes(&written);
+        let after_resize = &bytes[resize_at..];
+        let text = String::from_utf8_lossy(after_resize);
+        assert!(
+            !bytes.windows(4).any(|w| w == b"\x1b[3J"),
+            "startup scrollback is never purged"
+        );
+        assert!(
+            !text.contains("\u{1b}[2J"),
+            "resize must not clear the visible screen"
+        );
+        assert!(
+            text.contains("\u{1b}[2;1H"),
+            "resize clear starts below the preserved startup row: {text:?}"
+        );
+        assert!(
+            !text.contains("\u{1b}[6n"),
+            "resize must not query the cursor"
+        );
+        let startup_bytes = strip_terminal_escapes(&bytes[..resize_at]);
+        for line in &startup {
+            let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+            let emitted: String = startup_bytes
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            assert!(
+                emitted.contains(&compact),
+                "startup row stays in native scrollback: {line:?}"
+            );
+        }
+        assert!(sink.height() == 23);
     }
 }

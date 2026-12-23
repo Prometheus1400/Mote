@@ -1,0 +1,17 @@
+{
+  "name": "controls_scene",
+  "width": 24,
+  "height": 5,
+  "view_id": "controls",
+  "focusable": false,
+  "tree": {
+    "rows": [
+      {
+        "spans": [
+          { "text": "structured\u001b[31mview\u0007", "token": "error", "attributes": { "bold": true } }
+        ]
+      },
+      "legacy\u001b[2Jstring\u009b31m"
+    ]
+  }
+}

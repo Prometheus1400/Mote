@@ -14,6 +14,9 @@ pub mod loop_;
 pub mod picker;
 pub mod render;
 pub mod session_port;
+pub mod styled;
+pub mod theme;
+pub mod tool_presentation;
 pub mod ui;
 pub mod views;
 pub mod writer;
@@ -26,5 +29,9 @@ pub use picker::{
     MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
 };
 pub use session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
+pub use styled::{
+    Alignment, Attributes, Border, BorderKind, Color, DefaultPalette, Padding, Palette,
+    ResolvedStyle, Rule, Span, StyledBlock, StyledLine, Token, TypedCell, TypedLine, tokens,
+};
 pub use ui::UiBridge;
-pub use writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};
+pub use writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, TypedTraceEntry, WriteKind};

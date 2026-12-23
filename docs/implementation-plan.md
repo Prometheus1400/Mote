@@ -1,6 +1,6 @@
 # Mote implementation plan
 
-**2026-12-22 · Phases 1–7 complete · Live provider compatibility unverified**
+**2026-12-22 · Phases 1–8 complete · Live provider compatibility unverified**
 
 [Engineering specification](engineering-spec.md) · [Readiness review](research/implementation-readiness.md) · [Release checks and measurements](implementation/extensions-and-release.md#exit-evidence)
 
@@ -17,8 +17,9 @@
 | 5 · [Code Mode and MCP](implementation/code-mode-and-mcp.md) | JavaScript, child calls and a native MCP client | `nested_tools` |
 | 6 · [Extensions and release](implementation/extensions-and-release.md) | Composer, widgets, second provider and packaging | `release_contracts` |
 | 7 · [Provider management](implementation/provider-management.md) | Persistent connections, model picker, OpenCode Go and nonblocking startup | `provider_management` |
+| 8 · [Terminal appearance](implementation/terminal-appearance.md) | Styled rendering, bundled Luau style, themes and terminal interaction | `terminal_appearance` |
 
-The seven plans contain 34 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
+The eight plans contain 42 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
 
 ## Who does what
 
@@ -81,6 +82,12 @@ The [composer and extension views](design/frontend.md) support Luau editors, sug
 **Complete.** [Provider management and model selection](implementation/provider-management.md#connecting-a-provider) supports `/login`, `/logout`, `/models` and OpenCode Go. An explicit CLI route takes precedence over the resumed session’s choice, then the saved default. With none of those, Mote labels replies as scripted.
 
 **Regression checks** · Run `cargo test --locked --test provider_management` for route precedence, refresh, switching and logout. `cargo test --locked --bin mote` holds discovery during submission, cancellation and quit. The [startup probe](implementation/provider-management.md#exit-evidence) measures the first echoed key separately from provider readiness.
+
+### 8. Terminal design, styles and themes
+
+**Complete.** The [default style](design/terminal-appearance.md) and 14 themes use public Luau registrations. `/theme` previews and saves a palette without rewriting native scrollback. Streaming Markdown, tool summaries, diffs and the history viewer use the same styled lines.
+
+**Regression checks** · Run `cargo test --locked --test terminal_appearance` for the visual matrix and `cargo test --locked --test keyboard_appearance` for input and `/help`. The [release measurements](implementation/terminal-appearance.md#exit-evidence) show constant spinner work, but fresh launches and 10,000-entry sessions exceeded 50 ms.
 
 ## How the orchestrator runs a batch
 

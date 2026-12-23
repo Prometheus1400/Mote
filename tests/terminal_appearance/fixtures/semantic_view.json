@@ -1,0 +1,30 @@
+{
+  "name": "semantic_view",
+  "width": 28,
+  "height": 6,
+  "view_id": "semantic",
+  "focusable": false,
+  "tree": {
+    "type": "column",
+    "rows": [
+      {
+        "spans": [
+          { "text": "Mote", "token": "accent", "attributes": { "bold": true } },
+          { "text": " / ", "token": "text.muted" },
+          { "text": "ready", "token": "success", "attributes": { "italic": true }, "background": "diff.addedBackground" }
+        ],
+        "alignment": "center",
+        "padding": { "left": 1, "right": 1 }
+      },
+      {
+        "spans": [
+          { "text": "wrap: ", "token": "warning", "attributes": { "underline": true } },
+          { "text": "中文e\u0301 ", "token": "text.primary" },
+          { "text": "semantic spans across rows", "token": "markdown.heading" }
+        ],
+        "padding": { "left": 1, "right": 1 }
+      },
+      "plain extension fallback"
+    ]
+  }
+}

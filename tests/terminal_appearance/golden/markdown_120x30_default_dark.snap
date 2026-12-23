@@ -1,0 +1,24 @@
+row 00:
+  [fg=#b3b3b3 bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages"
+row 01:
+  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
+row 02:
+  [fg=#c0caf5 bg=#1a283f attrs=-] "› show markdown"
+  [fg=default bg=#1a283f attrs=-] "                                                                                                         "
+row 03:
+  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
+row 04:
+  [fg=#e0af68 bg=default attrs=bold] "# Appearance"
+row 05: (blank)
+row 06:
+  [fg=#e6e6e6 bg=default attrs=-] "A "
+  [fg=#e6e6e6 bg=default attrs=bold] "bold"
+  [fg=#e6e6e6 bg=default attrs=-] " line with "
+  [fg=#bb9af7 bg=default attrs=-] "code"
+row 07: (blank)
+row 08:
+  [fg=#7a7a7a bg=default attrs=-] "• "
+  [fg=#e6e6e6 bg=default attrs=-] "item one"
+row 09:
+  [fg=#7a7a7a bg=default attrs=-] "• "
+  [fg=#e6e6e6 bg=default attrs=-] "item two"

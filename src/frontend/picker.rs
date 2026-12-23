@@ -7,6 +7,10 @@
 
 use crate::contracts::{Fault, ResultOf};
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use serde_json::Value as JsonValue;
+
+use super::composer::clip_styled_line;
+use super::styled::{Alignment, Attributes, Span, StyledLine, Token};
 use crate::terminal::frontend::render::wrap_line;
 
 /// Snapshot of provider choices shown by `/models` and `/model`.
@@ -200,18 +204,13 @@ impl ModelPicker {
                 if let Some(label) = &entry.account_label {
                     meta.push(label.clone());
                 }
-                meta.push(entry.key.connection.clone());
-                let state = if entry.available {
-                    "available"
-                } else {
-                    "unavailable"
-                };
-                let mut text = format!(
-                    "{marker} {} — {} [{}]",
-                    entry.key.model,
-                    meta.join(" · "),
-                    state
-                );
+                if entry.key.connection != entry.provider {
+                    meta.push(entry.key.connection.clone());
+                }
+                let mut text = format!("{marker} {} — {}", entry.key.model, meta.join(" · "));
+                if entry.available {
+                    text.push_str(" [available]");
+                }
                 if !badges.is_empty() {
                     text.push_str(&format!(" ({})", badges.join(", ")));
                 }
@@ -310,6 +309,11 @@ impl MaskedPrompt {
         &self.prompt
     }
 
+    /// Number of masked input cells (never exposes the secret value).
+    pub fn mask_len(&self) -> usize {
+        self.value.0.chars().count()
+    }
+
     pub fn push(&mut self, text: &str) {
         self.value.0.push_str(text);
     }
@@ -332,6 +336,639 @@ impl MaskedPrompt {
             self.prompt,
             "•".repeat(self.value.0.chars().count())
         )
+    }
+}
+
+/// Semantic presentation choices returned by the style component's `picker`
+/// callback. Rust owns grouping, filtering, match highlighting, clipping and
+/// the scrolling window; Luau chooses markers, labels and semantic tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerTokens {
+    pub title: String,
+    pub query_prefix: String,
+    pub query_text: String,
+    pub cursor: String,
+    pub marker_selected: String,
+    pub marker_unselected: String,
+    pub group: String,
+    pub model: String,
+    pub provider: String,
+    pub account: String,
+    pub connection: String,
+    pub state: String,
+    pub unavailable: String,
+    pub badge_current: String,
+    pub badge_default: String,
+    pub badge_unavailable: String,
+    pub highlight: String,
+    pub empty: String,
+    pub hint: String,
+}
+
+impl Default for PickerTokens {
+    fn default() -> Self {
+        PickerTokens {
+            title: "text.secondary".to_string(),
+            query_prefix: "composer.prompt".to_string(),
+            query_text: "text.primary".to_string(),
+            cursor: "composer.prompt".to_string(),
+            marker_selected: "accent".to_string(),
+            marker_unselected: "text.muted".to_string(),
+            group: "accent".to_string(),
+            model: "text.primary".to_string(),
+            provider: "text.secondary".to_string(),
+            account: "text.secondary".to_string(),
+            connection: "text.muted".to_string(),
+            state: "success".to_string(),
+            unavailable: "error".to_string(),
+            badge_current: "accent".to_string(),
+            badge_default: "success".to_string(),
+            badge_unavailable: "error".to_string(),
+            highlight: "accent".to_string(),
+            empty: "text.muted".to_string(),
+            hint: "text.muted".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerPresentation {
+    pub title: String,
+    pub query_prefix: String,
+    pub query_cursor: String,
+    pub hint: String,
+    pub empty_configured: String,
+    pub empty_filtered: String,
+    pub marker_selected: String,
+    pub marker_unselected: String,
+    pub marker_current: String,
+    pub marker_default: String,
+    pub marker_unavailable: String,
+    pub max_rows: usize,
+    pub tokens: PickerTokens,
+}
+
+impl Default for PickerPresentation {
+    fn default() -> Self {
+        PickerPresentation {
+            title: "Select model".to_string(),
+            query_prefix: "models> ".to_string(),
+            query_cursor: "▌".to_string(),
+            hint: "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close".to_string(),
+            empty_configured: "no models configured — use /login to connect a provider".to_string(),
+            empty_filtered: "no models match this filter".to_string(),
+            marker_selected: "▌".to_string(),
+            marker_unselected: " ".to_string(),
+            marker_current: "●".to_string(),
+            marker_default: "★".to_string(),
+            marker_unavailable: "⊘".to_string(),
+            max_rows: 12,
+            tokens: PickerTokens::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickerStyle {
+    Structured(PickerPresentation),
+    Legacy(Vec<StyledLine>),
+}
+
+pub fn parse_picker_style(value: &JsonValue) -> Result<PickerStyle, String> {
+    let structured = value.as_object().is_some_and(|object| {
+        [
+            "title",
+            "query_prefix",
+            "query_cursor",
+            "hint",
+            "empty",
+            "empty_filtered",
+            "markers",
+            "tokens",
+            "max_rows",
+        ]
+        .iter()
+        .any(|key| object.contains_key(*key))
+    });
+    if !structured {
+        return super::views::parse_style_lines(value).map(PickerStyle::Legacy);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "picker style must be an object".to_string())?;
+    let mut config = PickerPresentation::default();
+    for (field, target) in [
+        ("title", &mut config.title),
+        ("query_prefix", &mut config.query_prefix),
+        ("query_cursor", &mut config.query_cursor),
+        ("hint", &mut config.hint),
+        ("empty_filtered", &mut config.empty_filtered),
+    ] {
+        if let Some(value) = object.get(field) {
+            *target = value
+                .as_str()
+                .ok_or_else(|| format!("picker field '{field}' must be a string"))?
+                .to_string();
+        }
+    }
+    if let Some(value) = object.get("empty") {
+        config.empty_configured = value
+            .as_str()
+            .ok_or_else(|| "picker field 'empty' must be a string".to_string())?
+            .to_string();
+    }
+    if let Some(value) = object.get("max_rows") {
+        config.max_rows = value
+            .as_u64()
+            .ok_or_else(|| "picker field 'max_rows' must be a non-negative integer".to_string())?
+            .max(1) as usize;
+    }
+    if let Some(value) = object.get("markers") {
+        let markers = value
+            .as_object()
+            .ok_or_else(|| "picker field 'markers' must be an object".to_string())?;
+        for (key, target) in [
+            ("selected", &mut config.marker_selected),
+            ("unselected", &mut config.marker_unselected),
+            ("current", &mut config.marker_current),
+            ("default", &mut config.marker_default),
+            ("unavailable", &mut config.marker_unavailable),
+        ] {
+            if let Some(value) = markers.get(key) {
+                *target = value
+                    .as_str()
+                    .ok_or_else(|| format!("picker marker '{key}' must be a string"))?
+                    .to_string();
+            }
+        }
+    }
+    if let Some(value) = object.get("tokens") {
+        let tokens = value
+            .as_object()
+            .ok_or_else(|| "picker field 'tokens' must be an object".to_string())?;
+        for (key, value) in tokens {
+            let token = value
+                .as_str()
+                .ok_or_else(|| format!("picker token '{key}' must be a string"))?;
+            if !super::ui::valid_semantic_token(token) {
+                return Err(format!(
+                    "picker token '{key}' references unknown token '{token}'"
+                ));
+            }
+            let slot = match key.as_str() {
+                "title" => &mut config.tokens.title,
+                "query_prefix" => &mut config.tokens.query_prefix,
+                "query_text" => &mut config.tokens.query_text,
+                "cursor" => &mut config.tokens.cursor,
+                "marker_selected" => &mut config.tokens.marker_selected,
+                "marker_unselected" => &mut config.tokens.marker_unselected,
+                "group" => &mut config.tokens.group,
+                "model" => &mut config.tokens.model,
+                "provider" => &mut config.tokens.provider,
+                "account" => &mut config.tokens.account,
+                "connection" => &mut config.tokens.connection,
+                "state" => &mut config.tokens.state,
+                "unavailable" => &mut config.tokens.unavailable,
+                "badge_current" => &mut config.tokens.badge_current,
+                "badge_default" => &mut config.tokens.badge_default,
+                "badge_unavailable" => &mut config.tokens.badge_unavailable,
+                "highlight" => &mut config.tokens.highlight,
+                "empty" => &mut config.tokens.empty,
+                "hint" => &mut config.tokens.hint,
+                other => return Err(format!("picker unknown token role '{other}'")),
+            };
+            *slot = token.to_string();
+        }
+    }
+    Ok(PickerStyle::Structured(config))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerFrame {
+    pub title: StyledLine,
+    pub query: StyledLine,
+    pub rows: Vec<StyledLine>,
+    pub hint: StyledLine,
+    /// Row index inside `rows` of the highlighted entry, when present.
+    pub selected_row: Option<usize>,
+    pub total_rows: usize,
+    pub scroll: usize,
+}
+
+impl PickerFrame {
+    pub fn lines(&self) -> Vec<StyledLine> {
+        let mut lines = Vec::new();
+        if !self.title.spans.is_empty() {
+            lines.push(self.title.clone());
+        }
+        lines.push(self.query.clone());
+        lines.extend(self.rows.iter().cloned());
+        if !self.hint.spans.is_empty() {
+            lines.push(self.hint.clone());
+        }
+        lines
+    }
+}
+
+fn picker_line(spans: Vec<Span>) -> StyledLine {
+    StyledLine::new(spans).with_alignment(Alignment::Left)
+}
+
+fn highlight_spans(
+    spans: Vec<Span>,
+    terms: &[String],
+    token: &str,
+    attributes: Attributes,
+) -> Vec<Span> {
+    if terms.is_empty() {
+        return spans;
+    }
+    let lowered_terms: Vec<Vec<char>> = terms
+        .iter()
+        .filter(|term| !term.is_empty())
+        .map(|term| {
+            term.chars()
+                .map(|c| c.to_lowercase().next().unwrap_or(c))
+                .collect()
+        })
+        .collect();
+    let mut out = Vec::new();
+    for span in spans {
+        let chars: Vec<char> = span.text.chars().collect();
+        let lowered: Vec<char> = chars
+            .iter()
+            .map(|c| c.to_lowercase().next().unwrap_or(*c))
+            .collect();
+        let mut matched = vec![false; chars.len()];
+        for term in &lowered_terms {
+            if term.is_empty() || term.len() > chars.len() {
+                continue;
+            }
+            for start in 0..=chars.len() - term.len() {
+                if lowered[start..start + term.len()] == term[..] {
+                    for slot in &mut matched[start..start + term.len()] {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        if !matched.iter().any(|m| *m) {
+            out.push(span);
+            continue;
+        }
+        let mut index = 0usize;
+        while index < chars.len() {
+            let is_match = matched[index];
+            let start = index;
+            while index < chars.len() && matched[index] == is_match {
+                index += 1;
+            }
+            let text: String = chars[start..index].iter().collect();
+            if is_match {
+                out.push(Span {
+                    text,
+                    token: Token::new(token),
+                    attributes,
+                    background: span.background.clone(),
+                });
+            } else {
+                out.push(Span {
+                    text,
+                    token: span.token.clone(),
+                    attributes: span.attributes,
+                    background: span.background.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+impl ModelPicker {
+    /// Structured, grouped and match-highlighted picker frame. The legacy
+    /// `lines` method remains for plain/footer-free sinks.
+    pub fn styled_frame(
+        &self,
+        width: usize,
+        height: usize,
+        presentation: &PickerPresentation,
+    ) -> PickerFrame {
+        let width = width.max(1);
+        let title_text = super::styled::sanitize_text(&presentation.title);
+        let title = picker_line(vec![Span::new(
+            title_text.clone(),
+            Token::new(presentation.tokens.title.clone()),
+        )]);
+        let title = clip_styled_line(&title, width);
+        let query_prefix = truncate_tail(
+            &super::styled::sanitize_text(&presentation.query_prefix),
+            width.saturating_sub(1),
+        );
+        let cursor = "▌";
+        let query_budget = width
+            .saturating_sub(super::styled::display_width(&query_prefix))
+            .saturating_sub(super::styled::display_width(cursor));
+        let query_text = truncate_tail(&super::styled::sanitize_text(self.query()), query_budget);
+        let query = picker_line(vec![
+            Span::new(
+                query_prefix,
+                Token::new(presentation.tokens.query_prefix.clone()),
+            ),
+            Span::new(
+                query_text,
+                Token::new(presentation.tokens.query_text.clone()),
+            ),
+            Span::new(cursor, Token::new(presentation.tokens.cursor.clone())),
+        ]);
+        let hint = picker_line(vec![Span::new(
+            super::styled::sanitize_text(&presentation.hint),
+            Token::new(presentation.tokens.hint.clone()),
+        )]);
+        let hint = clip_styled_line(&hint, width);
+
+        // Prioritize the focused query and the highlighted entry when
+        // crowded. Title and hint are only added when the frame has room for
+        // them without hiding every choice.
+        let (title, hint, budget) = if height >= 4 {
+            (
+                title,
+                hint,
+                height.saturating_sub(3).min(presentation.max_rows),
+            )
+        } else {
+            (
+                picker_line(Vec::new()),
+                picker_line(Vec::new()),
+                height.saturating_sub(1).min(presentation.max_rows),
+            )
+        };
+        if budget == 0 {
+            return PickerFrame {
+                title,
+                query,
+                rows: Vec::new(),
+                hint,
+                selected_row: None,
+                total_rows: 0,
+                scroll: 0,
+            };
+        }
+        if self.entries.is_empty() || self.visible.is_empty() {
+            let message = if self.entries.is_empty() {
+                &presentation.empty_configured
+            } else {
+                &presentation.empty_filtered
+            };
+            let row = clip_styled_line(
+                &picker_line(vec![Span::new(
+                    super::styled::sanitize_text(message),
+                    Token::new(presentation.tokens.empty.clone()),
+                )]),
+                width,
+            );
+            return PickerFrame {
+                title,
+                query,
+                rows: vec![row],
+                hint,
+                selected_row: None,
+                total_rows: 1,
+                scroll: 0,
+            };
+        }
+
+        // Stable provider/account grouping in first-appearance order; entries
+        // inside a group keep visible order so keyboard navigation and the
+        // highlighted row always agree.
+        let mut groups: Vec<(String, Vec<(usize, &ModelEntry)>)> = Vec::new();
+        for (visible_index, entry) in self.visible_entries().into_iter().enumerate() {
+            let key = format!(
+                "{}\u{0}{}",
+                entry.provider,
+                entry.account_label.as_deref().unwrap_or("")
+            );
+            if let Some((_, list)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
+                list.push((visible_index, entry));
+            } else {
+                groups.push((key, vec![(visible_index, entry)]));
+            }
+        }
+        let terms: Vec<String> = self
+            .query
+            .split_whitespace()
+            .map(|term| term.to_lowercase())
+            .collect();
+        let highlight_attrs = Attributes {
+            bold: true,
+            underline: true,
+            ..Attributes::default()
+        };
+        let mut rows: Vec<StyledLine> = Vec::new();
+        let mut selected_row = None;
+        let selected_entry_index = self.selected_index();
+        for (_, entries) in &groups {
+            if let Some((_, first)) = entries.first() {
+                let mut header_spans = vec![
+                    Span::new("▸ ", Token::new(presentation.tokens.group.clone())),
+                    Span::new(
+                        super::styled::sanitize_text(&first.provider),
+                        Token::new(presentation.tokens.provider.clone()),
+                    ),
+                ];
+                if let Some(account) = &first.account_label {
+                    header_spans.push(Span::new(
+                        " · ",
+                        Token::new(presentation.tokens.connection.clone()),
+                    ));
+                    header_spans.push(Span::new(
+                        super::styled::sanitize_text(account),
+                        Token::new(presentation.tokens.account.clone()),
+                    ));
+                }
+                let header_spans = highlight_spans(
+                    header_spans,
+                    &terms,
+                    &presentation.tokens.highlight,
+                    highlight_attrs,
+                );
+                rows.push(clip_styled_line(&picker_line(header_spans), width));
+            }
+            for (visible_index, entry) in entries {
+                let selected = *visible_index == selected_entry_index;
+                let marker = if selected {
+                    &presentation.marker_selected
+                } else {
+                    &presentation.marker_unselected
+                };
+                let marker_token = if selected {
+                    &presentation.tokens.marker_selected
+                } else {
+                    &presentation.tokens.marker_unselected
+                };
+                let mut spans = vec![
+                    Span::new(
+                        format!("{} ", super::styled::sanitize_text(marker)),
+                        Token::new(marker_token.clone()),
+                    ),
+                    Span::new(
+                        super::styled::sanitize_text(&entry.key.model),
+                        Token::new(if entry.available {
+                            presentation.tokens.model.clone()
+                        } else {
+                            presentation.tokens.unavailable.clone()
+                        }),
+                    ),
+                    Span::new(" — ", Token::new(presentation.tokens.connection.clone())),
+                    Span::new(
+                        super::styled::sanitize_text(&entry.provider),
+                        Token::new(presentation.tokens.provider.clone()),
+                    ),
+                ];
+                if let Some(account) = &entry.account_label {
+                    spans.push(Span::new(
+                        " · ",
+                        Token::new(presentation.tokens.connection.clone()),
+                    ));
+                    spans.push(Span::new(
+                        super::styled::sanitize_text(account),
+                        Token::new(presentation.tokens.account.clone()),
+                    ));
+                }
+                if entry.key.connection != entry.provider {
+                    spans.push(Span::new(
+                        " · ",
+                        Token::new(presentation.tokens.connection.clone()),
+                    ));
+                    spans.push(Span::new(
+                        super::styled::sanitize_text(&entry.key.connection),
+                        Token::new(presentation.tokens.connection.clone()),
+                    ));
+                }
+                if entry.available {
+                    spans.push(Span::new(
+                        " [available]",
+                        Token::new(presentation.tokens.state.clone()),
+                    ));
+                }
+                if self.current_model.as_ref() == Some(&entry.key) {
+                    spans.push(Span::new(
+                        format!(
+                            " {} current",
+                            super::styled::sanitize_text(&presentation.marker_current)
+                        ),
+                        Token::new(presentation.tokens.badge_current.clone()),
+                    ));
+                }
+                if self.default_model.as_ref() == Some(&entry.key) {
+                    spans.push(Span::new(
+                        format!(
+                            " {} default",
+                            super::styled::sanitize_text(&presentation.marker_default)
+                        ),
+                        Token::new(presentation.tokens.badge_default.clone()),
+                    ));
+                }
+                if !entry.available {
+                    spans.push(Span::new(
+                        format!(
+                            " {} unavailable",
+                            super::styled::sanitize_text(&presentation.marker_unavailable)
+                        ),
+                        Token::new(presentation.tokens.badge_unavailable.clone()),
+                    ));
+                }
+                let spans = highlight_spans(
+                    spans,
+                    &terms,
+                    &presentation.tokens.highlight,
+                    highlight_attrs,
+                );
+                if selected {
+                    selected_row = Some(rows.len());
+                }
+                rows.push(clip_styled_line(&picker_line(spans), width));
+            }
+        }
+        let total_rows = rows.len();
+        let scroll = match selected_row {
+            Some(selected) if total_rows > budget => {
+                selected.saturating_sub(budget / 2).min(total_rows - budget)
+            }
+            _ => 0,
+        };
+        let rows: Vec<StyledLine> = rows.into_iter().skip(scroll).take(budget).collect();
+        PickerFrame {
+            title,
+            query,
+            rows,
+            hint,
+            selected_row: selected_row.map(|row| row.saturating_sub(scroll)),
+            total_rows,
+            scroll,
+        }
+    }
+}
+
+fn truncate_tail(text: &str, width: usize) -> String {
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 0usize;
+    for ch in text.chars().rev() {
+        use unicode_width::UnicodeWidthChar as _;
+        let w = if ch.is_control() {
+            1
+        } else {
+            ch.width().unwrap_or(0)
+        };
+        if w > 0 && used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(ch);
+    }
+    kept.into_iter().rev().collect()
+}
+
+/// Structured masked-secret frame. It renders only bullets and the prompt
+/// supplied by Rust; the secret value never enters a callback or styled span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaskedPromptFrame {
+    pub lines: Vec<StyledLine>,
+    pub cursor: Option<(usize, usize)>,
+}
+
+pub fn masked_prompt_frame(
+    prompt: &MaskedPrompt,
+    width: usize,
+    height: usize,
+) -> MaskedPromptFrame {
+    let width = width.max(1);
+    let cursor = "▌";
+    let raw_prefix = format!("{}: ", super::styled::sanitize_text(prompt.prompt()));
+    let prefix = super::composer::truncate_width(&raw_prefix, width.saturating_sub(1));
+    let prefix_width = super::styled::display_width(&prefix);
+    let bullet_budget = width.saturating_sub(prefix_width + 1);
+    let bullets = "•".repeat(prompt.mask_len().min(bullet_budget));
+    let bullets_width = super::styled::display_width(&bullets);
+    let column = (prefix_width + bullets_width).min(width.saturating_sub(1));
+    let line = picker_line(vec![
+        Span::new(prefix, Token::new("text.secondary")),
+        Span::new(bullets, Token::new("text.primary")),
+        Span::new(cursor, Token::new("composer.prompt")),
+    ]);
+    let mut lines = vec![line];
+    if height > 1 {
+        let hint = picker_line(vec![Span::new(
+            "input hidden — Enter submit · Esc cancel",
+            Token::new("text.muted"),
+        )]);
+        lines.push(clip_styled_line(&hint, width));
+    }
+    if lines.len() > height.max(1) {
+        lines.truncate(height.max(1));
+    }
+    MaskedPromptFrame {
+        lines,
+        cursor: Some((0, column)),
     }
 }
 

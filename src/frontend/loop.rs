@@ -17,20 +17,33 @@
 //!   never spins. The injected clock remains available to the
 //!   sink/tests for timestamps.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::contracts::{Entry, Fault, LiveEvent, Pending, Preview, ResultOf};
+use crate::commands::{COMMAND_HELP, HelpFocus, help_report};
+use crate::contracts::{CallActivity, Entry, Fault, LiveEvent, Pending, Preview, Record, ResultOf};
 use crate::terminal::frontend::clock::Clock;
+use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
-    Effect, PageToken, TerminalCore, is_provider_global_shortcut,
+    Effect, PagePurpose, PageToken, TerminalCore, is_provider_global_shortcut,
 };
 use crate::terminal::frontend::input::{InputEvent, InputSource};
-use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
+use crate::terminal::frontend::picker::{
+    PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
+};
+use crate::terminal::frontend::render::MessagePrefixes;
+use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
+use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
+use crate::terminal::frontend::theme::{
+    ColorCapability, ThemeSession, load_preference, save_preference,
+};
+use crate::terminal::frontend::tool_presentation::{ToolHistorySummaryState, ToolHistoryViewer};
 use crate::terminal::frontend::ui::UiBridge;
+use crate::terminal::frontend::views::parse_style_lines;
 use crate::terminal::frontend::writer::OutputSink;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
@@ -64,13 +77,296 @@ impl Default for LoopConfig {
     }
 }
 
+/// Resolve a theme session from a loaded host snapshot, returning whether
+/// the host registered any theme definitions and diagnostics from this load.
+fn resolve_theme(
+    host: Option<&crate::extensions::host::Loaded>,
+    confirmed: Option<String>,
+    capability: ColorCapability,
+) -> (ThemeSession, bool, Vec<String>) {
+    let definitions = host
+        .map(|host| host.theme_definitions())
+        .unwrap_or_default();
+    let has_themes = !definitions.is_empty();
+    let init_selection = host.and_then(|host| host.selected_theme());
+    let mut session = ThemeSession::load(definitions, confirmed, init_selection, capability);
+    let diagnostics = if has_themes {
+        session.take_diagnostics()
+    } else {
+        let _ = session.take_diagnostics();
+        Vec::new()
+    };
+    (session, has_themes, diagnostics)
+}
+
+async fn load_host_markdown_style(
+    host: &crate::extensions::host::Loaded,
+    name: &str,
+) -> Result<MarkdownStyle, String> {
+    let resolved = host.resolve_style(name)?;
+    let Some(component) = resolved.components.get("markdown") else {
+        return Ok(MarkdownStyle::default());
+    };
+    let value = host
+        .invoke_style_component(
+            component,
+            vec![serde_json::json!({ "surface": "markdown" })],
+            None,
+        )
+        .await
+        .map_err(|fault| format!("style '{}' markdown failed: {fault:?}", resolved.name))?;
+    markdown::parse_style_choices(&value).map_err(|error| {
+        format!(
+            "style '{}' markdown returned invalid data: {error}",
+            resolved.name
+        )
+    })
+}
+
+/// Resolve the display-only markdown style once when the host, style
+/// selection, or committed style revision changes. Broken selections fall
+/// back to the bundled default and return a diagnostic for the status line.
+async fn load_host_message_prefixes(
+    host: &crate::extensions::host::Loaded,
+    name: &str,
+) -> Result<MessagePrefixes, String> {
+    let resolved = host.resolve_style(name)?;
+    let Some(component) = resolved.components.get("messages") else {
+        return Ok(MessagePrefixes::default());
+    };
+    let mut prefix = Vec::new();
+    for role in ["user", "assistant"] {
+        let value = host
+            .invoke_style_component(component, vec![serde_json::json!({ "role": role })], None)
+            .await
+            .map_err(|fault| {
+                format!(
+                    "style '{}' messages {role} failed: {fault:?}",
+                    resolved.name
+                )
+            })?;
+        let lines = parse_style_lines(&value).map_err(|error| {
+            format!(
+                "style '{}' messages {role} returned invalid data: {error}",
+                resolved.name
+            )
+        })?;
+        prefix.push(lines);
+    }
+    let assistant = prefix.pop().unwrap_or_default();
+    let user = prefix.pop().unwrap_or_default();
+    Ok(MessagePrefixes { user, assistant })
+}
+
+async fn resolve_message_prefixes(
+    host: Option<&crate::extensions::host::Loaded>,
+) -> (MessagePrefixes, Option<String>) {
+    let Some(host) = host else {
+        return (MessagePrefixes::default(), None);
+    };
+    if !host.has_registered_styles() && host.selected_style().is_none() {
+        return (MessagePrefixes::default(), None);
+    }
+    let selected = host.selected_style();
+    let wanted = selected.unwrap_or_else(|| "default".to_string());
+    let mut warnings = Vec::new();
+    let prefixes = match load_host_message_prefixes(host, &wanted).await {
+        Ok(prefixes) => prefixes,
+        Err(error) => {
+            warnings.push(error);
+            if wanted != "default" {
+                match load_host_message_prefixes(host, "default").await {
+                    Ok(prefixes) => prefixes,
+                    Err(default_error) => {
+                        warnings.push(format!("default messages fallback failed: {default_error}"));
+                        MessagePrefixes::default()
+                    }
+                }
+            } else {
+                MessagePrefixes::default()
+            }
+        }
+    };
+    for warning in &warnings {
+        host.report_diagnostic(None, warning.clone());
+    }
+    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
+    (prefixes, status)
+}
+
+async fn load_host_composer_style(
+    host: &crate::extensions::host::Loaded,
+    name: &str,
+) -> Result<Option<ComposerStyle>, String> {
+    let resolved = host.resolve_style(name)?;
+    let Some(component) = resolved.components.get("composer") else {
+        return Ok(None);
+    };
+    let value = host
+        .invoke_style_component(
+            component,
+            vec![serde_json::json!({ "surface": "composer" })],
+            None,
+        )
+        .await
+        .map_err(|fault| format!("style '{}' composer failed: {fault:?}", resolved.name))?;
+    parse_composer_style(&value).map(Some).map_err(|error| {
+        format!(
+            "style '{}' composer returned invalid data: {error}",
+            resolved.name
+        )
+    })
+}
+
+async fn load_host_picker_style(
+    host: &crate::extensions::host::Loaded,
+    name: &str,
+) -> Result<Option<PickerStyle>, String> {
+    let resolved = host.resolve_style(name)?;
+    let Some(component) = resolved.components.get("picker") else {
+        return Ok(None);
+    };
+    let value = host
+        .invoke_style_component(
+            component,
+            vec![serde_json::json!({ "surface": "picker" })],
+            None,
+        )
+        .await
+        .map_err(|fault| format!("style '{}' picker failed: {fault:?}", resolved.name))?;
+    parse_picker_style(&value).map(Some).map_err(|error| {
+        format!(
+            "style '{}' picker returned invalid data: {error}",
+            resolved.name
+        )
+    })
+}
+
+async fn resolve_composer_style(
+    host: Option<&crate::extensions::host::Loaded>,
+) -> (Option<ComposerStyle>, Option<String>) {
+    let Some(host) = host else {
+        return (None, None);
+    };
+    if !host.has_registered_styles() && host.selected_style().is_none() {
+        return (None, None);
+    }
+    let wanted = host
+        .selected_style()
+        .unwrap_or_else(|| "default".to_string());
+    let mut warnings = Vec::new();
+    let style = match load_host_composer_style(host, &wanted).await {
+        Ok(style) => style,
+        Err(error) => {
+            warnings.push(error);
+            if wanted != "default" {
+                match load_host_composer_style(host, "default").await {
+                    Ok(style) => style,
+                    Err(default_error) => {
+                        warnings.push(format!("default composer fallback failed: {default_error}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        }
+    };
+    for warning in &warnings {
+        host.report_diagnostic(None, warning.clone());
+    }
+    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
+    (style, status)
+}
+
+async fn resolve_picker_style(
+    host: Option<&crate::extensions::host::Loaded>,
+) -> (Option<PickerStyle>, Option<String>) {
+    let Some(host) = host else {
+        return (None, None);
+    };
+    if !host.has_registered_styles() && host.selected_style().is_none() {
+        return (None, None);
+    }
+    let wanted = host
+        .selected_style()
+        .unwrap_or_else(|| "default".to_string());
+    let mut warnings = Vec::new();
+    let style = match load_host_picker_style(host, &wanted).await {
+        Ok(style) => style,
+        Err(error) => {
+            warnings.push(error);
+            if wanted != "default" {
+                match load_host_picker_style(host, "default").await {
+                    Ok(style) => style,
+                    Err(default_error) => {
+                        warnings.push(format!("default picker fallback failed: {default_error}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        }
+    };
+    for warning in &warnings {
+        host.report_diagnostic(None, warning.clone());
+    }
+    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
+    (style, status)
+}
+
+async fn resolve_markdown_style(
+    host: Option<&crate::extensions::host::Loaded>,
+) -> (MarkdownStyle, Option<String>) {
+    let Some(host) = host else {
+        return (MarkdownStyle::default(), None);
+    };
+    if !host.has_registered_styles() && host.selected_style().is_none() {
+        return (MarkdownStyle::default(), None);
+    }
+    let selected = host.selected_style();
+    let wanted = selected.unwrap_or_else(|| "default".to_string());
+    let mut warnings = Vec::new();
+    let style = match load_host_markdown_style(host, &wanted).await {
+        Ok(style) => style,
+        Err(error) => {
+            warnings.push(error);
+            if wanted != "default" {
+                match load_host_markdown_style(host, "default").await {
+                    Ok(style) => style,
+                    Err(default_error) => {
+                        warnings.push(format!("default markdown fallback failed: {default_error}"));
+                        MarkdownStyle::default()
+                    }
+                }
+            } else {
+                MarkdownStyle::default()
+            }
+        }
+    };
+    for warning in &warnings {
+        host.report_diagnostic(None, warning.clone());
+    }
+    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
+    (style, status)
+}
+
+fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_themes: bool) {
+    if has_themes {
+        let _ = sink.set_palette(Box::new(theme.palette().clone()));
+    } else {
+        let _ = sink.set_palette(Box::new(DefaultPalette));
+    }
+}
+
 /// Run the terminal until input ends, the session closes, or the
 /// core requests quit (idle Ctrl-C with an empty draft).
 pub async fn run_terminal<P, I, S>(
     port: Arc<P>,
-    mut input: I,
-    mut sink: S,
-    _clock: Arc<dyn Clock>,
+    input: I,
+    sink: S,
+    clock: Arc<dyn Clock>,
     config: LoopConfig,
 ) -> ResultOf<()>
 where
@@ -78,10 +374,76 @@ where
     I: InputSource,
     S: OutputSink,
 {
+    // Tests and embedders using this entry point never read or write
+    // ambient preferences: resolution starts from the loaded host's
+    // definitions and init.luau selection only.
+    run_terminal_with_theme(
+        port,
+        input,
+        sink,
+        clock,
+        config,
+        None,
+        ColorCapability::Ansi256,
+    )
+    .await
+}
+
+/// [`run_terminal`] with an explicit settings root for `/theme`
+/// persistence and an explicit terminal color capability. Production
+/// supplies both at the real terminal boundary; tests can pass a
+/// temporary root and choose truecolor/256/basic/no-color directly.
+pub async fn run_terminal_with_theme<P, I, S>(
+    port: Arc<P>,
+    mut input: I,
+    mut sink: S,
+    _clock: Arc<dyn Clock>,
+    config: LoopConfig,
+    settings_root: Option<PathBuf>,
+    capability: ColorCapability,
+) -> ResultOf<()>
+where
+    P: SessionPort + 'static,
+    I: InputSource,
+    S: OutputSink,
+{
     let mut core = TerminalCore::new(config.width, config.height);
+    sink.set_color_capability(capability);
     // Phase 6B UI bridge: inert while the port reports no host
     // (`ui_host() == None` keeps the legacy terminal exactly).
     let mut bridge = UiBridge::new();
+    bridge.set_clock(_clock.clone());
+    let (saved_theme, preference_diagnostic) = match &settings_root {
+        Some(root) => load_preference(root),
+        None => (None, None),
+    };
+    // Latest confirmed selection in process memory (updated even when no
+    // settings root was supplied) so a host reload keeps the user's choice.
+    let mut confirmed_theme = saved_theme;
+    let mut startup_theme_diagnostics: Vec<String>;
+    let (mut theme, mut host_has_themes, mut theme_host) = {
+        // Scoped so the initial host Arc is not held across the event loop
+        // (a retired VM must be able to drop). Track it weakly so a new
+        // generation reusing an allocator address is still a different host.
+        let initial_host = port.ui_host();
+        let theme_host = initial_host.as_ref().map(Arc::downgrade);
+        let (theme, has_themes, diagnostics) =
+            resolve_theme(initial_host.as_deref(), confirmed_theme.clone(), capability);
+        startup_theme_diagnostics = Vec::new();
+        if has_themes {
+            startup_theme_diagnostics.extend(preference_diagnostic);
+            startup_theme_diagnostics.extend(diagnostics);
+        }
+        (theme, has_themes, theme_host)
+    };
+    if host_has_themes {
+        apply_theme_palette(&mut sink, &theme, host_has_themes);
+        bridge.set_theme(theme.active());
+    }
+    // Theme active when the picker opened; cancel restores exactly this
+    // choice even after several live previews.
+    let mut theme_before_picker: Option<String> = None;
+    let _ = &mut input;
     // Mouse capture is enabled only while the host has a
     // focusable (interactive) view registered; off by default
     // so native scrollback/selection keeps working. Tracked
@@ -91,6 +453,12 @@ where
     // Session identity of the last attach, to reset view/tool
     // state on a switch (the first attach is `None` here).
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
+    let mut markdown_style_loaded = false;
+    let mut markdown_style_key: Option<(u64, Option<String>)> = None;
+    let mut history_summary = ToolHistorySummaryState::new();
+    let mut history_viewer = ToolHistoryViewer::new();
+    let mut history_catchup_active = false;
+
     let mut source: Option<Box<dyn crate::terminal::frontend::session_port::LiveSource>> = None;
     let mut pages = FuturesUnordered::new();
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
@@ -118,7 +486,76 @@ where
         // identity invalidates cached views and the open menu
         // (the draft survives). Cheap pointer comparison when
         // unchanged.
-        bridge.sync_host(port.ui_host(), &mut core);
+        let current_host = port.ui_host();
+        let host_changed = match (&theme_host, &current_host) {
+            (Some(previous), Some(current)) => !Weak::ptr_eq(previous, &Arc::downgrade(current)),
+            (None, None) => false,
+            _ => true,
+        };
+        bridge.sync_host(current_host.clone(), &mut core);
+        bridge.set_appearance(port.session_appearance());
+        if host_changed {
+            markdown_style_loaded = false;
+            markdown_style_key = None;
+            theme_host = current_host.as_ref().map(Arc::downgrade);
+            let (next_theme, has_themes, diagnostics) =
+                resolve_theme(current_host.as_deref(), confirmed_theme.clone(), capability);
+            theme = next_theme;
+            host_has_themes = has_themes;
+            apply_theme_palette(&mut sink, &theme, host_has_themes);
+            if host_has_themes {
+                bridge.set_theme(theme.active());
+            } else {
+                bridge.set_theme("");
+            }
+            bridge.mark_dirty();
+            if !diagnostics.is_empty() {
+                pending_effects
+                    .extend(core.set_status(format!("theme: {}", diagnostics.join("; "))));
+            }
+        }
+        let current_markdown_key = current_host
+            .as_ref()
+            .map(|loaded| (loaded.style_revision(), loaded.selected_style()));
+        if !markdown_style_loaded || markdown_style_key != current_markdown_key {
+            let (style, style_warning) = resolve_markdown_style(current_host.as_deref()).await;
+            let (prefixes, prefix_warning) =
+                resolve_message_prefixes(current_host.as_deref()).await;
+            let (composer_style, composer_warning) =
+                resolve_composer_style(current_host.as_deref()).await;
+            let (picker_style, picker_warning) =
+                resolve_picker_style(current_host.as_deref()).await;
+            markdown_style_loaded = true;
+            markdown_style_key = current_markdown_key;
+            let style_changed = core.set_markdown_style(style);
+            let prefix_changed = core.set_message_prefixes(prefixes);
+            let composer_changed = core.set_composer_style(composer_style);
+            let picker_changed = core.set_picker_style(picker_style);
+            if style_changed || prefix_changed || composer_changed || picker_changed {
+                pending_effects.push(core.render_live());
+            }
+            let mut warnings = Vec::new();
+            for warning in [
+                style_warning,
+                prefix_warning,
+                composer_warning,
+                picker_warning,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                warnings.push(
+                    warning
+                        .strip_prefix("style: ")
+                        .unwrap_or(&warning)
+                        .to_string(),
+                );
+            }
+            if !warnings.is_empty() {
+                pending_effects.extend(core.set_status(format!("style: {}", warnings.join("; "))));
+            }
+        }
+        drop(current_host);
         if !pending_effects.is_empty() {
             let effects = std::mem::take(&mut pending_effects);
             for effect in effects {
@@ -135,12 +572,31 @@ where
                             if switched {
                                 bridge.reset_views();
                             }
+                            history_summary = ToolHistorySummaryState::new();
+                            history_viewer = ToolHistoryViewer::new();
+                            history_catchup_active = false;
                             attached_session = Some(snapshot.session.clone());
-                            if bridge.has_host() {
-                                bridge.seed_tool_calls(&snapshot.calls);
-                            }
+                            let open_calls: Vec<_> = if bridge.has_host() {
+                                snapshot
+                                    .calls
+                                    .iter()
+                                    .filter(|call| call.outcome.is_none())
+                                    .cloned()
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
                             source = Some(new_source);
                             pending_effects.extend(core.on_attached(snapshot));
+                            if core.paging_done() && !open_calls.is_empty() {
+                                bridge.seed_tool_calls(&open_calls);
+                            }
+                            if !startup_theme_diagnostics.is_empty() {
+                                let diagnostics = std::mem::take(&mut startup_theme_diagnostics);
+                                pending_effects.extend(
+                                    core.set_status(format!("theme: {}", diagnostics.join("; "))),
+                                );
+                            }
                         }
                         Err(fault) => {
                             if pointer_capture {
@@ -192,7 +648,83 @@ where
                     }
                     Effect::UiCommand { name, args, draft } => {
                         let reply = port.ui_command(&name, args, draft).await;
-                        pending_effects.extend(core.on_ui_reply(&name, reply));
+                        let builtin_help = name == COMMAND_HELP
+                            && reply.is_ok()
+                            && core.definitions().iter().any(|definition| {
+                                definition.name == COMMAND_HELP && definition.builtin
+                            });
+                        let mut effects = core.on_ui_reply(&name, reply);
+                        if builtin_help {
+                            let actions = bridge
+                                .host()
+                                .map(|host| host.action_registrations())
+                                .unwrap_or_default();
+                            let report =
+                                help_report(core.definitions(), &actions, HelpFocus::composer());
+                            effects.insert(0, core.commit_help_report(&report.lines()));
+                        }
+                        pending_effects.extend(effects);
+                    }
+                    Effect::ThemeOpen => {
+                        theme_before_picker = Some(theme.active().to_string());
+                        let names = theme.names();
+                        let active = theme.active().to_string();
+                        core.open_theme_picker(names, &active);
+                        pending_effects.push(core.render_live());
+                    }
+                    Effect::ThemePreview { name } => match theme.preview(&name) {
+                        Ok(()) => {
+                            apply_theme_palette(&mut sink, &theme, host_has_themes);
+                            bridge.set_theme(theme.active());
+                            let diagnostics = theme.take_diagnostics();
+                            if !diagnostics.is_empty() {
+                                core.set_status(format!("theme: {}", diagnostics.join("; ")));
+                            }
+                            bridge.mark_dirty();
+                            pending_effects.push(core.render_live());
+                        }
+                        Err(error) => {
+                            let diagnostics = theme.take_diagnostics();
+                            let message = if diagnostics.is_empty() {
+                                error
+                            } else {
+                                format!("{error}; {}", diagnostics.join("; "))
+                            };
+                            core.set_status(format!("theme: {message}"));
+                            pending_effects.push(core.render_live());
+                        }
+                    },
+                    Effect::ThemeCancel => {
+                        let previous = theme_before_picker
+                            .take()
+                            .unwrap_or_else(|| theme.active().to_string());
+                        if let Err(error) = theme.restore(&previous) {
+                            core.set_status(format!("theme: {error}"));
+                        }
+                        apply_theme_palette(&mut sink, &theme, host_has_themes);
+                        bridge.set_theme(theme.active());
+                        bridge.mark_dirty();
+                        pending_effects.push(core.render_live());
+                    }
+                    Effect::ThemeConfirm { name } => {
+                        match theme.preview(&name) {
+                            Ok(()) => {
+                                apply_theme_palette(&mut sink, &theme, host_has_themes);
+                                bridge.set_theme(theme.active());
+                                bridge.mark_dirty();
+                                confirmed_theme = Some(theme.active().to_string());
+                                if let Some(root) = &settings_root {
+                                    if let Err(error) = save_preference(root, theme.active()) {
+                                        core.set_status(format!("theme: {error}"));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                core.set_status(format!("theme: {error}"));
+                            }
+                        }
+                        theme_before_picker = None;
+                        pending_effects.push(core.render_live());
                     }
                     Effect::FetchDefinitions => {
                         let reply = port.command_definitions().await;
@@ -253,9 +785,14 @@ where
                         let reply = port.complete_argument(&name, &prefix, preceding).await;
                         pending_effects.extend(core.on_completions(reply));
                     }
-                    Effect::Commit(lines) => sink
-                        .commit(&lines)
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::Commit(lines) => {
+                        if let Some(styled) = core.take_styled_commit() {
+                            sink.commit_styled(&styled)
+                        } else {
+                            sink.commit(&lines)
+                        }
+                        .map_err(|error| Fault::Read(error.to_string()))?;
+                    }
                     Effect::Live(lines) => {
                         if bridge.has_host() && core.viewer().is_none() {
                             // Refresh only when dirty (or, inside
@@ -279,8 +816,9 @@ where
                                     .map_err(|error| Fault::Read(error.to_string()))?;
                                 pointer_capture = interactive;
                             }
-                            let frame = core.live_frame();
-                            sink.live(&frame)
+                            let _ = core.take_styled_live();
+                            let frame = bridge.compose_live_frame(&core);
+                            sink.live_styled(&frame)
                                 .map_err(|error| Fault::Read(error.to_string()))?;
                         } else {
                             if pointer_capture {
@@ -288,7 +826,10 @@ where
                                     .map_err(|error| Fault::Read(error.to_string()))?;
                                 pointer_capture = false;
                             }
-                            sink.live(&lines)
+                            let styled = core.take_styled_live().unwrap_or_else(|| {
+                                crate::terminal::frontend::styled::from_plain_lines(&lines)
+                            });
+                            sink.live_styled(&styled)
                                 .map_err(|error| Fault::Read(error.to_string()))?;
                         }
                         // Record the geometry the sink actually
@@ -300,9 +841,35 @@ where
                     Effect::EnterViewer => sink
                         .enter_viewer()
                         .map_err(|error| Fault::Read(error.to_string()))?,
-                    Effect::Viewer(lines) => sink
-                        .viewer(&lines)
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::Viewer(lines) => {
+                        let loaded = bridge.host().cloned();
+                        let styled = match (loaded, core.viewer()) {
+                            (Some(loaded), Some(viewer)) => {
+                                let records = viewer.records.clone();
+                                let blocks = history_viewer
+                                    .render_page_styled(
+                                        &loaded,
+                                        &records,
+                                        core.width(),
+                                        core.markdown_style(),
+                                        core.message_prefixes(),
+                                    )
+                                    .await;
+                                let body: Vec<StyledLine> =
+                                    blocks.into_iter().flat_map(|block| block.rows).collect();
+                                Some(core.viewer_frame_styled(&body))
+                            }
+                            _ => None,
+                        };
+                        if let Some(styled) = styled {
+                            sink.viewer_styled(&styled)
+                        } else if let Some(styled) = core.take_styled_viewer() {
+                            sink.viewer_styled(&styled)
+                        } else {
+                            sink.viewer(&lines)
+                        }
+                        .map_err(|error| Fault::Read(error.to_string()))?;
+                    }
                     Effect::ExitViewer => sink
                         .exit_viewer()
                         .map_err(|error| Fault::Read(error.to_string()))?,
@@ -370,7 +937,113 @@ where
         tokio::select! {
             biased;
             Some((token, reply)) = pages.next() => {
-                pending_effects.extend(core.on_page(token, reply));
+                let valid_catchup = matches!(&token.purpose, PagePurpose::CatchUp)
+                    && core.accepts_catchup_token(&token);
+                if valid_catchup {
+                    let final_page = match &reply {
+                        Ok(page) => {
+                            let cursor =
+                                page.next.unwrap_or_else(|| token.through.saturating_add(1));
+                            !(cursor <= token.through && !page.records.is_empty())
+                        }
+                        Err(_) => true,
+                    };
+                    let mut catchup_rows = None;
+                    let mut styled = false;
+                    if let (Some(loaded), Ok(page)) = (bridge.host().cloned(), &reply) {
+                        if !history_catchup_active {
+                            history_summary = ToolHistorySummaryState::new();
+                            history_catchup_active = true;
+                        }
+                        let blocks = history_summary
+                            .render_page_styled(
+                                &loaded,
+                                &page.records,
+                                core.width(),
+                                core.markdown_style(),
+                                core.message_prefixes(),
+                            )
+                            .await;
+                        catchup_rows = Some(
+                            blocks
+                                .into_iter()
+                                .map(|block| (block.pos, block.rows))
+                                .collect::<Vec<_>>(),
+                        );
+                        styled = true;
+                    }
+                    if final_page {
+                        if styled {
+                            let loaded = bridge.host().cloned().expect("styled requires host");
+                            let buffered = core.buffered_records();
+                            if !buffered.is_empty() {
+                                let blocks = history_summary
+                                    .render_page_styled(
+                                        &loaded,
+                                        &buffered,
+                                        core.width(),
+                                        core.markdown_style(),
+                                        core.message_prefixes(),
+                                    )
+                                    .await;
+                                core.set_buffered_rendered(
+                                    blocks
+                                        .into_iter()
+                                        .map(|block| (block.pos, block.rows))
+                                        .collect(),
+                                );
+                            }
+                            if core.active_turn().is_some() {
+                                let pending = history_summary.drain_pending_calls();
+                                if !pending.is_empty() {
+                                    let activities: Vec<CallActivity> = pending
+                                        .iter()
+                                        .cloned()
+                                        .map(|call| CallActivity {
+                                            id: call.id,
+                                            name: call.name,
+                                            parent: None,
+                                            state: crate::contracts::CallState::Accepted,
+                                            preview: None,
+                                            outcome: None,
+                                        })
+                                        .collect();
+                                    bridge.seed_tool_calls(&activities);
+                                    let _ = bridge.feed_tool_record(&Record {
+                                        pos: 0,
+                                        entry: Entry::Assistant(crate::contracts::Reply {
+                                            text: String::new(),
+                                            calls: pending,
+                                            usage: None,
+                                            metadata: None,
+                                        }),
+                                    });
+                                }
+                            } else {
+                                let tail = history_summary
+                                    .finish_styled(&loaded, core.width())
+                                    .await;
+                                if !tail.is_empty() {
+                                    core.set_buffered_tail_rendered(tail);
+                                }
+                            }
+                        }
+                        history_catchup_active = false;
+                        history_summary = ToolHistorySummaryState::new();
+                    }
+                    if styled {
+                        pending_effects.extend(core.on_page_styled(
+                            token,
+                            reply,
+                            catchup_rows,
+                            None,
+                        ));
+                    } else {
+                        pending_effects.extend(core.on_page(token, reply));
+                    }
+                } else {
+                    pending_effects.extend(core.on_page(token, reply));
+                }
             }
             Some(reply) = overview_jobs.next(), if !overview_jobs.is_empty() => {
                 pending_effects.extend(core.on_provider_overview(reply, None));
@@ -404,41 +1077,64 @@ where
                         // page replies never reach the tracker, so
                         // committed history is never replayed.
                         let mut effects: Vec<Effect> = Vec::new();
-                        if bridge.has_host() && core.paging_done() {
-                            let closing = match &event {
+                        let loaded = bridge.host().cloned();
+                        let track_live = loaded.is_some() && core.paging_done();
+                        let tracker_owns_record = if track_live {
+                            let loaded = loaded.as_ref().expect("checked above");
+                            match &event {
                                 LiveEvent::Call { call, .. } => {
-                                    bridge.on_tool_call(call.clone())
+                                    let _ = bridge.on_tool_call_styled(call.clone());
+                                    false
                                 }
                                 LiveEvent::Preview {
                                     preview: Preview::Text(text),
                                     ..
-                                } => bridge.on_assistant_text(text),
-                                LiveEvent::Accepted { record, .. } => match &record.entry {
-                                    Entry::Assistant(reply)
-                                        if !reply.text.trim().is_empty() =>
-                                    {
-                                        bridge.on_assistant_text(&reply.text)
+                                } => {
+                                    let closing = bridge
+                                        .on_assistant_text_styled_loaded(loaded, text)
+                                        .await;
+                                    if !closing.is_empty() {
+                                        sink.commit_styled(&closing)
+                                            .map_err(|error| Fault::Read(error.to_string()))?;
                                     }
-                                    _ => Vec::new(),
-                                },
+                                    false
+                                }
+                                LiveEvent::Accepted { record, .. } => {
+                                    if let Entry::Assistant(reply) = &record.entry {
+                                        if !reply.text.trim().is_empty() {
+                                            let closing = bridge
+                                                .on_assistant_text_styled_loaded(
+                                                    loaded,
+                                                    &reply.text,
+                                                )
+                                                .await;
+                                            if !closing.is_empty() {
+                                                sink.commit_styled(&closing).map_err(|error| {
+                                                    Fault::Read(error.to_string())
+                                                })?;
+                                            }
+                                        }
+                                    }
+                                    bridge.feed_tool_record(record)
+                                }
                                 LiveEvent::Completed { .. }
                                 | LiveEvent::Failed { .. }
-                                | LiveEvent::Interrupted { .. } => bridge.on_turn_end(),
-                                _ => Vec::new(),
-                            };
-                            if !closing.is_empty() {
-                                effects.push(Effect::Commit(closing));
+                                | LiveEvent::Interrupted { .. } => {
+                                    let closing = bridge
+                                        .on_turn_end_styled_loaded(loaded)
+                                        .await;
+                                    if !closing.is_empty() {
+                                        sink.commit_styled(&closing)
+                                            .map_err(|error| Fault::Read(error.to_string()))?;
+                                    }
+                                    false
+                                }
+                                _ => false,
                             }
-                        }
-                        // Ownership is captured by the core at
-                        // arrival: only records mirrored here may
-                        // suppress their call/outcome lines when
-                        // printed (page/held records keep theirs).
-                        // Tool outcomes are owned too: the tracker
-                        // shows them in its live group rows and
-                        // commits them when the group closes, so
-                        // an outcome record must not also print.
-                        core.set_tracker_active(bridge.has_host() && core.paging_done());
+                        } else {
+                            false
+                        };
+                        core.set_tracker_active(tracker_owns_record);
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
                     }
@@ -467,8 +1163,16 @@ where
                         // `None` (no host, viewer, or an explicit
                         // fall-through) keeps the legacy core
                         // interpretation of the same event.
+                        let theme_command_submit = matches!(&event, InputEvent::Enter)
+                            && core
+                                .draft()
+                                .trim_start()
+                                .strip_prefix('/')
+                                .and_then(|rest| rest.split_whitespace().next())
+                                == Some("theme");
                         let effects = if core.provider_modal_active()
                             || is_provider_global_shortcut(&event)
+                            || theme_command_submit
                         {
                             core.on_input(event)
                         } else {
@@ -769,6 +1473,7 @@ mod tests {
             vec![
                 "› question".to_string(),
                 "Answer block.".to_string(),
+                "".to_string(),
                 "tail end".to_string()
             ]
         );
@@ -980,7 +1685,7 @@ mod tests {
         result.unwrap();
         assert_eq!(
             committed_lines(&trace.lock().unwrap()),
-            vec!["answer block", "tail"]
+            vec!["answer block", "", "tail"]
         );
     }
 
@@ -1399,6 +2104,19 @@ mod tests {
                 }),
             }],
             live_events: vec![
+                LiveEvent::Call {
+                    turn: 1,
+                    step: 1,
+                    attempt: 1,
+                    call: crate::contracts::CallActivity {
+                        id: "c9".to_string(),
+                        name: "read".to_string(),
+                        parent: None,
+                        state: crate::contracts::CallState::Provisional,
+                        preview: None,
+                        outcome: None,
+                    },
+                },
                 LiveEvent::Accepted {
                     turn: 1,
                     record: Record {
@@ -1406,8 +2124,12 @@ mod tests {
                         entry: Entry::Assistant(crate::contracts::Reply {
                             usage: None,
                             metadata: None,
-                            text: "done".to_string(),
-                            calls: Vec::new(),
+                            text: String::new(),
+                            calls: vec![Call {
+                                id: "c9".to_string(),
+                                name: "read".to_string(),
+                                args: r#"{"path":"live.rs"}"#.to_string(),
+                            }],
                         }),
                     },
                 },
@@ -1423,9 +2145,21 @@ mod tests {
                         }),
                     },
                 },
+                LiveEvent::Accepted {
+                    turn: 1,
+                    record: Record {
+                        pos: 4,
+                        entry: Entry::Assistant(crate::contracts::Reply {
+                            usage: None,
+                            metadata: None,
+                            text: "done".to_string(),
+                            calls: Vec::new(),
+                        }),
+                    },
+                },
                 LiveEvent::Completed {
                     turn: 1,
-                    through: 3,
+                    through: 4,
                 },
             ],
             source_never_eof: false,
@@ -1450,9 +2184,18 @@ mod tests {
             "historical page calls are never suppressed: {committed:?}"
         );
         assert!(committed.iter().any(|line| line == "done"), "{committed:?}");
+        let live_out: Vec<_> = committed
+            .iter()
+            .filter(|line| line.contains("live-out"))
+            .collect();
+        assert_eq!(
+            live_out.len(),
+            1,
+            "linked live call outcome renders once through the tracker: {committed:?}"
+        );
         assert!(
-            !committed.iter().any(|line| line.contains("live-out")),
-            "tracker-owned live tool outcome is not duplicated: {committed:?}"
+            committed.iter().any(|line| line.contains("live.rs")),
+            "linked live call keeps recorded args: {committed:?}"
         );
     }
 

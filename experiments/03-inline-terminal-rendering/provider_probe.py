@@ -75,7 +75,6 @@ rp = load_module("release_probe", os.path.join(HERE, "release_probe.py"))
 
 Probe = ff.Probe
 MARKER = ff.MARKER
-CLEARED = ff.CLEARED
 CTRL_C = ff.CTRL_C
 SENTINEL = rp.SENTINEL
 TARGET_MS = 50.0
@@ -287,7 +286,7 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
 
             clear_from = len(probe.buffer)
             os.write(master, CTRL_C)
-            probe.wait_for(CLEARED, 3.0, clear_from)
+            probe.wait_for_cleared(3.0, clear_from)
             if not probe.eof:
                 os.write(master, CTRL_C)
             status, killed = wait_eof_and_reap(pid, probe, timeout)
@@ -338,10 +337,6 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
                 with open(trace_path, "wb") as fh:
                     fh.write(bytes(probe.buffer))
                 result["trace"] = trace_path
-        try:
-            os.close(master)
-        except OSError:
-            pass
         if status is None:
             try:
                 done, status = os.waitpid(pid, os.WNOHANG)
@@ -349,6 +344,10 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
                     ff.kill_and_reap(pid, probe)
             except ChildProcessError:
                 pass
+        try:
+            os.close(master)
+        except OSError:
+            pass
     return result
 
 

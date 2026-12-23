@@ -108,6 +108,8 @@ Mote supplies the width again when the terminal narrows, so the chart can redraw
 | Return | Luau returns built-in components, custom styled lines and references to registered actions. Rust takes a snapshot of that data, lays it out, clips overflow and caches it. |
 | Interact | Rust routes a local shortcut to the focused component’s named action. Luau reads its current selection and requests a refresh if the view changes. Rust also handles pointer targeting. |
 
+The [terminal appearance design](terminal-appearance.md) uses this contract for a bundled Luau style and independently selectable color themes. The [work orders](../implementation/terminal-appearance.md) cover styled output in the live region, history viewer and native scrollback.
+
 ### Work Dock after a row moves
 
 Suppose the dock shows two jobs. You select **Run tests**. When **Build** finishes, the remaining job moves up a row.

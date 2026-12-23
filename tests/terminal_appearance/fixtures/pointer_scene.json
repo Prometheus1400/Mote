@@ -1,0 +1,28 @@
+{
+  "name": "pointer_scene",
+  "width": 16,
+  "height": 8,
+  "view_id": "pointer",
+  "focusable": true,
+  "tree": {
+    "type": "column",
+    "activate": "inspect",
+    "rows": [
+      {
+        "key": "first",
+        "spans": [
+          { "text": "wrapped first target ", "token": "accent", "attributes": { "bold": true } },
+          { "text": "continues here", "token": "text.muted" }
+        ],
+        "padding": { "left": 1, "right": 1 }
+      },
+      {
+        "key": "second",
+        "spans": [
+          { "text": "second target", "token": "success", "attributes": { "italic": true } }
+        ],
+        "padding": { "left": 1, "right": 1 }
+      }
+    ]
+  }
+}

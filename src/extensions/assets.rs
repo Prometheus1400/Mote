@@ -59,9 +59,45 @@ pub const ASSET_STATUS_VIEW: BundledAsset = BundledAsset {
     relative_path: "ui/status.luau",
     embedded: include_str!("../../bundled/ui/status.luau"),
 };
+pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = BundledAsset {
+    owner: "bundled.theme.default-dark",
+    relative_path: "ui/themes/default-dark.luau",
+    embedded: include_str!("../../bundled/ui/themes/default-dark.luau"),
+};
+pub const ASSET_THEME_DEFAULT_LIGHT: BundledAsset = BundledAsset {
+    owner: "bundled.theme.default-light",
+    relative_path: "ui/themes/default-light.luau",
+    embedded: include_str!("../../bundled/ui/themes/default-light.luau"),
+};
+pub const ASSET_THEME_TERMINAL: BundledAsset = BundledAsset {
+    owner: "bundled.theme.terminal",
+    relative_path: "ui/themes/terminal.luau",
+    embedded: include_str!("../../bundled/ui/themes/terminal.luau"),
+};
+pub const ASSET_THEME_CATPPUCCIN: BundledAsset = BundledAsset {
+    owner: "bundled.theme.catppuccin",
+    relative_path: "ui/themes/catppuccin.luau",
+    embedded: include_str!("../../bundled/ui/themes/catppuccin.luau"),
+};
+pub const ASSET_THEME_TOKYO_NIGHT: BundledAsset = BundledAsset {
+    owner: "bundled.theme.tokyo-night",
+    relative_path: "ui/themes/tokyo-night.luau",
+    embedded: include_str!("../../bundled/ui/themes/tokyo-night.luau"),
+};
+pub const ASSET_THEME_ROSE_PINE: BundledAsset = BundledAsset {
+    owner: "bundled.theme.rose-pine",
+    relative_path: "ui/themes/rose-pine.luau",
+    embedded: include_str!("../../bundled/ui/themes/rose-pine.luau"),
+};
+pub const ASSET_DEFAULT_STYLE: BundledAsset = BundledAsset {
+    owner: "bundled.style.default",
+    relative_path: "ui/styles/default/init.luau",
+    embedded: include_str!("../../bundled/ui/styles/default/init.luau"),
+};
 
-/// Every bundled asset, in the order `headless` has always presented
-/// them (context owners first, then the store).
+/// Every bundled asset. Context first, then the store, then UI defaults whose
+/// ordinary registration calls must run before user configuration selects a
+/// style or theme.
 pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_CONTEXT_MANAGER,
     ASSET_PROMPT_BUILDER,
@@ -69,6 +105,13 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_SKILL_GUIDANCE,
     ASSET_SESSION_STORE,
     ASSET_STATUS_VIEW,
+    ASSET_THEME_DEFAULT_DARK,
+    ASSET_THEME_DEFAULT_LIGHT,
+    ASSET_THEME_TERMINAL,
+    ASSET_THEME_CATPPUCCIN,
+    ASSET_THEME_TOKYO_NIGHT,
+    ASSET_THEME_ROSE_PINE,
+    ASSET_DEFAULT_STYLE,
 ];
 
 /// Where bundled source comes from. The mode is fixed per
@@ -239,6 +282,13 @@ mod tests {
                 "bundled.skill-guidance",
                 "bundled.store",
                 "bundled.status",
+                "bundled.theme.default-dark",
+                "bundled.theme.default-light",
+                "bundled.theme.terminal",
+                "bundled.theme.catppuccin",
+                "bundled.theme.tokyo-night",
+                "bundled.theme.rose-pine",
+                "bundled.style.default",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());

@@ -40,8 +40,11 @@ import tempfile
 import termios
 import time
 
-MARKER = "▌".encode("utf-8")
-CLEARED = MARKER + b" "
+CURSOR = "▌"
+MARKER = CURSOR.encode("utf-8")
+# The cleared composer diff may restyle cursor and placeholder separately;
+# match the ANSI-stripped row rather than the old raw marker+space bytes.
+CLEARED_TEXT = f"{CURSOR} Write a message…"
 CPR_QUERY = b"\x1b[6n"
 CPR_RESPONSE = b"\x1b[1;1R"
 CTRL_C = b"\x03"
@@ -76,11 +79,16 @@ class Probe:
 
     def pump(self, timeout):
         """Read available output for up to `timeout` seconds."""
+        timeout = max(0.0, timeout)
         if self.eof:
             time.sleep(min(timeout, READ_SLICE))
             return False
-        ready, _, _ = select.select(
-            [self.master], [], [], min(timeout, READ_SLICE))
+        try:
+            ready, _, _ = select.select(
+                [self.master], [], [], min(timeout, READ_SLICE))
+        except (OSError, ValueError):
+            self.eof = True
+            return False
         if not ready:
             return False
         try:
@@ -102,24 +110,34 @@ class Probe:
 
     def wait_for(self, needle, timeout, start=0):
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while True:
             if needle in self.buffer[start:]:
                 return True
-            self.pump(end - time.monotonic())
-        return needle in self.buffer[start:]
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.pump(remaining)
 
     def wait_for_stripped(self, text, timeout, start=0):
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while True:
             if text in stripped(bytes(self.buffer[start:])):
                 return True
-            self.pump(end - time.monotonic())
-        return text in stripped(bytes(self.buffer[start:]))
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.pump(remaining)
+
+    def wait_for_cleared(self, timeout, start=0):
+        return self.wait_for_stripped(CLEARED_TEXT, timeout, start)
 
     def wait_eof(self, timeout):
         end = time.monotonic() + timeout
-        while not self.eof and time.monotonic() < end:
-            self.pump(end - time.monotonic())
+        while not self.eof:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            self.pump(remaining)
         return self.eof
 
 
@@ -230,10 +248,10 @@ def main(argv):
                 if t_sentinel_echo is None:
                     failures.append("typed sentinel was not echoed")
                 # First Ctrl-C clears the draft: drain until the
-                # cleared composer redraw (marker + space) appears.
+                # cleared composer row (cursor + placeholder) appears.
                 cleared_from = len(probe.buffer)
                 os.write(master, CTRL_C)
-                probe.wait_for(CLEARED, 3.0, cleared_from)
+                probe.wait_for_cleared(3.0, cleared_from)
                 # Second Ctrl-C quits. Drain to pty EOF before
                 # waitpid so the child's tty teardown completes.
                 if not probe.eof:
@@ -249,10 +267,6 @@ def main(argv):
                 killed = True
                 kill_and_reap(pid, probe)
         finally:
-            try:
-                os.close(master)
-            except OSError:
-                pass
             if status is None:
                 try:
                     done, status = os.waitpid(pid, os.WNOHANG)
@@ -260,6 +274,10 @@ def main(argv):
                         kill_and_reap(pid, probe)
                 except ChildProcessError:
                     pass
+            try:
+                os.close(master)
+            except OSError:
+                pass
         if failures:
             with open(trace_path, "wb") as fh:
                 fh.write(bytes(probe.buffer))

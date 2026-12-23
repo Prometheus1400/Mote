@@ -14,6 +14,10 @@ use super::composer::KeyStroke;
 
 use crate::contracts::Pending;
 
+/// Canonical key shown by `/help` for inserting an explicit newline.
+/// Enter (and raw CR) remains submit; LF inserts a newline.
+pub const NEWLINE_KEY: &str = "ctrl+j";
+
 /// One frontend-level input. Editor-internal keys (Vim modes, menus)
 /// stay in the composer handling; only these cross into core actions.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,6 +216,8 @@ fn translate(event: Event) -> Option<InputEvent> {
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             let alt = key.modifiers.contains(KeyModifiers::ALT);
+            let meta = key.modifiers.contains(KeyModifiers::META);
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
             let plain = !key.modifiers.intersects(
                 KeyModifiers::CONTROL
                     | KeyModifiers::ALT
@@ -226,6 +232,15 @@ fn translate(event: Event) -> Option<InputEvent> {
             let legacy = match key.code {
                 KeyCode::Char('c') if ctrl && !alt => Some(InputEvent::InterruptKey),
                 KeyCode::Char('t') if ctrl && !alt => Some(InputEvent::OpenViewer),
+                // Keep the two line endings distinct: LF inserts a
+                // newline, while CR (and Enter, or terminal Ctrl-M)
+                // submits. Ctrl-J is the terminal chord for LF.
+                KeyCode::Char('j') if ctrl && !alt && !shift && !meta => {
+                    Some(InputEvent::Char('\n'))
+                }
+                KeyCode::Char('m') if ctrl && !alt && !shift && !meta => Some(InputEvent::Enter),
+                KeyCode::Char('\n') if !alt && !meta => Some(InputEvent::Char('\n')),
+                KeyCode::Char('\r') if !alt && !meta => Some(InputEvent::Enter),
                 KeyCode::Char(c)
                     if !ctrl && !alt && !key.modifiers.contains(KeyModifiers::META) =>
                 {
@@ -257,7 +272,7 @@ fn translate(event: Event) -> Option<InputEvent> {
             // `ctrl+enter`, `f5`, `ctrl+left`, ...
             // BackTab denotes shift+tab even when the terminal omits
             // the SHIFT modifier bit.
-            let shift = key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab;
+            let shift = shift || key.code == KeyCode::BackTab;
             let mut name = String::new();
             for (present, part) in [
                 (ctrl, "ctrl"),
@@ -352,6 +367,22 @@ mod tests {
         assert_eq!(key(KeyCode::Tab, none), Some(InputEvent::Tab));
         assert_eq!(key(KeyCode::Esc, none), Some(InputEvent::Escape));
         assert_eq!(key(KeyCode::F(2), none), Some(InputEvent::OpenViewer));
+    }
+
+    #[test]
+    fn newline_and_submit_keep_cr_lf_distinct() {
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            Some(InputEvent::Char('\n'))
+        );
+        assert_eq!(key(KeyCode::Char('\n'), none), Some(InputEvent::Char('\n')));
+        assert_eq!(
+            key(KeyCode::Char('m'), KeyModifiers::CONTROL),
+            Some(InputEvent::Enter)
+        );
+        assert_eq!(key(KeyCode::Char('\r'), none), Some(InputEvent::Enter));
+        assert_eq!(key(KeyCode::Enter, none), Some(InputEvent::Enter));
     }
 
     #[test]

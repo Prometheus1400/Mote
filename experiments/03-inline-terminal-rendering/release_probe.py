@@ -11,7 +11,7 @@ and caches) from later runs; per-size summaries report run 1 apart
 from the min/median/max of the rest.
 
 Input discipline: the probe NEVER submits a prompt or a slash command.
-After the first editable marker it types one plain sentinel string
+After the composer prompt appears it types one plain sentinel key
 (no Enter), then Ctrl-C (clears the draft) and Ctrl-C again (quits).
 Nothing requires network: the child runs without `--connection`
 (offline scripted model, no ambient credentials read) under a
@@ -61,16 +61,28 @@ _spec.loader.exec_module(ff)
 
 Probe = ff.Probe
 MARKER = ff.MARKER
-CLEARED = ff.CLEARED
 CTRL_C = ff.CTRL_C
-CURSOR = chr(0x258C)  # the editable-marker glyph (ﬀ.MARKER decoded)
+CURSOR = ff.CURSOR
 
-SENTINEL = "probe-sentinel"
+# Match the actual empty composer row (default user prefix plus editable
+# cursor), not just the cursor glyph: the glyph alone can appear in
+# replayed or plugin output before the prompt is ready.
+PROMPT_MARKER = f"› {CURSOR}"
+
+# One distinctive ASCII key is echoed immediately as "Q▌". A longer
+# sentinel can be split across redraws by startup catch-up (or spinner
+# ticks), so its characters are no longer contiguous in the stripped
+# trace even though each key was accepted.
+SENTINEL = "Q"
 # The widget line fragments across a ratatui cursor move in the
 # raw trace (b'probe-widget\x1b[1;14Hrenders=1'), so after
 # stripping the space can vanish: accept optional whitespace
 # around "renders=" but require both pieces and a render count.
 WIDGET_RE = re.compile(r"probe-widget\s*renders\s*=\s*(\d+)")
+# Ratatui positions rows at column 1 with CUP (ESC[row;1H) instead of
+# emitting newlines. Treat a row-start cursor move as a row boundary so
+# stripped diagnostic rows remain individually recognizable.
+ROW_START_RE = re.compile(rb"\x1b\[(?:\d+)?(?:;1)?[Hf]")
 BAD_SETUP_TOKEN = "probe-bad-setup"
 SMOKE_ENTRIES = 10
 
@@ -127,6 +139,18 @@ def write_plugin(plugin_dir, filename, body):
     return init_path
 
 
+def diagnostic_lines(raw):
+    """Return diagnostic rows, treating column-1 CUP moves as newlines."""
+    positioned = ROW_START_RE.sub(b"\n", raw)
+    out = []
+    for line in ff.stripped(positioned).splitlines():
+        s = line.strip()
+        if s.startswith(("mote: diagnostic:",
+                         "mote: command diagnostic:")):
+            out.append(s)
+    return out
+
+
 def scrubbed_env(tmp):
     """Whitelist environment: no credentials or ambient config."""
     for rel in ("home", "xdg-data", "xdg-config"):
@@ -143,17 +167,36 @@ def scrubbed_env(tmp):
     return env
 
 
-def wait_sentinel_echo(probe, from_at, timeout=3.0):
-    """Sentinel echoes char-by-char with the cursor glyph after each
-    char, so match against marker-stripped stripped text."""
+def wait_prompt_ready(probe, timeout):
+    """Wait for the real empty composer row (prefix + editable cursor)
+    in the ANSI-stripped output."""
     end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        text = ff.stripped(bytes(probe.buffer[from_at:]))
-        if SENTINEL in text.replace(CURSOR, ""):
+    while True:
+        if PROMPT_MARKER in ff.stripped(bytes(probe.buffer)):
             return True
-        probe.pump(min(0.05, end - time.monotonic()))
-    return SENTINEL in ff.stripped(
-        bytes(probe.buffer[from_at:])).replace(CURSOR, "")
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        probe.pump(min(0.05, remaining))
+
+
+def wait_sentinel_echo(probe, from_at, timeout=3.0):
+    """The typed key echoes directly before the composer cursor.
+
+    Require that adjacent key+cursor pair in output produced after typing
+    so unrelated text cannot satisfy the check. ANSI stripping removes
+    style changes ratatui emits between the two cells.
+    """
+    needle = SENTINEL + CURSOR
+    end = time.monotonic() + timeout
+    while True:
+        text = ff.stripped(bytes(probe.buffer[from_at:]))
+        if needle in text:
+            return True
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        probe.pump(min(0.05, remaining))
 
 
 def run_one(binary_copy, tmp, entries, width, height, timeout,
@@ -183,18 +226,20 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
             os._exit(127)
     probe = Probe(master)
     result = {"label": label, "entries": entries, "plugin": plugin_kind,
-              "spawn_to_first_marker_ms": None, "sentinel_echoed": False,
+              "spawn_to_first_marker_ms": None,
+              "spawn_to_sentinel_echo_ms": None,
+              "sentinel_echoed": False,
               "widget_visible": False, "bad_setup_seen": False,
               "diagnostics": [], "failures": [], "killed": False,
               "exit_status": None, "trace_bytes": 0}
     status = None
     killed = False
     try:
-        if probe.wait_for(MARKER, timeout):
+        if wait_prompt_ready(probe, timeout):
             result["spawn_to_first_marker_ms"] = round(
                 (time.monotonic() - t0) * 1000, 1)
         else:
-            result["failures"].append("editable marker never appeared")
+            result["failures"].append("editable prompt marker never appeared")
 
         if result["spawn_to_first_marker_ms"] is not None:
             # Plain sentinel only: typed, never submitted (no Enter,
@@ -202,10 +247,13 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
             from_at = len(probe.buffer)
             os.write(master, SENTINEL.encode("utf-8"))
             result["sentinel_echoed"] = wait_sentinel_echo(probe, from_at)
-            if not result["sentinel_echoed"]:
+            if result["sentinel_echoed"]:
+                result["spawn_to_sentinel_echo_ms"] = round(
+                    (time.monotonic() - t0) * 1000, 1)
+            else:
                 result["failures"].append("sentinel was not echoed")
             os.write(master, CTRL_C)
-            probe.wait_for(CLEARED, 3.0, len(probe.buffer))
+            probe.wait_for_cleared(3.0, len(probe.buffer))
             if not probe.eof:
                 os.write(master, CTRL_C)
             probe.wait_eof(5.0)
@@ -225,11 +273,7 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
         result["trace_bytes"] = len(probe.buffer)
         result["widget_visible"] = WIDGET_RE.search(text) is not None
         result["bad_setup_seen"] = BAD_SETUP_TOKEN in text
-        for line in text.splitlines():
-            s = line.strip()
-            if s.startswith(("mote: diagnostic:",
-                             "mote: command diagnostic:")):
-                result["diagnostics"].append(s)
+        result["diagnostics"] = diagnostic_lines(bytes(probe.buffer))
         if (result["failures"] or label.startswith("smoke")) and trace_dir:
             os.makedirs(trace_dir, exist_ok=True)
             trace_path = os.path.join(
@@ -237,10 +281,6 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
             with open(trace_path, "wb") as fh:
                 fh.write(bytes(probe.buffer))
             result["trace"] = trace_path
-        try:
-            os.close(master)
-        except OSError:
-            pass
         if status is None:
             try:
                 done, status = os.waitpid(pid, os.WNOHANG)
@@ -248,6 +288,10 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
                     ff.kill_and_reap(pid, probe)
             except ChildProcessError:
                 pass
+        try:
+            os.close(master)
+        except OSError:
+            pass
     result["killed"] = killed
     result["exit_status"] = status
     return result
@@ -256,6 +300,7 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
 def print_result(res):
     print(f"run: {res['label']} entries={res['entries']} plugin={res['plugin']}")
     print(f"spawn_to_first_marker_ms: {res['spawn_to_first_marker_ms']}")
+    print(f"spawn_to_sentinel_echo_ms: {res['spawn_to_sentinel_echo_ms']}")
     print(f"sentinel_echoed: {res['sentinel_echoed']}")
     print(f"widget_visible: {res['widget_visible']}")
     print(f"bad_setup_seen: {res['bad_setup_seen']}")

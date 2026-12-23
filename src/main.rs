@@ -33,7 +33,7 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::ReqwestTransport;
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
-use mote::terminal::{LoopConfig, run_real_with_startup_lines};
+use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
 use mote::tools::{McpServerEntry, ToolOptions};
 
@@ -811,6 +811,7 @@ async fn run() -> Result<(), String> {
     };
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, planned.id());
     let settings_root = application_store_dir()?;
+    let terminal_settings_root = settings_root.clone();
     let runtime =
         open_production_runtime(settings_root, cli.store.clone(), conversation, cli.headless)?;
     let explicit_key = match (cli.connection, &cli.model) {
@@ -910,7 +911,14 @@ async fn run() -> Result<(), String> {
     // `shutdown` itself cancels any active turn and starts no
     // new one, so EOF after a prompted turn cannot block here
     // on work the user already left.
-    let outcome = open_and_run(&headless, &cli, &planned, &provider_label).await;
+    let outcome = open_and_run(
+        &headless,
+        &cli,
+        &planned,
+        &provider_label,
+        terminal_settings_root,
+    )
+    .await;
     runtime.shutdown();
     headless.shutdown().await;
     runtime.close().await;
@@ -922,6 +930,7 @@ async fn open_and_run(
     cli: &Cli,
     planned: &PlannedSession,
     provider_label: &str,
+    settings_root: PathBuf,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
     match planned {
@@ -965,9 +974,15 @@ async fn open_and_run(
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
         run_headless(headless, cli.prompt.clone(), invoke).await?;
     } else {
-        run_real_with_startup_lines(Arc::clone(headless), LoopConfig::default(), startup_lines)
-            .await
-            .map_err(format)?;
+        run_real_with_startup_lines_and_theme(
+            Arc::clone(headless),
+            LoopConfig::default(),
+            startup_lines,
+            settings_root,
+            ColorCapability::from_env(),
+        )
+        .await
+        .map_err(format)?;
     }
     Ok(())
 }
@@ -1535,11 +1550,15 @@ mod tests {
             })
         }
 
+        fn is_idle_prompt(line: &str) -> bool {
+            line.trim() == "› ▌ Write a message…"
+        }
+
         fn has_idle_status(trace: &Trace, status: &str) -> bool {
             trace.lock().unwrap().iter().any(|entry| {
                 entry.kind == WriteKind::Live
                     && entry.lines.iter().any(|line| line.trim() == status)
-                    && entry.lines.iter().any(|line| line.trim() == "> ▌")
+                    && entry.lines.iter().any(|line| is_idle_prompt(line))
             })
         }
 
@@ -1781,7 +1800,7 @@ mod tests {
             wait_trace(&running.trace, |trace| {
                 trace.lock().unwrap().iter().any(|entry| {
                     entry.kind == WriteKind::Live
-                        && entry.lines.iter().any(|line| line.trim() == "> ▌")
+                        && entry.lines.iter().any(|line| is_idle_prompt(line))
                 })
             })
             .await;

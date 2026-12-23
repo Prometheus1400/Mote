@@ -7,6 +7,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::contracts::{CallActivity, ChildCallRecord, Entry, Fault, Record, Status};
+use crate::terminal::frontend::styled::{
+    Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
+};
+
+pub mod markdown;
 
 /// Width in terminal columns of `text`.
 pub fn display_width(text: &str) -> usize {
@@ -317,6 +322,230 @@ pub fn stable_prefix_len(text: &str) -> usize {
     stable
 }
 
+/// Role prefix lines resolved once from a style's `messages({role})`
+/// component. Prefixes are emitted exactly as returned, including any
+/// spacing, and are applied only to the first line of a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagePrefixes {
+    pub user: Vec<StyledLine>,
+    pub assistant: Vec<StyledLine>,
+}
+
+impl Default for MessagePrefixes {
+    fn default() -> MessagePrefixes {
+        MessagePrefixes {
+            user: vec![StyledLine::new(vec![Span::new(
+                "› ",
+                Token::new(tokens::MESSAGE_USER),
+            )])],
+            assistant: Vec::new(),
+        }
+    }
+}
+
+/// Columns occupied by the inline prefix on the first message row.
+pub fn message_prefix_width(prefix: &[StyledLine]) -> usize {
+    prefix
+        .last()
+        .map(|line| display_width(&line.plain_text()))
+        .unwrap_or(0)
+}
+
+/// Body width left after reserving the inline prefix columns.
+pub fn message_body_width(width: usize, prefix: &[StyledLine]) -> usize {
+    width.saturating_sub(message_prefix_width(prefix)).max(1)
+}
+
+fn indent_line(line: &mut StyledLine, width: usize) {
+    if width == 0 || line.spans.is_empty() {
+        return;
+    }
+    line.spans
+        .insert(0, Span::new(" ".repeat(width), Token::default()));
+}
+
+/// Apply role prefix lines to body rows. `include_marker` emits the
+/// prefix before the first row; otherwise rows receive continuation
+/// indentation aligned under the body. Empty rows (Markdown separators)
+/// stay empty.
+pub fn apply_message_prefix(
+    prefix: &[StyledLine],
+    mut lines: Vec<StyledLine>,
+    include_marker: bool,
+) -> Vec<StyledLine> {
+    let Some(last_prefix) = prefix.last() else {
+        return lines;
+    };
+    if lines.is_empty() {
+        return lines;
+    }
+    let indent = message_prefix_width(prefix);
+    if include_marker {
+        let mut out = Vec::with_capacity(prefix.len() + lines.len());
+        out.extend(prefix[..prefix.len() - 1].iter().cloned());
+        let mut first = lines.remove(0);
+        let mut spans = last_prefix.spans.clone();
+        spans.append(&mut first.spans);
+        first.spans = spans;
+        if first.background.is_none() {
+            first.background = last_prefix.background.clone();
+        }
+        out.push(first);
+        for mut line in lines {
+            if !line.plain_text().is_empty() {
+                indent_line(&mut line, indent);
+            }
+            out.push(line);
+        }
+        out
+    } else {
+        if indent == 0 {
+            return lines;
+        }
+        for line in &mut lines {
+            if !line.plain_text().is_empty() {
+                indent_line(line, indent);
+            }
+        }
+        lines
+    }
+}
+
+/// Render a complete assistant reply body with the active Markdown style,
+/// reserving prefix columns and emitting the role prefix once.
+pub fn render_assistant_markdown(
+    source: &str,
+    width: usize,
+    style: &markdown::MarkdownStyle,
+    prefix: &[StyledLine],
+) -> Vec<StyledLine> {
+    let source = source.trim_matches('\n');
+    if source.trim().is_empty() {
+        return Vec::new();
+    }
+    let body_width = message_body_width(width, prefix);
+    apply_message_prefix(prefix, markdown::render(source, body_width, style), true)
+}
+
+/// Render a user message with its resolved role prefix. Background and
+/// padding on the final prefix line style the whole message: horizontal
+/// padding is reserved before wrapping, and top/bottom padding becomes
+/// tinted blank rows. Vertical padding is capped so style data cannot
+/// allocate an unbounded number of rows. Narrow widths collapse padding,
+/// then drop the inline marker when needed to keep message content visible.
+pub fn render_user_message(text: &str, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
+    const MAX_VERTICAL_ROWS: usize = 1;
+    let width = width.max(1);
+    let last_prefix = prefix.last();
+    let background = last_prefix.and_then(|line| line.background.clone());
+    let padding = last_prefix.map(|line| line.padding).unwrap_or_default();
+    let min_content = width.min(2);
+    let marker_width = message_prefix_width(prefix);
+    let mut left = padding.left.min(width);
+    let mut right = padding.right.min(width.saturating_sub(left));
+    if marker_width
+        .saturating_add(left)
+        .saturating_add(right)
+        .saturating_add(min_content)
+        > width
+    {
+        left = 0;
+        right = 0;
+    }
+    let keep_marker = marker_width.saturating_add(min_content) <= width;
+    if !keep_marker {
+        left = 0;
+        right = 0;
+    }
+    let reserved_marker = if keep_marker { marker_width } else { 0 };
+    let horizontal = left.saturating_add(right);
+    let body_width = width
+        .saturating_sub(reserved_marker)
+        .saturating_sub(horizontal)
+        .max(1);
+    let body = wrap_styled_text(text, body_width, &Token::new(tokens::MESSAGE_USER));
+    let (mut lines, start) = if keep_marker {
+        (
+            apply_message_prefix(prefix, body, true),
+            prefix.len().saturating_sub(1),
+        )
+    } else {
+        (body, 0)
+    };
+    for line in lines.iter_mut().skip(start) {
+        if background.is_some() {
+            line.background = background.clone();
+        }
+        line.padding = Padding::horizontal(left, right);
+    }
+    let top = padding.top.min(MAX_VERTICAL_ROWS);
+    let bottom = padding.bottom.min(MAX_VERTICAL_ROWS);
+    if top == 0 && bottom == 0 {
+        return lines;
+    }
+    let mut blank = StyledLine::default();
+    blank.padding = Padding::horizontal(left, right);
+    blank.background = background;
+    let mut out = Vec::with_capacity(lines.len() + top + bottom);
+    out.extend(std::iter::repeat_n(blank.clone(), top));
+    out.append(&mut lines);
+    out.extend(std::iter::repeat_n(blank, bottom));
+    out
+}
+
+fn assistant_call_lines(calls: &[crate::contracts::Call], width: usize) -> Vec<StyledLine> {
+    let mut lines = Vec::new();
+    for call in calls {
+        let args: String = call
+            .args
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .replace('\n', " ");
+        let line = StyledLine::new(vec![
+            styled_span("  → ", tokens::TOOL_RUNNING),
+            Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
+                .with_attributes(Attributes::bold()),
+            styled_span(" ", tokens::TOOL_ARGUMENT),
+            styled_span(args, tokens::TOOL_ARGUMENT),
+        ]);
+        lines.extend(wrap_styled_line(&line, width));
+    }
+    lines
+}
+
+/// Render one accepted record independently with its Markdown style and
+/// role prefixes. Assistant replies never reuse a live streaming attempt.
+pub fn render_record_styled_with_style(
+    record: &Record,
+    width: usize,
+    style: &markdown::MarkdownStyle,
+    prefixes: &MessagePrefixes,
+) -> Vec<StyledLine> {
+    match &record.entry {
+        Entry::Assistant(reply) => {
+            let mut lines =
+                render_assistant_markdown(&reply.text, width, style, &prefixes.assistant);
+            let body_width = message_body_width(width, &prefixes.assistant);
+            let calls = assistant_call_lines(&reply.calls, body_width);
+            lines.extend(apply_message_prefix(&prefixes.assistant, calls, false));
+            lines
+        }
+        Entry::User(text) => render_user_message(text, width, &prefixes.user),
+        _ => render_record_styled(record, width),
+    }
+}
+
+/// Render an accepted record with the selected Markdown style and the
+/// bundled role prefixes.
+pub fn render_record_styled_with_markdown(
+    record: &Record,
+    width: usize,
+    style: &markdown::MarkdownStyle,
+) -> Vec<StyledLine> {
+    render_record_styled_with_style(record, width, style, &MessagePrefixes::default())
+}
+
 /// Render one accepted history record as committed lines.
 pub fn render_record(record: &Record, width: usize) -> Vec<String> {
     match &record.entry {
@@ -369,6 +598,173 @@ fn wrap_prefixed(prefix: &str, text: &str, width: usize) -> Vec<String> {
         lines.push(prefix.to_string());
     }
     lines
+}
+
+/// Wrap multi-line text into default-token styled lines. Uses the same
+/// block/table layout as [`wrap_text`].
+pub fn wrap_styled_text(text: &str, width: usize, token: &Token) -> Vec<StyledLine> {
+    wrap_text(text, width)
+        .into_iter()
+        .map(|line| StyledLine::new(vec![Span::new(line, token.clone())]))
+        .collect()
+}
+
+fn styled_span(text: impl Into<String>, token: &str) -> Span {
+    Span::new(text, Token::new(token))
+}
+
+fn status_token(status: &Status) -> &'static str {
+    match status {
+        Status::Succeeded => tokens::TOOL_SUCCESS,
+        Status::Rejected => tokens::WARNING,
+        Status::Failed | Status::Cancelled => tokens::TOOL_ERROR,
+        Status::Unresolved => tokens::TEXT_MUTED,
+    }
+}
+
+fn wrap_styled_prefixed(
+    prefix: &str,
+    text: &str,
+    width: usize,
+    prefix_token: &str,
+    content_token: &str,
+) -> Vec<StyledLine> {
+    let indent = " ".repeat(display_width(prefix) + 1);
+    let mut lines = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        let styled = if index == 0 {
+            StyledLine::new(vec![
+                styled_span(format!("{prefix} "), prefix_token),
+                styled_span(line.to_string(), content_token),
+            ])
+        } else {
+            StyledLine::new(vec![
+                styled_span(indent.clone(), prefix_token),
+                styled_span(line.to_string(), content_token),
+            ])
+        };
+        lines.extend(wrap_styled_line(&styled, width));
+    }
+    if lines.is_empty() {
+        lines.push(StyledLine::new(vec![styled_span(
+            prefix.to_string(),
+            prefix_token,
+        )]));
+    }
+    lines
+}
+
+/// Structured record rendering: the same visible text as
+/// [`render_record`], with semantic spans for prefix, content, tools and
+/// child details.
+pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
+    match &record.entry {
+        Entry::User(text) => {
+            wrap_styled_prefixed("›", text, width, tokens::MESSAGE_USER, tokens::MESSAGE_USER)
+        }
+        Entry::Assistant(reply) => {
+            let mut lines =
+                wrap_styled_text(&reply.text, width, &Token::new(tokens::MESSAGE_ASSISTANT));
+            for call in &reply.calls {
+                let args: String = call
+                    .args
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+                    .replace('\n', " ");
+                let line = StyledLine::new(vec![
+                    styled_span("  → ", tokens::TOOL_RUNNING),
+                    Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
+                        .with_attributes(Attributes::bold()),
+                    styled_span(" ", tokens::TOOL_ARGUMENT),
+                    styled_span(args, tokens::TOOL_ARGUMENT),
+                ]);
+                lines.extend(wrap_styled_line(&line, width));
+            }
+            lines
+        }
+        Entry::Tool(outcome) => {
+            let word = match outcome.status {
+                Status::Succeeded => "✓",
+                Status::Rejected => "⊘",
+                Status::Failed => "✗",
+                Status::Cancelled => "✗",
+                Status::Unresolved => "?",
+            };
+            let content = outcome.content.replace('\n', " ");
+            let content: String = content.chars().take(160).collect();
+            let mut lines = wrap_styled_prefixed(
+                word,
+                &content,
+                width,
+                status_token(&outcome.status),
+                tokens::TEXT_PRIMARY,
+            );
+            for child in &outcome.children {
+                lines.extend(wrap_styled_prefixed(
+                    "  ↳",
+                    &child_summary(child),
+                    width,
+                    tokens::TEXT_MUTED,
+                    tokens::TOOL_NAME,
+                ));
+            }
+            lines
+        }
+        Entry::Extension(ext) => {
+            let line = StyledLine::new(vec![styled_span(
+                format!("· {}:{}", ext.owner, ext.kind),
+                tokens::TEXT_MUTED,
+            )]);
+            wrap_styled_line(&line, width)
+        }
+    }
+}
+
+/// Structured one-line call rendering. The visible text matches
+/// [`render_call`].
+pub fn render_call_styled(call: &CallActivity) -> StyledLine {
+    let (state, state_token) = match call.state {
+        crate::contracts::CallState::Provisional => ("…", tokens::TOOL_RUNNING),
+        crate::contracts::CallState::Accepted => ("→", tokens::ACCENT),
+        crate::contracts::CallState::Settled => ("✓", tokens::TOOL_SUCCESS),
+    };
+    let mut spans = vec![
+        styled_span(format!("{state} "), state_token),
+        Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
+            .with_attributes(Attributes::bold()),
+    ];
+    if let Some(parent) = &call.parent {
+        spans.push(styled_span(format!(" (in {parent})"), tokens::TEXT_MUTED));
+    }
+    match &call.outcome {
+        Some(outcome) => {
+            let content: String = outcome
+                .content
+                .replace('\n', " ")
+                .chars()
+                .take(80)
+                .collect();
+            spans.push(Span::new(
+                format!(": {content}"),
+                Token::new(status_token(&outcome.status)),
+            ));
+            if !outcome.children.is_empty() {
+                let children: Vec<String> = outcome.children.iter().map(child_summary).collect();
+                spans.push(styled_span(
+                    format!(" [children: {}]", children.join("; ")),
+                    tokens::TEXT_MUTED,
+                ));
+            }
+        }
+        None => {
+            if let Some(preview) = &call.preview {
+                let preview: String = preview.replace('\n', " ").chars().take(80).collect();
+                spans.push(styled_span(format!(" {preview}"), tokens::TOOL_ARGUMENT));
+            }
+        }
+    }
+    StyledLine::new(spans)
 }
 
 /// Human-readable status word for a compact child record.

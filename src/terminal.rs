@@ -15,14 +15,25 @@ pub mod frontend;
 pub use frontend::clock::{Clock, ManualClock, SystemClock};
 pub use frontend::core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
 pub use frontend::input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
-pub use frontend::loop_::{LoopConfig, run_terminal};
+pub use frontend::loop_::{LoopConfig, run_terminal, run_terminal_with_theme};
 pub use frontend::picker::{
     MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
 };
+pub use frontend::render::{render_call_styled, render_record_styled, wrap_styled_text};
 pub use frontend::session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
-pub use frontend::writer::{CaptureSink, OutputSink, RatatuiSink, TraceEntry, WriteKind};
+pub use frontend::styled::{
+    Alignment, Attributes, Border, BorderKind, Color, DefaultPalette, Padding, Palette,
+    ResolvedStyle, Rule, Span, StyledBlock, StyledLine, Token, TypedCell, TypedLine, display_width,
+    from_plain_lines, layout_styled_line, layout_styled_lines, rule_line, sanitize_styled_lines,
+    sanitize_text, to_plain_lines, tokens, wrap_styled_line,
+};
+pub use frontend::theme::{ColorCapability, ThemeCatalog, ThemePalette, ThemePicker, ThemeSession};
+pub use frontend::writer::{
+    CaptureSink, OutputSink, RatatuiSink, TraceEntry, TypedTraceEntry, WriteKind,
+};
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Run the real interactive terminal on stdout: raw mode, inline
@@ -80,6 +91,54 @@ where
     P: SessionPort + 'static,
     W: Write + Send + 'static,
 {
+    run_real_with_writer_and_theme(
+        port,
+        writer,
+        config,
+        startup_lines,
+        None,
+        ColorCapability::Ansi256,
+    )
+    .await
+}
+
+/// Production real-terminal launch with explicit theme preferences and
+/// terminal color capability. `main` passes its settings root and
+/// [`ColorCapability::from_env`]; tests inject a temporary root and a
+/// chosen capability without touching ambient preferences.
+pub async fn run_real_with_startup_lines_and_theme<P>(
+    port: Arc<P>,
+    config: LoopConfig,
+    startup_lines: Vec<String>,
+    settings_root: PathBuf,
+    capability: ColorCapability,
+) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+{
+    run_real_with_writer_and_theme(
+        port,
+        io::stdout(),
+        config,
+        &startup_lines,
+        Some(settings_root),
+        capability,
+    )
+    .await
+}
+
+pub async fn run_real_with_writer_and_theme<P, W>(
+    port: Arc<P>,
+    writer: W,
+    config: LoopConfig,
+    startup_lines: &[String],
+    settings_root: Option<PathBuf>,
+    capability: ColorCapability,
+) -> crate::contracts::ResultOf<()>
+where
+    P: SessionPort + 'static,
+    W: Write + Send + 'static,
+{
     let (width, height) = crossterm::terminal::size().unwrap_or((config.width, config.height));
     crossterm::terminal::enable_raw_mode()
         .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
@@ -90,7 +149,16 @@ where
         let sink = RatatuiSink::new_with_startup_lines(writer, config.height, startup_lines)
             .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
         let input = CrosstermInput::new();
-        run_terminal(port, input, sink, Arc::new(SystemClock), config).await
+        run_terminal_with_theme(
+            port,
+            input,
+            sink,
+            Arc::new(SystemClock),
+            config,
+            settings_root,
+            capability,
+        )
+        .await
     }
     .await;
     let _ = crossterm::terminal::disable_raw_mode();

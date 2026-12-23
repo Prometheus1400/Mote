@@ -38,24 +38,598 @@
 //!   exactly once — history pages never pass through the tracker.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::commands::{COMMAND_LOGIN, COMMAND_LOGOUT, COMMAND_MODEL, COMMAND_MODELS};
 
 use serde_json::json;
 
+use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
 use super::core::{Effect, TerminalCore};
 use super::input::{InputEvent, PointerInput, PointerKind};
-use super::views::{ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager};
-use crate::contracts::{CallActivity, ViewActionRegistration};
-use crate::extensions::host::Loaded;
+use super::session_port::SessionAppearance;
+use super::styled::{Alignment, Span, StyledLine, Token};
+use super::views::{
+    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_style_lines,
+};
+use crate::contracts::{CallActivity, Record, ViewActionRegistration};
+use crate::extensions::host::{Loaded, ResolvedStyle};
+
+/// Semantic tokens registered by the Phase 8A/8B contract. Style callbacks
+/// choose presentation tokens by these names; renderers resolve them through
+/// the active theme palette.
+pub fn valid_semantic_token(token: &str) -> bool {
+    matches!(
+        token,
+        "text.primary"
+            | "text.secondary"
+            | "text.muted"
+            | "accent"
+            | "success"
+            | "warning"
+            | "error"
+            | "composer.border"
+            | "composer.prompt"
+            | "composer.placeholder"
+            | "message.user"
+            | "message.assistant"
+            | "tool.name"
+            | "tool.argument"
+            | "tool.running"
+            | "tool.success"
+            | "tool.error"
+            | "diff.added"
+            | "diff.removed"
+            | "diff.addedBackground"
+            | "diff.removedBackground"
+            | "markdown.heading"
+            | "markdown.link"
+            | "markdown.code"
+            | "syntax.keyword"
+            | "syntax.string"
+            | "syntax.comment"
+            | "syntax.function"
+            | "syntax.type"
+    )
+}
 
 /// Owner of the bundled working/queue widgets (decision 0025).
 const STATUS_OWNER: &str = "bundled.status";
 
+/// Display-only facts available to the structured status/footer renderer.
+/// These never include prompt, reply or pending-input text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusDisplay {
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub context_window: Option<u64>,
+    pub context_used: Option<u64>,
+    pub active: bool,
+    pub phase: String,
+    pub elapsed_millis: u64,
+    pub queued_count: usize,
+}
+
+/// One field selected by a style for the footer. Rust owns its formatting and
+/// availability; Luau chooses the field list, order, labels and semantic tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusField {
+    Cwd,
+    Branch,
+    Provider,
+    Model,
+    Context,
+    Elapsed,
+    Queued,
+    Phase,
+}
+
+impl StatusField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatusField::Cwd => "cwd",
+            StatusField::Branch => "branch",
+            StatusField::Provider => "provider",
+            StatusField::Model => "model",
+            StatusField::Context => "context",
+            StatusField::Elapsed => "elapsed",
+            StatusField::Queued => "queued",
+            StatusField::Phase => "phase",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<StatusField> {
+        Some(match value {
+            "cwd" => StatusField::Cwd,
+            "branch" => StatusField::Branch,
+            "provider" => StatusField::Provider,
+            "model" => StatusField::Model,
+            "context" => StatusField::Context,
+            "elapsed" => StatusField::Elapsed,
+            "queued" => StatusField::Queued,
+            "phase" => StatusField::Phase,
+            _ => return None,
+        })
+    }
+
+    fn default_token(self) -> &'static str {
+        match self {
+            StatusField::Cwd => "text.secondary",
+            StatusField::Branch => "accent",
+            StatusField::Provider => "text.muted",
+            StatusField::Model => "text.secondary",
+            StatusField::Context => "text.muted",
+            StatusField::Elapsed => "accent",
+            StatusField::Queued => "warning",
+            StatusField::Phase => "text.secondary",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusItem {
+    pub field: StatusField,
+    pub token: String,
+    pub label: String,
+}
+
+impl StatusItem {
+    fn new(field: StatusField) -> StatusItem {
+        StatusItem {
+            field,
+            token: field.default_token().to_string(),
+            label: if field == StatusField::Branch {
+                "on ".to_string()
+            } else {
+                String::new()
+            },
+        }
+    }
+}
+
+/// Structured footer presentation returned by a style's `status` component.
+/// The legacy styled-line return remains supported for full replacements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusPresentation {
+    pub separator: String,
+    pub left: Vec<StatusItem>,
+    pub right: Vec<StatusItem>,
+}
+
+impl Default for StatusPresentation {
+    fn default() -> StatusPresentation {
+        StatusPresentation {
+            separator: " · ".to_string(),
+            left: vec![
+                StatusItem::new(StatusField::Cwd),
+                StatusItem::new(StatusField::Branch),
+            ],
+            right: vec![
+                StatusItem::new(StatusField::Provider),
+                StatusItem::new(StatusField::Model),
+                StatusItem::new(StatusField::Context),
+                StatusItem::new(StatusField::Elapsed),
+                StatusItem::new(StatusField::Queued),
+            ],
+        }
+    }
+}
+
+impl StatusPresentation {
+    pub fn from_json(value: &serde_json::Value) -> Result<StatusPresentation, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "status presentation must be an object".to_string())?;
+        let mut config = StatusPresentation::default();
+        if let Some(layout) = object.get("layout") {
+            let layout = layout
+                .as_str()
+                .ok_or_else(|| "status field 'layout' must be a string".to_string())?;
+            if layout != "split" {
+                return Err(format!(
+                    "status layout '{layout}' is not supported (expected 'split')"
+                ));
+            }
+        }
+        if let Some(separator) = object.get("separator") {
+            config.separator = separator
+                .as_str()
+                .ok_or_else(|| "status field 'separator' must be a string".to_string())?
+                .to_string();
+        }
+        if let Some(left) = object.get("left") {
+            config.left = parse_status_items(left, "left")?;
+        }
+        if let Some(right) = object.get("right") {
+            config.right = parse_status_items(right, "right")?;
+        }
+        if let Some(tokens) = object.get("tokens") {
+            let tokens = tokens
+                .as_object()
+                .ok_or_else(|| "status field 'tokens' must be an object".to_string())?;
+            for (name, value) in tokens {
+                let field = StatusField::parse(name)
+                    .ok_or_else(|| format!("status unknown field '{name}'"))?;
+                let token = value
+                    .as_str()
+                    .ok_or_else(|| format!("status token '{name}' must be a string"))?;
+                if !valid_semantic_token(token) {
+                    return Err(format!(
+                        "status token '{name}' references unknown token '{token}'"
+                    ));
+                }
+                for item in config
+                    .left
+                    .iter_mut()
+                    .chain(config.right.iter_mut())
+                    .filter(|item| item.field == field)
+                {
+                    item.token = token.to_string();
+                }
+            }
+        }
+        if let Some(labels) = object.get("labels") {
+            let labels = labels
+                .as_object()
+                .ok_or_else(|| "status field 'labels' must be an object".to_string())?;
+            for (name, value) in labels {
+                let field = StatusField::parse(name)
+                    .ok_or_else(|| format!("status unknown field '{name}'"))?;
+                let label = value
+                    .as_str()
+                    .ok_or_else(|| format!("status label '{name}' must be a string"))?;
+                for item in config
+                    .left
+                    .iter_mut()
+                    .chain(config.right.iter_mut())
+                    .filter(|item| item.field == field)
+                {
+                    item.label = label.to_string();
+                }
+            }
+        }
+        Ok(config)
+    }
+}
+
+fn parse_status_items(value: &serde_json::Value, side: &str) -> Result<Vec<StatusItem>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("status field '{side}' must be an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let mut parsed = match item {
+            serde_json::Value::String(name) => {
+                let field = StatusField::parse(name)
+                    .ok_or_else(|| format!("status {side}[{index}] has unknown field '{name}'"))?;
+                StatusItem::new(field)
+            }
+            serde_json::Value::Object(fields) => {
+                let name = fields
+                    .get("field")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| format!("status {side}[{index}] needs string 'field'"))?;
+                let field = StatusField::parse(name)
+                    .ok_or_else(|| format!("status {side}[{index}] has unknown field '{name}'"))?;
+                let mut item = StatusItem::new(field);
+                if let Some(label) = fields.get("label") {
+                    item.label = label
+                        .as_str()
+                        .ok_or_else(|| format!("status {side}[{index}] label must be a string"))?
+                        .to_string();
+                }
+                if let Some(token) = fields.get("token") {
+                    let token = token
+                        .as_str()
+                        .ok_or_else(|| format!("status {side}[{index}] token must be a string"))?;
+                    if !valid_semantic_token(token) {
+                        return Err(format!(
+                            "status {side}[{index}] references unknown token '{token}'"
+                        ));
+                    }
+                    item.token = token.to_string();
+                }
+                item
+            }
+            _ => {
+                return Err(format!(
+                    "status {side}[{index}] must be a field name or object"
+                ));
+            }
+        };
+        if parsed.label.is_empty() && parsed.field == StatusField::Branch {
+            parsed.label = "on ".to_string();
+        }
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+/// Parse the `status` component result: structured footer choices or legacy
+/// styled lines. An empty table stays a no-op legacy component.
+pub fn parse_status_style(value: &serde_json::Value) -> Result<StatusStyle, String> {
+    let structured = value.as_object().is_some_and(|object| {
+        ["layout", "separator", "left", "right", "tokens", "labels"]
+            .iter()
+            .any(|key| object.contains_key(*key))
+    });
+    if structured {
+        StatusPresentation::from_json(value).map(StatusStyle::Structured)
+    } else {
+        parse_style_lines(value).map(StatusStyle::Legacy)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatusStyle {
+    Structured(StatusPresentation),
+    Legacy(Vec<StyledLine>),
+}
+
+fn compact_count(value: u64) -> String {
+    if value >= 1_000_000 {
+        let tenths = value / 100_000;
+        if tenths % 10 == 0 {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if value >= 1_000 {
+        let tenths = value / 100;
+        if tenths % 10 == 0 {
+            format!("{}k", tenths / 10)
+        } else {
+            format!("{}.{}k", tenths / 10, tenths % 10)
+        }
+    } else {
+        value.to_string()
+    }
+}
+
+fn format_elapsed(elapsed_millis: u64) -> String {
+    let millis = elapsed_millis.max(0);
+    if millis < 60_000 {
+        format!("{}.{}s", millis / 1000, (millis % 1000) / 100)
+    } else {
+        let seconds = millis / 1000;
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    }
+}
+
+fn status_field_text(field: StatusField, display: &StatusDisplay) -> Option<String> {
+    match field {
+        StatusField::Cwd => display.cwd.clone().filter(|text| !text.is_empty()),
+        StatusField::Branch => display.branch.clone().filter(|text| !text.is_empty()),
+        StatusField::Provider => display.provider.clone().filter(|text| !text.is_empty()),
+        StatusField::Model => display.model.clone().filter(|text| !text.is_empty()),
+        StatusField::Context => match (display.context_window, display.context_used) {
+            (Some(window), Some(used)) if window > 0 => {
+                let percent = used.saturating_mul(100) / window;
+                Some(format!("{percent}% context"))
+            }
+            (Some(window), _) if window > 0 => Some(format!("{} window", compact_count(window))),
+            (_, Some(used)) => Some(format!("{} used", compact_count(used))),
+            _ => None,
+        },
+        StatusField::Elapsed if display.active => Some(format_elapsed(display.elapsed_millis)),
+        StatusField::Elapsed => None,
+        StatusField::Queued if display.queued_count > 0 => {
+            Some(format!("{} queued", display.queued_count))
+        }
+        StatusField::Queued => None,
+        StatusField::Phase if display.active && !display.phase.is_empty() => {
+            Some(display.phase.clone())
+        }
+        StatusField::Phase => None,
+    }
+}
+
+fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
+    let Some(value) = status_field_text(item.field, display) else {
+        return Vec::new();
+    };
+    let text = format!(
+        "{}{}",
+        super::styled::sanitize_text(&item.label),
+        super::styled::sanitize_text(&value)
+    );
+    vec![Span::new(text, Token::new(item.token.clone()))]
+}
+
+/// Pure Rust footer layout: style selects fields/order/tokens, Rust formats
+/// available display data, measures, aligns and clips to the terminal width.
+/// Fields that are unknown or do not apply are omitted rather than invented.
+pub fn render_status_frame(
+    presentation: &StatusPresentation,
+    display: &StatusDisplay,
+    width: usize,
+) -> Vec<StyledLine> {
+    let width = width.max(1);
+    let separator = super::styled::sanitize_text(&presentation.separator);
+    let build_side = |items: &[StatusItem]| -> Vec<Span> {
+        let mut spans = Vec::new();
+        for item in items {
+            let item_spans = status_item_spans(item, display);
+            if item_spans.is_empty() {
+                continue;
+            }
+            if !spans.is_empty() && !separator.is_empty() {
+                spans.push(Span::new(separator.clone(), Token::new("text.muted")));
+            }
+            spans.extend(item_spans);
+        }
+        spans
+    };
+    let left = build_side(&presentation.left);
+    let right = build_side(&presentation.right);
+    if left.is_empty() && right.is_empty() {
+        return Vec::new();
+    }
+    let spans_width = |spans: &[Span]| -> usize {
+        spans
+            .iter()
+            .map(|span| super::styled::display_width(&span.text))
+            .sum()
+    };
+    let left_width = spans_width(&left);
+    let right_width = spans_width(&right);
+    if left.is_empty() {
+        let pad = width.saturating_sub(right_width);
+        let mut spans = Vec::new();
+        if pad > 0 {
+            spans.push(Span::new(" ".repeat(pad), Token::new("text.muted")));
+        }
+        spans.extend(right);
+        return vec![clip_footer_line(
+            StyledLine::new(spans).with_alignment(Alignment::Left),
+            width,
+        )];
+    }
+    if right.is_empty() || left_width + 1 + right_width > width {
+        let mut rows = vec![clip_footer_line(
+            StyledLine::new(left).with_alignment(Alignment::Left),
+            width,
+        )];
+        if !right.is_empty() {
+            rows.push(clip_footer_line(
+                StyledLine::new(right).with_alignment(Alignment::Left),
+                width,
+            ));
+        }
+        return rows;
+    }
+    let gap = width.saturating_sub(left_width + right_width).max(1);
+    let mut spans = left;
+    spans.push(Span::new(" ".repeat(gap), Token::new("text.muted")));
+    spans.extend(right);
+    vec![clip_footer_line(
+        StyledLine::new(spans).with_alignment(Alignment::Left),
+        width,
+    )]
+}
+
+fn clip_footer_line(line: StyledLine, width: usize) -> StyledLine {
+    let mut used = 0usize;
+    let mut spans = Vec::new();
+    'outer: for span in line.spans {
+        let mut text = String::new();
+        for ch in span.text.chars() {
+            use unicode_width::UnicodeWidthChar as _;
+            let w = if ch.is_control() {
+                1
+            } else {
+                ch.width().unwrap_or(0)
+            };
+            if w > 0 && used + w > width {
+                if !text.is_empty() {
+                    spans.push(Span {
+                        text,
+                        ..span.clone()
+                    });
+                }
+                break 'outer;
+            }
+            used += w;
+            text.push(ch);
+        }
+        if !text.is_empty() {
+            spans.push(Span { text, ..span });
+        }
+    }
+    StyledLine { spans, ..line }
+}
+
+/// Last resolved style for one host revision and selection. Resolution walks
+/// the inheritance chain once; spinner ticks and ordinary redraws reuse it.
+enum CachedStyle {
+    Ready(ResolvedStyle),
+    Fallback { style: ResolvedStyle, error: String },
+    Failed(String),
+}
+
+/// Inputs that can change the rendered footer. The spinner tick counter is
+/// deliberately absent: spinner animation belongs to the independent status
+/// widget, so ticks reuse the resolved style and previous footer output.
+#[derive(Clone, PartialEq, Eq)]
+struct StyleStatusKey {
+    revision: u64,
+    selected: Option<String>,
+    style: String,
+    theme: String,
+    width: usize,
+    height: usize,
+    active: bool,
+    phase: String,
+    step: u64,
+    attempt: u64,
+    viewer: bool,
+    status_widgets: bool,
+    appearance: SessionAppearance,
+    queued_count: usize,
+}
+
+#[derive(Clone)]
+struct StyleStatusSnapshot {
+    width: usize,
+    height: usize,
+    active: bool,
+    phase: String,
+    step: u64,
+    attempt: u64,
+    viewer: bool,
+    appearance: SessionAppearance,
+    queued_count: usize,
+    elapsed_millis: u64,
+}
+
+impl StyleStatusSnapshot {
+    fn display(&self) -> StatusDisplay {
+        StatusDisplay {
+            cwd: self.appearance.cwd.clone(),
+            branch: self.appearance.branch.clone(),
+            provider: self.appearance.provider.clone(),
+            model: self.appearance.model.clone(),
+            context_window: self.appearance.context_window,
+            context_used: self.appearance.context_used,
+            active: self.active,
+            phase: self.phase.clone(),
+            elapsed_millis: self.elapsed_millis,
+            queued_count: self.queued_count,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum CachedStatusOutput {
+    Structured(StatusPresentation),
+    Lines(Vec<StyledLine>),
+}
+
 pub struct UiBridge {
     views: ViewManager,
     host: Option<Arc<Loaded>>,
+    /// Theme identifier passed to view render callbacks and included in their
+    /// cache key. Updated by the session's appearance selection.
+    theme: String,
+    /// `(style_revision, selected_style, resolved)` for the current host.
+    style_cache: Option<(u64, Option<String>, CachedStyle)>,
+    /// Structured footer rows rendered BELOW the composer by
+    /// [`UiBridge::compose_live_frame`]. Independent status widgets stay in
+    /// the above-composer view frame.
+    style_rows: Vec<StyledLine>,
+    style_status_key: Option<StyleStatusKey>,
+    status_output: Option<CachedStatusOutput>,
+    last_style_diagnostic: Option<String>,
+    appearance: SessionAppearance,
+    /// Monotonic clock shared with the terminal loop's scheduler. Work
+    /// elapsed time is measured from the turn becoming active, not derived
+    /// from an assumed spinner tick interval.
+    clock: Arc<dyn Clock>,
+    work_started: Option<Instant>,
+    last_work_active: bool,
     /// Set whenever something that can change a view's inputs
     /// happened (key, live event, tick, resize, refresh wake,
     /// host change). While clean and idle, `refresh` is a no-op
@@ -74,10 +648,89 @@ impl UiBridge {
         UiBridge {
             views: ViewManager::new(),
             host: None,
+            theme: String::new(),
+            style_cache: None,
+            style_rows: Vec::new(),
+            style_status_key: None,
+            status_output: None,
+            last_style_diagnostic: None,
+            appearance: SessionAppearance::default(),
+            clock: Arc::new(SystemClock),
+            work_started: None,
+            last_work_active: false,
             dirty: false,
             drawn: None,
             frame: ViewFrame::default(),
         }
+    }
+
+    /// Select the theme identifier used for view callbacks and view cache
+    /// invalidation. Changing it marks the bridge dirty so the next refresh
+    /// re-renders views with the new theme.
+    pub fn set_theme(&mut self, name: &str) {
+        if self.theme != name {
+            self.theme = name.to_string();
+            self.dirty = true;
+        }
+    }
+
+    pub fn theme(&self) -> &str {
+        &self.theme
+    }
+
+    /// Use the same clock as the terminal loop. Tests inject a manual clock;
+    /// elapsed work is always measured from the real active-turn timestamp.
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.clock = clock;
+        self.work_started = None;
+        self.last_work_active = false;
+        self.dirty = true;
+    }
+
+    /// Supply cached, display-safe appearance metadata from the session port.
+    /// The loop calls this before refresh; equality avoids redraws when the
+    /// directory, branch, model or known context facts did not change.
+    pub fn set_appearance(&mut self, appearance: SessionAppearance) {
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            self.dirty = true;
+        }
+    }
+
+    pub fn appearance(&self) -> &SessionAppearance {
+        &self.appearance
+    }
+
+    /// Typed footer rows for the last refresh, intended to be rendered below
+    /// the composer. Empty when the active style has no status presentation.
+    pub fn footer_rows(&self) -> &[StyledLine] {
+        &self.style_rows
+    }
+
+    /// Compose the current live frame with the styled footer placed BELOW the
+    /// composer/menu area. Until the loop calls this helper (or appends
+    /// [`UiBridge::footer_rows`] itself), the core's own live frame remains
+    /// unchanged.
+    pub fn compose_live_frame(&self, core: &TerminalCore) -> Vec<StyledLine> {
+        let mut frame = core.live_frame_styled();
+        if self.style_rows.is_empty() {
+            return frame;
+        }
+        let height = core.height().max(1);
+        let footer = &self.style_rows;
+        // Reserve room for the footer and the active input line; oversized
+        // upper output drops first, preserving the composer and footer.
+        let max_above = height.saturating_sub(footer.len()).max(0);
+        if frame.len() > max_above {
+            let remove = frame.len() - max_above;
+            frame.drain(..remove);
+        }
+        frame.extend(footer.iter().cloned());
+        if frame.len() > height {
+            let remove = frame.len() - height;
+            frame.drain(..remove);
+        }
+        frame
     }
 
     pub fn has_host(&self) -> bool {
@@ -106,9 +759,18 @@ impl UiBridge {
             return;
         }
         self.views.invalidate_all();
+        self.views.reset_tool_style_cache();
         self.frame = ViewFrame::default();
         self.drawn = None;
         self.host = host;
+        self.style_cache = None;
+        self.style_rows.clear();
+        self.style_status_key = None;
+        self.status_output = None;
+        self.last_style_diagnostic = None;
+        core.set_footer_height(0);
+        self.work_started = None;
+        self.last_work_active = false;
         self.dirty = true;
         core.on_ui_host_changed();
         if self.host.is_none() {
@@ -148,7 +810,13 @@ impl UiBridge {
         let Some(loaded) = self.host.clone() else {
             return false;
         };
-        if !self.dirty && core.active_turn().is_none() {
+        let style_input_changed = match &self.style_cache {
+            Some((revision, selection, _)) => {
+                *revision != loaded.style_revision() || *selection != loaded.selected_style()
+            }
+            None => true,
+        };
+        if !self.dirty && !style_input_changed && core.active_turn().is_none() {
             // No Luau callbacks while clean and idle — but the
             // pure-Rust tracker rows are still synced, so seeded
             // or just-closed tool groups never hide behind the
@@ -170,16 +838,57 @@ impl UiBridge {
                 }),
             )
             .with_data(queue_key, json!({ "pending_input": core.pending_input() }));
+        let mut input = input;
+        input.theme = self.theme.clone();
         let frame = self.views.update(&loaded, &input).await;
         let status_owned = frame
             .views
             .iter()
             .any(|view| view.key.owner == STATUS_OWNER);
+        let active = core.active_turn().is_some();
+        let now = self.clock.now();
+        if active {
+            if !self.last_work_active {
+                self.work_started = Some(now);
+            }
+            self.last_work_active = true;
+        } else {
+            self.work_started = None;
+            self.last_work_active = false;
+        }
+        let elapsed_millis = self
+            .work_started
+            .map(|started| {
+                now.duration_since(started)
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64
+            })
+            .unwrap_or(0);
+        let snapshot = StyleStatusSnapshot {
+            width: core.width(),
+            height: core.height(),
+            active,
+            phase: core.phase_label().to_string(),
+            step: core.step(),
+            attempt: core.attempt(),
+            viewer: core.viewer().is_some(),
+            appearance: self.appearance.clone(),
+            queued_count: core.pending_input().len(),
+            elapsed_millis,
+        };
+        let style_warning = self
+            .refresh_style_status(&loaded, snapshot, status_owned)
+            .await;
+        core.set_footer_height(self.style_rows.len());
         core.set_external_widgets(status_owned);
         self.frame = frame;
         self.sync_above_rows(core);
-        if !self.frame.warnings.is_empty() {
-            let warnings = self.frame.warnings.join("; ");
+        let mut warnings = std::mem::take(&mut self.frame.warnings);
+        if let Some(warning) = style_warning {
+            warnings.push(warning);
+        }
+        if !warnings.is_empty() {
+            let warnings = warnings.join("; ");
             // Surface render failures without hiding a turn in
             // progress behind them more than once per frame.
             let _ = core.set_status(warnings);
@@ -188,18 +897,209 @@ impl UiBridge {
         true
     }
 
+    fn note_style_error(
+        &mut self,
+        loaded: &Loaded,
+        owner: Option<&str>,
+        message: String,
+    ) -> Option<String> {
+        if self.last_style_diagnostic.as_deref() == Some(message.as_str()) {
+            return None;
+        }
+        loaded.report_diagnostic(owner, message.clone());
+        self.last_style_diagnostic = Some(message.clone());
+        Some(message)
+    }
+
+    /// Resolve the selected style through the host cache seam (falling back to
+    /// the bundled `default` style on a missing/broken selection), invoke its
+    /// `status` component with structured read-only context, and keep the typed
+    /// styled lines as the live footer. Widgets and editor state are untouched.
+    async fn refresh_style_status(
+        &mut self,
+        loaded: &Loaded,
+        snapshot: StyleStatusSnapshot,
+        status_owned: bool,
+    ) -> Option<String> {
+        let revision = loaded.style_revision();
+        let selected = loaded.selected_style();
+        if selected.is_none() && !loaded.has_registered_styles() {
+            self.style_cache = None;
+            self.style_rows.clear();
+            self.style_status_key = None;
+            self.status_output = None;
+            return None;
+        }
+        let hit = self
+            .style_cache
+            .as_ref()
+            .is_some_and(|(rev, sel, _)| *rev == revision && *sel == selected);
+        if !hit {
+            let wanted = selected.clone().unwrap_or_else(|| "default".to_string());
+            let cached = match loaded.resolve_style(&wanted) {
+                Ok(style) => CachedStyle::Ready(style),
+                Err(error) => {
+                    let message = format!("style '{wanted}' could not be loaded: {error}");
+                    if wanted != "default" {
+                        match loaded.resolve_style("default") {
+                            Ok(style) => CachedStyle::Fallback {
+                                style,
+                                error: message,
+                            },
+                            Err(default_error) => CachedStyle::Failed(format!(
+                                "{message}; default style unavailable: {default_error}"
+                            )),
+                        }
+                    } else {
+                        CachedStyle::Failed(message)
+                    }
+                }
+            };
+            self.style_cache = Some((revision, selected.clone(), cached));
+            self.status_output = None;
+        }
+        let mut warning = None;
+        let is_fallback;
+        match self.style_cache.as_ref() {
+            Some((_, _, CachedStyle::Failed(error))) => {
+                warning = self.note_style_error(loaded, None, error.clone());
+                self.style_rows = fallback_style_rows();
+                self.status_output = None;
+                return warning;
+            }
+            Some((_, _, CachedStyle::Fallback { error, .. })) => {
+                warning = self.note_style_error(loaded, None, error.clone());
+                is_fallback = true;
+            }
+            _ => is_fallback = false,
+        }
+        let (style_name, component) = match self.style_cache.as_ref() {
+            Some((_, _, CachedStyle::Ready(style) | CachedStyle::Fallback { style, .. })) => {
+                (style.name.clone(), style.components.get("status").cloned())
+            }
+            _ => {
+                self.style_rows = fallback_style_rows();
+                self.status_output = None;
+                return warning;
+            }
+        };
+        let Some(component) = component else {
+            self.style_rows = if is_fallback {
+                fallback_style_rows()
+            } else {
+                Vec::new()
+            };
+            self.style_status_key = None;
+            self.status_output = None;
+            return warning;
+        };
+        let key = StyleStatusKey {
+            revision,
+            selected: selected.clone(),
+            style: style_name.clone(),
+            theme: self.theme.clone(),
+            width: snapshot.width,
+            height: snapshot.height,
+            active: snapshot.active,
+            phase: snapshot.phase.clone(),
+            step: snapshot.step,
+            attempt: snapshot.attempt,
+            viewer: snapshot.viewer,
+            status_widgets: status_owned,
+            appearance: snapshot.appearance.clone(),
+            queued_count: snapshot.queued_count,
+        };
+        let key_matches = self.style_status_key.as_ref() == Some(&key);
+        if !key_matches || self.status_output.is_none() {
+            // The callback receives display state only. Prompt/reply text,
+            // pending-input contents and time-varying tick state stay out of
+            // style callbacks; structured status fields render in Rust.
+            let arg = json!({
+                "surface": "status",
+                "width": snapshot.width,
+                "height": snapshot.height,
+                "theme": self.theme,
+                "style": style_name,
+                "active": key.active,
+                "phase": key.phase,
+                "step": key.step,
+                "attempt": key.attempt,
+                "viewer": key.viewer,
+                "status_widgets": key.status_widgets,
+                "cwd": snapshot.appearance.cwd,
+                "branch": snapshot.appearance.branch,
+                "provider": snapshot.appearance.provider,
+                "model": snapshot.appearance.model,
+                "context_window": snapshot.appearance.context_window,
+                "context_used": snapshot.appearance.context_used,
+                "queued_count": snapshot.queued_count,
+            });
+            let owner = component.owner().map(str::to_string);
+            let result = loaded
+                .invoke_style_component(&component, vec![arg], None)
+                .await;
+            self.style_status_key = Some(key);
+            self.status_output = None;
+            match result {
+                Ok(value) => match parse_status_style(&value) {
+                    Ok(StatusStyle::Structured(presentation)) => {
+                        self.status_output = Some(CachedStatusOutput::Structured(presentation));
+                    }
+                    Ok(StatusStyle::Legacy(lines)) => {
+                        self.status_output = Some(CachedStatusOutput::Lines(lines));
+                    }
+                    Err(error) => {
+                        let message =
+                            format!("style '{style_name}' status returned invalid data: {error}");
+                        if let Some(new_warning) =
+                            self.note_style_error(loaded, owner.as_deref(), message)
+                        {
+                            warning = Some(new_warning);
+                        }
+                        self.status_output = Some(CachedStatusOutput::Lines(fallback_style_rows()));
+                    }
+                },
+                Err(fault) => {
+                    let message = format!("style '{style_name}' status failed: {fault:?}");
+                    if let Some(new_warning) =
+                        self.note_style_error(loaded, owner.as_deref(), message)
+                    {
+                        warning = Some(new_warning);
+                    }
+                    self.status_output = Some(CachedStatusOutput::Lines(fallback_style_rows()));
+                }
+            }
+        }
+        let display = snapshot.display();
+        let rendered = match self.status_output.as_ref() {
+            Some(CachedStatusOutput::Structured(presentation)) => {
+                render_status_frame(presentation, &display, snapshot.width)
+            }
+            Some(CachedStatusOutput::Lines(lines)) => lines.clone(),
+            None => Vec::new(),
+        };
+        self.style_rows = if is_fallback {
+            let mut rows = fallback_style_rows();
+            rows.extend(rendered);
+            rows
+        } else {
+            rendered
+        };
+        warning
+    }
+
     /// Fold the current tracker live rows plus the last frame's
     /// view rows into the core's above-composer area. The tracker
     /// rows are recomputed here (pure Rust) rather than trusting
     /// the frame splice, so they are correct even between view
     /// refreshes.
     fn sync_above_rows(&mut self, core: &mut TerminalCore) {
-        let mut rows = self.views.tool_live_rows();
+        let mut rows = self.views.tool_live_rows_styled();
         for view in &self.frame.views {
-            rows.extend(view.rows.iter().cloned());
+            rows.extend(view.styled_rows.iter().cloned());
         }
         core.set_external_tools(true);
-        core.set_above_composer_rows(rows);
+        core.set_above_composer_styled_rows(rows);
     }
 
     /// Route one input event through the 6B stages. `Some`
@@ -460,18 +1360,79 @@ impl UiBridge {
         self.views.on_tool_call(call)
     }
 
+    pub fn on_tool_call_styled(
+        &mut self,
+        call: CallActivity,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.views.on_tool_call_styled(call)
+    }
+
     pub fn seed_tool_calls(&mut self, calls: &[CallActivity]) {
         for call in calls {
             self.views.on_tool_call(call.clone());
         }
     }
 
+    /// Feed one recorded turn entry into the tool tracker so recorded call
+    /// arguments and outcomes can be paired and styled.
+    pub fn feed_tool_record(&mut self, record: &Record) -> bool {
+        self.views.feed_tool_record(record)
+    }
+
+    /// Keep active tool groups while discarding cached style headers.
+    pub fn reset_tool_style_cache(&mut self) {
+        self.views.reset_tool_style_cache();
+    }
+
+    pub async fn refresh_tool_style(&mut self, loaded: &Loaded) {
+        self.views.refresh_tool_style(loaded).await;
+    }
+
+    pub async fn drain_tool_live_rows_styled(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.views.drain_tool_live_rows_styled(loaded).await
+    }
+
+    pub async fn on_tool_separate_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        call: CallActivity,
+    ) -> Vec<StyledLine> {
+        self.views
+            .on_tool_separate_styled_loaded(loaded, call)
+            .await
+    }
+
+    pub async fn on_assistant_text_styled_loaded(
+        &mut self,
+        loaded: &Loaded,
+        text: &str,
+    ) -> Vec<StyledLine> {
+        self.views
+            .on_assistant_text_styled_loaded(loaded, text)
+            .await
+    }
+
+    pub async fn on_turn_end_styled_loaded(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
+        self.views.on_turn_end_styled_loaded(loaded).await
+    }
+
     pub fn on_assistant_text(&mut self, text: &str) -> Vec<String> {
         self.views.on_assistant_text(text)
     }
 
+    pub fn on_assistant_text_styled(
+        &mut self,
+        text: &str,
+    ) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.views.on_assistant_text_styled(text)
+    }
+
     pub fn on_turn_end(&mut self) -> Vec<String> {
         self.views.on_turn_end()
+    }
+
+    pub fn on_turn_end_styled(&mut self) -> Vec<crate::terminal::frontend::styled::StyledLine> {
+        self.views.on_turn_end_styled()
     }
 }
 
@@ -479,6 +1440,16 @@ impl Default for UiBridge {
     fn default() -> UiBridge {
         UiBridge::new()
     }
+}
+
+fn fallback_style_rows() -> Vec<StyledLine> {
+    vec![StyledLine::new(vec![
+        Span::new("⚠ ", "error".into()),
+        Span::new(
+            "style unavailable — showing plain status",
+            "text.muted".into(),
+        ),
+    ])]
 }
 
 fn tie_warning(key: &str, actions: &[ViewActionRegistration]) -> String {

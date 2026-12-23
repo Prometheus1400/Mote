@@ -24,14 +24,21 @@ use crate::contracts::{
     Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::providers::catalog::management::ModelKey;
-use crate::terminal::frontend::composer::{Composer, KeyStroke};
+use crate::terminal::frontend::composer::{Composer, ComposerStyle, KeyStroke};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::picker::{
-    MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
+    MaskedPrompt, ModelPicker, PickerStyle, ProviderActionReply, ProviderOverview, SecretInput,
+    masked_prompt_frame, model_label,
 };
+use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::{
-    fault_label, render_call, render_record, stable_prefix_len, wrap_line, wrap_text,
+    MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
+    render_assistant_markdown, render_call_styled, render_record_styled_with_style, wrap_line,
 };
+use crate::terminal::frontend::styled::{
+    self, Attributes, Span, StyledLine, Token, to_plain_lines, tokens,
+};
+use crate::terminal::frontend::theme::ThemePicker;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub const VIEWER_PAGE: usize = MAX_PAGE_ENTRIES;
@@ -75,6 +82,16 @@ pub enum Effect {
         name: String,
         args: Vec<String>,
         draft: String,
+    },
+    /// Open the interactive `/theme` picker. The loop supplies the shared
+    /// registry's names and the active theme.
+    ThemeOpen,
+    ThemePreview {
+        name: String,
+    },
+    ThemeCancel,
+    ThemeConfirm {
+        name: String,
     },
     /// Fetch the selected command definitions for discovery and
     /// completion (sent on attach).
@@ -187,10 +204,9 @@ type PreviewKey = (TurnId, u64, u64);
 /// during catch-up prints only the suffix beyond `printed_source`;
 /// unrelated history is never sliced by it, and it is dropped when
 /// catch-up completes without a match.
-#[derive(Clone, Debug)]
 struct RetainedPrinted {
     text: String,
-    printed_source: usize,
+    stream: MarkdownStream,
 }
 
 /// Keys that reach the native provider layer even when an extension UI
@@ -221,7 +237,13 @@ pub struct TerminalCore {
     /// the bridge's tool tracker already owns. Catch-up page
     /// records are never tracker-owned, so historical calls are
     /// never lost to suppression.
-    buffered: BTreeMap<Pos, (Record, bool)>,
+    buffered: BTreeMap<Pos, (Record, bool, bool)>,
+    /// Per-position rendered rows prepared for buffered live records
+    /// (for example catch-up tool summaries prepared before flushing).
+    buffered_rendered: HashMap<Pos, Vec<StyledLine>>,
+    /// Rows rendered for unresolved calls after all buffered live records
+    /// have been flushed (for example catch-up ending outside a turn).
+    buffered_tail_rendered: Vec<StyledLine>,
     active_turn: Option<TurnId>,
     phase_label: String,
     step: u64,
@@ -239,6 +261,14 @@ pub struct TerminalCore {
     preview_key: Option<PreviewKey>,
     /// Byte offset into `partial` already committed to scrollback.
     printed_source: usize,
+    markdown_style: MarkdownStyle,
+    message_prefixes: MessagePrefixes,
+    markdown: MarkdownStream,
+    markdown_live: Vec<StyledLine>,
+    /// Optional structured/legacy composer and picker styles from the
+    /// active Luau style. `None` keeps the shipped plain presentation.
+    composer_style: Option<ComposerStyle>,
+    picker_style: Option<PickerStyle>,
     /// Printed stable prefix retained across a reattach whose
     /// snapshot does not carry the tracked preview key. See
     /// [`RetainedPrinted`].
@@ -252,10 +282,18 @@ pub struct TerminalCore {
     /// Rows supplied by the UI bridge (live tool-group rows plus
     /// registered view rows) drawn immediately above the prompt.
     above_composer: Vec<String>,
+    above_composer_styled: Vec<StyledLine>,
+    /// Structured lines emitted alongside the compatibility `Effect`
+    /// rows. The loop drains them when the matching effect runs.
+    styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
+    styled_viewers: std::cell::RefCell<Vec<Vec<StyledLine>>>,
+    styled_live: std::cell::RefCell<Option<Vec<StyledLine>>>,
     /// True while the bridge's bundled.status views own the
     /// working and queue rows: the core suppresses its own copies
     /// so no widget is ever drawn twice (decision 0025).
     external_widgets: bool,
+    /// Rows reserved below the composer by the UI bridge's styled footer.
+    footer_height: usize,
     /// True while the bridge's tool-group tracker owns call rows
     /// (live and committed): the core suppresses its per-call
     /// lines (decision 0020).
@@ -277,9 +315,16 @@ pub struct TerminalCore {
     invoking: Option<(String, Vec<String>)>,
     viewer: Option<ViewerState>,
     next_viewer_id: u64,
+    viewer_pending_page_down: bool,
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
+    /// Native theme picker; while open it owns keyboard input without
+    /// touching the composer draft or the active turn.
+    theme_picker: Option<ThemePicker>,
+    /// Last name sent to the loop for live preview, to avoid duplicate
+    /// palette swaps on unrelated keys.
+    theme_previewed: Option<String>,
     /// Native masked `/login` prompt; secrets never reach the draft.
     masked: Option<MaskedPrompt>,
     spinner_frame: usize,
@@ -298,6 +343,8 @@ impl TerminalCore {
             catchup_through: None,
             paging_done: false,
             buffered: BTreeMap::new(),
+            buffered_rendered: HashMap::new(),
+            buffered_tail_rendered: Vec::new(),
             active_turn: None,
             phase_label: "idle".to_string(),
             step: 0,
@@ -312,10 +359,21 @@ impl TerminalCore {
             calls: Vec::new(),
             preview_key: None,
             printed_source: 0,
+            markdown_style: MarkdownStyle::default(),
+            message_prefixes: MessagePrefixes::default(),
+            markdown: MarkdownStream::new(MarkdownStyle::default()),
+            markdown_live: Vec::new(),
+            composer_style: None,
+            picker_style: None,
             retained_printed: None,
             composer: Composer::new(),
             above_composer: Vec::new(),
+            above_composer_styled: Vec::new(),
+            styled_commits: std::cell::RefCell::new(Vec::new()),
+            styled_viewers: std::cell::RefCell::new(Vec::new()),
+            styled_live: std::cell::RefCell::new(None),
             external_widgets: false,
+            footer_height: 0,
             external_tools: false,
             tracker_active: false,
             last_above_start: std::cell::Cell::new(None),
@@ -324,7 +382,10 @@ impl TerminalCore {
             invoking: None,
             viewer: None,
             next_viewer_id: 0,
+            viewer_pending_page_down: false,
             picker: None,
+            theme_picker: None,
+            theme_previewed: None,
             masked: None,
             spinner_frame: 0,
             quit: false,
@@ -365,7 +426,19 @@ impl TerminalCore {
     /// True while a native provider modal owns input (and must bypass
     /// the extension UI bridge so real keys reach it).
     pub fn provider_modal_active(&self) -> bool {
-        self.picker.is_some() || self.masked.is_some()
+        self.picker.is_some() || self.masked.is_some() || self.theme_picker.is_some()
+    }
+
+    /// The open theme picker, for focused tests and rendering.
+    pub fn theme_picker(&self) -> Option<&ThemePicker> {
+        self.theme_picker.as_ref()
+    }
+
+    /// Open `/theme` over an explicit registry snapshot while leaving the
+    /// composer draft, focus and session untouched.
+    pub fn open_theme_picker(&mut self, names: Vec<String>, current: &str) {
+        self.theme_picker = Some(ThemePicker::new(names, current));
+        self.theme_previewed = Some(current.to_string());
     }
 
     pub fn draft(&self) -> &str {
@@ -396,7 +469,19 @@ impl TerminalCore {
     }
 
     pub fn phase_label(&self) -> &str {
-        &self.phase_label
+        if self.active_turn.is_some() && self.phase_label == "idle" {
+            "working"
+        } else {
+            &self.phase_label
+        }
+    }
+
+    pub fn markdown_style(&self) -> &MarkdownStyle {
+        &self.markdown_style
+    }
+
+    pub fn message_prefixes(&self) -> &MessagePrefixes {
+        &self.message_prefixes
     }
 
     pub fn step(&self) -> u64 {
@@ -444,6 +529,83 @@ impl TerminalCore {
         vec![self.live()]
     }
 
+    pub fn set_markdown_style(&mut self, style: MarkdownStyle) -> bool {
+        if self.markdown_style == style {
+            return false;
+        }
+        self.markdown_style = style.clone();
+        self.markdown.set_style(style);
+        self.refresh_markdown_live();
+        true
+    }
+
+    pub fn set_message_prefixes(&mut self, prefixes: MessagePrefixes) -> bool {
+        if self.message_prefixes == prefixes {
+            return false;
+        }
+        self.message_prefixes = prefixes;
+        self.refresh_markdown_live();
+        true
+    }
+
+    pub fn set_composer_style(&mut self, style: Option<ComposerStyle>) -> bool {
+        if self.composer_style == style {
+            return false;
+        }
+        self.composer_style = style;
+        true
+    }
+
+    pub fn set_picker_style(&mut self, style: Option<PickerStyle>) -> bool {
+        if self.picker_style == style {
+            return false;
+        }
+        self.picker_style = style;
+        true
+    }
+
+    fn assistant_prefix_started(&self) -> bool {
+        self.markdown.committed_offset() > 0
+            || self.printed_source > 0
+            || self.retained_printed.is_some()
+    }
+
+    fn reset_markdown_attempt(&mut self) {
+        self.markdown.reset();
+        self.markdown_live.clear();
+    }
+
+    fn refresh_markdown_live(&mut self) {
+        let live = if self.paging_done && !self.markdown.diverged() {
+            Some(self.markdown.live(&self.partial, self.width()))
+        } else {
+            None
+        };
+        self.set_markdown_live(live);
+    }
+
+    fn set_markdown_live(&mut self, live: Option<Vec<StyledLine>>) {
+        let prefix = &self.message_prefixes.assistant;
+        let started = self.assistant_prefix_started();
+        if self.paging_done && !self.markdown.diverged() {
+            self.markdown_live = apply_message_prefix(prefix, live.unwrap_or_default(), !started);
+            return;
+        }
+        let mut lines = Vec::new();
+        if self.markdown.diverged() {
+            let warning =
+                "⟳ preview diverged from printed blocks; final reply will be rendered in full";
+            lines.extend(self.wrap_role(warning, tokens::WARNING, self.width()));
+        }
+        let source = self.partial.trim_matches('\n');
+        if !source.trim().is_empty() {
+            let body_width = message_body_width(self.width(), prefix);
+            let body = markdown::render(source, body_width, &self.markdown_style);
+            lines.extend(apply_message_prefix(prefix, body, !started));
+        }
+        self.markdown_live = lines;
+    }
+
     /// The explicit interrupt path (decision 0051): when an
     /// interrupt action was invoked by the UI bridge, cancel the
     /// active turn. Without an active turn this is a no-op status.
@@ -464,6 +626,7 @@ impl TerminalCore {
         self.composer.menu_mut().close();
         self.composer.take_warnings();
         self.above_composer.clear();
+        self.above_composer_styled.clear();
         self.external_widgets = false;
         self.external_tools = false;
         self.tracker_active = false;
@@ -473,13 +636,25 @@ impl TerminalCore {
     /// Supply the bridge's above-composer rows (tool-group live
     /// rows and view rows) for the next live frame.
     pub fn set_above_composer_rows(&mut self, rows: Vec<String>) {
+        self.above_composer_styled = styled::from_plain_lines(&rows);
         self.above_composer = rows;
+    }
+
+    /// Supply structured above-composer rows from the extension bridge.
+    pub fn set_above_composer_styled_rows(&mut self, rows: Vec<StyledLine>) {
+        self.above_composer = to_plain_lines(&rows);
+        self.above_composer_styled = rows;
     }
 
     /// Toggle status-widget row ownership: with bundled.status
     /// live, the core stops drawing its own spinner/queue rows.
     pub fn set_external_widgets(&mut self, external: bool) {
         self.external_widgets = external;
+    }
+
+    /// Reserve rows below the live input for the UI bridge's styled footer.
+    pub fn set_footer_height(&mut self, rows: usize) {
+        self.footer_height = rows;
     }
 
     /// Toggle tool-group row ownership: with the bridge tracker
@@ -502,6 +677,12 @@ impl TerminalCore {
         self.last_above_start.get()
     }
 
+    /// The attached session identity, for tests and callers that need to
+    /// verify presentation changes do not switch or clear the session.
+    pub fn session_id(&self) -> Option<SessionId> {
+        self.session.clone()
+    }
+
     fn session_key(&self) -> Option<SessionId> {
         self.session.clone()
     }
@@ -517,7 +698,56 @@ impl TerminalCore {
     }
 
     fn live(&self) -> Effect {
-        Effect::Live(self.live_frame())
+        let styled = self.styled_live_frame();
+        let plain = to_plain_lines(&styled);
+        *self.styled_live.borrow_mut() = Some(styled);
+        Effect::Live(plain)
+    }
+
+    fn emit_commit(&self, styled: Vec<StyledLine>) -> Effect {
+        let plain = to_plain_lines(&styled);
+        self.styled_commits.borrow_mut().push(styled);
+        Effect::Commit(plain)
+    }
+
+    fn emit_viewer(&self) -> Effect {
+        let styled = self.styled_viewer_lines();
+        let plain = to_plain_lines(&styled);
+        self.styled_viewers.borrow_mut().push(styled);
+        Effect::Viewer(plain)
+    }
+
+    /// Drain the structured commit lines emitted by the next commit effect.
+    pub fn take_styled_commit(&self) -> Option<Vec<StyledLine>> {
+        let mut queue = self.styled_commits.borrow_mut();
+        (!queue.is_empty()).then(|| queue.remove(0))
+    }
+
+    /// Wrap and commit generated `/help` report lines as typed spans.
+    pub fn commit_help_report(&mut self, lines: &[String]) -> Effect {
+        let width = self.width();
+        let styled = lines
+            .iter()
+            .flat_map(|line| {
+                let row = StyledLine::new(vec![Span::new(
+                    line.clone(),
+                    Token::new(tokens::TEXT_PRIMARY),
+                )]);
+                styled::wrap_styled_line(&row, width)
+            })
+            .collect();
+        self.emit_commit(styled)
+    }
+
+    /// Drain the structured viewer lines emitted by the next viewer effect.
+    pub fn take_styled_viewer(&self) -> Option<Vec<StyledLine>> {
+        let mut queue = self.styled_viewers.borrow_mut();
+        (!queue.is_empty()).then(|| queue.remove(0))
+    }
+
+    /// Take the structured live frame computed for the most recent live effect.
+    pub fn take_styled_live(&self) -> Option<Vec<StyledLine>> {
+        self.styled_live.borrow_mut().take()
     }
 
     // -- attach / snapshot -------------------------------------------------
@@ -526,6 +756,7 @@ impl TerminalCore {
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
         if self.viewer.take().is_some() {
+            self.viewer_pending_page_down = false;
             effects.push(Effect::ExitViewer);
         }
         if switched {
@@ -534,12 +765,13 @@ impl TerminalCore {
                 .clone()
                 .unwrap_or_else(|| "(in-memory)".to_string());
             let lines = wrap_line(&format!("── session {id} ──"), self.width());
-            effects.push(Effect::Commit(lines));
+            effects.push(self.emit_commit(styled::from_plain_lines(&lines)));
             self.partial.clear();
             self.provisional_tool = None;
             self.calls.clear();
             self.preview_key = None;
             self.printed_source = 0;
+            self.reset_markdown_attempt();
             self.retained_printed = None;
             self.active_turn = None;
             self.status.clear();
@@ -549,6 +781,8 @@ impl TerminalCore {
         self.bound = snapshot.through;
         self.paging_done = false;
         self.buffered.clear();
+        self.buffered_rendered.clear();
+        self.buffered_tail_rendered.clear();
         self.pending_input = snapshot.pending_input.clone();
         self.phase_label = phase_label(&snapshot.phase).to_string();
         self.step = snapshot.step;
@@ -577,23 +811,28 @@ impl TerminalCore {
             // catch-up history prints only its unprinted suffix;
             // the snapshot preview (if any) is adopted below as the
             // live preview and is not discarded by the match.
+            let stream = std::mem::replace(
+                &mut self.markdown,
+                MarkdownStream::new(self.markdown_style.clone()),
+            );
             self.retained_printed = Some(RetainedPrinted {
                 text: self.partial.clone(),
-                printed_source: self.printed_source,
+                stream,
             });
+            self.markdown_live.clear();
         }
         if same_attempt {
             if snapshot.partial_reply.len() >= self.partial.len() {
                 self.partial = snapshot.partial_reply.clone();
             }
-            let stable = stable_prefix_len(&self.partial);
-            self.printed_source = self.printed_source.min(stable);
+            self.printed_source = self.markdown.committed_offset();
         } else {
             self.partial = snapshot.partial_reply.clone();
             self.printed_source = 0;
             self.preview_key = snapshot
                 .turn
                 .map(|turn| (turn, snapshot.step, snapshot.attempt));
+            self.reset_markdown_attempt();
             // Blocks already stable in the snapshot preview commit on
             // the next preview/accepted event via the same machinery;
             // (Accepted history, not completion, prints the rest.)
@@ -633,6 +872,8 @@ impl TerminalCore {
         // output must never precede earlier records.
         if self.paging_done {
             effects.extend(self.commit_stable_blocks());
+        } else {
+            self.refresh_markdown_live();
         }
         effects.push(Effect::FetchDefinitions);
         effects.push(self.live());
@@ -641,14 +882,60 @@ impl TerminalCore {
 
     // -- pages --------------------------------------------------------------
 
-    pub fn on_page(&mut self, token: PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+    pub fn accepts_catchup_token(&self, token: &PageToken) -> bool {
+        self.catchup_through == Some(token.through) && token.session == self.session
+    }
+
+    /// Buffered live records in recorded position order. The loop can
+    /// render these as a continuation of a catch-up page before the
+    /// core flushes them.
+    pub fn buffered_records(&self) -> Vec<Record> {
+        self.buffered
+            .values()
+            .map(|(record, _, _)| record.clone())
+            .collect()
+    }
+
+    /// Pre-rendered rows keyed by buffered record position. Flushing a
+    /// buffered record uses and removes its rows so ordering and
+    /// deduplication stay with the core's buffer.
+    pub fn set_buffered_rendered(&mut self, rows: Vec<(Pos, Vec<StyledLine>)>) {
+        for (pos, lines) in rows {
+            self.buffered_rendered.insert(pos, lines);
+        }
+    }
+
+    /// Rows to commit once after every buffered live record has flushed.
+    pub fn set_buffered_tail_rendered(&mut self, rows: Vec<StyledLine>) {
+        self.buffered_tail_rendered = rows;
+    }
+
+    /// Apply a catch-up page with optional pre-rendered rows per record
+    /// position and trailing summary rows from the loaded presentation.
+    pub fn on_page_styled(
+        &mut self,
+        token: PageToken,
+        result: ResultOf<Page>,
+        rows: Option<Vec<(Pos, Vec<StyledLine>)>>,
+        tail: Option<Vec<StyledLine>>,
+    ) -> Vec<Effect> {
         match &token.purpose {
-            PagePurpose::CatchUp => self.on_catchup_page(&token, result),
+            PagePurpose::CatchUp => self.on_catchup_page(&token, result, rows, tail),
             PagePurpose::Viewer { id } => self.on_viewer_page(*id, &token, result),
         }
     }
 
-    fn on_catchup_page(&mut self, token: &PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+    pub fn on_page(&mut self, token: PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+        self.on_page_styled(token, result, None, None)
+    }
+
+    fn on_catchup_page(
+        &mut self,
+        token: &PageToken,
+        result: ResultOf<Page>,
+        rows: Option<Vec<(Pos, Vec<StyledLine>)>>,
+        tail: Option<Vec<StyledLine>>,
+    ) -> Vec<Effect> {
         let Some(through) = self.catchup_through else {
             return Vec::new();
         };
@@ -664,14 +951,18 @@ impl TerminalCore {
                 // Catch-up is abandoned; a retained printed prefix
                 // must not slice a later unrelated reply.
                 self.retained_printed = None;
+                self.refresh_markdown_live();
                 return vec![self.live()];
             }
         };
+        let mut pre_rendered: HashMap<Pos, Vec<StyledLine>> =
+            rows.unwrap_or_default().into_iter().collect();
         let mut effects = Vec::new();
         let has_records = !page.records.is_empty();
         for record in page.records {
             if record.pos > self.printed_here() {
-                effects.extend(self.print_record(record, false));
+                let rendered = pre_rendered.remove(&record.pos);
+                effects.extend(self.print_record_styled(record, false, false, rendered));
             }
         }
         let cursor = match page.next {
@@ -686,13 +977,21 @@ impl TerminalCore {
                 cursor,
             }));
         } else {
+            if let Some(tail) = tail.filter(|rows| !rows.is_empty()) {
+                effects.push(self.emit_commit(tail));
+            }
             self.paging_done = true;
             self.catchup_through = None;
             effects.extend(self.flush_buffered());
+            let trailing = std::mem::take(&mut self.buffered_tail_rendered);
+            if !trailing.is_empty() {
+                effects.push(self.emit_commit(trailing));
+            }
             // Catch-up is over: a retained printed prefix that no
             // accepted record matched belongs to an attempt that
             // will never be accepted here. Drop it.
             self.retained_printed = None;
+            effects.extend(self.commit_stable_blocks());
         }
         effects.push(self.live());
         effects
@@ -715,6 +1014,7 @@ impl TerminalCore {
             // Stale reply: discard without touching the current page.
             return Vec::new();
         }
+        let mut advance = None;
         match result {
             Ok(page) => {
                 viewer.records = page.records;
@@ -722,14 +1022,36 @@ impl TerminalCore {
                 viewer.loading = false;
                 viewer.error = None;
                 viewer.scroll = 0;
+                if self.viewer_pending_page_down {
+                    self.viewer_pending_page_down = false;
+                    if let Some(next) = viewer.next.take() {
+                        viewer.page_stack.push(viewer.cursor);
+                        viewer.cursor = next;
+                        viewer.loading = true;
+                        viewer.error = None;
+                        viewer.scroll = 0;
+                        advance = Some(PageToken {
+                            purpose: PagePurpose::Viewer { id: viewer.id },
+                            session: viewer.session.clone(),
+                            through: viewer.through,
+                            cursor: next,
+                        });
+                    }
+                }
             }
             Err(fault) => {
                 // Keep the current page; the user may retry with `r`.
                 viewer.loading = false;
                 viewer.error = Some(fault_label(&fault));
+                self.viewer_pending_page_down = false;
             }
         }
-        vec![Effect::Viewer(self.viewer_lines())]
+        let mut effects = Vec::new();
+        if let Some(token) = advance {
+            effects.push(Effect::Page(token));
+        }
+        effects.push(self.emit_viewer());
+        effects
     }
 
     // -- live events ----------------------------------------------------------
@@ -811,14 +1133,14 @@ impl TerminalCore {
         }
         if !self.paging_done {
             let owned = self.tracker_active;
-            self.buffered.insert(record.pos, (record, owned));
+            self.buffered.insert(record.pos, (record, owned, true));
             return Vec::new();
         }
         if record.pos <= self.printed_here() {
             return Vec::new();
         }
         if record.pos == self.printed_here() + 1 {
-            let mut effects = self.print_record(record, self.tracker_active);
+            let mut effects = self.print_record(record, self.tracker_active, true);
             effects.extend(self.flush_buffered());
             if !effects.is_empty() {
                 effects.push(self.live());
@@ -828,7 +1150,8 @@ impl TerminalCore {
         // Gap: buffer and fetch the missing range through the bound.
         let pos = record.pos;
         self.bound = self.bound.max(pos);
-        self.buffered.insert(pos, (record, self.tracker_active));
+        self.buffered
+            .insert(pos, (record, self.tracker_active, true));
         self.catchup_through = Some(self.bound);
         self.paging_done = false;
         vec![
@@ -847,16 +1170,54 @@ impl TerminalCore {
         loop {
             let next_pos = self.printed_here() + 1;
             match self.buffered.remove(&next_pos) {
-                Some((record, owned)) => effects.extend(self.print_record(record, owned)),
+                Some((record, owned, live_accepted)) => {
+                    let rendered = self.buffered_rendered.remove(&next_pos);
+                    effects.extend(self.print_record_styled(
+                        record,
+                        owned,
+                        live_accepted,
+                        rendered,
+                    ));
+                }
                 None => break,
             }
         }
         effects
     }
 
+    fn call_lines(&self, calls: &[crate::contracts::Call], width: usize) -> Vec<StyledLine> {
+        let mut lines = Vec::new();
+        for call in calls {
+            let args: String = call.args.replace('\n', " ").chars().take(80).collect();
+            let call_line = StyledLine::new(vec![
+                Span::new("  → ", Token::new(tokens::TEXT_MUTED)),
+                Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
+                    .with_attributes(Attributes::bold()),
+                Span::new(format!(" {args}"), Token::new(tokens::TOOL_ARGUMENT)),
+            ]);
+            lines.extend(styled::wrap_styled_line(&call_line, width));
+        }
+        lines
+    }
+
     /// Commit one accepted record exactly once. Returns the commit
     /// effect, if the record produces lines not already printed.
-    fn print_record(&mut self, record: Record, tracker_owned: bool) -> Vec<Effect> {
+    fn print_record(
+        &mut self,
+        record: Record,
+        tracker_owned: bool,
+        live_accepted: bool,
+    ) -> Vec<Effect> {
+        self.print_record_styled(record, tracker_owned, live_accepted, None)
+    }
+
+    fn print_record_styled(
+        &mut self,
+        record: Record,
+        tracker_owned: bool,
+        live_accepted: bool,
+        pre_rendered: Option<Vec<StyledLine>>,
+    ) -> Vec<Effect> {
         self.mark_printed(record.pos);
         // An assistant record for the turn whose preview is being
         // tracked consumes that preview: stable blocks may already
@@ -876,99 +1237,121 @@ impl TerminalCore {
         // in full. A retained match consumes the retained prefix,
         // not the tracked live preview (which may belong to a newer
         // turn adopted from the snapshot).
-        let retained_offset = match (&record.entry, &self.retained_printed) {
+        let retained_match = match (&record.entry, &self.retained_printed) {
             (Entry::Assistant(reply), Some(retained)) if reply.text.starts_with(&retained.text) => {
-                Some(retained.printed_source)
+                true
             }
-            _ => None,
+            _ => false,
+        };
+        let started_before = self.assistant_prefix_started();
+        let retained_printed = if retained_match {
+            self.retained_printed.take()
+        } else {
+            None
         };
         // The tracked preview is consumed only by its own accepted
-        // form: this record must be text-compatible with the tracked
-        // partial. An older turn's record printing during catch-up
-        // while the snapshot carries a newer live preview must not
-        // discard that preview.
+        // form. A normal live acceptance owns the preview by
+        // identity even when its text changed after stable blocks
+        // were printed. Older history read during catch-up still has
+        // to be text-compatible so it cannot discard a newer live
+        // preview that happens to share the active turn display.
         let tracked_consumed = consumed_preview
-            && retained_offset.is_none()
+            && !retained_match
             && match &record.entry {
                 Entry::Assistant(reply) => {
-                    self.partial.is_empty()
+                    live_accepted
+                        || self.partial.is_empty()
                         || reply.text.starts_with(&self.partial)
                         || self.partial.starts_with(&reply.text)
                 }
                 _ => false,
             };
-        let suffix_from = retained_offset.or_else(|| {
-            if consumed_preview && self.printed_source > 0 {
-                Some(self.printed_source)
-            } else {
-                None
+        let width = self.width();
+        let style = self.markdown_style.clone();
+        let prefixes = self.message_prefixes.clone();
+        let assistant_prefix = &prefixes.assistant;
+        let body_width = message_body_width(width, assistant_prefix);
+        let mut effects = Vec::new();
+        let summary_owns_calls = pre_rendered.is_some();
+        let streamed_suffix = matches!(
+            &record.entry,
+            Entry::Assistant(_) if retained_printed.is_some() || tracked_consumed
+        );
+        if let Some(lines) = pre_rendered.filter(|_| !streamed_suffix) {
+            if !lines.is_empty() {
+                effects.push(self.emit_commit(lines));
             }
-        });
-        let effects = match &record.entry {
-            Entry::Assistant(reply) if suffix_from.is_some() => {
-                // Finish the streamed attempt once: commit only the
-                // accepted suffix beyond the printed source offset.
-                let offset = suffix_from.unwrap_or(0);
-                let accepted = &reply.text;
-                let suffix = if accepted.len() > offset && accepted.is_char_boundary(offset) {
-                    &accepted[offset..]
-                } else {
-                    ""
-                };
-                let mut lines = Vec::new();
-                if !suffix.trim().is_empty() {
-                    lines.extend(wrap_text(suffix.trim_matches('\n'), self.width()));
-                }
-                // When the tracker owns this record it already
-                // committed the group rows before this text; the
-                // per-call lines are the no-host fallback.
-                if !tracker_owned {
-                    for call in &reply.calls {
-                        let args: String = call.args.replace('\n', " ").chars().take(80).collect();
-                        lines.extend(wrap_line(
-                            &format!("  → {} {}", call.name, args),
-                            self.width(),
+        } else {
+            match &record.entry {
+                Entry::Assistant(reply) if retained_printed.is_some() || tracked_consumed => {
+                    // Finish the streamed attempt once: commit only the
+                    // accepted suffix beyond the printed source offset.
+                    let (finished, diverged) = if let Some(mut retained) = retained_printed {
+                        retained.stream.set_style(style.clone());
+                        let finished = retained.stream.finish(&reply.text, width);
+                        (finished, retained.stream.diverged())
+                    } else {
+                        let finished = self.markdown.finish(&reply.text, width);
+                        (finished, self.markdown.diverged())
+                    };
+                    let mut lines = Vec::new();
+                    if diverged {
+                        let warning = "⟳ accepted reply differs from printed preview; rendering final reply in full";
+                        lines.extend(self.wrap_role(warning, tokens::WARNING, width));
+                        let source = reply.text.trim_matches('\n');
+                        if !source.trim().is_empty() {
+                            let body = markdown::render(source, body_width, &style);
+                            lines.extend(apply_message_prefix(
+                                assistant_prefix,
+                                body,
+                                !started_before,
+                            ));
+                        }
+                    } else {
+                        lines.extend(apply_message_prefix(
+                            assistant_prefix,
+                            finished,
+                            !started_before,
                         ));
                     }
-                }
-                if lines.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Effect::Commit(lines)]
-                }
-            }
-            _ => {
-                let lines = match &record.entry {
-                    // Same ownership rule as the suffix branch: no
-                    // per-call lines when the tracker owns groups.
-                    Entry::Assistant(reply) if tracker_owned => {
-                        if reply.text.trim().is_empty() {
-                            Vec::new()
-                        } else {
-                            wrap_text(reply.text.trim_matches('\n'), self.width())
-                        }
+                    // When the tracker owns this record it already
+                    // committed the group rows before this text; the
+                    // per-call lines are the no-host fallback. Catch-up
+                    // summaries also own calls at their paired outcome
+                    // positions, so the streaming suffix only renders text.
+                    if !tracker_owned && !summary_owns_calls {
+                        let calls = self.call_lines(&reply.calls, body_width);
+                        lines.extend(apply_message_prefix(assistant_prefix, calls, false));
                     }
-                    // The tracker's settled group rows already show
-                    // this outcome; printing the record too would
-                    // duplicate it.
-                    Entry::Tool(_) if tracker_owned => Vec::new(),
-                    _ => render_record(&record, self.width()),
-                };
-                if lines.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Effect::Commit(lines)]
+                    if !lines.is_empty() {
+                        effects.push(self.emit_commit(lines));
+                    }
+                }
+                _ => {
+                    let lines = match &record.entry {
+                        // Same ownership rule as the suffix branch: no
+                        // per-call lines when the tracker owns groups.
+                        Entry::Assistant(reply) if tracker_owned => {
+                            render_assistant_markdown(&reply.text, width, &style, assistant_prefix)
+                        }
+                        // The tracker's settled group rows already show
+                        // this outcome; printing the record too would
+                        // duplicate it.
+                        Entry::Tool(_) if tracker_owned => Vec::new(),
+                        _ => render_record_styled_with_style(&record, width, &style, &prefixes),
+                    };
+                    if !lines.is_empty() {
+                        effects.push(self.emit_commit(lines));
+                    }
                 }
             }
-        };
+        }
         if tracked_consumed {
             self.partial.clear();
             self.provisional_tool = None;
             self.printed_source = 0;
+            self.reset_markdown_attempt();
             self.preview_key = None;
-        }
-        if retained_offset.is_some() {
-            self.retained_printed = None;
         }
         effects
     }
@@ -991,6 +1374,7 @@ impl TerminalCore {
             self.partial.clear();
             self.provisional_tool = None;
             self.printed_source = 0;
+            self.reset_markdown_attempt();
         }
         match preview {
             Preview::Text(text) => {
@@ -1001,6 +1385,7 @@ impl TerminalCore {
                 let mut effects = if self.paging_done {
                     self.commit_stable_blocks()
                 } else {
+                    self.refresh_markdown_live();
                     Vec::new()
                 };
                 effects.push(self.live());
@@ -1017,20 +1402,20 @@ impl TerminalCore {
     /// printed. Source offset advances past the separator so the
     /// printed block is never recomputed at a new width.
     fn commit_stable_blocks(&mut self) -> Vec<Effect> {
-        let stable = stable_prefix_len(&self.partial);
-        if stable <= self.printed_source {
+        if !self.paging_done {
             return Vec::new();
         }
-        if !self.partial.is_char_boundary(self.printed_source) {
-            return Vec::new();
+        let started = self.assistant_prefix_started();
+        let update = self.markdown.update(&self.partial, self.width());
+        let committed =
+            apply_message_prefix(&self.message_prefixes.assistant, update.committed, !started);
+        self.printed_source = self.markdown.committed_offset();
+        self.set_markdown_live(Some(update.live));
+        if committed.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.emit_commit(committed)]
         }
-        let chunk = &self.partial[self.printed_source..stable];
-        self.printed_source = stable;
-        let trimmed = chunk.trim_matches('\n');
-        if trimmed.trim().is_empty() {
-            return Vec::new();
-        }
-        vec![Effect::Commit(wrap_text(trimmed, self.width()))]
     }
 
     fn on_retrying(&mut self, turn: TurnId, step: u64, attempt: u64) -> Vec<Effect> {
@@ -1042,11 +1427,16 @@ impl TerminalCore {
         self.partial.clear();
         self.provisional_tool = None;
         self.printed_source = 0;
+        self.reset_markdown_attempt();
         self.preview_key = Some((turn, step, attempt));
         let mut effects = Vec::new();
         if printed_any {
             let line = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
-            effects.push(Effect::Commit(wrap_line(&line, self.width())));
+            let lines: Vec<StyledLine> = wrap_line(&line, self.width())
+                .into_iter()
+                .map(|text| StyledLine::new(vec![Span::new(text, Token::new(tokens::WARNING))]))
+                .collect();
+            effects.push(self.emit_commit(lines));
             self.status = format!("retrying (attempt {attempt})");
         } else {
             self.status = format!("⟳ retrying (attempt {attempt})");
@@ -1067,6 +1457,7 @@ impl TerminalCore {
         self.provisional_tool = None;
         self.calls.clear();
         self.printed_source = 0;
+        self.reset_markdown_attempt();
         self.preview_key = None;
         self.active_turn = None;
         self.phase_label = "idle".to_string();
@@ -1080,11 +1471,18 @@ impl TerminalCore {
         if discard_preview {
             if self.printed_source > 0 {
                 let line = format!("[{label}]");
-                effects.push(Effect::Commit(wrap_line(&line, self.width())));
+                let lines: Vec<StyledLine> = wrap_line(&line, self.width())
+                    .into_iter()
+                    .map(|text| {
+                        StyledLine::new(vec![Span::new(text, Token::new(tokens::TEXT_MUTED))])
+                    })
+                    .collect();
+                effects.push(self.emit_commit(lines));
             }
             self.partial.clear();
             self.provisional_tool = None;
             self.printed_source = 0;
+            self.reset_markdown_attempt();
             self.preview_key = None;
         }
         self.calls.clear();
@@ -1104,6 +1502,9 @@ impl TerminalCore {
         if self.masked.is_some() {
             return self.on_masked_input(input);
         }
+        if self.theme_picker.is_some() {
+            return self.on_theme_picker_input(input);
+        }
         if self.picker.is_some() {
             return self.on_picker_input(input);
         }
@@ -1122,7 +1523,7 @@ impl TerminalCore {
                 vec![self.live()]
             }
             InputEvent::Paste(text) => {
-                self.insert_draft(&text.replace(['\n', '\r'], " "));
+                self.composer.insert_text(&text);
                 vec![self.live()]
             }
             InputEvent::Backspace => {
@@ -1193,6 +1594,7 @@ impl TerminalCore {
                 // live frame is rewrapped at the new width. The
                 // printed source offset is width-independent, so no
                 // text is lost or repeated after this point.
+                self.refresh_markdown_live();
                 vec![
                     Effect::Resize {
                         width: self.width,
@@ -1268,6 +1670,109 @@ impl TerminalCore {
             }
             _ => vec![self.live()],
         }
+    }
+
+    fn on_theme_picker_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        match input {
+            InputEvent::Resize { width, height } => {
+                self.width = width.max(1);
+                self.height = height.max(1);
+                return vec![
+                    Effect::Resize {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    self.live(),
+                ];
+            }
+            InputEvent::Tick | InputEvent::Pointer(_) => return Vec::new(),
+            _ => {}
+        }
+        match input {
+            InputEvent::Char(c) => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.query_mut().push(c);
+                    picker.refilter();
+                }
+            }
+            InputEvent::Paste(text) => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker
+                        .query_mut()
+                        .push_str(&text.replace(['\n', '\r'], " "));
+                    picker.refilter();
+                }
+            }
+            InputEvent::Backspace | InputEvent::Delete => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.query_mut().pop();
+                    picker.refilter();
+                }
+            }
+            InputEvent::Up => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.move_selection(-1);
+                }
+            }
+            InputEvent::Down => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.move_selection(1);
+                }
+            }
+            InputEvent::PageUp => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.move_selection(-10);
+                }
+            }
+            InputEvent::PageDown => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.move_selection(10);
+                }
+            }
+            InputEvent::Home => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.select_first();
+                }
+            }
+            InputEvent::End => {
+                if let Some(picker) = &mut self.theme_picker {
+                    picker.select_last();
+                }
+            }
+            InputEvent::Enter => {
+                let Some(name) = self
+                    .theme_picker
+                    .as_ref()
+                    .and_then(|picker| picker.selected_name().map(str::to_string))
+                else {
+                    self.status = "no matching themes".to_string();
+                    return vec![self.live()];
+                };
+                self.theme_picker = None;
+                self.theme_previewed = None;
+                self.status = format!("theme saved: {name}");
+                return vec![Effect::ThemeConfirm { name }, self.live()];
+            }
+            InputEvent::Escape | InputEvent::InterruptKey => {
+                self.theme_picker = None;
+                self.theme_previewed = None;
+                self.status.clear();
+                return vec![Effect::ThemeCancel, self.live()];
+            }
+            _ => return Vec::new(),
+        }
+        let selected = self
+            .theme_picker
+            .as_ref()
+            .and_then(|picker| picker.selected_name())
+            .map(str::to_string);
+        if let Some(name) = selected {
+            if self.theme_previewed.as_deref() != Some(name.as_str()) {
+                self.theme_previewed = Some(name.clone());
+                return vec![Effect::ThemePreview { name }, self.live()];
+            }
+        }
+        vec![self.live()]
     }
 
     fn on_picker_input(&mut self, input: InputEvent) -> Vec<Effect> {
@@ -1634,6 +2139,18 @@ impl TerminalCore {
         let mut parts = command.split_whitespace();
         let name = parts.next().unwrap_or_default().to_string();
         let args: Vec<String> = parts.map(str::to_string).collect();
+        // `/theme` opens the native picker without touching the active
+        // turn, focus, or session. A non-builtin registration with the same
+        // name below still wins through the shared registry.
+        let builtin_theme = self
+            .definition(&name)
+            .is_none_or(|definition| definition.builtin);
+        if name == "theme" && builtin_theme {
+            self.take_draft();
+            self.submitted_text = None;
+            self.status.clear();
+            return vec![Effect::ThemeOpen, self.live()];
+        }
         // A selected registration wins over every local shortcut of
         // the same name: route by its target, and prompt locally
         // for missing required arguments instead of a round-trip.
@@ -1719,7 +2236,13 @@ impl TerminalCore {
                     self.status = "loading commands…".to_string();
                     return vec![Effect::FetchDefinitions, self.live()];
                 }
-                let mut lines = vec!["commands:".to_string()];
+                let wrap_token = |text: &str, token: &str| -> Vec<StyledLine> {
+                    wrap_line(text, self.width())
+                        .into_iter()
+                        .map(|line| StyledLine::new(vec![Span::new(line, Token::new(token))]))
+                        .collect()
+                };
+                let mut lines = wrap_token("commands:", tokens::ACCENT);
                 for definition in &self.definitions {
                     let mut line = format!("/{} — {}", definition.name, definition.description);
                     if definition.required_args > 0 {
@@ -1731,13 +2254,13 @@ impl TerminalCore {
                     if definition.target == CommandTarget::Frontend {
                         line.push_str(" [ui]");
                     }
-                    lines.extend(wrap_line(&line, self.width()));
+                    lines.extend(wrap_token(&line, tokens::TEXT_PRIMARY));
                 }
-                lines.push(
-                    "terminal: /viewer /steer /followup /interrupt /resume-followups /remove-followup"
-                        .to_string(),
-                );
-                vec![Effect::Commit(lines), self.live()]
+                lines.extend(wrap_token(
+                    "terminal: /viewer /steer /followup /interrupt /resume-followups /remove-followup",
+                    tokens::TEXT_MUTED,
+                ));
+                vec![self.emit_commit(lines), self.live()]
             }
             "resume-followups" => {
                 self.take_draft();
@@ -2066,6 +2589,7 @@ impl TerminalCore {
         } else {
             through.saturating_sub(VIEWER_PAGE as Pos - 1).max(1)
         };
+        self.viewer_pending_page_down = false;
         self.viewer = Some(ViewerState {
             id,
             session: self.session_key(),
@@ -2086,7 +2610,7 @@ impl TerminalCore {
                 through,
                 cursor,
             }),
-            Effect::Viewer(self.viewer_lines()),
+            self.emit_viewer(),
         ]
     }
 
@@ -2094,6 +2618,7 @@ impl TerminalCore {
         if self.viewer.take().is_none() {
             return Vec::new();
         }
+        self.viewer_pending_page_down = false;
         // Committed scrollback was never touched by the viewer; the
         // live region redraws from current state, and any output
         // committed while open is flushed by the sink on return.
@@ -2105,6 +2630,7 @@ impl TerminalCore {
             InputEvent::Escape | InputEvent::InterruptKey => self.close_viewer(),
             InputEvent::Char('q') => self.close_viewer(),
             InputEvent::Char('r') => {
+                self.viewer_pending_page_down = false;
                 let viewer = match self.viewer.as_mut() {
                     Some(viewer) => viewer,
                     None => return Vec::new(),
@@ -2117,24 +2643,25 @@ impl TerminalCore {
                     through: viewer.through,
                     cursor: viewer.cursor,
                 };
-                vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())]
+                vec![Effect::Page(token), self.emit_viewer()]
             }
             InputEvent::Char('j') | InputEvent::Down => {
                 if let Some(viewer) = self.viewer.as_mut() {
                     viewer.scroll = viewer.scroll.saturating_add(1);
                 }
-                vec![Effect::Viewer(self.viewer_lines())]
+                vec![self.emit_viewer()]
             }
             InputEvent::Char('k') | InputEvent::Up => {
                 if let Some(viewer) = self.viewer.as_mut() {
                     viewer.scroll = viewer.scroll.saturating_sub(1);
                 }
-                vec![Effect::Viewer(self.viewer_lines())]
+                vec![self.emit_viewer()]
             }
             InputEvent::PageDown => {
                 let token = match self.viewer.as_mut() {
-                    Some(viewer) => match viewer.next {
+                    Some(viewer) => match viewer.next.take() {
                         Some(next) => {
+                            self.viewer_pending_page_down = false;
                             viewer.page_stack.push(viewer.cursor);
                             viewer.cursor = next;
                             viewer.loading = true;
@@ -2146,16 +2673,20 @@ impl TerminalCore {
                                 cursor: next,
                             })
                         }
-                        None => None,
+                        None => {
+                            self.viewer_pending_page_down = viewer.loading;
+                            None
+                        }
                     },
                     None => None,
                 };
                 match token {
-                    Some(token) => vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())],
-                    None => vec![Effect::Viewer(self.viewer_lines())],
+                    Some(token) => vec![Effect::Page(token), self.emit_viewer()],
+                    None => vec![self.emit_viewer()],
                 }
             }
             InputEvent::PageUp => {
+                self.viewer_pending_page_down = false;
                 let token = match self.viewer.as_mut() {
                     Some(viewer) => match viewer.page_stack.pop() {
                         Some(previous) => {
@@ -2176,8 +2707,8 @@ impl TerminalCore {
                     None => None,
                 };
                 match token {
-                    Some(token) => vec![Effect::Page(token), Effect::Viewer(self.viewer_lines())],
-                    None => vec![Effect::Viewer(self.viewer_lines())],
+                    Some(token) => vec![Effect::Page(token), self.emit_viewer()],
+                    None => vec![self.emit_viewer()],
                 }
             }
             InputEvent::Resize { width, height } => {
@@ -2188,14 +2719,36 @@ impl TerminalCore {
                         width: self.width,
                         height: self.height,
                     },
-                    Effect::Viewer(self.viewer_lines()),
+                    self.emit_viewer(),
                 ]
             }
             _ => Vec::new(),
         }
     }
 
-    pub fn viewer_lines(&self) -> Vec<String> {
+    fn styled_viewer_lines(&self) -> Vec<StyledLine> {
+        let viewer = match self.viewer.as_ref() {
+            Some(viewer) => viewer,
+            None => return Vec::new(),
+        };
+        let mut body = Vec::new();
+        for record in &viewer.records {
+            body.extend(render_record_styled_with_style(
+                record,
+                self.width(),
+                &self.markdown_style,
+                &self.message_prefixes,
+            ));
+        }
+        self.styled_viewer_lines_with_body(&body)
+    }
+
+    /// Render viewer chrome around pre-rendered current-page body rows.
+    pub fn viewer_frame_styled(&self, body: &[StyledLine]) -> Vec<StyledLine> {
+        self.styled_viewer_lines_with_body(body)
+    }
+
+    fn styled_viewer_lines_with_body(&self, body: &[StyledLine]) -> Vec<StyledLine> {
         let viewer = match self.viewer.as_ref() {
             Some(viewer) => viewer,
             None => return Vec::new(),
@@ -2204,126 +2757,215 @@ impl TerminalCore {
             .session
             .clone()
             .unwrap_or_else(|| "(in-memory)".to_string());
-        let mut lines = vec![format!(
-            "[viewer #{id}] session {session} through {through} — q/Esc close, r retry, PgUp/PgDn pages",
-            id = viewer.id,
-            through = viewer.through,
-        )];
+        let header = StyledLine::new(vec![Span::new(
+            format!(
+                "[viewer #{id}] session {session} through {through} — q/Esc close, r retry, PgUp/PgDn pages",
+                id = viewer.id,
+                through = viewer.through,
+            ),
+            Token::new(tokens::TEXT_SECONDARY),
+        )]);
+        let mut lines = styled::wrap_styled_line(&header, self.width());
         if viewer.loading && viewer.records.is_empty() {
-            lines.push("loading…".to_string());
+            lines.push(StyledLine::new(vec![Span::new(
+                "loading…",
+                Token::new(tokens::TEXT_MUTED),
+            )]));
         }
-        for record in &viewer.records {
-            lines.extend(render_record(record, self.width()));
-        }
+        lines.extend(body.iter().cloned());
         if let Some(error) = &viewer.error {
-            lines.push(format!("read failed: {error} — press r to retry"));
+            lines.push(StyledLine::new(vec![Span::new(
+                format!("read failed: {error} — press r to retry"),
+                Token::new(tokens::ERROR),
+            )]));
         }
         let visible = (self.height as usize).saturating_sub(1).max(1);
-        let skipped: Vec<String> = lines.into_iter().skip(viewer.scroll).collect();
-        skipped.into_iter().take(visible.max(1)).collect()
+        lines
+            .into_iter()
+            .skip(viewer.scroll)
+            .take(visible)
+            .collect()
+    }
+
+    pub fn viewer_lines(&self) -> Vec<String> {
+        to_plain_lines(&self.styled_viewer_lines())
     }
 
     // -- live frame -------------------------------------------------------------
 
-    pub fn live_frame(&self) -> Vec<String> {
+    fn wrap_role(&self, text: &str, token: &str, width: usize) -> Vec<StyledLine> {
+        wrap_line(text, width)
+            .into_iter()
+            .map(|line| StyledLine::new(vec![Span::new(line, Token::new(token))]))
+            .collect()
+    }
+
+    /// The live frame built once as semantic styled rows; the plain
+    /// compatibility API is its projection.
+    fn styled_live_frame(&self) -> Vec<StyledLine> {
         let width = self.width();
-        let mut upper: Vec<String> = Vec::new();
-        // With extension views live, bundled.status owns the
-        // spinner row (and the queue rows below): drawing our own
-        // copies too would duplicate widgets (decision 0025).
+        let mut upper: Vec<StyledLine> = Vec::new();
         if self.active_turn.is_some() && !self.external_widgets {
             let spinner = SPINNER[self.spinner_frame % SPINNER.len()];
-            let mut line = format!("{spinner} {}", self.phase_label);
+            let label = self.phase_label();
+            let mut line = format!("{spinner} {label}");
             if self.step > 0 {
                 line.push_str(&format!(" · step {}", self.step));
             }
             if self.attempt > 1 {
                 line.push_str(&format!(" · attempt {}", self.attempt));
             }
-            upper.extend(wrap_line(&line, width));
+            upper.extend(self.wrap_role(&line, tokens::ACCENT, width));
         }
         if !self.status.is_empty() {
-            upper.extend(wrap_line(&self.status, width));
+            upper.extend(self.wrap_role(&self.status, tokens::TEXT_SECONDARY, width));
         }
-        // Streaming tail: only source past the printed offset. Wrap
-        // is recomputed at the current width, which is exactly the
-        // uncommitted text a resize may rewrap.
-        let tail = if self.printed_source < self.partial.len()
-            && self.partial.is_char_boundary(self.printed_source)
-        {
-            &self.partial[self.printed_source..]
-        } else {
-            ""
-        };
-        let mut streaming: Vec<String> = Vec::new();
-        if !tail.trim().is_empty() {
-            streaming = wrap_text(tail.trim_matches('\n'), width);
-        }
+        let streaming = self.markdown_live.clone();
         if let Some(tool) = &self.provisional_tool {
             let tool: String = tool.replace('\n', " ").chars().take(100).collect();
-            upper.extend(wrap_line(&format!("⚙ {tool}"), width));
+            let line = StyledLine::new(vec![
+                Span::new("⚙ ", Token::new(tokens::TOOL_RUNNING)),
+                Span::new(tool, Token::new(tokens::TOOL_RUNNING)),
+            ]);
+            upper.extend(styled::wrap_styled_line(&line, width));
         }
-        // Tool-group live rows belong to the bridge's tracker
-        // while extension views are live (decision 0020); the
-        // core's per-call lines are the no-host fallback.
         if !self.external_tools {
             for call in &self.calls {
-                upper.extend(wrap_line(&render_call(call), width));
+                upper.extend(styled::wrap_styled_line(&render_call_styled(call), width));
             }
         }
         if !self.external_widgets {
             for (index, pending) in self.pending_input.iter().enumerate() {
-                upper.extend(wrap_line(
+                upper.extend(self.wrap_role(
                     &format!("⧗ {}. {}", index + 1, pending.replace('\n', " ")),
+                    tokens::WARNING,
                     width,
                 ));
             }
         }
-        upper.extend(
-            wrap_line("", width)
+        let height = (self.height as usize)
+            .saturating_sub(self.footer_height)
+            .max(1);
+        // Focused input owns the height budget; upper live rows are the
+        // first to be dropped when the terminal is crowded.
+        let input_budget = height.max(1);
+        let legacy_prompt = |lines: Vec<String>| -> Vec<StyledLine> {
+            lines
                 .into_iter()
-                .filter(|line| !line.is_empty()),
-        );
-        let (prompt_lines, menu_lines) = if let Some(masked) = &self.masked {
-            let prompt_lines = wrap_line(&masked.rendered(), width);
-            let budget = (self.height as usize).saturating_sub(prompt_lines.len());
-            let hint = wrap_line("input hidden — Enter submit · Esc cancel", width);
-            (prompt_lines, hint.into_iter().take(budget).collect())
-        } else if let Some(picker) = &self.picker {
-            let prompt_lines = wrap_line(&format!("models> {}▌", picker.query()), width);
-            let hint = wrap_line(
-                "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close",
-                width,
-            );
-            let menu_budget = (self.height as usize)
+                .map(|line| {
+                    StyledLine::new(vec![Span::new(line, Token::new(tokens::COMPOSER_PROMPT))])
+                })
+                .collect()
+        };
+        let legacy_menu = |lines: Vec<String>, theme_picker: bool| -> Vec<StyledLine> {
+            lines
+                .into_iter()
+                .map(|line| {
+                    if theme_picker {
+                        if let Some(name) = line.strip_prefix("› ") {
+                            StyledLine::new(vec![
+                                Span::new("› ", Token::new(tokens::ACCENT)),
+                                Span::new(name, Token::new(tokens::TEXT_PRIMARY)),
+                            ])
+                        } else if line.starts_with("  ") || line.starts_with(" (no ") {
+                            StyledLine::new(vec![Span::new(
+                                line,
+                                Token::new(tokens::TEXT_SECONDARY),
+                            )])
+                        } else {
+                            StyledLine::new(vec![Span::new(
+                                line,
+                                Token::new(tokens::COMPOSER_PLACEHOLDER),
+                            )])
+                        }
+                    } else {
+                        StyledLine::new(vec![Span::new(
+                            line,
+                            Token::new(tokens::COMPOSER_PLACEHOLDER),
+                        )])
+                    }
+                })
+                .collect()
+        };
+        let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
+            match &self.picker_style {
+                Some(PickerStyle::Structured(_)) => {
+                    masked_prompt_frame(masked, width, input_budget).lines
+                }
+                _ => {
+                    let prompt_lines = wrap_line(&masked.rendered(), width);
+                    let budget = input_budget.saturating_sub(prompt_lines.len());
+                    let hint = wrap_line("input hidden — Enter submit · Esc cancel", width);
+                    let mut lines = legacy_prompt(prompt_lines);
+                    lines.extend(legacy_menu(hint.into_iter().take(budget).collect(), false));
+                    lines
+                }
+            }
+        } else if let Some(picker) = &self.theme_picker {
+            let prompt_lines = wrap_line(&format!("theme> {}▌", picker.query()), width);
+            let hint = wrap_line("↑↓ preview · Enter save · Esc cancel", width);
+            let menu_budget = input_budget
                 .saturating_sub(prompt_lines.len())
                 .saturating_sub(hint.len());
-            let mut menu_lines = picker.lines(width, menu_budget);
+            let mut menu_lines: Vec<String> = if picker.visible().is_empty() {
+                vec!["(no matching themes)".to_string()]
+            } else {
+                picker
+                    .visible_window(menu_budget)
+                    .into_iter()
+                    .map(|(name, selected)| format!("{} {name}", if selected { "›" } else { " " }))
+                    .collect()
+            };
             menu_lines.extend(hint);
-            (prompt_lines, menu_lines)
+            let mut lines = legacy_prompt(prompt_lines);
+            lines.extend(legacy_menu(menu_lines, true));
+            lines
+        } else if let Some(picker) = &self.picker {
+            match &self.picker_style {
+                Some(PickerStyle::Structured(presentation)) => picker
+                    .styled_frame(width, input_budget, presentation)
+                    .lines(),
+                Some(PickerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
+                _ => {
+                    let prompt_lines = wrap_line(&format!("models> {}▌", picker.query()), width);
+                    let hint = wrap_line(
+                        "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close",
+                        width,
+                    );
+                    let menu_budget = input_budget
+                        .saturating_sub(prompt_lines.len())
+                        .saturating_sub(hint.len());
+                    let mut menu_lines = picker.lines(width, menu_budget);
+                    menu_lines.extend(hint);
+                    let mut lines = legacy_prompt(prompt_lines);
+                    lines.extend(legacy_menu(menu_lines, false));
+                    lines
+                }
+            }
         } else {
-            let prompt = self.prompt_line();
-            let prompt_lines = wrap_line(&prompt, width);
-            // Bound the menu to the height left after the prompt: a
-            // full menu appended below the prompt would otherwise let
-            // the height-cap drain from the front eat the draft and
-            // cursor entirely (e.g. `/` with many commands).
-            let menu_budget = (self.height as usize).saturating_sub(prompt_lines.len());
-            let menu_lines = self.menu_lines(width, menu_budget);
-            (prompt_lines, menu_lines)
+            match &self.composer_style {
+                Some(ComposerStyle::Structured(presentation)) => self
+                    .composer
+                    .styled_frame(width, input_budget, presentation)
+                    .lines(),
+                Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
+                _ => {
+                    let prompt = self.prompt_line();
+                    let prompt_lines = wrap_line(&prompt, width);
+                    let menu_budget = input_budget.saturating_sub(prompt_lines.len());
+                    let menu_lines = self.menu_lines(width, menu_budget);
+                    let mut lines = legacy_prompt(prompt_lines);
+                    lines.extend(legacy_menu(menu_lines, false));
+                    lines
+                }
+            }
         };
-        // Bridge rows (tool groups, registered views) sit directly
-        // above the prompt, after any streaming tail.
         let above_start = upper.len() + streaming.len();
-        // Cap total height: drop the oldest streaming lines first;
-        // status, calls, queue, and the prompt stay visible.
-        let height = self.height as usize;
-        let mut lower: Vec<String> = Vec::new();
+        let mut lower: Vec<StyledLine> = Vec::new();
         lower.extend(upper);
         lower.extend(streaming);
-        lower.extend(self.above_composer.iter().cloned());
-        lower.extend(prompt_lines);
-        lower.extend(menu_lines);
+        lower.extend(self.above_composer_styled.iter().cloned());
+        lower.extend(input_styled);
         let mut dropped = 0;
         if lower.len() > height {
             let excess = lower.len() - height;
@@ -2331,10 +2973,19 @@ impl TerminalCore {
             lower.drain(0..dropped);
         }
         self.last_above_start.set(
-            (above_start >= dropped && !self.above_composer.is_empty())
+            (above_start >= dropped && !self.above_composer_styled.is_empty())
                 .then(|| above_start - dropped),
         );
         lower
+    }
+
+    /// Structured live frame recomputed from the current core state.
+    pub fn live_frame_styled(&self) -> Vec<StyledLine> {
+        self.styled_live_frame()
+    }
+
+    pub fn live_frame(&self) -> Vec<String> {
+        to_plain_lines(&self.styled_live_frame())
     }
 
     /// Suggestion rows under the prompt while the composer menu
@@ -2593,7 +3244,10 @@ mod tests {
                 }),
             },
         });
-        assert_eq!(commits(&e3), vec!["Second block is open", "  → read {}"]);
+        assert_eq!(
+            commits(&e3),
+            vec!["", "Second block is open", "  → read {}"]
+        );
         let e4 = core.on_live(LiveEvent::Completed {
             turn: 7,
             through: 2,
@@ -3205,7 +3859,11 @@ mod tests {
             turn: 5,
             record: assistant(1, "first block\n\nopen"),
         });
-        assert_eq!(commits(&effects), vec!["open"], "only the unprinted suffix");
+        assert_eq!(
+            commits(&effects),
+            vec!["", "open"],
+            "only the unprinted suffix"
+        );
         // A fresh preview in the same turn starts a new attempt.
         let _ = core.on_live(LiveEvent::Preview {
             turn: 5,
@@ -3343,7 +4001,7 @@ mod tests {
 
     #[test]
     fn streamed_table_split_header_delimiter_widens_and_matches_accepted() {
-        use crate::terminal::frontend::render::wrap_text;
+        use crate::terminal::frontend::render::markdown::{MarkdownStyle, render};
         let mut core = TerminalCore::new(40, 14);
         let _ = core.on_attached(idle_snapshot(0));
         let mut committed: Vec<String> = Vec::new();
@@ -3386,16 +4044,14 @@ mod tests {
             record: assistant(1, full),
         });
         committed.extend(commits(&effects));
-        // Committed chunks trim boundary blank lines but keep
-        // interior ones; ignoring blank separators on both sides,
-        // streamed commits match the accepted layout exactly once.
-        let content = |lines: &[String]| -> Vec<String> {
-            lines.iter().filter(|l| !l.is_empty()).cloned().collect()
-        };
+        let expected = crate::terminal::frontend::styled::to_plain_lines(&render(
+            full,
+            40,
+            &MarkdownStyle::default(),
+        ));
         assert_eq!(
-            content(&committed),
-            content(&wrap_text(full, 40)),
-            "streamed commits match accepted layout exactly once"
+            committed, expected,
+            "streamed commits match the accepted Markdown layout exactly once"
         );
         assert_eq!(
             committed.iter().filter(|l| l.as_str() == "Result:").count(),
@@ -3405,7 +4061,8 @@ mod tests {
 
     #[test]
     fn table_resize_before_close_rewraps_live_and_accepted_matches() {
-        use crate::terminal::frontend::render::{display_width, wrap_text};
+        use crate::terminal::frontend::render::display_width;
+        use crate::terminal::frontend::render::markdown::{MarkdownStyle, render};
         let mut core = TerminalCore::new(40, 14);
         let _ = core.on_attached(idle_snapshot(0));
         let mut committed: Vec<String> = Vec::new();
@@ -3442,10 +4099,11 @@ mod tests {
             record: assistant(1, full),
         });
         committed.extend(commits(&effects));
-        let expected: Vec<String> = wrap_text(full, 20)
-            .into_iter()
-            .filter(|line| !line.is_empty())
-            .collect();
+        let expected = crate::terminal::frontend::styled::to_plain_lines(&render(
+            full,
+            20,
+            &MarkdownStyle::default(),
+        ));
         assert_eq!(committed, expected);
     }
 
@@ -3490,7 +4148,7 @@ mod tests {
             record: assistant(1, "block one\n\nopen tail more"),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["block one", "open tail more"]);
+        assert_eq!(committed, vec!["block one", "", "open tail more"]);
     }
 
     #[test]
@@ -3554,6 +4212,7 @@ mod tests {
                 "hello",
                 "⟳ attempt 1 discarded below this line; retrying",
                 "hello",
+                "",
                 "world again more"
             ]
         );
@@ -3660,7 +4319,7 @@ mod tests {
         committed.extend(commits(&effects));
         assert_eq!(
             committed,
-            vec!["› question", "final answer", "› another", "open tail"]
+            vec!["› question", "final answer", "› another", "", "open tail"]
         );
         // The retained prefix is spent: a later identical reply
         // prints in full.
@@ -3675,11 +4334,86 @@ mod tests {
                 "› question",
                 "final answer",
                 "› another",
+                "",
                 "open tail",
                 "final answer",
                 "",
                 "open tail"
             ]
+        );
+    }
+
+    #[test]
+    fn retained_prefix_with_summary_rows_prints_only_streaming_suffix() {
+        let mut core = TerminalCore::new(60, 12);
+        let effects = core.on_attached(idle_snapshot(1));
+        let token = match &effects[0] {
+            Effect::Page(token) => token.clone(),
+            other => panic!("expected catch-up page, got {other:?}"),
+        };
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "question")],
+                next: None,
+            }),
+        );
+        let mut committed = commits(&effects);
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("final answer\n\nopen tail".to_string()),
+        });
+        committed.extend(commits(&effects));
+        assert_eq!(committed, vec!["› question", "final answer"]);
+        assert_eq!(
+            commits(&core.on_live(LiveEvent::Overflow)),
+            Vec::<String>::new()
+        );
+        let effects = core.on_attached(idle_snapshot(2));
+        assert!(
+            commits(&effects).is_empty(),
+            "no duplicate on reattach: {effects:?}"
+        );
+        let token = pages(&effects)
+            .into_iter()
+            .next()
+            .expect("catch-up page requested");
+        let record = Record {
+            pos: 2,
+            entry: Entry::Assistant(Reply {
+                usage: None,
+                metadata: None,
+                text: "final answer\n\nopen tail".to_string(),
+                calls: vec![Call {
+                    id: "c1".to_string(),
+                    name: "read".to_string(),
+                    args: "a.rs".to_string(),
+                }],
+            }),
+        };
+        let full_summary = styled::from_plain_lines(&[
+            "final answer".to_string(),
+            String::new(),
+            "open tail".to_string(),
+        ]);
+        let effects = core.on_page_styled(
+            token,
+            Ok(Page {
+                records: vec![record],
+                next: None,
+            }),
+            Some(vec![(2, full_summary)]),
+            None,
+        );
+        let committed = commits(&effects);
+        assert_eq!(committed, vec!["", "open tail"]);
+        assert!(
+            !committed
+                .iter()
+                .any(|line| line.contains("→") || line.contains("read")),
+            "summary-owned calls are not repeated by the streaming suffix: {committed:?}"
         );
     }
 
@@ -3770,7 +4504,7 @@ mod tests {
         committed.extend(commits(&effects));
         assert_eq!(
             committed,
-            vec!["› question", "turn five", "open tail", "› follow-up"]
+            vec!["› question", "turn five", "", "open tail", "› follow-up"]
         );
         assert!(
             core.live_frame()

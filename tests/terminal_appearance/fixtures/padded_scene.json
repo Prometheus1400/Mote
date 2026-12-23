@@ -1,0 +1,26 @@
+{
+  "name": "padded_scene",
+  "width": 20,
+  "height": 5,
+  "view_id": "padded",
+  "focusable": false,
+  "tree": {
+    "rows": [
+      {
+        "spans": [
+          { "text": "right", "token": "text.secondary", "attributes": { "dim": true } }
+        ],
+        "alignment": "right",
+        "padding": { "left": 1, "right": 2 },
+        "background": "diff.removedBackground"
+      },
+      {
+        "spans": [
+          { "text": "left", "token": "text.primary" }
+        ],
+        "padding": { "left": 2 },
+        "background": "diff.addedBackground"
+      }
+    ]
+  }
+}
