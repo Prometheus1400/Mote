@@ -19,7 +19,7 @@ use mote::terminal::frontend::picker::{
     ProviderOverview, masked_prompt_frame, parse_picker_style,
 };
 use mote::terminal::frontend::session_port::SessionAppearance;
-use mote::terminal::frontend::styled::display_width;
+use mote::terminal::frontend::styled::{Padding, display_width};
 use mote::terminal::frontend::ui::{
     StatusDisplay, StatusPresentation, UiBridge, render_status_frame,
 };
@@ -30,7 +30,7 @@ const UI_OWNERS: [&str; 5] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "bundled.style.default",
+    "bundled.preset.default",
 ];
 
 async fn load_ui() -> Arc<Loaded> {
@@ -212,6 +212,36 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
             .unwrap_err()
             .contains("unknown token")
     );
+    let banded = parse_composer_style(&json!({
+        "background": "message.userBackground",
+        "padding": {"top": 1, "right": 2, "bottom": 0, "left": 3}
+    }))
+    .unwrap();
+    let ComposerStyle::Structured(banded) = banded else {
+        panic!("background/padding configure the structured composer");
+    };
+    assert_eq!(banded.background.as_deref(), Some("message.userBackground"));
+    assert_eq!(banded.padding, Padding::new(1, 2, 0, 3));
+    let unbanded = parse_composer_style(&json!({"background": null})).unwrap();
+    let ComposerStyle::Structured(unbanded) = unbanded else {
+        panic!("explicit null background stays structured");
+    };
+    assert_eq!(unbanded.background, None);
+    assert!(
+        parse_composer_style(&json!({"background": "made.up"}))
+            .unwrap_err()
+            .contains("unknown token")
+    );
+    assert!(
+        parse_composer_style(&json!({"padding": {"left": -1}}))
+            .unwrap_err()
+            .contains("non-negative integer")
+    );
+    assert!(
+        parse_composer_style(&json!({"padding": 2}))
+            .unwrap_err()
+            .contains("must be an object")
+    );
     let picker = parse_picker_style(&json!({
         "title": "Models",
         "markers": {"selected": ">"},
@@ -229,6 +259,99 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
             .unwrap_err()
             .contains("unknown token")
     );
+}
+
+#[test]
+fn default_ui_composer_is_banded_inset_and_keeps_menu_and_short_cursor_visible() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let loaded = load_ui().await;
+        let component = loaded.ui_component("composer").expect("bundled composer");
+        let value = loaded
+            .invoke_ui_component(&component, vec![json!({})], None)
+            .await
+            .unwrap();
+        let ComposerStyle::Structured(presentation) = parse_composer_style(&value).unwrap() else {
+            panic!("default composer is structured");
+        };
+        assert_eq!(presentation.prompt, "");
+        assert_eq!(presentation.cursor, "▏");
+        assert!(!presentation.border);
+        assert_eq!(presentation.tokens.placeholder, "composer.placeholder");
+        assert_eq!(presentation.tokens.cursor, "composer.prompt");
+
+        let mut composer = Composer::new();
+        let frame = composer.styled_frame(24, 8, &presentation);
+        assert_eq!(frame.padding_top.len(), 1);
+        assert_eq!(frame.padding_bottom.len(), 1);
+        assert!(frame.border_top.is_none() && frame.border_bottom.is_none());
+        assert_eq!(frame.lines().len(), 3, "spaced band around one draft row");
+        assert_eq!(frame.content_rows[0].plain_text(), "▏ Write a message…");
+        assert!(
+            frame.content_rows[0]
+                .spans
+                .iter()
+                .any(|span| span.text == "▏" && span.token == Token::new("composer.prompt"))
+        );
+        assert!(
+            frame.content_rows[0]
+                .spans
+                .iter()
+                .any(|span| span.text.contains("Write a message")
+                    && span.token == Token::new("composer.placeholder"))
+        );
+        for line in frame.lines() {
+            assert_eq!(line.background, Some(Token::new("message.userBackground")));
+            assert_eq!(line.padding, Padding::new(0, 1, 0, 1));
+            assert!(!line.plain_text().contains('›'));
+        }
+        let cursor = frame.cursor.unwrap();
+        assert_eq!((cursor.row, cursor.column), (0, 1));
+
+        for (width, height) in [(8, 2), (4, 1), (1, 1)] {
+            let frame = composer.styled_frame(width, height, &presentation);
+            assert!(frame.lines().len() <= height, "{width}x{height}: {frame:?}");
+            assert!(!frame.content_rows.is_empty());
+            assert!(
+                frame
+                    .content_rows
+                    .iter()
+                    .any(|line| line.plain_text().contains('▏'))
+            );
+            for line in frame.lines() {
+                assert_eq!(line.background, Some(Token::new("message.userBackground")));
+                assert!(line.padding.left + line.padding.right < width);
+            }
+            assert_widths(&frame.lines(), width);
+            let cursor = frame.cursor.unwrap();
+            assert!(cursor.row < frame.content_rows.len());
+            assert!(cursor.column < width);
+        }
+
+        composer.replace_range(0, 0, "draft");
+        composer.set_suggestions(
+            (0..4)
+                .map(|index| Suggestion::new(format!("item-{index}"), "commands"))
+                .collect(),
+            true,
+        );
+        composer.menu_next();
+        let frame = composer.styled_frame(32, 8, &presentation);
+        assert_widths(&frame.lines(), 32);
+        assert!(!frame.menu_rows.is_empty());
+        for line in frame.content_rows.iter().chain(&frame.menu_rows) {
+            assert_eq!(line.background, Some(Token::new("message.userBackground")));
+            assert_eq!(line.padding, Padding::new(0, 1, 0, 1));
+        }
+        assert!(
+            frame
+                .menu_rows
+                .iter()
+                .flat_map(|line| &line.spans)
+                .any(|span| span.token == Token::new("accent")),
+            "selected menu marker keeps its semantic token inside the band"
+        );
+    });
 }
 
 #[test]
@@ -521,17 +644,13 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
 }
 
 #[test]
-fn default_style_provides_structured_composer_and_picker_presentations() {
+fn default_ui_provides_structured_composer_and_picker_presentations() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let loaded = load_ui().await;
-        let style = loaded.resolve_style("default").unwrap();
+        let composer_component = loaded.ui_component("composer").expect("bundled composer");
         let composer_value = loaded
-            .invoke_style_component(
-                style.components.get("composer").unwrap(),
-                vec![json!({"marker": "›"})],
-                None,
-            )
+            .invoke_ui_component(&composer_component, vec![json!({"marker": "›"})], None)
             .await
             .unwrap();
         let ComposerStyle::Structured(composer) = parse_composer_style(&composer_value).unwrap()
@@ -542,10 +661,25 @@ fn default_style_provides_structured_composer_and_picker_presentations() {
         draft.replace_range(0, 0, "hello\nworld");
         let frame = draft.styled_frame(24, 8, &composer);
         assert_widths(&frame.lines(), 24);
-        assert!(frame.border_top.is_some());
+        assert!(frame.border_top.is_none() && frame.border_bottom.is_none());
+        assert_eq!(composer.prompt, "");
+        assert_eq!(
+            composer.background.as_deref(),
+            Some("message.userBackground")
+        );
+        assert_eq!(composer.padding, Padding::new(1, 1, 1, 1));
+        assert_eq!(frame.padding_top.len(), 1);
+        assert_eq!(frame.padding_bottom.len(), 1);
+        assert!(
+            frame
+                .lines()
+                .iter()
+                .all(|line| line.background == Some(Token::new("message.userBackground")))
+        );
+        let picker_component = loaded.ui_component("picker").expect("bundled picker");
         let picker_value = loaded
-            .invoke_style_component(
-                style.components.get("picker").unwrap(),
+            .invoke_ui_component(
+                &picker_component,
                 vec![json!({"title": "Choose model"})],
                 None,
             )

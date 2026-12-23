@@ -1189,7 +1189,10 @@ async fn spinner_ticks_do_not_rewalk_committed_history_or_resolve_roles_from_str
         .iter()
         .filter(|entry| entry.kind == WriteKind::Committed)
         .count();
-    assert_eq!(committed_count, 3, "history commits once");
+    assert_eq!(
+        committed_count, 1,
+        "replayed history commits once as one replacement batch"
+    );
     assert!(
         typed_entries
             .iter()

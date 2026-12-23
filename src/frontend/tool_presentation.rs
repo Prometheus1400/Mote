@@ -2,10 +2,10 @@
 //!
 //! These helpers are pure projections of recorded assistant calls and
 //! tool outcomes paired by call ID. They never read files, execute tools,
-//! resolve styles, or alter dispatches/history. Structured summaries and
-//! detailed views leave labels and composition to style callbacks; the
+//! resolve UI hooks, or alter dispatches/history. Structured summaries and
+//! detailed views leave labels and composition to `tools` UI callbacks; the
 //! bounded [`ToolHeaderContext`] is the deliberately narrow display-only
-//! input for a `tools` style component.
+//! input for a `tools` UI hook.
 //!
 //! Diff rendering behavior and several tests are adapted from OpenAI
 //! Codex `codex-rs/tui/src/diff_render.rs` at commit
@@ -25,7 +25,7 @@ use crate::extensions::host::Loaded;
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
 use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens, wrap_styled_line};
-use crate::terminal::frontend::views::parse_style_lines;
+use crate::terminal::frontend::views::parse_ui_lines;
 
 /// Tab replacement used when presenting code rows, matching the visible
 /// tab width used by Codex's diff renderer.
@@ -121,7 +121,7 @@ impl ToolState {
         })
     }
 
-    /// Status vocabulary shared with the existing `tools` style component.
+    /// Status vocabulary shared with the `tools` UI hook.
     pub fn style_status(self) -> &'static str {
         match self {
             ToolState::Running => "running",
@@ -414,7 +414,7 @@ impl ToolPresentation {
         }
     }
 
-    /// Narrow display-only context for the `tools` style callback. It
+    /// Narrow display-only context for the `tools` UI callback. It
     /// contains `{name, status, argument, summary, nested}` plus an optional
     /// formatted `exit` for shell outcomes when an exit line was recorded:
     /// bounded, single-line display strings and booleans, never raw
@@ -670,7 +670,7 @@ pub struct BoundedText {
     pub truncated: bool,
 }
 
-/// Display-only fields passed to a `tools` style callback.
+/// Display-only fields passed to a `tools` UI callback.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolHeaderContext {
     pub name: String,
@@ -1172,7 +1172,7 @@ fn summary_diff_window(rows: &[DiffRow], limit: usize) -> (Vec<DiffRow>, usize) 
 }
 
 /// Detail level for a rendered recorded tool. The compact summary keeps the
-/// same bounded structures exposed to style callbacks; the full viewer keeps
+/// same bounded structures exposed to UI callbacks; the full viewer keeps
 /// every recorded argument/output and every diff row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolDetailLevel {
@@ -1269,7 +1269,7 @@ fn append_child_lines(out: &mut Vec<StyledLine>, children: &[ToolChild], width: 
 }
 
 /// Render structured detail rows for one recorded tool. All labels produced
-/// by a style callback live in the header; these rows are the Rust-owned
+/// by a UI callback live in the header; these rows are the Rust-owned
 /// parsed/structured data (diff gutters/backgrounds, bounded output, full
 /// recorded content, child identities) and follow the same semantic tokens.
 pub fn presentation_detail_lines(
@@ -1483,8 +1483,8 @@ fn fit_horizontal_padding(left: usize, right: usize, width: usize) -> (usize, us
 
 #[derive(Default)]
 pub(crate) struct ToolStyleCache {
-    source: Option<(usize, u64, u64, Option<String>, bool)>,
-    component: Option<crate::extensions::host::StyleComponent>,
+    source: Option<(usize, u64, u64)>,
+    component: Option<crate::extensions::host::UiComponent>,
     headers: HashMap<String, CachedHeader>,
 }
 
@@ -1493,35 +1493,14 @@ impl ToolStyleCache {
         let source = (
             loaded as *const Loaded as usize,
             loaded.host.generation(),
-            loaded.style_revision(),
-            loaded.selected_style(),
-            loaded.has_registered_styles(),
+            loaded.ui_revision(),
         );
         if self.source.as_ref() == Some(&source) {
             return;
         }
-        self.source = Some(source.clone());
+        self.source = Some(source);
         self.headers.clear();
-        self.component = None;
-        let (_, _, _, selected, registered) = &source;
-        if selected.is_none() && !registered {
-            return;
-        }
-        let wanted = selected.clone().unwrap_or_else(|| "default".to_string());
-        match loaded.resolve_style(&wanted) {
-            Ok(style) => self.component = style.components.get("tools").cloned(),
-            Err(error) => {
-                loaded.report_diagnostic(
-                    None,
-                    format!("style '{wanted}' could not be loaded: {error}"),
-                );
-                if wanted != "default" {
-                    if let Ok(style) = loaded.resolve_style("default") {
-                        self.component = style.components.get("tools").cloned();
-                    }
-                }
-            }
-        }
+        self.component = loaded.ui_component("tools");
     }
 
     pub(crate) fn source_changed(&mut self, loaded: &Loaded) -> bool {
@@ -1555,13 +1534,14 @@ impl ToolStyleCache {
             return vec![fallback_header(tool, &context)];
         };
         let result = match serde_json::to_value(&context) {
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(format!("ui.tools context could not be encoded: {error}")),
             Ok(value) => match loaded
-                .invoke_style_component(&component, vec![value], None)
+                .invoke_ui_component(&component, vec![value], None)
                 .await
             {
-                Ok(value) => parse_style_lines(&value),
-                Err(error) => Err(format!("tools style callback failed: {error:?}")),
+                Ok(value) => parse_ui_lines(&value)
+                    .map_err(|error| format!("ui.tools callback returned invalid data: {error}")),
+                Err(error) => Err(format!("ui.tools callback failed: {error:?}")),
             },
         };
         if let Err(message) = &result {
@@ -1937,11 +1917,24 @@ pub async fn render_tool_history_styled(
 pub struct ToolHistorySummaryState {
     pending_calls: Vec<Call>,
     style: ToolStyleCache,
+    preserve_headers: bool,
 }
 
 impl ToolHistorySummaryState {
     pub fn new() -> ToolHistorySummaryState {
         ToolHistorySummaryState::default()
+    }
+
+    /// Keep rendered header rows cached across redraws of the same bounded
+    /// replay window, so refilling older pages does not repeat tool hooks.
+    pub(crate) fn preserve_header_cache(&mut self) {
+        self.preserve_headers = true;
+    }
+
+    /// Reset only the page-local pending call list before redrawing a
+    /// cumulative replay window.
+    pub(crate) fn clear_pending_calls(&mut self) {
+        self.pending_calls.clear();
     }
 
     async fn render_call_summary(
@@ -1957,7 +1950,9 @@ impl ToolHistorySummaryState {
             .style
             .render_tool(loaded, &tool, ToolDetailLevel::Summary, width, limits)
             .await;
-        self.style.discard_calls([call.id.as_str()]);
+        if !self.preserve_headers {
+            self.style.discard_calls([call.id.as_str()]);
+        }
         rows
     }
 

@@ -702,3 +702,128 @@ fn acceptance_reprocesses_hidden_edit_after_the_committed_prefix() {
             .any(|line| line.contains('X'))
     );
 }
+
+#[test]
+fn fenced_code_tabs_expand_before_highlighting_and_wrap_without_wasted_rows() {
+    let style = MarkdownStyle::default();
+    let source = "```rust\n\tlet value = 1;\n\t\tif value > 0 {\n\t\t\tprint();\n\t\t}\n```\n";
+    let rendered = render(source, 80, &style);
+    let lines = to_plain_lines(&rendered);
+    assert!(lines.iter().all(|line| !line.contains('\t')));
+    assert!(lines.iter().any(|line| line == "      let value = 1;"));
+    assert!(lines.iter().any(|line| line == "          if value > 0 {"));
+    assert!(
+        rendered
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.token == Token::new(tokens::SYNTAX_KEYWORD)
+                && span.text.contains("let")),
+        "syntax spans survive tab expansion"
+    );
+    assert_eq!(feed_every_boundary(source, 80, &style), rendered);
+
+    let family = "👨‍👩‍👧‍👦";
+    let emoji_source = format!("```text\n{family}\tX\n```\n");
+    let rendered = render(&emoji_source, 80, &style);
+    assert_eq!(
+        to_plain_lines(&rendered),
+        vec![format!("  {family}  X")],
+        "tab stops use the ZWJ grapheme's display width"
+    );
+    assert_eq!(feed_every_boundary(&emoji_source, 80, &style), rendered);
+
+    let long_source = format!("```text\nL80-{}\n```\n", "c".repeat(76));
+    let rendered = render(&long_source, 80, &style);
+    assert_eq!(
+        to_plain_lines(&rendered),
+        vec![
+            format!("  L80-{}", "c".repeat(74)),
+            format!("  {}", "c".repeat(2)),
+        ],
+        "overlong code must fill rows rather than leave L80- alone"
+    );
+    assert_eq!(feed_every_boundary(&long_source, 80, &style), rendered);
+}
+
+#[test]
+fn fenced_diff_and_patch_use_existing_diff_semantic_tokens() {
+    let style = MarkdownStyle::default();
+    let source = "```diff\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old line\n+new line\n context\n```\n";
+    let rendered = render(source, 80, &style);
+
+    let removed = rendered
+        .iter()
+        .find(|line| line.plain_text().trim() == "-old line")
+        .expect("removed diff line");
+    assert!(
+        removed.spans.iter().any(|span| {
+            span.token == Token::new(tokens::DIFF_REMOVED)
+                && span.background == Some(Token::new(tokens::DIFF_REMOVED_BACKGROUND))
+                && span.text.contains("-old line")
+        }),
+        "removed diff line should carry removal foreground/background tokens: {removed:?}"
+    );
+    let added = rendered
+        .iter()
+        .find(|line| line.plain_text().trim() == "+new line")
+        .expect("added diff line");
+    assert!(
+        added.spans.iter().any(|span| {
+            span.token == Token::new(tokens::DIFF_ADDED)
+                && span.background == Some(Token::new(tokens::DIFF_ADDED_BACKGROUND))
+                && span.text.contains("+new line")
+        }),
+        "added diff line should carry addition foreground/background tokens: {added:?}"
+    );
+    let context = rendered
+        .iter()
+        .find(|line| line.plain_text().trim() == "context")
+        .expect("context diff line");
+    assert!(
+        context.spans.iter().all(|span| {
+            span.token == Token::new(tokens::MARKDOWN_CODE) && span.background.is_none()
+        }),
+        "context line stays plain code styling: {context:?}"
+    );
+    assert_eq!(feed_every_boundary(source, 80, &style), rendered);
+
+    let patch = render("```patch\n-old\n+new\n```\n", 80, &style);
+    assert!(
+        patch
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(
+                |span| span.token == Token::new(tokens::DIFF_REMOVED) && span.text.contains("-old")
+            )
+    );
+    assert!(
+        patch
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.token == Token::new(tokens::DIFF_ADDED) && span.text.contains("+new"))
+    );
+}
+
+#[test]
+fn strikethrough_and_task_lists_use_existing_style_semantics() {
+    let style = MarkdownStyle::default();
+    let strike_source = "before ~~strike~~ after\n";
+    let rendered = render(strike_source, 80, &style);
+    assert_eq!(to_plain_lines(&rendered), vec!["before strike after"]);
+    let strike = rendered
+        .iter()
+        .flat_map(|line| &line.spans)
+        .find(|span| span.text == "strike")
+        .expect("strike span");
+    assert_eq!(strike.attributes, Attributes::dim());
+    assert_eq!(feed_every_boundary(strike_source, 80, &style), rendered);
+
+    let task_source = "- [ ] open\n- [x] done\n";
+    let rendered = render(task_source, 80, &style);
+    assert_eq!(
+        to_plain_lines(&rendered),
+        vec!["• [ ] open", "• [x] done"],
+        "task items retain the conventional visible checkbox fallback"
+    );
+    assert_eq!(feed_every_boundary(task_source, 80, &style), rendered);
+}

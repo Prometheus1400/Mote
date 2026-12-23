@@ -1292,7 +1292,7 @@ mod terminal_management {
             false,
             auth.clone(),
             transport.clone(),
-            env,
+            env.clone(),
         );
         runtime.start_background_refresh();
         let (tx, rx) = watch::channel(false);
@@ -1305,7 +1305,7 @@ mod terminal_management {
         let config = PersistentConfig {
             init: None,
             home: Some(root.path().join("home")),
-            store_root,
+            store_root: store_root.clone(),
             directory: work,
             model: Arc::new(UnusedModel),
             resolver: Arc::new(InitialResolver),
@@ -1355,8 +1355,8 @@ mod terminal_management {
         assert_eq!(transport.captures().len(), 0, "no dispatch before submit");
 
         input.push(InputEvent::Enter);
-        wait_until("selected", || {
-            any_contains(&trace, "selected for this session")
+        wait_until("selected and saved", || {
+            any_contains(&trace, "selected and saved as default")
         })
         .await;
 
@@ -1391,6 +1391,26 @@ mod terminal_management {
         finish(input, handle).await;
         within(headless.shutdown()).await.unwrap();
         runtime.close().await;
+
+        // A fresh runtime reads the saved default from persistent settings.
+        let restarted = open_runtime(
+            store_root,
+            &sessions,
+            "conv-terminal-restart",
+            false,
+            auth,
+            transport,
+            env,
+        );
+        assert_eq!(
+            restarted.default_model().unwrap(),
+            Some(ModelKey::new(
+                CHATGPT,
+                Some("acct-1".to_string()),
+                "gpt-test"
+            ))
+        );
+        restarted.close().await;
     }
 }
 
@@ -1424,7 +1444,7 @@ fn cli_list_models_returns_before_creating_any_session_store() {
     assert!(
         stdout.contains("no models listed yet")
             && stdout.contains("--connection api-key --model ID")
-            && stdout.contains("/models (Ctrl+S)"),
+            && stdout.contains("/models (Enter)"),
         "stdout: {stdout}"
     );
     assert!(

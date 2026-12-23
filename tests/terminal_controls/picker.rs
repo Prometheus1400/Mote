@@ -1,7 +1,7 @@
 //! Focused 7C provider-management coverage: real keyboard/focus through
 //! the terminal loop, shared catalog entries with duplicate model ids,
-//! temporary vs default selection, session resume, unavailable rows,
-//! refresh reordering, busy rejection, and async login draft safety.
+//! persisted selection, session resume, unavailable rows, refresh
+//! reordering, busy rejection, and async login draft safety.
 
 use std::{
     collections::HashMap,
@@ -138,6 +138,14 @@ impl ScriptedActions {
 
     fn default_model(&self) -> Option<ModelKey> {
         self.state.lock().unwrap().default.clone()
+    }
+
+    fn saved_defaults(&self) -> Vec<Option<ModelKey>> {
+        self.state.lock().unwrap().saved_defaults.clone()
+    }
+
+    fn set_preferred(&self, preferred: Vec<ModelKey>) {
+        self.state.lock().unwrap().preferred = preferred;
     }
 
     fn prepare_calls(&self) -> Vec<ModelKey> {
@@ -385,7 +393,7 @@ fn start_terminal(
 }
 
 #[tokio::test]
-async fn real_terminal_picker_filters_duplicate_ids_selects_temporary_and_resumes() {
+async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() {
     let fx = Fixture::new();
     let launch = QueueModel::new();
     let a = QueueModel::new();
@@ -440,18 +448,20 @@ async fn real_terminal_picker_filters_duplicate_ids_selects_temporary_and_resume
         "filter hides other duplicate-id account: {:?}",
         latest_live_lines(&trace)
     );
+    assert!(
+        actions.saved_defaults().is_empty(),
+        "filtering changes no preference"
+    );
+    assert!(actions.persisted().is_empty());
     input.push(InputEvent::Enter);
     wait_for(|| actions.persisted().len() == 1).await;
-    wait_for(|| latest_live_contains(&trace, "selected for this session")).await;
+    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
     assert_eq!(
         actions.persisted(),
         vec![("s1".to_string(), shared_b.clone())]
     );
-    assert_eq!(
-        actions.default_model(),
-        None,
-        "temporary selection leaves default"
-    );
+    assert_eq!(actions.saved_defaults(), vec![Some(shared_b.clone())]);
+    assert_eq!(actions.default_model(), Some(shared_b.clone()));
 
     for event in prompt_events("hello") {
         input.push(event);
@@ -486,11 +496,16 @@ async fn real_terminal_picker_filters_duplicate_ids_selects_temporary_and_resume
     assert_eq!(launch2.requests().len(), 0);
     let records = session_records(&fx.store_root, "s1.jsonl");
     assert!(records.len() >= 4, "resumed history persisted: {records:?}");
+    assert_eq!(
+        actions.saved_defaults(),
+        vec![Some(shared_b)],
+        "resuming does not rewrite the saved default"
+    );
     within(hl2.shutdown()).await;
 }
 
 #[tokio::test]
-async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
+async fn real_terminal_default_selection_and_unavailable_row() {
     let fx = Fixture::new();
     let launch = QueueModel::new();
     let a = QueueModel::new();
@@ -526,8 +541,8 @@ async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
     within(hl.create("s1")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
 
-    // `/model` opens the same picker; Down then Enter selects the
-    // second duplicate-id account temporarily.
+    // `/model` opens the same picker; Down then Enter selects and
+    // saves the second duplicate-id account as default.
     for event in prompt_events("/model") {
         input.push(event);
     }
@@ -539,9 +554,10 @@ async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
     .await;
     input.push(InputEvent::Enter);
     wait_for(|| actions.persisted().len() == 1).await;
-    wait_for(|| latest_live_contains(&trace, "selected for this session")).await;
+    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
     assert_eq!(actions.persisted()[0].1, key_b);
-    assert_eq!(actions.default_model(), None);
+    assert_eq!(actions.saved_defaults(), vec![Some(key_b.clone())]);
+    assert_eq!(actions.default_model(), Some(key_b.clone()));
 
     // Ctrl+S saves the highlighted model as default for new sessions.
     for event in prompt_events("/models") {
@@ -556,6 +572,10 @@ async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
     wait_for(|| actions.default_model() == Some(key_b.clone())).await;
     wait_for(|| latest_live_contains(&trace, "saved as default")).await;
     assert_eq!(actions.persisted().len(), 2);
+    assert_eq!(
+        actions.saved_defaults(),
+        vec![Some(key_b.clone()), Some(key_b.clone())]
+    );
     assert!(actions.prepare_calls().contains(&key_b));
 
     // Unavailable row stays open, reports `/login`/`/models`, and does
@@ -576,15 +596,92 @@ async fn real_terminal_default_vs_temporary_and_unavailable_selection() {
         "unavailable row did not persist"
     );
     assert_eq!(actions.default_model(), Some(key_b.clone()));
+    assert_eq!(actions.saved_defaults().len(), 2);
     assert!(latest_live_contains(&trace, "models>"));
 
-    // Escape dismisses and restores the submitted command as a draft.
+    // Escape dismisses the picker and consumes the submitted command
+    // instead of restoring it as a draft.
     input.push(InputEvent::Escape);
     wait_for(|| {
-        !latest_live_contains(&trace, "models>") && latest_live_contains(&trace, "/models")
+        !latest_live_contains(&trace, "models>") && !latest_live_contains(&trace, "/models")
     })
     .await;
     assert!(hl.provider_overview(false).await.is_ok());
+
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn real_terminal_direct_and_cycle_selections_save_default() {
+    let fx = Fixture::new();
+    let launch = QueueModel::new();
+    let a = QueueModel::new();
+    let b = QueueModel::new();
+    let key_a = key("chatgpt", None, "gpt-a");
+    let key_b = key("chatgpt", None, "gpt-b");
+    let actions = ScriptedActions::new(
+        vec![
+            entry("chatgpt", None, None, "gpt-a", true),
+            entry("chatgpt", None, None, "gpt-b", true),
+        ],
+        vec![
+            (key_a.clone(), Arc::clone(&a)),
+            (key_b.clone(), Arc::clone(&b)),
+        ],
+        Some(key_a.clone()),
+    );
+    actions.set_preferred(vec![key_a.clone(), key_b.clone()]);
+    let hl = headless_with_actions(
+        &fx,
+        launch,
+        Arc::clone(&actions) as Arc<dyn ProviderActions>,
+    );
+    within(hl.create("s1")).await.unwrap();
+    let (input, trace, handle) = start_terminal(&hl);
+
+    for event in prompt_events("/model gpt-a") {
+        input.push(event);
+    }
+    wait_for(|| actions.persisted().len() == 1).await;
+    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
+    assert_eq!(actions.persisted()[0], ("s1".to_string(), key_a.clone()));
+    assert_eq!(actions.default_model(), Some(key_a.clone()));
+    assert_eq!(actions.saved_defaults(), vec![Some(key_a.clone())]);
+
+    // Filtering, highlighting, and Escape leave preferences untouched.
+    for event in prompt_events("/models") {
+        input.push(event);
+    }
+    wait_for(|| latest_live_contains(&trace, "models>")).await;
+    input.push(InputEvent::Down);
+    wait_for(|| latest_live_contains(&trace, "▌ gpt-b")).await;
+    assert_eq!(actions.saved_defaults().len(), 1);
+    assert_eq!(actions.persisted().len(), 1);
+
+    // Ctrl+P in the picker dismisses it and saves the cycled route.
+    input.push(InputEvent::Key(KeyStroke::new("ctrl+p")));
+    wait_for(|| actions.persisted().len() == 2).await;
+    wait_for(|| {
+        !latest_live_contains(&trace, "models>")
+            && latest_live_contains(&trace, "selected and saved as default")
+    })
+    .await;
+    assert_eq!(actions.default_model(), Some(key_b.clone()));
+    assert_eq!(actions.persisted()[1], ("s1".to_string(), key_b.clone()));
+    assert_eq!(
+        actions.saved_defaults(),
+        vec![Some(key_a.clone()), Some(key_b.clone())]
+    );
+
+    // Ctrl+P from the composer cycles and saves the exact next route.
+    input.push(InputEvent::Key(KeyStroke::new("ctrl+p")));
+    wait_for(|| actions.persisted().len() == 3).await;
+    assert_eq!(actions.default_model(), Some(key_a.clone()));
+    assert_eq!(
+        actions.saved_defaults(),
+        vec![Some(key_a.clone()), Some(key_b), Some(key_a)]
+    );
 
     within(finish_terminal(input, handle)).await.unwrap();
     within(hl.shutdown()).await;
@@ -688,14 +785,18 @@ async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected(
     assert!(message.contains("ambiguous"), "{message}");
     assert!(message.contains("chatgpt:acct-a:gpt-shared"), "{message}");
     assert!(message.contains("chatgpt:acct-b:gpt-shared"), "{message}");
-    assert_eq!(actions.persisted().len(), 0);
+    assert!(actions.persisted().is_empty());
+    assert!(actions.saved_defaults().is_empty());
+    assert_eq!(actions.default_model(), None);
 
     let selected = hl
         .provider_model(vec!["chatgpt:acct-b:gpt-shared".to_string()])
         .await
         .unwrap();
     assert!(selected.contains("chatgpt:acct-b:gpt-shared"));
+    assert!(selected.contains("selected and saved as default"));
     assert_eq!(actions.persisted()[0].1, key_b);
+    assert_eq!(actions.default_model(), Some(key_b.clone()));
 
     let unique = hl
         .provider_model(vec!["gpt-mini".to_string()])
@@ -703,6 +804,11 @@ async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected(
         .unwrap();
     assert!(unique.contains("api-key:gpt-mini"));
     assert_eq!(actions.persisted()[1].1, mini);
+    assert_eq!(actions.default_model(), Some(mini.clone()));
+    assert_eq!(
+        actions.saved_defaults(),
+        vec![Some(key_b), Some(mini.clone())]
+    );
 
     // Busy session rejects a switch before persistence/prepare/swap.
     let (gate_tx, gate_rx) = watch::channel(false);
@@ -718,9 +824,17 @@ async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected(
     );
     assert_eq!(actions.prepared_count(), before_prepare);
     assert_eq!(actions.persisted().len(), 2);
-    assert_eq!(actions.default_model(), None);
+    assert_eq!(actions.saved_defaults().len(), 2);
+    assert_eq!(actions.default_model(), Some(mini.clone()));
     gate_tx.send(true).unwrap();
     within(turn).await.unwrap().unwrap();
+
+    // The programmatic API retains its explicit session-only mode.
+    let session_only = hl.provider_select(key_a.clone(), false).await.unwrap();
+    assert!(session_only.contains("selected for this session"));
+    assert_eq!(actions.persisted().last().unwrap().1, key_a);
+    assert_eq!(actions.saved_defaults().len(), 2);
+    assert_eq!(actions.default_model(), Some(mini.clone()));
     within(hl.shutdown()).await;
 }
 

@@ -13,7 +13,10 @@
 pub mod frontend;
 
 pub use frontend::clock::{Clock, ManualClock, SystemClock};
-pub use frontend::core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
+pub use frontend::core::{
+    Effect, PagePurpose, PageToken, TRANSCRIPT_ROW_BUDGET, TerminalCore, TranscriptBoundary,
+    TranscriptPreview, TranscriptReplay, ViewerState,
+};
 pub use frontend::input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
 pub use frontend::loop_::{LoopConfig, run_terminal, run_terminal_with_theme};
 pub use frontend::picker::{
@@ -32,6 +35,8 @@ pub use frontend::writer::{
     CaptureSink, OutputSink, RatatuiSink, TraceEntry, TypedTraceEntry, WriteKind,
 };
 
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::execute;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,9 +147,12 @@ where
     let (width, height) = crossterm::terminal::size().unwrap_or((config.width, config.height));
     crossterm::terminal::enable_raw_mode()
         .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
+    let terminal_mode = TerminalModeGuard;
+    execute!(io::stdout(), EnableBracketedPaste)
+        .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
     let mut config = config;
-    config.width = width;
-    config.height = limit_height(height, config.height);
+    config.width = width.max(1);
+    config.height = height.max(1);
     let result = async {
         let sink = RatatuiSink::new_with_startup_lines(writer, config.height, startup_lines)
             .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?;
@@ -161,20 +169,15 @@ where
         .await
     }
     .await;
-    let _ = crossterm::terminal::disable_raw_mode();
+    drop(terminal_mode);
     result
 }
 
-fn limit_height(terminal_height: u16, configured: u16) -> u16 {
-    let cap = configured.max(1);
-    let effective = terminal_height.min(cap).max(1);
-    // Leave at least one row above the live area for native
-    // scrollback whenever the terminal has room to spare: a live
-    // area filling the whole screen has nowhere for committed
-    // rows to enter.
-    if effective >= terminal_height && terminal_height > 1 {
-        effective - 1
-    } else {
-        effective
+struct TerminalModeGuard;
+
+impl Drop for TerminalModeGuard {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = crossterm::terminal::disable_raw_mode();
     }
 }

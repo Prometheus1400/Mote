@@ -1,0 +1,1551 @@
+//! Terminal geometry regressions against emitted bytes interpreted by a
+//! small offline VT screen. No provider, TTY, or terminal query is involved.
+//!
+//! Scroll-region committed-row insertion and the full-screen fallback
+//! adapt openai/codex at 16dc7ef1e1e334790a685683969d64c4190d66e7
+//! (`codex-rs/tui/src/insert_history.rs` and
+//! `codex-rs/tui/src/tui/scrollback.rs`). The emulator adds resize
+//! reflow and cursor-relative clearing regressions for Mote.
+
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+
+use mote::terminal::{OutputSink, RatatuiSink, StyledLine, wrap_styled_line};
+use unicode_width::UnicodeWidthChar;
+
+#[derive(Clone, Default)]
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl SharedWriter {
+    fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Screen {
+    cols: usize,
+    rows: usize,
+    x: usize,
+    y: usize,
+    scroll_top: usize,
+    scroll_bottom: usize,
+    grid: Vec<Vec<String>>,
+}
+
+impl Screen {
+    fn blank(cols: usize, rows: usize) -> Screen {
+        Screen {
+            cols,
+            rows,
+            x: 0,
+            y: 0,
+            scroll_top: 0,
+            scroll_bottom: rows.saturating_sub(1),
+            grid: vec![vec![" ".to_string(); cols]; rows],
+        }
+    }
+
+    fn text_rows(&self) -> Vec<String> {
+        self.grid.iter().map(|row| row.concat()).collect()
+    }
+}
+
+fn cell_width(symbol: &str) -> usize {
+    symbol
+        .chars()
+        .next()
+        .and_then(UnicodeWidthChar::width)
+        .unwrap_or(1)
+}
+
+fn row_trim(row: &[String]) -> String {
+    row.concat().trim_end().to_string()
+}
+
+struct Terminal {
+    main: Screen,
+    alt: Option<Screen>,
+    scrollback: Vec<String>,
+    saw_purge_scrollback: bool,
+    purge_scrollback_enabled: bool,
+    visible_clear_enabled: bool,
+    restore_on_grow: bool,
+    pending_restore: Vec<Vec<String>>,
+    synchronized_updates: usize,
+    synchronized_open: bool,
+    synchronized_unbalanced: bool,
+}
+
+impl Terminal {
+    fn new(cols: usize, rows: usize) -> Terminal {
+        Terminal {
+            main: Screen::blank(cols, rows),
+            alt: None,
+            scrollback: Vec::new(),
+            saw_purge_scrollback: false,
+            purge_scrollback_enabled: true,
+            visible_clear_enabled: true,
+            restore_on_grow: false,
+            pending_restore: Vec::new(),
+            synchronized_updates: 0,
+            synchronized_open: false,
+            synchronized_unbalanced: false,
+        }
+    }
+
+    fn restore_on_grow(&mut self, enabled: bool) {
+        self.restore_on_grow = enabled;
+    }
+
+    fn ignore_scrollback_purge(&mut self) {
+        self.purge_scrollback_enabled = false;
+    }
+
+    fn ignore_visible_clear(&mut self) {
+        self.visible_clear_enabled = false;
+    }
+
+    fn active(&self) -> &Screen {
+        self.alt.as_ref().unwrap_or(&self.main)
+    }
+
+    fn active_mut(&mut self) -> &mut Screen {
+        self.alt.as_mut().unwrap_or(&mut self.main)
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\x1b' => {
+                    if chars.peek() == Some(&'[') {
+                        chars.next();
+                        let mut seq = String::new();
+                        while let Some(next) = chars.next() {
+                            if ('@'..='~').contains(&next) {
+                                self.csi(&seq, next);
+                                break;
+                            }
+                            seq.push(next);
+                        }
+                    } else if let Some(next) = chars.next() {
+                        if next == ']' {
+                            // OSC: ignore until BEL or ST.
+                            for osc in chars.by_ref() {
+                                if osc == '\x07' {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                '\r' => self.active_mut().x = 0,
+                '\n' => self.line_feed(),
+                ch if ch.is_control() => {}
+                ch => self.put_char(ch),
+            }
+        }
+    }
+
+    fn csi(&mut self, seq: &str, final_ch: char) {
+        if seq.starts_with('?') {
+            if final_ch == 'h' && seq == "?1049" {
+                let (cols, rows) = (self.main.cols, self.main.rows);
+                self.alt = Some(Screen::blank(cols, rows));
+            } else if final_ch == 'l' && seq == "?1049" {
+                self.alt = None;
+            } else if seq == "?2026" && final_ch == 'h' {
+                if self.synchronized_open {
+                    self.synchronized_unbalanced = true;
+                }
+                self.synchronized_open = true;
+                self.synchronized_updates += 1;
+            } else if seq == "?2026" && final_ch == 'l' {
+                if !self.synchronized_open {
+                    self.synchronized_unbalanced = true;
+                }
+                self.synchronized_open = false;
+            }
+            return;
+        }
+        let params: Vec<usize> = if seq.is_empty() {
+            Vec::new()
+        } else {
+            seq.split(';')
+                .map(|part| part.parse::<usize>().unwrap_or(0))
+                .collect()
+        };
+        match final_ch {
+            'A' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let screen = self.active_mut();
+                screen.y = screen.y.saturating_sub(count);
+            }
+            'B' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let screen = self.active_mut();
+                screen.y = (screen.y + count).min(screen.rows.saturating_sub(1));
+            }
+            'C' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let screen = self.active_mut();
+                screen.x = (screen.x + count).min(screen.cols.saturating_sub(1));
+            }
+            'D' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let screen = self.active_mut();
+                screen.x = screen.x.saturating_sub(count);
+            }
+            'H' | 'f' => {
+                let row = params.first().copied().unwrap_or(1).max(1) - 1;
+                let col = params.get(1).copied().unwrap_or(1).max(1) - 1;
+                let screen = self.active_mut();
+                screen.y = row.min(screen.rows.saturating_sub(1));
+                screen.x = col.min(screen.cols.saturating_sub(1));
+            }
+            'J' => {
+                let mode = params.first().copied().unwrap_or(0);
+                match mode {
+                    3 => {
+                        self.saw_purge_scrollback = true;
+                        if self.purge_scrollback_enabled {
+                            self.scrollback.clear();
+                        }
+                    }
+                    2 => {
+                        if self.visible_clear_enabled {
+                            let screen = self.active_mut();
+                            for row in &mut screen.grid {
+                                row.fill(" ".to_string());
+                            }
+                        }
+                    }
+                    0 => {
+                        let (cols, x, y) = {
+                            let screen = self.active();
+                            (screen.cols, screen.x, screen.y)
+                        };
+                        let screen = self.active_mut();
+                        let col = x.min(cols);
+                        screen.grid[y][col..].fill(" ".to_string());
+                        for row in &mut screen.grid[(y + 1).min(screen.rows)..] {
+                            row.fill(" ".to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            'K' => {
+                let mode = params.first().copied().unwrap_or(0);
+                let (cols, x, y) = {
+                    let screen = self.active();
+                    (screen.cols, screen.x, screen.y)
+                };
+                let col = x.min(cols.saturating_sub(1));
+                let screen = self.active_mut();
+                let row = &mut screen.grid[y];
+                match mode {
+                    2 => row.fill(" ".to_string()),
+                    0 => row[col..].fill(" ".to_string()),
+                    1 => row[..=col].fill(" ".to_string()),
+                    _ => {}
+                }
+            }
+            'M' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let (cols, y, top, bottom) = {
+                    let screen = self.active();
+                    (
+                        screen.cols,
+                        screen.y,
+                        screen.scroll_top,
+                        screen.scroll_bottom,
+                    )
+                };
+                if (top..=bottom).contains(&y) {
+                    let screen = self.active_mut();
+                    let end = (y + count).min(bottom + 1);
+                    let blank = end - y;
+                    screen.grid.drain(y..end);
+                    let insert_at = bottom.saturating_add(1).saturating_sub(blank);
+                    for _ in 0..blank {
+                        screen.grid.insert(insert_at, vec![" ".to_string(); cols]);
+                    }
+                    // Keep the grid at screen height; trimming above was
+                    // only within the scroll region.
+                    screen.grid.truncate(screen.rows);
+                }
+            }
+            'L' => {
+                let count = params.first().copied().unwrap_or(1).max(1);
+                let (cols, y, top, bottom) = {
+                    let screen = self.active();
+                    (
+                        screen.cols,
+                        screen.y,
+                        screen.scroll_top,
+                        screen.scroll_bottom,
+                    )
+                };
+                if (top..=bottom).contains(&y) {
+                    let screen = self.active_mut();
+                    let room = bottom + 1 - y;
+                    let blank = count.min(room);
+                    for _ in 0..blank {
+                        screen.grid.remove(bottom);
+                        screen.grid.insert(y, vec![" ".to_string(); cols]);
+                    }
+                }
+            }
+            'r' => {
+                let top = params.first().copied().unwrap_or(1).max(1) - 1;
+                let bottom_param = params.get(1).copied().unwrap_or(0);
+                let screen = self.active_mut();
+                let bottom = if bottom_param == 0 {
+                    screen.rows.saturating_sub(1)
+                } else {
+                    (bottom_param - 1).min(screen.rows.saturating_sub(1))
+                };
+                if top <= bottom {
+                    screen.scroll_top = top;
+                    screen.scroll_bottom = bottom;
+                } else {
+                    screen.scroll_top = 0;
+                    screen.scroll_bottom = screen.rows.saturating_sub(1);
+                }
+            }
+            'G' => {
+                let column = params.first().copied().unwrap_or(1).max(1) as usize - 1;
+                let screen = self.active_mut();
+                screen.x = column.min(screen.cols.saturating_sub(1));
+            }
+            _ => {}
+        }
+    }
+
+    fn line_feed(&mut self) {
+        let (y, rows, bottom) = {
+            let screen = self.active();
+            (screen.y, screen.rows, screen.scroll_bottom)
+        };
+        if y == bottom {
+            self.scroll_up(1);
+        } else if y + 1 < rows {
+            self.active_mut().y = y + 1;
+        }
+    }
+
+    fn scroll_up(&mut self, count: usize) {
+        for _ in 0..count {
+            let (cols, top, bottom, is_alt) = {
+                let screen = self.active();
+                (
+                    screen.cols,
+                    screen.scroll_top,
+                    screen.scroll_bottom,
+                    self.alt.is_some(),
+                )
+            };
+            let removed = {
+                let screen = self.active_mut();
+                let removed = screen.grid.remove(top);
+                screen.grid.insert(bottom, vec![" ".to_string(); cols]);
+                removed
+            };
+            if !is_alt && top == 0 {
+                self.scrollback.push(row_trim(&removed));
+            }
+        }
+    }
+
+    fn put_char(&mut self, ch: char) {
+        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width == 0 {
+            let screen = self.active_mut();
+            if screen.x > 0 {
+                let col = screen.x.saturating_sub(1).min(screen.cols - 1);
+                screen.grid[screen.y][col].push(ch);
+            }
+            return;
+        }
+        let width = width.min(2);
+        let wraps = {
+            let screen = self.active();
+            screen.x >= screen.cols || screen.x + width > screen.cols
+        };
+        if wraps {
+            self.active_mut().x = 0;
+            self.line_feed();
+        }
+        let (cols, x, y) = {
+            let screen = self.active();
+            (screen.cols, screen.x, screen.y)
+        };
+        {
+            let screen = self.active_mut();
+            let row = &mut screen.grid[y];
+            for col in x..(x + width).min(cols) {
+                if row[col].is_empty() {
+                    if col > 0 && cell_width(&row[col - 1]) > 1 {
+                        row[col - 1] = " ".to_string();
+                    }
+                } else if cell_width(&row[col]) > 1 && col + 1 < cols {
+                    row[col + 1] = " ".to_string();
+                }
+                row[col] = " ".to_string();
+            }
+            row[x] = ch.to_string();
+            if width == 2 && x + 1 < cols {
+                row[x + 1] = String::new();
+            }
+            screen.x = x + width;
+        }
+    }
+
+    fn resize(&mut self, cols: usize, rows: usize) {
+        let main = std::mem::replace(&mut self.main, Screen::blank(1, 1));
+        self.main = resize_screen(
+            main,
+            cols,
+            rows,
+            Some(&mut self.scrollback),
+            self.restore_on_grow,
+            &mut self.pending_restore,
+        );
+        if let Some(alt) = self.alt.take() {
+            self.alt = Some(resize_screen(
+                alt,
+                cols,
+                rows,
+                None,
+                false,
+                &mut self.pending_restore,
+            ));
+        }
+    }
+
+    fn main_text(&self) -> String {
+        let mut combined = self.scrollback.join("\n");
+        combined.push('\n');
+        for row in self.main.text_rows() {
+            combined.push_str(row.trim_end());
+            combined.push('\n');
+        }
+        combined
+    }
+}
+
+fn resize_screen(
+    mut screen: Screen,
+    cols: usize,
+    rows: usize,
+    mut scrollback: Option<&mut Vec<String>>,
+    restore_on_grow: bool,
+    pending_restore: &mut Vec<Vec<String>>,
+) -> Screen {
+    let old_cols = screen.cols;
+    if cols < old_cols {
+        // Model native wrapping of the active logical rows at the new
+        // width. Trailing empty viewport rows are not committed content
+        // and do not force content into scrollback; only expanded rows
+        // beyond the new screen height scroll off the top.
+        let content_rows = screen
+            .grid
+            .iter()
+            .rposition(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let mut expanded = Vec::new();
+        let mut cursor_row = None;
+        for (index, row) in screen.grid.iter().take(content_rows).enumerate() {
+            let used = row
+                .iter()
+                .rposition(|cell| !cell.trim().is_empty())
+                .map(|last| last + 1)
+                .unwrap_or(0);
+            let chunks = if used == 0 { 1 } else { used.div_ceil(cols) };
+            if index == screen.y {
+                cursor_row = Some(expanded.len() + (screen.x / cols).min(chunks - 1));
+            }
+            for chunk in 0..chunks {
+                let mut next = vec![" ".to_string(); cols];
+                for (col, cell) in next.iter_mut().enumerate() {
+                    let source = chunk * cols + col;
+                    if source < old_cols {
+                        *cell = row[source].clone();
+                    }
+                }
+                expanded.push(next);
+            }
+        }
+        let overflow = expanded.len().saturating_sub(screen.rows);
+        if overflow > 0 {
+            let drained: Vec<String> = expanded
+                .drain(0..overflow)
+                .map(|row| row_trim(&row))
+                .collect();
+            if let Some(scrollback) = scrollback.as_deref_mut() {
+                scrollback.extend(drained);
+            }
+            if let Some(row) = cursor_row.as_mut() {
+                *row = row.saturating_sub(overflow);
+            }
+        }
+        while expanded.len() < screen.rows {
+            expanded.push(vec![" ".to_string(); cols]);
+        }
+        expanded.truncate(screen.rows);
+        let cursor_row = cursor_row
+            .or_else(|| (screen.y < content_rows).then_some(screen.y))
+            .unwrap_or_else(|| {
+                content_rows
+                    .saturating_sub(1)
+                    .min(screen.rows.saturating_sub(1))
+            });
+        screen.grid = expanded;
+        screen.y = cursor_row.min(screen.rows.saturating_sub(1));
+        screen.x %= cols;
+    } else if cols > old_cols {
+        for row in &mut screen.grid {
+            row.resize(cols, " ".to_string());
+        }
+        screen.x = screen.x.min(cols.saturating_sub(1));
+    }
+    screen.cols = cols;
+
+    let old_rows = screen.rows;
+    if rows < old_rows {
+        // Height shrink keeps the cursor visible: rows above the new
+        // height only move out when the cursor would otherwise fall off
+        // the bottom. Remaining bottom rows are cropped.
+        let shift = screen.y.saturating_sub(rows.saturating_sub(1));
+        for _ in 0..shift {
+            let row = screen.grid.remove(0);
+            if restore_on_grow {
+                let mut restored = vec![" ".to_string(); cols];
+                for (slot, cell) in restored.iter_mut().zip(&row) {
+                    *slot = cell.clone();
+                }
+                pending_restore.push(restored);
+            }
+            if let Some(scrollback) = scrollback.as_deref_mut() {
+                scrollback.push(row_trim(&row));
+            }
+        }
+        screen.y = screen.y.saturating_sub(shift);
+        screen.grid.truncate(rows);
+    } else if rows > old_rows {
+        let extra = rows - old_rows;
+        let mut shift = 0;
+        if restore_on_grow {
+            for _ in 0..extra {
+                let Some(row) = pending_restore.pop() else {
+                    break;
+                };
+                if let Some(scrollback) = scrollback.as_deref_mut() {
+                    if let Some(index) = scrollback
+                        .iter()
+                        .rposition(|saved| *saved == row_trim(&row))
+                    {
+                        scrollback.remove(index);
+                    }
+                }
+                screen.grid.insert(0, row);
+                shift += 1;
+            }
+        }
+        while screen.grid.len() < rows {
+            screen.grid.push(vec![" ".to_string(); cols]);
+        }
+        screen.grid.truncate(rows);
+        screen.y = (screen.y + shift).min(rows.saturating_sub(1));
+    }
+    screen.rows = rows;
+    screen.scroll_top = 0;
+    screen.scroll_bottom = rows.saturating_sub(1);
+    screen.y = screen.y.min(rows.saturating_sub(1));
+    screen.x = screen.x.min(cols.saturating_sub(1));
+    screen
+}
+
+fn occurrences(haystack: &str, needle: &str) -> usize {
+    haystack.match_indices(needle).count()
+}
+
+fn pump(term: &mut Terminal, writer: &SharedWriter, seen: &mut usize) {
+    let bytes = writer.bytes();
+    term.feed(&bytes[*seen..]);
+    *seen = bytes.len();
+}
+
+#[test]
+fn wide_cjk_committed_rows_keep_glyphs_contiguous() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(100, 12);
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 100, 12).unwrap();
+    let cjk = "界".repeat(39);
+    sink.commit(&[format!("BEGIN {cjk} END"), "tail".to_string()])
+        .unwrap();
+    sink.finish().unwrap();
+    term.feed(&writer.bytes());
+
+    let expected = format!("BEGIN {cjk} END");
+    assert!(
+        term.main_text().contains(&expected),
+        "wide glyph row must be emitted contiguously, without spaces in wide continuation cells"
+    );
+    assert!(!term.saw_purge_scrollback);
+}
+
+#[test]
+fn wide_cjk_wrapped_startup_preserves_all_39_glyphs() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(40, 20);
+    let cjk = "界".repeat(39);
+    let wrapped = wrap_styled_line(&StyledLine::plain(cjk.clone()), 40)
+        .iter()
+        .map(StyledLine::plain_text)
+        .collect::<Vec<_>>();
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 40, 20).unwrap();
+    sink.commit(&wrapped).unwrap();
+    term.feed(&writer.bytes());
+
+    let combined = term.main_text();
+    let count = combined.chars().filter(|ch| *ch == '界').count();
+    assert_eq!(
+        count,
+        39,
+        "all wrapped wide glyphs survive: main={:?} scrollback={:?}",
+        term.main.text_rows(),
+        term.scrollback
+    );
+    for row in term.scrollback.iter().chain(term.main.text_rows().iter()) {
+        if row.contains('界') {
+            let trimmed = row.trim();
+            assert!(
+                !trimmed.contains(' '),
+                "wrapped wide glyph row has no injected spacing: {trimmed:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn resize_preserves_committed_history_without_stale_live_duplicates() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(30, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8).unwrap();
+    let live = ["LIVE-A".to_string(), "LIVE-B".to_string()];
+    sink.live(&live).unwrap();
+    for index in 0..4 {
+        sink.commit(&[format!("MSG-{index}")]).unwrap();
+    }
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(30, 5);
+    sink.resize(30, 5).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.commit(&["MSG-AFTER-SHRINK".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(30, 8);
+    sink.resize(30, 8).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(30, 3);
+    sink.resize(30, 3).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    // On a 3-row screen the next commit must clear old live rows before
+    // scrolling committed history into native scrollback.
+    sink.commit(&["MSG-SMALL".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(30, 6);
+    sink.resize(30, 6).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.finish().unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let text = term.main_text();
+    for needle in [
+        "LIVE-A",
+        "LIVE-B",
+        "MSG-0",
+        "MSG-1",
+        "MSG-2",
+        "MSG-3",
+        "MSG-AFTER-SHRINK",
+        "MSG-SMALL",
+    ] {
+        assert_eq!(
+            occurrences(&text, needle),
+            1,
+            "{needle} must occur exactly once after resizing: {text:?}"
+        );
+    }
+    assert_eq!(
+        occurrences(&term.scrollback.join("\n"), "LIVE-A"),
+        0,
+        "live rows must never be pushed into native scrollback as stale duplicates"
+    );
+    assert_eq!(occurrences(&term.scrollback.join("\n"), "LIVE-B"), 0);
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), "MSG-SMALL");
+    assert_eq!(rows[1].trim(), "LIVE-A");
+    assert_eq!(rows[2].trim(), "LIVE-B");
+    assert!(
+        rows[3..].iter().all(|row| row.trim().is_empty()),
+        "unused rows stay below the top-anchored live frame: {rows:?}"
+    );
+    assert!(!term.saw_purge_scrollback, "scrollback is never purged");
+}
+
+#[test]
+fn narrow_resize_reflows_live_rows_without_touching_history() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(40, 12);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 12, 40, 12).unwrap();
+    sink.live(&["W".repeat(40), "LIVE-END".to_string()])
+        .unwrap();
+    for index in 0..4 {
+        sink.commit(&[format!("MSG-{index}")]).unwrap();
+    }
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(17, 12);
+    sink.resize(17, 12).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(
+        !term.scrollback.iter().any(|row| row.contains('W')),
+        "wrapped old live rows must be cleared, not left in scrollback: {:?}",
+        term.scrollback
+    );
+    let rows = term.main.text_rows();
+    for (index, expected) in ["MSG-0", "MSG-1", "MSG-2", "MSG-3"].iter().enumerate() {
+        assert_eq!(rows[index].trim(), *expected);
+    }
+    assert!(
+        !rows[8].contains('W') && !rows[9].contains('W'),
+        "old wrapped live chunks were cleared: {rows:?}"
+    );
+    assert!(
+        rows[4].starts_with("WWWWWWWWWWWWWWWWW"),
+        "live frame immediately follows history at the new width: {rows:?}"
+    );
+    assert_eq!(rows[5].trim(), "LIVE-END");
+    assert!(rows[6..].iter().all(|row| row.trim().is_empty()));
+
+    sink.commit(&["AFTER-NARROW".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let text = term.main_text();
+    for needle in [
+        "MSG-0",
+        "MSG-1",
+        "MSG-2",
+        "MSG-3",
+        "AFTER-NARROW",
+        "LIVE-END",
+    ] {
+        assert_eq!(
+            occurrences(&text, needle),
+            1,
+            "{needle} must occur exactly once after narrowing: {text:?}"
+        );
+    }
+    assert_eq!(
+        term.scrollback
+            .iter()
+            .filter(|row| row.contains('W'))
+            .count(),
+        0
+    );
+    assert!(!term.saw_purge_scrollback);
+}
+
+#[test]
+fn live_height_shrink_does_not_leave_gap_in_history() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(24, 10);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 10, 24, 10).unwrap();
+    sink.live(&[
+        "LIVE-1".to_string(),
+        "LIVE-2".to_string(),
+        "LIVE-3".to_string(),
+        "LIVE-4".to_string(),
+    ])
+    .unwrap();
+    sink.commit(&["H0".to_string()]).unwrap();
+    sink.commit(&["H1".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    sink.live(&["TAIL-1".to_string(), "TAIL-2".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    for line in ["H2", "H3", "H4", "H5"] {
+        sink.commit(&[line.to_string()]).unwrap();
+    }
+    sink.finish().unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let text = term.main_text();
+    for needle in ["H0", "H1", "H2", "H3", "H4", "H5", "TAIL-1", "TAIL-2"] {
+        assert_eq!(occurrences(&text, needle), 1, "{needle}: {text:?}");
+    }
+    let start = text.find("H0").unwrap();
+    let end = text.find("H5").unwrap() + 2;
+    assert_eq!(
+        text[start..end]
+            .lines()
+            .filter(|line| line.trim().is_empty())
+            .count(),
+        0,
+        "commits fill the gap without inserting blank history rows: {:?}",
+        &text[start..end]
+    );
+    for stale in ["LIVE-1", "LIVE-2", "LIVE-3", "LIVE-4"] {
+        assert_eq!(occurrences(&text, stale), 0, "{stale} leaked: {text:?}");
+    }
+    assert!(!term.saw_purge_scrollback);
+}
+
+#[test]
+fn viewer_is_full_screen_and_survives_resize_while_commits_wait() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(30, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8).unwrap();
+    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+        .unwrap();
+    sink.commit(&["MAIN-HISTORY".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.enter_viewer().unwrap();
+    let viewer_lines: Vec<String> = (0..12).map(|i| format!("VIEW-{i:02}")).collect();
+    sink.viewer(&viewer_lines).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(term.alt.is_some());
+    {
+        let alt = term.active();
+        assert_eq!(alt.rows, 8);
+        assert_eq!(alt.text_rows()[0].trim(), "VIEW-00");
+        assert_eq!(alt.text_rows()[7].trim(), "VIEW-07");
+        assert!(!alt.text_rows().iter().any(|row| row.contains("LIVE-")));
+    }
+    let hidden_main = term.main.text_rows();
+    assert_eq!(hidden_main[0].trim(), "MAIN-HISTORY");
+    assert!(hidden_main[1..].iter().all(|row| row.trim().is_empty()));
+
+    term.resize(30, 5);
+    sink.resize(30, 5).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    {
+        let alt = term.active();
+        assert_eq!(alt.rows, 5);
+        assert_eq!(alt.text_rows()[0].trim(), "VIEW-00");
+        assert_eq!(alt.text_rows()[4].trim(), "VIEW-04");
+    }
+
+    sink.commit(&["QUEUED-WHILE-VIEWER".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(
+        !term.main_text().contains("QUEUED-WHILE-VIEWER"),
+        "commits wait while the viewer owns the alternate screen"
+    );
+
+    sink.exit_viewer().unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(term.alt.is_none());
+    let main_rows = term.main.text_rows();
+    assert_eq!(main_rows.len(), 5);
+    assert_eq!(main_rows[0].trim(), "MAIN-HISTORY");
+    assert_eq!(main_rows[1].trim(), "QUEUED-WHILE-VIEWER");
+    assert_eq!(main_rows[2].trim(), "LIVE-A");
+    assert_eq!(main_rows[3].trim(), "LIVE-B");
+    assert!(main_rows[4].trim().is_empty());
+    let main_text = term.main_text();
+    assert_eq!(occurrences(&main_text, "QUEUED-WHILE-VIEWER"), 1);
+    assert_eq!(occurrences(&main_text, "MAIN-HISTORY"), 1);
+    assert_eq!(occurrences(&main_text, "LIVE-A"), 1);
+    assert_eq!(occurrences(&main_text, "LIVE-B"), 1);
+    assert!(!term.saw_purge_scrollback);
+}
+
+#[test]
+fn short_height_shrink_preserves_top_history_with_free_trailing_rows() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(30, 10);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 10, 30, 10).unwrap();
+    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+        .unwrap();
+    for index in 0..4 {
+        sink.commit(&[format!("H{index}")]).unwrap();
+    }
+    pump(&mut term, &writer, &mut seen);
+
+    // Content ends at row 5 with free rows below; shrinking 10 -> 8 must
+    // not subtract the height delta from the history position.
+    term.resize(30, 8);
+    sink.resize(30, 8).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let rows = term.main.text_rows();
+    let expected = ["H0", "H1", "H2", "H3", "LIVE-A", "LIVE-B", "", ""];
+    for (index, value) in expected.iter().enumerate() {
+        assert_eq!(rows[index].trim(), *value, "row {index}: {rows:?}");
+    }
+    let text = term.main_text();
+    for needle in ["H0", "H1", "H2", "H3", "LIVE-A", "LIVE-B"] {
+        assert_eq!(occurrences(&text, needle), 1, "{needle}: {text:?}");
+    }
+}
+
+#[test]
+fn grow_restores_shrink_pushed_rows_only_when_terminal_does() {
+    for restore_on_grow in [false, true] {
+        let writer = SharedWriter::default();
+        let mut term = Terminal::new(30, 8);
+        term.restore_on_grow(restore_on_grow);
+        let mut seen = 0;
+        let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8)
+            .unwrap()
+            .with_resize_scrollback_restore(restore_on_grow);
+        sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+            .unwrap();
+        for index in 0..4 {
+            sink.commit(&[format!("H{index}")]).unwrap();
+        }
+        pump(&mut term, &writer, &mut seen);
+
+        // Shrinking 8 -> 4 pushes the two rows above the cursor-visible
+        // window into scrollback.
+        term.resize(30, 4);
+        sink.resize(30, 4).unwrap();
+        pump(&mut term, &writer, &mut seen);
+        let shrunk = term.main.text_rows();
+        assert_eq!(shrunk[0].trim(), "H2");
+        assert_eq!(shrunk[1].trim(), "H3");
+        assert_eq!(shrunk[2].trim(), "LIVE-A");
+        assert_eq!(shrunk[3].trim(), "LIVE-B");
+
+        term.resize(30, 8);
+        sink.resize(30, 8).unwrap();
+        pump(&mut term, &writer, &mut seen);
+        let rows = term.main.text_rows();
+        if restore_on_grow {
+            assert_eq!(
+                &rows[..6].iter().map(|row| row.trim()).collect::<Vec<_>>(),
+                &["H0", "H1", "H2", "H3", "LIVE-A", "LIVE-B"]
+            );
+            assert!(rows[6..].iter().all(|row| row.trim().is_empty()));
+            assert!(term.scrollback.is_empty());
+        } else {
+            assert_eq!(
+                &rows[..4].iter().map(|row| row.trim()).collect::<Vec<_>>(),
+                &["H2", "H3", "LIVE-A", "LIVE-B"]
+            );
+            assert!(rows[4..].iter().all(|row| row.trim().is_empty()));
+            assert_eq!(&term.scrollback, &["H0".to_string(), "H1".to_string()]);
+        }
+        let text = term.main_text();
+        for needle in ["H0", "H1", "H2", "H3", "LIVE-A", "LIVE-B"] {
+            assert_eq!(
+                occurrences(&text, needle),
+                1,
+                "restore={restore_on_grow} {needle}: {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wrapped_last_live_row_is_fully_cleared_on_narrow_resize() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(20, 10);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 10, 20, 10).unwrap();
+    sink.commit(&["H0".to_string()]).unwrap();
+    sink.commit(&["H1".to_string()]).unwrap();
+    sink.live(&["LIVE-0".to_string(), "W".repeat(20)]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    term.resize(8, 10);
+    sink.resize(8, 10).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), "H0");
+    assert_eq!(rows[1].trim(), "H1");
+    assert_eq!(rows[2].trim(), "LIVE-0");
+    assert!(
+        rows[3].starts_with("WWWWWWWW") && !rows[3].contains(' '),
+        "live row is displayed at the new width: {rows:?}"
+    );
+    for (index, row) in rows.iter().enumerate().skip(4) {
+        assert!(
+            !row.contains('W'),
+            "continuation of the wrapped last live row must not remain stale at row {index}: {rows:?}"
+        );
+    }
+}
+
+const REPLAY_CLEAR: &[u8] = b"\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
+
+struct FailOnceWriter {
+    shared: SharedWriter,
+    fail_at: Arc<Mutex<Option<usize>>>,
+}
+
+impl FailOnceWriter {
+    fn new(shared: SharedWriter) -> (FailOnceWriter, Arc<Mutex<Option<usize>>>) {
+        let fail_at = Arc::new(Mutex::new(None));
+        (
+            FailOnceWriter {
+                shared,
+                fail_at: fail_at.clone(),
+            },
+            fail_at,
+        )
+    }
+}
+
+impl Write for FailOnceWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut fail_at = self.fail_at.lock().unwrap();
+        if let Some(target) = *fail_at {
+            let written = self.shared.0.lock().unwrap().len();
+            if written >= target {
+                *fail_at = None;
+                return Err(io::Error::other("scripted terminal write failure"));
+            }
+        }
+        drop(fail_at);
+        self.shared.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn replay_clear_count(bytes: &[u8]) -> usize {
+    bytes
+        .windows(REPLAY_CLEAR.len())
+        .filter(|window| *window == REPLAY_CLEAR)
+        .count()
+}
+
+fn wrapped_replay_rows(width: u16, count: usize) -> Vec<StyledLine> {
+    let mut rows = Vec::new();
+    for index in 0..count {
+        let line = StyledLine::plain(format!("M-REPLAY-{index:02} {}", "xyz".repeat(8)));
+        rows.extend(wrap_styled_line(&line, width as usize));
+    }
+    rows
+}
+
+fn assert_once_in_order(text: &str, markers: &[&str]) {
+    let mut previous = 0;
+    for marker in markers {
+        assert_eq!(
+            occurrences(text, marker),
+            1,
+            "{marker} must occur exactly once: {text:?}"
+        );
+        let position = text.find(marker).unwrap();
+        assert!(
+            position >= previous,
+            "{marker} must occur in retained order: {text:?}"
+        );
+        previous = position;
+    }
+}
+
+#[test]
+fn replay_rebuilds_scrollback_and_visible_rows_across_repeated_resizes() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(42, 9);
+    for index in 0..3 {
+        term.scrollback.push(format!("SHELL-SAVED-{index:02}"));
+    }
+    term.feed(b"SHELL-VISIBLE-0\r\nSHELL-VISIBLE-1");
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 9, 42, 9).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(
+        !term.main_text().contains("SHELL-VISIBLE"),
+        "startup clear removes visible pre-launch shell output"
+    );
+    assert_eq!(occurrences(&term.main_text(), "SHELL-SAVED-00"), 1);
+
+    let ordinary_from = writer.bytes().len();
+    sink.commit(&["M-ORDINARY-00".to_string()]).unwrap();
+    let ordinary = writer.bytes()[ordinary_from..].to_vec();
+    assert_eq!(
+        replay_clear_count(&ordinary),
+        0,
+        "ordinary commits do not emit replay clears"
+    );
+    sink.live(&["LIVE-REPLAY-A".to_string(), "LIVE-REPLAY-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let stages: [(u16, u16); 8] = [
+        (42, 9),
+        (30, 7),
+        (18, 6),
+        (18, 4),
+        (18, 8),
+        (36, 8),
+        (20, 5),
+        (44, 9),
+    ];
+    let markers = [
+        "M-REPLAY-00",
+        "M-REPLAY-01",
+        "M-REPLAY-02",
+        "M-REPLAY-03",
+        "M-REPLAY-04",
+        "LIVE-REPLAY-A",
+        "LIVE-REPLAY-B",
+    ];
+    let mut previous = (42u16, 9u16);
+    for &(width, height) in &stages {
+        if (width, height) != previous {
+            term.resize(width as usize, height as usize);
+            sink.resize(width, height).unwrap();
+            pump(&mut term, &writer, &mut seen);
+            previous = (width, height);
+        }
+        let before = writer.bytes().len();
+        let rows = wrapped_replay_rows(width, 5);
+        sink.replace_styled(&rows).unwrap();
+        pump(&mut term, &writer, &mut seen);
+        let segment = writer.bytes()[before..].to_vec();
+        assert_eq!(
+            replay_clear_count(&segment),
+            1,
+            "one replay clear at {width}x{height}"
+        );
+        let emitted = String::from_utf8_lossy(&segment);
+        assert!(emitted.contains("\x1b[?2026h"));
+        assert!(emitted.contains("\x1b[?2026l"));
+        assert!(
+            !emitted.contains("SHELL-SAVED"),
+            "pre-launch shell markers are never replayed as Mote rows"
+        );
+        let text = term.main_text();
+        assert!(
+            !text.contains("SHELL-SAVED"),
+            "supported purge clears pre-launch shell scrollback at {width}x{height}: {text:?}"
+        );
+        assert!(
+            !text.contains("M-ORDINARY-00"),
+            "replay replaces earlier ordinary commits at {width}x{height}: {text:?}"
+        );
+        assert_once_in_order(&text, &markers);
+        if (width, height) == (18, 4) {
+            let saved = term.scrollback.join("\n");
+            let visible = term.main.text_rows().join("\n");
+            assert!(
+                saved.contains("M-REPLAY-00"),
+                "small-screen replay leaves replayed transcript in native scrollback: {saved:?}"
+            );
+            assert_eq!(occurrences(&saved, "M-REPLAY-00"), 1);
+            assert!(visible.contains("xyz"), "{visible:?}");
+            assert!(saved.contains("M-REPLAY-04"), "{saved:?}");
+            assert!(visible.contains("LIVE-REPLAY-A"), "{visible:?}");
+            assert!(visible.contains("LIVE-REPLAY-B"));
+        }
+    }
+
+    term.feed(&writer.bytes()[seen..]);
+    assert_eq!(replay_clear_count(&writer.bytes()), stages.len());
+    assert_eq!(term.synchronized_updates, stages.len());
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+    assert!(term.scrollback.is_empty());
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), format!("M-REPLAY-00 {}", "xyz".repeat(8)));
+    assert_eq!(rows[4].trim(), format!("M-REPLAY-04 {}", "xyz".repeat(8)));
+    assert_eq!(rows[5].trim(), "LIVE-REPLAY-A");
+    assert_eq!(rows[6].trim(), "LIVE-REPLAY-B");
+    assert!(rows[7].trim().is_empty());
+    assert!(rows[8].trim().is_empty());
+    assert!(!term.main_text().contains("SHELL"));
+    assert_eq!(
+        occurrences(&String::from_utf8_lossy(&writer.bytes()), "SHELL"),
+        0
+    );
+    assert!(!String::from_utf8_lossy(&writer.bytes()).contains("\x1b[6n"));
+}
+
+#[test]
+fn replay_empty_transcript_clears_history_then_clears_empty_live_frame() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(28, 6);
+    term.scrollback.push("SHELL-SAVED-0".to_string());
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 6, 28, 6).unwrap();
+    sink.commit(&["OLD-HISTORY-0".to_string()]).unwrap();
+    sink.commit(&["OLD-HISTORY-1".to_string()]).unwrap();
+    sink.live(&["LIVE-EMPTY-A".to_string(), "LIVE-EMPTY-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let before = writer.bytes().len();
+    sink.replace_styled(&[]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let segment = writer.bytes()[before..].to_vec();
+    assert_eq!(replay_clear_count(&segment), 1);
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), "LIVE-EMPTY-A");
+    assert_eq!(rows[1].trim(), "LIVE-EMPTY-B");
+    assert!(rows[2..].iter().all(|row| row.trim().is_empty()));
+    let text = term.main_text();
+    assert!(!text.contains("OLD-HISTORY"));
+    assert!(!text.contains("SHELL-SAVED"));
+
+    sink.live(&[]).unwrap();
+    let before = writer.bytes().len();
+    sink.replace_styled(&[]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert_eq!(replay_clear_count(&writer.bytes()[before..]), 1);
+    assert!(
+        term.main
+            .text_rows()
+            .iter()
+            .all(|row| row.trim().is_empty())
+    );
+    assert!(term.scrollback.is_empty());
+    sink.finish().unwrap();
+    term.feed(&writer.bytes()[seen..]);
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+}
+
+#[test]
+fn replay_write_failure_restores_terminal_modes_without_querying_cursor() {
+    let written = SharedWriter::default();
+    let (failing, fail_at) = FailOnceWriter::new(written.clone());
+    let mut term = Terminal::new(28, 6);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(failing, 6, 28, 6).unwrap();
+    sink.set_pointer_capture(true).unwrap();
+    sink.commit(&["OLD-ROW".to_string()]).unwrap();
+    sink.live(&["LIVE-FAIL".to_string()]).unwrap();
+    pump(&mut term, &written, &mut seen);
+
+    let before = written.bytes().len();
+    *fail_at.lock().unwrap() = Some(before + b"\x1b[?2026h".len() + REPLAY_CLEAR.len());
+    let error = sink
+        .replace_styled(&[StyledLine::plain("M-REPLAY-00".to_string())])
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    pump(&mut term, &written, &mut seen);
+
+    let bytes = written.bytes();
+    let residue = String::from_utf8_lossy(&bytes[before..]);
+    assert_eq!(replay_clear_count(&bytes[before..]), 1);
+    assert!(residue.contains("\x1b[?2026l"));
+    assert!(residue.contains("\x1b[?1006l"));
+    assert!(residue.contains("\x1b[?25h"));
+    assert!(!residue.contains("\x1b[6n"));
+    assert!(
+        term.synchronized_updates == 1 && !term.synchronized_open && !term.synchronized_unbalanced,
+        "failed replay closes its synchronized update"
+    );
+    sink.finish().unwrap();
+    pump(&mut term, &written, &mut seen);
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+    assert!(!String::from_utf8_lossy(&written.bytes()).contains("\x1b[6n"));
+}
+
+#[test]
+fn replay_returning_from_viewer_replaces_stale_commits_and_rebuilds_live() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(32, 6);
+    term.scrollback.push("SHELL-SAVED-0".to_string());
+    term.feed(b"SHELL-VISIBLE-0\r\nSHELL-VISIBLE-1");
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 6, 32, 6).unwrap();
+    sink.commit(&["H0".to_string()]).unwrap();
+    sink.commit(&["H1".to_string()]).unwrap();
+    sink.live(&["LIVE-OLD-A".to_string(), "LIVE-OLD-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    sink.enter_viewer().unwrap();
+    sink.viewer(&["VIEW-ONLY".to_string()]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(term.alt.is_some());
+    term.resize(24, 6);
+    sink.resize(24, 6).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    sink.commit(&["STALE-WHILE-VIEWER".to_string()]).unwrap();
+    sink.live(&[
+        "LIVE-NEW-0".to_string(),
+        "LIVE-NEW-1".to_string(),
+        "LIVE-NEW-2".to_string(),
+    ])
+    .unwrap();
+    let replacement = [
+        StyledLine::plain("M-REPLAY-00"),
+        StyledLine::plain("M-REPLAY-01"),
+        StyledLine::plain("M-REPLAY-02"),
+    ];
+    let before_replace = writer.bytes().len();
+    sink.replace_styled(&replacement).unwrap();
+    assert_eq!(
+        writer.bytes().len(),
+        before_replace,
+        "replacement waits while the alternate viewer owns the terminal"
+    );
+    assert_eq!(replay_clear_count(&writer.bytes()[before_replace..]), 0);
+    assert!(term.active().text_rows()[0].contains("VIEW-ONLY"));
+    sink.commit(&["AFTER-REPLACE".to_string()]).unwrap();
+    assert_eq!(writer.bytes().len(), before_replace);
+
+    let before_exit = writer.bytes().len();
+    sink.exit_viewer().unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let exit_bytes = writer.bytes()[before_exit..].to_vec();
+    assert!(term.alt.is_none());
+    assert_eq!(replay_clear_count(&exit_bytes), 1);
+    let exit_text = String::from_utf8_lossy(&exit_bytes);
+    assert!(exit_text.contains("\x1b[?2026h"));
+    assert!(exit_text.contains("\x1b[?2026l"));
+    assert!(!exit_text.contains("SHELL"));
+    assert!(exit_text.contains("M-REPLAY-00"));
+
+    assert_eq!(term.scrollback, vec!["M-REPLAY-00".to_string()]);
+    let text = term.main_text();
+    assert_once_in_order(
+        &text,
+        &[
+            "M-REPLAY-00",
+            "M-REPLAY-01",
+            "M-REPLAY-02",
+            "AFTER-REPLACE",
+            "LIVE-NEW-0",
+            "LIVE-NEW-1",
+            "LIVE-NEW-2",
+        ],
+    );
+    for stale in [
+        "SHELL-SAVED",
+        "SHELL-VISIBLE",
+        "H0",
+        "H1",
+        "LIVE-OLD-A",
+        "LIVE-OLD-B",
+        "STALE-WHILE-VIEWER",
+        "VIEW-ONLY",
+    ] {
+        assert_eq!(occurrences(&text, stale), 0, "{stale} leaked: {text:?}");
+    }
+    let rows = term.main.text_rows();
+    assert_eq!(rows[0].trim(), "M-REPLAY-01");
+    assert_eq!(rows[1].trim(), "M-REPLAY-02");
+    assert_eq!(rows[2].trim(), "AFTER-REPLACE");
+    assert_eq!(rows[3].trim(), "LIVE-NEW-0");
+    assert_eq!(rows[4].trim(), "LIVE-NEW-1");
+    assert_eq!(rows[5].trim(), "LIVE-NEW-2");
+    sink.finish().unwrap();
+    term.feed(&writer.bytes()[seen..]);
+    assert!(!term.synchronized_open);
+    assert!(!term.synchronized_unbalanced);
+    assert!(!String::from_utf8_lossy(&writer.bytes()).contains("\x1b[6n"));
+}
+
+#[test]
+fn replay_on_terminal_ignoring_scrollback_purge_records_duplicates_not_shell_rows() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(24, 5);
+    term.ignore_scrollback_purge();
+    term.scrollback.push("SHELL-SAVED-0".to_string());
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 5, 24, 5).unwrap();
+    let rows = [
+        "M-REPLAY-00".to_string(),
+        "M-REPLAY-01".to_string(),
+        "M-REPLAY-02".to_string(),
+        "M-REPLAY-03".to_string(),
+        "M-REPLAY-04".to_string(),
+        "M-REPLAY-05".to_string(),
+    ];
+    sink.commit(&rows).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let before = writer.bytes().len();
+    let styled_rows = rows
+        .iter()
+        .map(|row| StyledLine::plain(row.clone()))
+        .collect::<Vec<_>>();
+    sink.replace_styled(&styled_rows).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let replay_bytes = writer.bytes();
+    let segment = String::from_utf8_lossy(&replay_bytes[before..]);
+    assert_eq!(replay_clear_count(&replay_bytes[before..]), 1);
+    assert!(term.saw_purge_scrollback);
+    assert!(
+        !segment.contains("SHELL-SAVED"),
+        "the unsupported purge never replays pre-launch shell output"
+    );
+    let saved = term.scrollback.join("\n");
+    assert_eq!(
+        occurrences(&saved, "SHELL-SAVED-0"),
+        1,
+        "terminal ignored 3J so pre-launch saved shell marker remains: {saved:?}"
+    );
+    assert!(
+        occurrences(&term.main_text(), "M-REPLAY-00") > 1,
+        "without 3J, old saved transcript stays duplicated by replay: {:?}",
+        term.main_text()
+    );
+    assert!(!String::from_utf8_lossy(&writer.bytes()).contains("SHELL-SAVED"));
+}
+
+#[test]
+fn replay_on_terminal_ignoring_visible_clear_leaves_tail_but_never_replays_shell() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(24, 6);
+    term.ignore_visible_clear();
+    term.scrollback.push("SHELL-SAVED-0".to_string());
+    term.feed(b"SHELL-VISIBLE-0\r\nSHELL-VISIBLE-1\r\nSHELL-VISIBLE-2\r\nSHELL-VISIBLE-3");
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 6, 24, 6).unwrap();
+    sink.commit(&["OLD-00".to_string(), "OLD-01".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let before = writer.bytes().len();
+    sink.replace_styled(&[StyledLine::plain("M-REPLAY-00")])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let replay_bytes = writer.bytes();
+    let segment = String::from_utf8_lossy(&replay_bytes[before..]);
+    assert_eq!(replay_clear_count(&replay_bytes[before..]), 1);
+    assert!(term.saw_purge_scrollback);
+    assert!(
+        term.scrollback.is_empty(),
+        "3J still purges saved shell rows"
+    );
+    assert!(
+        !segment.contains("SHELL-VISIBLE"),
+        "terminal's leftover shell rows are not replay input"
+    );
+    let visible = term.main.text_rows().join("\n");
+    assert!(visible.contains("M-REPLAY-00"));
+    assert!(
+        visible.contains("OLD-01") && visible.contains("SHELL-VISIBLE-2"),
+        "without 2J, old visible rows below the replay remain on screen: {visible:?}"
+    );
+    assert!(!String::from_utf8_lossy(&writer.bytes()).contains("SHELL-"));
+}
+
+#[test]
+fn explicit_visible_only_replay_keeps_newest_rows_above_live_without_scrolling_saved_rows() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(24, 6);
+    term.scrollback.push("SHELL-SAVED-0".to_string());
+    term.feed(b"SHELL-VISIBLE-0\r\nSHELL-VISIBLE-1");
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 2, 24, 6)
+        .unwrap()
+        .with_scrollback_purge(false);
+    sink.commit(&[
+        "OLD-00".to_string(),
+        "OLD-01".to_string(),
+        "OLD-02".to_string(),
+    ])
+    .unwrap();
+    sink.live(&["LIVE-OLD-A".to_string(), "LIVE-OLD-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert!(!term.main_text().contains("SHELL-VISIBLE"));
+    assert!(term.main_text().contains("OLD-00"));
+    let saved_before = term.scrollback.clone();
+    assert_eq!(saved_before, vec!["SHELL-SAVED-0".to_string()]);
+
+    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let before = writer.bytes().len();
+    let rows = (0..7)
+        .map(|index| StyledLine::plain(format!("M-REPLAY-{index:02}")))
+        .collect::<Vec<_>>();
+    sink.replace_styled(&rows).unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let replay_bytes = writer.bytes();
+    let segment = String::from_utf8_lossy(&replay_bytes[before..]);
+    assert!(segment.contains("\x1b[2J"));
+    assert!(
+        !segment.contains("\x1b[3J"),
+        "known non-purging replay must omit scrollback purge: {segment:?}"
+    );
+    assert!(segment.contains("\x1b[?2026h") && segment.contains("\x1b[?2026l"));
+    assert!(!term.saw_purge_scrollback);
+    assert_eq!(
+        term.scrollback, saved_before,
+        "visible-only replay must not scroll old rows or new duplicates into saved history"
+    );
+
+    let visible = term.main.text_rows().join("\n");
+    let rows = term.main.text_rows();
+    for (index, expected) in ["M-REPLAY-03", "M-REPLAY-04", "M-REPLAY-05", "M-REPLAY-06"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(rows[index].trim(), *expected);
+    }
+    assert_eq!(rows[4].trim(), "LIVE-A");
+    assert_eq!(rows[5].trim(), "LIVE-B");
+    assert!(!visible.contains("OLD-"));
+    assert!(!visible.contains("SHELL-"));
+
+    let text = term.main_text();
+    assert_once_in_order(
+        &text,
+        &[
+            "SHELL-SAVED-0",
+            "M-REPLAY-03",
+            "M-REPLAY-04",
+            "M-REPLAY-05",
+            "M-REPLAY-06",
+            "LIVE-A",
+            "LIVE-B",
+        ],
+    );
+    for omitted in [
+        "M-REPLAY-00",
+        "M-REPLAY-01",
+        "M-REPLAY-02",
+        "OLD-00",
+        "SHELL-VISIBLE",
+        "LIVE-OLD",
+    ] {
+        assert_eq!(
+            occurrences(&text, omitted),
+            0,
+            "{omitted} present: {text:?}"
+        );
+    }
+}

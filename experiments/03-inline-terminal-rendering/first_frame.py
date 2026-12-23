@@ -3,8 +3,8 @@
 
 Forks the target binary under a fresh pty (100x30 by default), answers
 cursor-position queries (ESC[6n -> ESC[1;1R) the way a real terminal
-would, and timestamps the first editable prompt marker (U+258C) in the
-output stream. It then types a sentinel, verifies the sentinel is
+would, and timestamps the first editable composer frame (thin U+258F
+caret followed by the placeholder) in the output stream. It then types a sentinel, verifies the sentinel is
 echoed, clears the draft with Ctrl-C, and quits with a second Ctrl-C.
 No model, prompt submission, or network is involved: whatever binary
 is passed runs in a throwaway HOME/cwd under the pty.
@@ -40,11 +40,14 @@ import tempfile
 import termios
 import time
 
-CURSOR = "▌"
+CURSOR = "▏"
 MARKER = CURSOR.encode("utf-8")
-# The cleared composer diff may restyle cursor and placeholder separately;
-# match the ANSI-stripped row rather than the old raw marker+space bytes.
-CLEARED_TEXT = f"{CURSOR} Write a message…"
+# The borderless composer puts the caret at the start of a one-space inset
+# row and may draw the placeholder right after it (with or without a gap).
+PLACEHOLDER = "Write a message…"
+CLEARED_TEXT = f" {CURSOR} {PLACEHOLDER}"
+CLEARED_PLACEHOLDER_RE = re.compile(
+    re.escape(CURSOR) + r" ?" + re.escape(PLACEHOLDER))
 CPR_QUERY = b"\x1b[6n"
 CPR_RESPONSE = b"\x1b[1;1R"
 CTRL_C = b"\x03"
@@ -52,6 +55,15 @@ READ_SLICE = 0.05
 ANSI_RE = re.compile(
     r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]"
 )
+# Interactive starts without routine provider/session startup banners.
+# Diagnostics (warnings, setup faults, command diagnostics) are still kept.
+ROUTINE_BANNER_RE = re.compile(
+    r"mote: (?:offline scripted model\b|provider\b|session\b)")
+
+
+def routine_banner_lines(stripped_text):
+    """Return any routine provider/session startup banner prefixes shown."""
+    return [match.group(0) for match in ROUTINE_BANNER_RE.finditer(stripped_text)]
 
 
 def set_winsize_child(rows, cols):
@@ -129,7 +141,15 @@ class Probe:
             self.pump(remaining)
 
     def wait_for_cleared(self, timeout, start=0):
-        return self.wait_for_stripped(CLEARED_TEXT, timeout, start)
+        end = time.monotonic() + timeout
+        while True:
+            text = stripped(bytes(self.buffer[start:]))
+            if CLEARED_PLACEHOLDER_RE.search(text):
+                return True
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.pump(remaining)
 
     def wait_eof(self, timeout):
         end = time.monotonic() + timeout
@@ -278,6 +298,10 @@ def main(argv):
                 os.close(master)
             except OSError:
                 pass
+        banners = routine_banner_lines(stripped(bytes(probe.buffer)))
+        if banners:
+            failures.append(
+                "routine startup banner visible: " + ", ".join(banners))
         if failures:
             with open(trace_path, "wb") as fh:
                 fh.write(bytes(probe.buffer))

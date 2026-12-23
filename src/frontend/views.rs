@@ -596,7 +596,7 @@ impl ToolGroupTracker {
         }
     }
 
-    /// Drop style-derived header and live caches while retaining active
+    /// Drop hook-derived header and live caches while retaining active
     /// recorded calls and groups. Call after swapping or reloading the host.
     pub fn reset_style_cache(&mut self) {
         self.style_cache = ToolStyleCache::default();
@@ -657,8 +657,8 @@ impl ToolGroupTracker {
         }
     }
 
-    /// Re-render the open group's styled rows from cached style headers and
-    /// current recorded data. Invokes the `tools` style callback only for a
+    /// Re-render the open group's styled rows from cached UI hook headers and
+    /// current recorded data. Invokes the `tools` hook only for a
     /// changed call/context, never for resize or repeated frames.
     pub async fn refresh_style(&mut self, loaded: &Loaded) {
         if self.open.is_none() {
@@ -994,11 +994,11 @@ fn interpret(tree: &JsonValue) -> Interpreted {
     out
 }
 
-/// Parse a style component's structured return value into typed [`StyledLine`]s.
-/// Unlike view trees, style output is validated: malformed data is reported so
+/// Parse a UI hook's structured return value into typed [`StyledLine`]s.
+/// Unlike view trees, hook output is validated: malformed data is reported so
 /// the bridge can emit a diagnostic and show a readable fallback instead of
 /// silently dropping part of the interface.
-pub fn parse_style_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
+pub fn parse_ui_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
     let mut lines = Vec::new();
     collect_style_lines(value, &mut lines)?;
     Ok(lines)
@@ -1006,8 +1006,8 @@ pub fn parse_style_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
 
 fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(), String> {
     match value {
-        JsonValue::Null => Err("style component returned nil".to_string()),
-        JsonValue::Bool(_) => Err("style component returned a boolean".to_string()),
+        JsonValue::Null => Err("ui component returned nil".to_string()),
+        JsonValue::Bool(_) => Err("ui component returned a boolean".to_string()),
         JsonValue::Number(number) => {
             out.push(StyledLine::plain(number.to_string()));
             Ok(())
@@ -1081,7 +1081,7 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(
                 return Ok(());
             }
             Err(
-                "style line object needs spans, text, label, title, heading, lines or blank"
+                "styled line object needs spans, text, label, title, heading, lines or blank"
                     .to_string(),
             )
         }
@@ -1926,7 +1926,7 @@ impl ViewManager {
         &mut self.tools
     }
 
-    /// Retain active calls/groups but discard style headers for a changed host.
+    /// Retain active calls/groups but discard hook headers for a changed host.
     pub fn reset_tool_style_cache(&mut self) {
         self.tools.reset_style_cache();
     }

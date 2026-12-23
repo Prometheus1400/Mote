@@ -13,10 +13,10 @@ end
 
 
 local palettes = {
-    { name = "catppuccin-latte", dark = false, colors = { base = "#eff1f5", text = "#4c4f69", subtext1 = "#5c5f77", subtext0 = "#6c6f85", overlay0 = "#9ca0b0", overlay1 = "#8c8fa1", mauve = "#8839ef", red = "#d20f39", peach = "#fe640b", yellow = "#df8e1d", green = "#40a02b", teal = "#179299", blue = "#1e66f5", lavender = "#7287fd" } },
-    { name = "catppuccin-frappe", dark = true, colors = { base = "#303446", text = "#c6d0f5", subtext1 = "#b5bfe2", subtext0 = "#a5adce", overlay0 = "#737994", overlay1 = "#838ba7", mauve = "#ca9ee6", red = "#e78284", peach = "#ef9f76", yellow = "#e5c890", green = "#a6d189", teal = "#81c8be", blue = "#8caaee", lavender = "#babbf1" } },
-    { name = "catppuccin-macchiato", dark = true, colors = { base = "#24273a", text = "#cad3f5", subtext1 = "#b8c0e0", subtext0 = "#a5adcb", overlay0 = "#6e738d", overlay1 = "#8087a2", mauve = "#c6a0f6", red = "#ed8796", peach = "#f5a97f", yellow = "#eed49f", green = "#a6da95", teal = "#8bd5ca", blue = "#8aadf4", lavender = "#b7bdf8" } },
-    { name = "catppuccin-mocha", dark = true, colors = { base = "#1e1e2e", text = "#cdd6f4", subtext1 = "#bac2de", subtext0 = "#a6adc8", overlay0 = "#6c7086", overlay1 = "#7f849c", mauve = "#cba6f7", red = "#f38ba8", peach = "#fab387", yellow = "#f9e2af", green = "#a6e3a1", teal = "#94e2d5", blue = "#89b4fa", lavender = "#b4befe" } },
+    { name = "catppuccin-latte", dark = false, colors = { base = "#eff1f5", mantle = "#e6e9ef", text = "#4c4f69", subtext1 = "#5c5f77", subtext0 = "#6c6f85", overlay0 = "#9ca0b0", overlay1 = "#8c8fa1", mauve = "#8839ef", red = "#d20f39", peach = "#fe640b", yellow = "#df8e1d", green = "#40a02b", teal = "#179299", blue = "#1e66f5", lavender = "#7287fd" } },
+    { name = "catppuccin-frappe", dark = true, colors = { base = "#303446", mantle = "#292c3c", text = "#c6d0f5", subtext1 = "#b5bfe2", subtext0 = "#a5adce", overlay0 = "#737994", overlay1 = "#838ba7", mauve = "#ca9ee6", red = "#e78284", peach = "#ef9f76", yellow = "#e5c890", green = "#a6d189", teal = "#81c8be", blue = "#8caaee", lavender = "#babbf1" } },
+    { name = "catppuccin-macchiato", dark = true, colors = { base = "#24273a", mantle = "#1e2030", text = "#cad3f5", subtext1 = "#b8c0e0", subtext0 = "#a5adcb", overlay0 = "#6e738d", overlay1 = "#8087a2", mauve = "#c6a0f6", red = "#ed8796", peach = "#f5a97f", yellow = "#eed49f", green = "#a6da95", teal = "#8bd5ca", blue = "#8aadf4", lavender = "#b7bdf8" } },
+    { name = "catppuccin-mocha", dark = true, colors = { base = "#1e1e2e", mantle = "#181825", text = "#cdd6f4", subtext1 = "#bac2de", subtext0 = "#a6adc8", overlay0 = "#6c7086", overlay1 = "#7f849c", mauve = "#cba6f7", red = "#f38ba8", peach = "#fab387", yellow = "#f9e2af", green = "#a6e3a1", teal = "#94e2d5", blue = "#89b4fa", lavender = "#b4befe" } },
 }
 
 return {
@@ -33,7 +33,6 @@ return {
                 end
                 return mix(color, "#ffffff", 0.08)
             end
-            local user_bg = row_bg(c.blue, 0.16)
             local pending_bg = row_bg(c.overlay0, 0.12)
             local success_bg = row_bg(c.green, 0.16)
             local error_bg = row_bg(c.red, 0.14)
@@ -51,7 +50,7 @@ return {
                     ["composer.prompt"] = c.blue,
                     ["composer.placeholder"] = c.overlay1,
                     ["message.user"] = c.mauve,
-                    ["message.userBackground"] = user_bg,
+                    ["message.userBackground"] = c.mantle,
                     ["message.assistant"] = c.text,
                     ["tool.name"] = c.teal,
                     ["tool.argument"] = c.subtext1,

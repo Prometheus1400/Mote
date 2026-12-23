@@ -1,6 +1,6 @@
 # 0021. Combine built-in components with custom styled lines
 
-Status: Accepted
+Status: Accepted. [0081](0081-rebuildable-terminal-output.md) supersedes the resize rule for committed summaries as of 2026-12-23.
 Date: 2026-12-17
 Decision maker: Kaleb
 

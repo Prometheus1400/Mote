@@ -17,18 +17,26 @@
 //!   never spins. The injected clock remains available to the
 //!   sink/tests for timestamps.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::commands::{COMMAND_HELP, HelpFocus, help_report};
-use crate::contracts::{CallActivity, Entry, Fault, LiveEvent, Pending, Preview, Record, ResultOf};
-use crate::terminal::frontend::clock::Clock;
+use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
+use crate::contracts::{
+    CallActivity, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record, ResultOf,
+};
+use crate::extensions::host::{Loaded, UiComponent};
+use crate::terminal::frontend::clock::{
+    Clock, TRANSCRIPT_REFLOW_DEBOUNCE, TranscriptGeometry, TranscriptReflowState,
+};
 use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
-    Effect, PagePurpose, PageToken, TerminalCore, is_provider_global_shortcut,
+    Effect, PagePurpose, PageToken, TerminalCore, TranscriptBoundary, TranscriptReplay,
+    is_provider_global_shortcut,
 };
 use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::picker::{
@@ -43,7 +51,7 @@ use crate::terminal::frontend::theme::{
 };
 use crate::terminal::frontend::tool_presentation::{ToolHistorySummaryState, ToolHistoryViewer};
 use crate::terminal::frontend::ui::UiBridge;
-use crate::terminal::frontend::views::parse_style_lines;
+use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
@@ -60,6 +68,169 @@ enum ProviderJobReply {
 }
 
 type ProviderJob = Pending<'static, ProviderJobReply>;
+
+type ReplayFuture = Pin<Box<dyn Future<Output = ResultOf<TranscriptReplay>> + Send + 'static>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplayKind {
+    Initial,
+    Replace,
+}
+
+struct ReplayCapture {
+    kind: ReplayKind,
+    boundary: TranscriptBoundary,
+    host: Option<Weak<Loaded>>,
+    theme: String,
+    geometry: TranscriptGeometry,
+    replace_existing: bool,
+}
+
+struct ReplayCheck {
+    host_ok: bool,
+    boundary_ok: bool,
+    theme_ok: bool,
+    geometry_ok: bool,
+    blocked: bool,
+    mode_ok: bool,
+    result_ok: bool,
+    same_session: bool,
+}
+
+impl ReplayCheck {
+    fn fresh(&self) -> bool {
+        self.host_ok
+            && self.boundary_ok
+            && self.theme_ok
+            && self.geometry_ok
+            && !self.blocked
+            && self.mode_ok
+            && self.result_ok
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StaleRetry {
+    Initial,
+    Replace,
+}
+
+fn replay_check(
+    capture: &ReplayCapture,
+    core: &TerminalCore,
+    current_host: &Option<Arc<Loaded>>,
+    active_theme: &str,
+    geometry: TranscriptGeometry,
+    initial_resume_pending: bool,
+    initial_resume_error: bool,
+    result: Option<&ResultOf<TranscriptReplay>>,
+) -> ReplayCheck {
+    let current_boundary = core.transcript_boundary();
+    let boundary_ok = match capture.kind {
+        ReplayKind::Replace => {
+            // Replacement rows contain committed source only. Tail-only
+            // preview edits leave the accepted boundary (session, through,
+            // committed bytes and committed-source revision) unchanged and
+            // must not churn an in-flight replacement.
+            current_boundary.session == capture.boundary.session
+                && current_boundary.through == capture.boundary.through
+                && current_boundary.committed_source_offset
+                    == capture.boundary.committed_source_offset
+                && current_boundary.source_revision == capture.boundary.source_revision
+        }
+        ReplayKind::Initial => {
+            // Accepted records may land beyond the paged boundary while the
+            // read is held. Keep the replay valid for those buffered records:
+            // adopting the boundary flushes them once after the replayed rows.
+            // Source revisions only advance for committed-source changes; an
+            // uncommitted preview tail does not invalidate history.
+            current_boundary.session == capture.boundary.session
+                && current_boundary.committed_source_offset
+                    == capture.boundary.committed_source_offset
+                && current_boundary.source_revision == capture.boundary.source_revision
+                && current_boundary.through >= capture.boundary.through
+        }
+    };
+    ReplayCheck {
+        host_ok: host_identity_matches(&capture.host, current_host),
+        boundary_ok,
+        theme_ok: active_theme == capture.theme,
+        geometry_ok: geometry == capture.geometry,
+        // Opening the viewer defers inline replacement work until it closes;
+        // an initial history read already in flight may finish because it
+        // was not caused by the viewer and replaces no visible transcript.
+        blocked: core.provider_modal_active()
+            || (core.viewer().is_some() && capture.kind == ReplayKind::Replace),
+        mode_ok: match capture.kind {
+            ReplayKind::Initial => initial_resume_pending && !initial_resume_error,
+            ReplayKind::Replace => !initial_resume_pending && core.paging_done(),
+        },
+        result_ok: result.is_none_or(|result| match result {
+            Ok(replay) => replay.boundary == capture.boundary,
+            Err(_) => true,
+        }),
+        same_session: current_boundary.session == capture.boundary.session,
+    }
+}
+
+fn schedule_stale_retry(
+    capture: &ReplayCapture,
+    check: &ReplayCheck,
+    now: Instant,
+    initial_resume_pending: bool,
+    initial_resume_error: bool,
+    theme_rebuild_pending: bool,
+    initial_reflow_until: &mut Option<Instant>,
+    replace_retry_immediate: &mut bool,
+) {
+    let retry = match capture.kind {
+        ReplayKind::Initial
+            if initial_resume_pending && !initial_resume_error && check.same_session =>
+        {
+            Some(StaleRetry::Initial)
+        }
+        ReplayKind::Replace if !initial_resume_pending => {
+            let requires_rebuild = check.blocked
+                || !check.host_ok
+                || !check.boundary_ok
+                || !check.result_ok
+                || (theme_rebuild_pending && !check.theme_ok);
+            (check.same_session && check.geometry_ok && requires_rebuild)
+                .then_some(StaleRetry::Replace)
+        }
+        _ => None,
+    };
+    match retry {
+        Some(StaleRetry::Initial) => {
+            let delay = if check.geometry_ok {
+                Duration::ZERO
+            } else {
+                TRANSCRIPT_REFLOW_DEBOUNCE
+            };
+            let deadline = now + delay;
+            *initial_reflow_until = Some(match *initial_reflow_until {
+                Some(existing) => existing.min(deadline),
+                None => deadline,
+            });
+        }
+        Some(StaleRetry::Replace) => *replace_retry_immediate = true,
+        None => {}
+    }
+}
+
+fn capture_geometry(core: &TerminalCore) -> TranscriptGeometry {
+    TranscriptGeometry::new(core.width() as u16, core.height() as u16)
+}
+
+fn host_identity_matches(host: &Option<Weak<Loaded>>, current: &Option<Arc<Loaded>>) -> bool {
+    match (host, current) {
+        (Some(host), Some(current)) => host
+            .upgrade()
+            .is_some_and(|host| Arc::ptr_eq(&host, current)),
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 pub struct LoopConfig {
     pub width: u16,
@@ -99,257 +270,141 @@ fn resolve_theme(
     (session, has_themes, diagnostics)
 }
 
-async fn load_host_markdown_style(
-    host: &crate::extensions::host::Loaded,
-    name: &str,
-) -> Result<MarkdownStyle, String> {
-    let resolved = host.resolve_style(name)?;
-    let Some(component) = resolved.components.get("markdown") else {
-        return Ok(MarkdownStyle::default());
-    };
-    let value = host
-        .invoke_style_component(
-            component,
-            vec![serde_json::json!({ "surface": "markdown" })],
-            None,
-        )
+async fn invoke_ui_callback(
+    host: &Loaded,
+    surface: &str,
+    component: &UiComponent,
+    args: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, UiHookFailure> {
+    let owner = component.owner().map(str::to_string);
+    host.invoke_ui_component(component, args, None)
         .await
-        .map_err(|fault| format!("style '{}' markdown failed: {fault:?}", resolved.name))?;
-    markdown::parse_style_choices(&value).map_err(|error| {
-        format!(
-            "style '{}' markdown returned invalid data: {error}",
-            resolved.name
-        )
-    })
+        .map_err(|fault| UiHookFailure {
+            owner,
+            message: format!("ui.{surface} callback failed: {fault:?}"),
+        })
 }
 
-/// Resolve the display-only markdown style once when the host, style
-/// selection, or committed style revision changes. Broken selections fall
-/// back to the bundled default and return a diagnostic for the status line.
-async fn load_host_message_prefixes(
-    host: &crate::extensions::host::Loaded,
-    name: &str,
-) -> Result<MessagePrefixes, String> {
-    let resolved = host.resolve_style(name)?;
-    let Some(component) = resolved.components.get("messages") else {
-        return Ok(MessagePrefixes::default());
+struct UiHookFailure {
+    owner: Option<String>,
+    message: String,
+}
+
+fn invalid_ui_output(
+    surface: &str,
+    owner: Option<&str>,
+    error: impl std::fmt::Display,
+) -> UiHookFailure {
+    UiHookFailure {
+        owner: owner.map(str::to_string),
+        message: format!("ui.{surface} callback returned invalid data: {error}"),
+    }
+}
+
+fn apply_ui_load<T>(
+    host: &Loaded,
+    result: Result<Option<T>, UiHookFailure>,
+    fallback: T,
+    warnings: &mut Vec<String>,
+) -> T {
+    match result {
+        Ok(Some(value)) => value,
+        Ok(None) => fallback,
+        Err(failure) => {
+            host.report_diagnostic(failure.owner.as_deref(), failure.message.clone());
+            warnings.push(failure.message);
+            fallback
+        }
+    }
+}
+
+fn apply_ui_option<T>(
+    host: &Loaded,
+    result: Result<Option<T>, UiHookFailure>,
+    warnings: &mut Vec<String>,
+) -> Option<T> {
+    match result {
+        Ok(value) => value,
+        Err(failure) => {
+            host.report_diagnostic(failure.owner.as_deref(), failure.message.clone());
+            warnings.push(failure.message);
+            None
+        }
+    }
+}
+
+async fn load_ui_markdown_style(host: &Loaded) -> Result<Option<MarkdownStyle>, UiHookFailure> {
+    let Some(component) = host.ui_component("markdown") else {
+        return Ok(None);
     };
+    let owner = component.owner().map(str::to_string);
+    let value = invoke_ui_callback(
+        host,
+        "markdown",
+        &component,
+        vec![serde_json::json!({ "surface": "markdown" })],
+    )
+    .await?;
+    markdown::parse_style_choices(&value)
+        .map(Some)
+        .map_err(|error| invalid_ui_output("markdown", owner.as_deref(), error))
+}
+
+async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixes>, UiHookFailure> {
+    let Some(component) = host.ui_component("messages") else {
+        return Ok(None);
+    };
+    let owner = component.owner().map(str::to_string);
     let mut prefix = Vec::new();
     for role in ["user", "assistant"] {
-        let value = host
-            .invoke_style_component(component, vec![serde_json::json!({ "role": role })], None)
-            .await
-            .map_err(|fault| {
-                format!(
-                    "style '{}' messages {role} failed: {fault:?}",
-                    resolved.name
-                )
-            })?;
-        let lines = parse_style_lines(&value).map_err(|error| {
-            format!(
-                "style '{}' messages {role} returned invalid data: {error}",
-                resolved.name
-            )
-        })?;
+        let value = invoke_ui_callback(
+            host,
+            "messages",
+            &component,
+            vec![serde_json::json!({ "role": role })],
+        )
+        .await?;
+        let lines = parse_ui_lines(&value)
+            .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
         prefix.push(lines);
     }
     let assistant = prefix.pop().unwrap_or_default();
     let user = prefix.pop().unwrap_or_default();
-    Ok(MessagePrefixes { user, assistant })
+    Ok(Some(MessagePrefixes { user, assistant }))
 }
 
-async fn resolve_message_prefixes(
-    host: Option<&crate::extensions::host::Loaded>,
-) -> (MessagePrefixes, Option<String>) {
-    let Some(host) = host else {
-        return (MessagePrefixes::default(), None);
-    };
-    if !host.has_registered_styles() && host.selected_style().is_none() {
-        return (MessagePrefixes::default(), None);
-    }
-    let selected = host.selected_style();
-    let wanted = selected.unwrap_or_else(|| "default".to_string());
-    let mut warnings = Vec::new();
-    let prefixes = match load_host_message_prefixes(host, &wanted).await {
-        Ok(prefixes) => prefixes,
-        Err(error) => {
-            warnings.push(error);
-            if wanted != "default" {
-                match load_host_message_prefixes(host, "default").await {
-                    Ok(prefixes) => prefixes,
-                    Err(default_error) => {
-                        warnings.push(format!("default messages fallback failed: {default_error}"));
-                        MessagePrefixes::default()
-                    }
-                }
-            } else {
-                MessagePrefixes::default()
-            }
-        }
-    };
-    for warning in &warnings {
-        host.report_diagnostic(None, warning.clone());
-    }
-    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
-    (prefixes, status)
-}
-
-async fn load_host_composer_style(
-    host: &crate::extensions::host::Loaded,
-    name: &str,
-) -> Result<Option<ComposerStyle>, String> {
-    let resolved = host.resolve_style(name)?;
-    let Some(component) = resolved.components.get("composer") else {
+async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {
+    let Some(component) = host.ui_component("composer") else {
         return Ok(None);
     };
-    let value = host
-        .invoke_style_component(
-            component,
-            vec![serde_json::json!({ "surface": "composer" })],
-            None,
-        )
-        .await
-        .map_err(|fault| format!("style '{}' composer failed: {fault:?}", resolved.name))?;
-    parse_composer_style(&value).map(Some).map_err(|error| {
-        format!(
-            "style '{}' composer returned invalid data: {error}",
-            resolved.name
-        )
-    })
+    let owner = component.owner().map(str::to_string);
+    let value = invoke_ui_callback(
+        host,
+        "composer",
+        &component,
+        vec![serde_json::json!({ "surface": "composer" })],
+    )
+    .await?;
+    parse_composer_style(&value)
+        .map(Some)
+        .map_err(|error| invalid_ui_output("composer", owner.as_deref(), error))
 }
 
-async fn load_host_picker_style(
-    host: &crate::extensions::host::Loaded,
-    name: &str,
-) -> Result<Option<PickerStyle>, String> {
-    let resolved = host.resolve_style(name)?;
-    let Some(component) = resolved.components.get("picker") else {
+async fn load_ui_picker_style(host: &Loaded) -> Result<Option<PickerStyle>, UiHookFailure> {
+    let Some(component) = host.ui_component("picker") else {
         return Ok(None);
     };
-    let value = host
-        .invoke_style_component(
-            component,
-            vec![serde_json::json!({ "surface": "picker" })],
-            None,
-        )
-        .await
-        .map_err(|fault| format!("style '{}' picker failed: {fault:?}", resolved.name))?;
-    parse_picker_style(&value).map(Some).map_err(|error| {
-        format!(
-            "style '{}' picker returned invalid data: {error}",
-            resolved.name
-        )
-    })
-}
-
-async fn resolve_composer_style(
-    host: Option<&crate::extensions::host::Loaded>,
-) -> (Option<ComposerStyle>, Option<String>) {
-    let Some(host) = host else {
-        return (None, None);
-    };
-    if !host.has_registered_styles() && host.selected_style().is_none() {
-        return (None, None);
-    }
-    let wanted = host
-        .selected_style()
-        .unwrap_or_else(|| "default".to_string());
-    let mut warnings = Vec::new();
-    let style = match load_host_composer_style(host, &wanted).await {
-        Ok(style) => style,
-        Err(error) => {
-            warnings.push(error);
-            if wanted != "default" {
-                match load_host_composer_style(host, "default").await {
-                    Ok(style) => style,
-                    Err(default_error) => {
-                        warnings.push(format!("default composer fallback failed: {default_error}"));
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        }
-    };
-    for warning in &warnings {
-        host.report_diagnostic(None, warning.clone());
-    }
-    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
-    (style, status)
-}
-
-async fn resolve_picker_style(
-    host: Option<&crate::extensions::host::Loaded>,
-) -> (Option<PickerStyle>, Option<String>) {
-    let Some(host) = host else {
-        return (None, None);
-    };
-    if !host.has_registered_styles() && host.selected_style().is_none() {
-        return (None, None);
-    }
-    let wanted = host
-        .selected_style()
-        .unwrap_or_else(|| "default".to_string());
-    let mut warnings = Vec::new();
-    let style = match load_host_picker_style(host, &wanted).await {
-        Ok(style) => style,
-        Err(error) => {
-            warnings.push(error);
-            if wanted != "default" {
-                match load_host_picker_style(host, "default").await {
-                    Ok(style) => style,
-                    Err(default_error) => {
-                        warnings.push(format!("default picker fallback failed: {default_error}"));
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        }
-    };
-    for warning in &warnings {
-        host.report_diagnostic(None, warning.clone());
-    }
-    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
-    (style, status)
-}
-
-async fn resolve_markdown_style(
-    host: Option<&crate::extensions::host::Loaded>,
-) -> (MarkdownStyle, Option<String>) {
-    let Some(host) = host else {
-        return (MarkdownStyle::default(), None);
-    };
-    if !host.has_registered_styles() && host.selected_style().is_none() {
-        return (MarkdownStyle::default(), None);
-    }
-    let selected = host.selected_style();
-    let wanted = selected.unwrap_or_else(|| "default".to_string());
-    let mut warnings = Vec::new();
-    let style = match load_host_markdown_style(host, &wanted).await {
-        Ok(style) => style,
-        Err(error) => {
-            warnings.push(error);
-            if wanted != "default" {
-                match load_host_markdown_style(host, "default").await {
-                    Ok(style) => style,
-                    Err(default_error) => {
-                        warnings.push(format!("default markdown fallback failed: {default_error}"));
-                        MarkdownStyle::default()
-                    }
-                }
-            } else {
-                MarkdownStyle::default()
-            }
-        }
-    };
-    for warning in &warnings {
-        host.report_diagnostic(None, warning.clone());
-    }
-    let status = (!warnings.is_empty()).then(|| format!("style: {}", warnings.join("; ")));
-    (style, status)
+    let owner = component.owner().map(str::to_string);
+    let value = invoke_ui_callback(
+        host,
+        "picker",
+        &component,
+        vec![serde_json::json!({ "surface": "picker" })],
+    )
+    .await?;
+    parse_picker_style(&value)
+        .map(Some)
+        .map_err(|error| invalid_ui_output("picker", owner.as_deref(), error))
 }
 
 fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_themes: bool) {
@@ -397,7 +452,7 @@ pub async fn run_terminal_with_theme<P, I, S>(
     port: Arc<P>,
     mut input: I,
     mut sink: S,
-    _clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock>,
     config: LoopConfig,
     settings_root: Option<PathBuf>,
     capability: ColorCapability,
@@ -412,7 +467,7 @@ where
     // Phase 6B UI bridge: inert while the port reports no host
     // (`ui_host() == None` keeps the legacy terminal exactly).
     let mut bridge = UiBridge::new();
-    bridge.set_clock(_clock.clone());
+    bridge.set_clock(clock.clone());
     let (saved_theme, preference_diagnostic) = match &settings_root {
         Some(root) => load_preference(root),
         None => (None, None),
@@ -453,8 +508,8 @@ where
     // Session identity of the last attach, to reset view/tool
     // state on a switch (the first attach is `None` here).
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
-    let mut markdown_style_loaded = false;
-    let mut markdown_style_key: Option<(u64, Option<String>)> = None;
+    let mut ui_hooks_loaded = false;
+    let mut ui_hooks_key: Option<u64> = None;
     let mut history_summary = ToolHistorySummaryState::new();
     let mut history_viewer = ToolHistoryViewer::new();
     let mut history_catchup_active = false;
@@ -464,6 +519,21 @@ where
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
+    // Inline transcript rebuild scheduling. Resize waits for 75 ms of
+    // geometry quiet; reload and a saved theme change schedule immediate
+    // work. All request deadlines use the injected clock so manual
+    // ticks can drive the scheduler without sleeping.
+    let mut reflow = TranscriptReflowState::default();
+    reflow.note_geometry(config.width, config.height);
+    let mut replay_future: Option<ReplayFuture> = None;
+    let mut replay_capture: Option<ReplayCapture> = None;
+    let mut initial_resume_pending = false;
+    let mut initial_resume_error = false;
+    let mut initial_resume_replace = false;
+    let mut initial_reflow_until: Option<Instant> = None;
+    let mut reload_attach_pending = false;
+    let mut theme_rebuild_pending = false;
+    let mut replace_retry_immediate = false;
     // One pinned sleep for the whole run: input and live events do
     // not restart the spinner cadence; only a fired tick rearms it.
     let mut tick_sleep = Box::pin(tokio::time::sleep(config.tick_interval));
@@ -495,8 +565,8 @@ where
         bridge.sync_host(current_host.clone(), &mut core);
         bridge.set_appearance(port.session_appearance());
         if host_changed {
-            markdown_style_loaded = false;
-            markdown_style_key = None;
+            ui_hooks_loaded = false;
+            ui_hooks_key = None;
             theme_host = current_host.as_ref().map(Arc::downgrade);
             let (next_theme, has_themes, diagnostics) =
                 resolve_theme(current_host.as_deref(), confirmed_theme.clone(), capability);
@@ -514,19 +584,40 @@ where
                     .extend(core.set_status(format!("theme: {}", diagnostics.join("; "))));
             }
         }
-        let current_markdown_key = current_host
-            .as_ref()
-            .map(|loaded| (loaded.style_revision(), loaded.selected_style()));
-        if !markdown_style_loaded || markdown_style_key != current_markdown_key {
-            let (style, style_warning) = resolve_markdown_style(current_host.as_deref()).await;
-            let (prefixes, prefix_warning) =
-                resolve_message_prefixes(current_host.as_deref()).await;
-            let (composer_style, composer_warning) =
-                resolve_composer_style(current_host.as_deref()).await;
-            let (picker_style, picker_warning) =
-                resolve_picker_style(current_host.as_deref()).await;
-            markdown_style_loaded = true;
-            markdown_style_key = current_markdown_key;
+        let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
+        if !ui_hooks_loaded || ui_hooks_key != current_ui_key {
+            let (style, prefixes, composer_style, picker_style, warnings) = if let Some(loaded) =
+                current_host.as_deref()
+            {
+                let mut warnings = Vec::new();
+                let style = apply_ui_load(
+                    loaded,
+                    load_ui_markdown_style(loaded).await,
+                    MarkdownStyle::default(),
+                    &mut warnings,
+                );
+                let prefixes = apply_ui_load(
+                    loaded,
+                    load_ui_message_prefixes(loaded).await,
+                    MessagePrefixes::default(),
+                    &mut warnings,
+                );
+                let composer_style =
+                    apply_ui_option(loaded, load_ui_composer_style(loaded).await, &mut warnings);
+                let picker_style =
+                    apply_ui_option(loaded, load_ui_picker_style(loaded).await, &mut warnings);
+                (style, prefixes, composer_style, picker_style, warnings)
+            } else {
+                (
+                    MarkdownStyle::default(),
+                    MessagePrefixes::default(),
+                    None,
+                    None,
+                    Vec::new(),
+                )
+            };
+            ui_hooks_loaded = true;
+            ui_hooks_key = current_ui_key;
             let style_changed = core.set_markdown_style(style);
             let prefix_changed = core.set_message_prefixes(prefixes);
             let composer_changed = core.set_composer_style(composer_style);
@@ -534,25 +625,8 @@ where
             if style_changed || prefix_changed || composer_changed || picker_changed {
                 pending_effects.push(core.render_live());
             }
-            let mut warnings = Vec::new();
-            for warning in [
-                style_warning,
-                prefix_warning,
-                composer_warning,
-                picker_warning,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                warnings.push(
-                    warning
-                        .strip_prefix("style: ")
-                        .unwrap_or(&warning)
-                        .to_string(),
-                );
-            }
             if !warnings.is_empty() {
-                pending_effects.extend(core.set_status(format!("style: {}", warnings.join("; "))));
+                pending_effects.extend(core.set_status(format!("ui: {}", warnings.join("; "))));
             }
         }
         drop(current_host);
@@ -560,53 +634,130 @@ where
             let effects = std::mem::take(&mut pending_effects);
             for effect in effects {
                 match effect {
-                    Effect::Attach => match port.attach().await {
-                        Ok(Attached {
-                            snapshot,
-                            source: new_source,
-                        }) => {
-                            let switched = match &attached_session {
-                                Some(previous) => previous != &snapshot.session,
-                                None => false,
-                            };
-                            if switched {
-                                bridge.reset_views();
+                    Effect::Attach => {
+                        let first_attach = attached_session.is_none();
+                        let was_reload = reload_attach_pending;
+                        reload_attach_pending = false;
+                        match port.attach().await {
+                            Ok(Attached {
+                                snapshot,
+                                source: new_source,
+                            }) => {
+                                let switched = match &attached_session {
+                                    Some(previous) => previous != &snapshot.session,
+                                    None => false,
+                                };
+                                let same_session =
+                                    attached_session.as_ref() == Some(&snapshot.session);
+                                let pending_initial = initial_resume_pending && same_session;
+                                let (initial_replay, resume_replace) = if first_attach {
+                                    (snapshot.through > 0, false)
+                                } else if was_reload {
+                                    if pending_initial {
+                                        (true, initial_resume_replace)
+                                    } else {
+                                        (true, true)
+                                    }
+                                } else if switched {
+                                    // Switching sessions always replaces, even
+                                    // when the new session has no history.
+                                    (true, true)
+                                } else if pending_initial {
+                                    (true, initial_resume_replace)
+                                } else {
+                                    (false, false)
+                                };
+                                let now = clock.now();
+                                let pending_reflow = reflow.pending_until();
+                                let previous_initial_deadline = initial_reflow_until;
+                                let replay_was_replace = replay_capture
+                                    .as_ref()
+                                    .is_some_and(|capture| capture.kind == ReplayKind::Replace);
+                                let retry_was_pending = replace_retry_immediate;
+                                if switched {
+                                    bridge.reset_views();
+                                }
+                                history_summary = ToolHistorySummaryState::new();
+                                history_viewer = ToolHistoryViewer::new();
+                                history_catchup_active = false;
+                                attached_session = Some(snapshot.session.clone());
+                                let open_calls: Vec<_> = if bridge.has_host() {
+                                    snapshot
+                                        .calls
+                                        .iter()
+                                        .filter(|call| call.outcome.is_none())
+                                        .cloned()
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                source = Some(new_source);
+                                // An attach supersedes any in-flight replay and
+                                // any replacement requested for the old boundary.
+                                replay_future = None;
+                                replay_capture = None;
+                                replace_retry_immediate = false;
+                                if switched || was_reload {
+                                    reflow.clear_pending_reflow();
+                                } else if initial_replay {
+                                    // Keep an already-pending geometry debounce
+                                    // across a same-session overflow attach.
+                                    reflow.clear_pending_reflow();
+                                } else if replay_was_replace || retry_was_pending {
+                                    // Ordinary same-session reattach preserves an
+                                    // existing debounce; a dropped in-flight
+                                    // replacement reschedules one for the new
+                                    // boundary at the current geometry.
+                                    if pending_reflow.is_none() {
+                                        reflow.schedule_debounced(now);
+                                    }
+                                }
+                                if initial_replay {
+                                    initial_resume_pending = true;
+                                    initial_resume_error = false;
+                                    initial_resume_replace = resume_replace;
+                                    let preserved = if switched || was_reload {
+                                        Some(now)
+                                    } else {
+                                        pending_reflow.or(previous_initial_deadline).or(Some(now))
+                                    };
+                                    initial_reflow_until = preserved;
+                                    pending_effects.extend(core.on_attached_replaying(snapshot));
+                                } else {
+                                    if initial_resume_pending {
+                                        initial_resume_pending = false;
+                                        initial_resume_error = false;
+                                        initial_resume_replace = false;
+                                        initial_reflow_until = None;
+                                    }
+                                    pending_effects.extend(core.on_attached(snapshot));
+                                    if core.paging_done() && !open_calls.is_empty() {
+                                        bridge.seed_tool_calls(&open_calls);
+                                    }
+                                }
+                                if !startup_theme_diagnostics.is_empty() {
+                                    let diagnostics =
+                                        std::mem::take(&mut startup_theme_diagnostics);
+                                    pending_effects.extend(
+                                        core.set_status(format!(
+                                            "theme: {}",
+                                            diagnostics.join("; ")
+                                        )),
+                                    );
+                                }
                             }
-                            history_summary = ToolHistorySummaryState::new();
-                            history_viewer = ToolHistoryViewer::new();
-                            history_catchup_active = false;
-                            attached_session = Some(snapshot.session.clone());
-                            let open_calls: Vec<_> = if bridge.has_host() {
-                                snapshot
-                                    .calls
-                                    .iter()
-                                    .filter(|call| call.outcome.is_none())
-                                    .cloned()
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            };
-                            source = Some(new_source);
-                            pending_effects.extend(core.on_attached(snapshot));
-                            if core.paging_done() && !open_calls.is_empty() {
-                                bridge.seed_tool_calls(&open_calls);
-                            }
-                            if !startup_theme_diagnostics.is_empty() {
-                                let diagnostics = std::mem::take(&mut startup_theme_diagnostics);
-                                pending_effects.extend(
-                                    core.set_status(format!("theme: {}", diagnostics.join("; "))),
-                                );
+                            Err(fault) => {
+                                if pointer_capture {
+                                    let _ = sink.set_pointer_capture(false);
+                                }
+                                let _ = sink.live(&[
+                                    format!("attach failed: {fault:?}"),
+                                    "> ▌".to_string(),
+                                ]);
+                                return Err(fault);
                             }
                         }
-                        Err(fault) => {
-                            if pointer_capture {
-                                let _ = sink.set_pointer_capture(false);
-                            }
-                            let _ = sink
-                                .live(&[format!("attach failed: {fault:?}"), "> ▌".to_string()]);
-                            return Err(fault);
-                        }
-                    },
+                    }
                     Effect::Page(token) => {
                         let port = Arc::clone(&port);
                         let page_session = token.session.clone();
@@ -644,6 +795,9 @@ where
                     }
                     Effect::Invoke { name, args } => {
                         let reply = port.invoke(&name, args).await;
+                        if name == COMMAND_RELOAD && matches!(&reply, Ok(InvokeOutcome::Handled)) {
+                            reload_attach_pending = true;
+                        }
                         pending_effects.extend(core.on_invoke_reply(&name, reply));
                     }
                     Effect::UiCommand { name, args, draft } => {
@@ -670,6 +824,19 @@ where
                         let names = theme.names();
                         let active = theme.active().to_string();
                         core.open_theme_picker(names, &active);
+                        // Inline output must not change underneath the picker.
+                        if let Some(capture) = replay_capture.take() {
+                            replay_future = None;
+                            match capture.kind {
+                                ReplayKind::Initial if initial_resume_pending => {
+                                    initial_reflow_until = Some(clock.now());
+                                }
+                                ReplayKind::Replace if !initial_resume_pending => {
+                                    replace_retry_immediate = true;
+                                }
+                                _ => {}
+                            }
+                        }
                         pending_effects.push(core.render_live());
                     }
                     Effect::ThemePreview { name } => match theme.preview(&name) {
@@ -707,15 +874,39 @@ where
                         pending_effects.push(core.render_live());
                     }
                     Effect::ThemeConfirm { name } => {
+                        let previous = theme_before_picker
+                            .take()
+                            .unwrap_or_else(|| theme.active().to_string());
                         match theme.preview(&name) {
                             Ok(()) => {
-                                apply_theme_palette(&mut sink, &theme, host_has_themes);
-                                bridge.set_theme(theme.active());
-                                bridge.mark_dirty();
-                                confirmed_theme = Some(theme.active().to_string());
-                                if let Some(root) = &settings_root {
-                                    if let Err(error) = save_preference(root, theme.active()) {
-                                        core.set_status(format!("theme: {error}"));
+                                let changed = theme.active() != previous;
+                                let saved = match &settings_root {
+                                    Some(root) => match save_preference(root, theme.active()) {
+                                        Ok(()) => true,
+                                        Err(error) => {
+                                            core.set_status(format!("theme: {error}"));
+                                            false
+                                        }
+                                    },
+                                    None => true,
+                                };
+                                if saved {
+                                    confirmed_theme = Some(theme.active().to_string());
+                                    apply_theme_palette(&mut sink, &theme, host_has_themes);
+                                    bridge.set_theme(theme.active());
+                                    bridge.mark_dirty();
+                                    if changed {
+                                        theme_rebuild_pending = true;
+                                    }
+                                } else {
+                                    let restore_error = theme.restore(&previous).err();
+                                    apply_theme_palette(&mut sink, &theme, host_has_themes);
+                                    bridge.set_theme(theme.active());
+                                    bridge.mark_dirty();
+                                    if let Some(error) = restore_error {
+                                        core.set_status(format!(
+                                            "theme: save failed; restore failed: {error}"
+                                        ));
                                     }
                                 }
                             }
@@ -723,7 +914,6 @@ where
                                 core.set_status(format!("theme: {error}"));
                             }
                         }
-                        theme_before_picker = None;
                         pending_effects.push(core.render_live());
                     }
                     Effect::FetchDefinitions => {
@@ -907,6 +1097,123 @@ where
             return Ok(());
         }
 
+        let now = clock.now();
+        let geometry = capture_geometry(&core);
+        let geometry_changed = reflow.note_geometry(geometry.width, geometry.height);
+        if geometry_changed {
+            if let Some(capture) = replay_capture.take() {
+                replay_future = None;
+                if capture.kind == ReplayKind::Replace && !initial_resume_pending {
+                    replace_retry_immediate = false;
+                }
+            }
+            if initial_resume_pending {
+                initial_resume_error = false;
+                initial_reflow_until = Some(now + TRANSCRIPT_REFLOW_DEBOUNCE);
+            } else {
+                reflow.schedule_debounced(now);
+            }
+        }
+
+        if let Some(capture) = replay_capture.as_ref() {
+            let current_host = port.ui_host();
+            let check = replay_check(
+                capture,
+                &core,
+                &current_host,
+                theme.active(),
+                geometry,
+                initial_resume_pending,
+                initial_resume_error,
+                None,
+            );
+            if !check.fresh() {
+                let capture = replay_capture.take().expect("checked above");
+                replay_future = None;
+                schedule_stale_retry(
+                    &capture,
+                    &check,
+                    now,
+                    initial_resume_pending,
+                    initial_resume_error,
+                    theme_rebuild_pending,
+                    &mut initial_reflow_until,
+                    &mut replace_retry_immediate,
+                );
+            }
+        }
+
+        let blocked =
+            core.provider_modal_active() || (core.viewer().is_some() && !initial_resume_pending);
+        if replay_future.is_none() && !blocked {
+            let start_kind = if initial_resume_pending && !initial_resume_error {
+                if initial_reflow_until.is_none_or(|deadline| now >= deadline) {
+                    initial_reflow_until = None;
+                    theme_rebuild_pending = false;
+                    replace_retry_immediate = false;
+                    reflow.clear_pending_reflow();
+                    Some(ReplayKind::Initial)
+                } else {
+                    None
+                }
+            } else if !initial_resume_pending && core.paging_done() {
+                let explicit = theme_rebuild_pending || replace_retry_immediate;
+                if explicit {
+                    theme_rebuild_pending = false;
+                    replace_retry_immediate = false;
+                    reflow.clear_pending_reflow();
+                    Some(ReplayKind::Replace)
+                } else if reflow.pending_is_due(now) {
+                    reflow.clear_pending_reflow();
+                    Some(ReplayKind::Replace)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(kind) = start_kind {
+                let boundary = core.transcript_boundary();
+                let current_host = port.ui_host();
+                let capture = ReplayCapture {
+                    kind,
+                    boundary,
+                    host: current_host.as_ref().map(Arc::downgrade),
+                    theme: theme.active().to_string(),
+                    geometry,
+                    replace_existing: initial_resume_replace,
+                };
+                let future = core.prepare_replay(Arc::clone(&port), current_host);
+                replay_capture = Some(capture);
+                replay_future = Some(Box::pin(future));
+            }
+        }
+
+        let replay_deadline = if replay_future.is_some() || blocked {
+            None
+        } else if initial_resume_pending {
+            if initial_resume_error {
+                None
+            } else {
+                initial_reflow_until
+            }
+        } else if core.paging_done() {
+            reflow.pending_until()
+        } else {
+            None
+        };
+        let clock_for_timer = Arc::clone(&clock);
+        let replay_timer = async move {
+            match replay_deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(clock_for_timer.now());
+                    tokio::time::sleep(remaining).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(replay_timer);
+
         let want_tick = core.wants_tick();
         let interval = config.tick_interval;
 
@@ -933,9 +1240,18 @@ where
             }
         };
         tokio::pin!(refresh_wait);
+        let mut replay_result: Option<ResultOf<TranscriptReplay>> = None;
 
         tokio::select! {
             biased;
+            result = async {
+                match replay_future.as_mut() {
+                    Some(future) => future.await,
+                    None => std::future::pending().await,
+                }
+            }, if replay_future.is_some() && !blocked => {
+                replay_result = Some(result);
+            }
             Some((token, reply)) = pages.next() => {
                 let valid_catchup = matches!(&token.purpose, PagePurpose::CatchUp)
                     && core.accepts_catchup_token(&token);
@@ -1073,9 +1389,9 @@ where
                         // anything for this event: close rows land
                         // ahead of the closing text (decision
                         // 0020). Gated on paging completion so
-                        // catch-up history is never overtaken;
-                        // page replies never reach the tracker, so
-                        // committed history is never replayed.
+                        // catch-up history is never overtaken.
+                        // Page replies never reach the tracker; replay
+                        // presents accepted source without rerunning it.
                         let mut effects: Vec<Effect> = Vec::new();
                         let loaded = bridge.host().cloned();
                         let track_live = loaded.is_some() && core.paging_done();
@@ -1144,19 +1460,6 @@ where
             input = &mut input_future, if !input_done => {
                 match input {
                     Some(event) => {
-                        // Enforce the effective height: the core's
-                        // live area is capped at the configured
-                        // inline height, so a taller terminal leaves
-                        // rows above the live area for scrollback
-                        // instead of pushing the composer out of
-                        // the capped viewport.
-                        let event = match event {
-                            InputEvent::Resize { width, height } => InputEvent::Resize {
-                                width,
-                                height: height.min(config.height).max(1),
-                            },
-                            other => other,
-                        };
                         bridge.mark_dirty();
                         // The bridge routes through editor / menu /
                         // shortcut stages when a host is present;
@@ -1199,7 +1502,8 @@ where
                     bridge.sync_host(port.ui_host(), &mut core);
                 }
             }
-            _ = tokio::time::sleep(Duration::ZERO), if input_done || source_done => {
+            _ = &mut replay_timer, if replay_deadline.is_some() => {}
+            _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done) && replay_future.is_none() => {
                 // Nothing queued was ready in this pass: the drain
                 // is complete. Effects produced by the last drained
                 // events are processed at the top of the loop
@@ -1213,6 +1517,80 @@ where
                     .reset(tokio::time::Instant::now() + interval);
                 bridge.mark_dirty();
                 pending_effects.extend(core.on_input(InputEvent::Tick));
+            }
+        }
+
+        if let Some(result) = replay_result {
+            replay_future = None;
+            if let Some(capture) = replay_capture.take() {
+                let current_host = port.ui_host();
+                let current_geometry = capture_geometry(&core);
+                let check = replay_check(
+                    &capture,
+                    &core,
+                    &current_host,
+                    theme.active(),
+                    current_geometry,
+                    initial_resume_pending,
+                    initial_resume_error,
+                    Some(&result),
+                );
+                if check.fresh() {
+                    match (capture.kind, result) {
+                        (ReplayKind::Initial, Ok(replay)) => {
+                            if capture.replace_existing {
+                                sink.replace_styled(&replay.rows)
+                            } else {
+                                sink.commit_styled(&replay.rows)
+                            }
+                            .map_err(|error| Fault::Read(error.to_string()))?;
+                            let effects = core.adopt_replayed_transcript(&replay.boundary);
+                            pending_effects.extend(effects);
+                            let open_calls = core.open_calls();
+                            if core.paging_done() && !open_calls.is_empty() {
+                                bridge.seed_tool_calls(&open_calls);
+                            }
+                            initial_resume_pending = false;
+                            initial_resume_error = false;
+                            initial_resume_replace = false;
+                            initial_reflow_until = None;
+                            theme_rebuild_pending = false;
+                            replace_retry_immediate = false;
+                            reflow.clear_pending_reflow();
+                        }
+                        (ReplayKind::Initial, Err(fault)) => {
+                            pending_effects.extend(core.set_status(format!(
+                                "history replay failed: {fault:?}; resize or /reload to retry"
+                            )));
+                            initial_resume_error = true;
+                            initial_reflow_until = None;
+                        }
+                        (ReplayKind::Replace, Ok(replay)) => {
+                            sink.replace_styled(&replay.rows)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                            theme_rebuild_pending = false;
+                            replace_retry_immediate = false;
+                            reflow.clear_pending_reflow();
+                            pending_effects.push(core.render_live());
+                        }
+                        (ReplayKind::Replace, Err(fault)) => {
+                            pending_effects.extend(core.set_status(format!(
+                                "transcript replay failed: {fault:?}; resize or /reload to retry"
+                            )));
+                        }
+                    }
+                } else {
+                    schedule_stale_retry(
+                        &capture,
+                        &check,
+                        clock.now(),
+                        initial_resume_pending,
+                        initial_resume_error,
+                        theme_rebuild_pending,
+                        &mut initial_reflow_until,
+                        &mut replace_retry_immediate,
+                    );
+                }
             }
         }
     }
@@ -1530,7 +1908,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loop_tall_resize_keeps_live_within_configured_height() {
+    async fn loop_tall_resize_passes_actual_height_to_sink() {
         let clock = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let trace = sink.trace_handle();
@@ -1572,15 +1950,18 @@ mod tests {
             .iter()
             .position(|entry| matches!(entry.kind, WriteKind::Resize { .. }))
             .expect("resize reached the sink");
-        // The sink only ever sees the effective (capped) height.
-        assert!(trace[resize_at..].iter().all(|entry| {
-            !matches!(entry.kind, WriteKind::Resize { height, .. } if height > 6)
-        }));
+        assert_eq!(
+            trace[resize_at].kind,
+            WriteKind::Resize {
+                width: 40,
+                height: 100
+            }
+        );
         for entry in &trace[resize_at..] {
             if entry.kind == WriteKind::Live {
                 assert!(
-                    entry.lines.len() <= 6,
-                    "live frame exceeds effective height: {:?}",
+                    entry.lines.len() <= 100,
+                    "live frame exceeds the resized terminal height: {:?}",
                     entry.lines
                 );
             }

@@ -1,6 +1,6 @@
 # 0019. Leave native scrollback intact and open details in a separate viewer
 
-Status: Accepted
+Status: Partially superseded by [0081](0081-rebuildable-terminal-output.md) on 2026-12-23. The viewer decision stands; the prohibition on rebuilding committed rows does not.
 Date: 2026-12-17
 Decision maker: Kaleb
 

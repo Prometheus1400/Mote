@@ -17,6 +17,9 @@
 //!   keep the current page.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+mod reflow;
 
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
@@ -35,6 +38,7 @@ use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
     render_assistant_markdown, render_call_styled, render_record_styled_with_style, wrap_line,
 };
+use crate::terminal::frontend::session_port::SessionPort;
 use crate::terminal::frontend::styled::{
     self, Attributes, Span, StyledLine, Token, to_plain_lines, tokens,
 };
@@ -157,6 +161,25 @@ pub struct ViewerState {
     pub scroll: usize,
 }
 
+struct ViewerLayout {
+    header: Vec<StyledLine>,
+    content: Vec<StyledLine>,
+    viewport: usize,
+    max_scroll: usize,
+    content_rows: usize,
+}
+
+/// Layout metrics for one viewer revision at one terminal size.
+#[derive(Clone, Copy, Debug)]
+struct ViewerMetrics {
+    revision: u64,
+    width: u16,
+    height: u16,
+    viewport: usize,
+    max_scroll: usize,
+    content_rows: usize,
+}
+
 #[derive(Clone, Debug)]
 struct Collecting {
     name: String,
@@ -194,7 +217,106 @@ struct PendingCompletion {
     token_start: usize,
 }
 
-type PreviewKey = (TurnId, u64, u64);
+pub type TranscriptPreview = (TurnId, u64, u64);
+type PreviewKey = TranscriptPreview;
+
+/// Identity of the retained inline source a replay may render. Work
+/// captured with one boundary must not be applied after the session,
+/// accepted history, preview identity, committed source offset or
+/// source revision changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptBoundary {
+    pub session: Option<SessionId>,
+    /// Accepted position included by the source, including live
+    /// accepted records printed ahead of the snapshot bound.
+    pub through: Pos,
+    /// Active preview attempt identity, if any.
+    pub preview: Option<TranscriptPreview>,
+    /// Stable source bytes already committed from the active preview.
+    pub committed_source_offset: usize,
+    /// Bumped when retained source changes without otherwise changing
+    /// the fields above (same-length preview corrections, replays
+    /// invalidated by notices, interruptions, overflow or reattach).
+    pub source_revision: u64,
+}
+
+/// Rows rendered from retained source at a target width, paired with
+/// the boundary they represent. The sink replacement operation takes
+/// only the rows; scheduling uses the boundary to reject stale work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptReplay {
+    pub boundary: TranscriptBoundary,
+    pub rows: Vec<StyledLine>,
+    /// Work counters for the replay pass (pages/records/source/rows/time).
+    pub stats: ReplayStats,
+}
+
+/// Starting row candidate for retained replay, pending measurements.
+pub const TRANSCRIPT_ROW_BUDGET: usize = 1000;
+/// Bounded source bytes retained for one replay pass.
+pub const TRANSCRIPT_SOURCE_BYTE_BUDGET: usize = 256 * 1024;
+/// Bounded history page reads for one replay pass (also the widening
+/// refill bound).
+pub const TRANSCRIPT_REPLAY_PAGE_BUDGET: usize =
+    TRANSCRIPT_ROW_BUDGET.div_ceil(MAX_PAGE_ENTRIES) + 1;
+/// Bounded display-only replay notices (count and UTF-8 bytes).
+pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
+pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;
+pub(super) const TRANSCRIPT_STREAM_BYTE_BUDGET: usize = 32 * 1024;
+
+/// Counters returned with every [`TranscriptReplay`] for 9B/9E
+/// instrumentation and offline tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplayStats {
+    pub pages_read: usize,
+    pub records_read: usize,
+    pub retained_records: usize,
+    pub retained_source_bytes: usize,
+    pub peak_retained_bytes: usize,
+    pub rendered_rows: usize,
+    pub elapsed_nanos: u64,
+    pub truncated: bool,
+}
+
+pub(super) fn bounded_suffix(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut start = text.len() - max_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplayNoticeTone {
+    Plain,
+    Muted,
+    Warning,
+}
+
+/// Display-only facts that accepted history cannot reconstruct. They are
+/// anchored after the accepted position that had been printed when emitted.
+#[derive(Clone, Debug)]
+pub(super) struct ReplayNotice {
+    pub session: Option<SessionId>,
+    pub after: Pos,
+    pub order: u64,
+    pub text: String,
+    pub tone: ReplayNoticeTone,
+}
+
+/// Stable streamed source printed for an attempt that was later discarded
+/// by retry or interruption. The accepted history does not contain that
+/// attempt, so replay renders this source before the lifecycle marker.
+#[derive(Clone, Debug)]
+pub(super) struct ReplayStream {
+    pub session: Option<SessionId>,
+    pub after: Pos,
+    pub order: u64,
+    pub source: String,
+}
 
 /// Stable preview blocks committed to scrollback whose accepted
 /// record has not been printed yet, retained across an overflow
@@ -266,7 +388,7 @@ pub struct TerminalCore {
     markdown: MarkdownStream,
     markdown_live: Vec<StyledLine>,
     /// Optional structured/legacy composer and picker styles from the
-    /// active Luau style. `None` keeps the shipped plain presentation.
+    /// active Luau UI hooks. `None` keeps the shipped plain presentation.
     composer_style: Option<ComposerStyle>,
     picker_style: Option<PickerStyle>,
     /// Printed stable prefix retained across a reattach whose
@@ -316,6 +438,12 @@ pub struct TerminalCore {
     viewer: Option<ViewerState>,
     next_viewer_id: u64,
     viewer_pending_page_down: bool,
+    viewer_reveal_bottom: bool,
+    viewer_revision: u64,
+    viewer_metrics: Option<ViewerMetrics>,
+    /// The loop supplied a host-rendered viewer body. Until the host
+    /// goes away, that body is authoritative for scroll limits.
+    viewer_actual_body: bool,
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
@@ -328,6 +456,15 @@ pub struct TerminalCore {
     /// Native masked `/login` prompt; secrets never reach the draft.
     masked: Option<MaskedPrompt>,
     spinner_frame: usize,
+    /// Monotonic revision of retained transcript source. Width-only
+    /// changes do not alter source; commits, preview corrections and
+    /// source invalidations do.
+    transcript_revision: std::cell::Cell<u64>,
+    pub(super) replay_notices: Vec<ReplayNotice>,
+    pub(super) replay_streams: Vec<ReplayStream>,
+    replay_notice_order: u64,
+    replay_notice_bytes: usize,
+    replay_truncated: bool,
     quit: bool,
 }
 
@@ -383,11 +520,21 @@ impl TerminalCore {
             viewer: None,
             next_viewer_id: 0,
             viewer_pending_page_down: false,
+            viewer_reveal_bottom: false,
+            viewer_revision: 0,
+            viewer_metrics: None,
+            viewer_actual_body: false,
             picker: None,
             theme_picker: None,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
+            transcript_revision: std::cell::Cell::new(0),
+            replay_notices: Vec::new(),
+            replay_streams: Vec::new(),
+            replay_notice_order: 0,
+            replay_notice_bytes: 0,
+            replay_truncated: false,
             quit: false,
         }
     }
@@ -406,6 +553,132 @@ impl TerminalCore {
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
         self.printed.get(session).copied().unwrap_or(0)
+    }
+
+    /// Accepted tool calls whose outcome has not yet been recorded.
+    pub fn open_calls(&self) -> Vec<crate::contracts::CallActivity> {
+        self.calls
+            .iter()
+            .filter(|call| call.outcome.is_none())
+            .cloned()
+            .collect()
+    }
+
+    /// Identity of the retained inline transcript source currently
+    /// represented by the core. A replay prepared against an older
+    /// boundary is stale.
+    pub fn transcript_boundary(&self) -> TranscriptBoundary {
+        let buffered_through = self.buffered.keys().next_back().copied().unwrap_or(0);
+        TranscriptBoundary {
+            session: self.session.clone(),
+            through: self.bound.max(self.printed_here()).max(buffered_through),
+            preview: self.preview_key,
+            committed_source_offset: self.printed_source,
+            source_revision: self.transcript_revision.get(),
+        }
+    }
+
+    fn bump_transcript_revision(&self) {
+        self.transcript_revision
+            .set(self.transcript_revision.get().saturating_add(1));
+    }
+
+    pub(super) fn push_replay_notice(
+        &mut self,
+        session: Option<SessionId>,
+        after: Pos,
+        mut text: String,
+        tone: ReplayNoticeTone,
+    ) {
+        if text.len() > REPLAY_NOTICE_BYTE_BUDGET {
+            text = bounded_suffix(&text, REPLAY_NOTICE_BYTE_BUDGET);
+            self.replay_truncated = true;
+        }
+        let order = self.replay_notice_order;
+        self.replay_notice_order = self.replay_notice_order.wrapping_add(1);
+        self.replay_notice_bytes += text.len();
+        self.replay_notices.push(ReplayNotice {
+            session,
+            after,
+            order,
+            text,
+            tone,
+        });
+        self.bump_transcript_revision();
+        // Lifecycle markers are small; bound pathological retry loops by
+        // both count and UTF-8 bytes, keeping the newest.
+        while self.replay_notices.len() > REPLAY_NOTICE_LIMIT
+            || self.replay_notice_bytes > REPLAY_NOTICE_BYTE_BUDGET
+        {
+            if self.replay_notices.is_empty() {
+                self.replay_notice_bytes = 0;
+                break;
+            }
+            let removed = self.replay_notices.remove(0);
+            self.replay_truncated = true;
+            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(removed.text.len());
+        }
+    }
+
+    fn push_replay_stream(&mut self, session: Option<SessionId>, after: Pos, mut source: String) {
+        if source.is_empty() {
+            return;
+        }
+        if source.len() > TRANSCRIPT_STREAM_BYTE_BUDGET {
+            source = bounded_suffix(&source, TRANSCRIPT_STREAM_BYTE_BUDGET);
+            self.replay_truncated = true;
+        }
+        let order = self.replay_notice_order;
+        self.replay_notice_order = self.replay_notice_order.wrapping_add(1);
+        self.replay_streams.push(ReplayStream {
+            session,
+            after,
+            order,
+            source,
+        });
+        let mut total: usize = self
+            .replay_streams
+            .iter()
+            .map(|stream| stream.source.len())
+            .sum();
+        while (total > TRANSCRIPT_STREAM_BYTE_BUDGET
+            || self.replay_streams.len() > REPLAY_NOTICE_LIMIT)
+            && self.replay_streams.len() > 1
+        {
+            self.replay_truncated = true;
+            let removed = self.replay_streams.remove(0);
+            total = total.saturating_sub(removed.source.len());
+        }
+        self.bump_transcript_revision();
+    }
+
+    fn committed_preview_source(&self) -> String {
+        let stream = self
+            .retained_printed
+            .as_ref()
+            .map(|retained| &retained.stream)
+            .unwrap_or(&self.markdown);
+        let source = stream.committed_source();
+        let end = source.len().min(self.printed_source);
+        if !source.is_char_boundary(end) {
+            return String::new();
+        }
+        // Only the newest bounded source suffix is needed to render the
+        // committed preview; never clone an arbitrarily long history.
+        let start = end.saturating_sub(TRANSCRIPT_SOURCE_BYTE_BUDGET);
+        let mut start = start;
+        while start < end && !source.is_char_boundary(start) {
+            start += 1;
+        }
+        source[start..end].to_string()
+    }
+
+    fn store_replay_stream(&mut self) {
+        // Retain the full discarded preview source, including the still-open
+        // transient tail that was shown live but never committed as stable
+        // blocks; a source-backed replacement must render it once.
+        let source = bounded_suffix(&self.partial, TRANSCRIPT_SOURCE_BYTE_BUDGET);
+        self.push_replay_stream(self.session.clone(), self.printed_here(), source);
     }
 
     pub fn viewer(&self) -> Option<&ViewerState> {
@@ -631,6 +904,8 @@ impl TerminalCore {
         self.external_tools = false;
         self.tracker_active = false;
         self.last_above_start.set(None);
+        self.viewer_actual_body = false;
+        self.viewer_metrics = None;
     }
 
     /// Supply the bridge's above-composer rows (tool-group live
@@ -707,14 +982,82 @@ impl TerminalCore {
     fn emit_commit(&self, styled: Vec<StyledLine>) -> Effect {
         let plain = to_plain_lines(&styled);
         self.styled_commits.borrow_mut().push(styled);
+        self.bump_transcript_revision();
         Effect::Commit(plain)
     }
 
-    fn emit_viewer(&self) -> Effect {
-        let styled = self.styled_viewer_lines();
+    fn emit_viewer(&mut self) -> Effect {
+        let body = self.viewer_body();
+        let styled = if self.viewer_actual_body {
+            // The host will immediately supply its rendered body. Keep
+            // this compatibility frame local without letting the plain
+            // default body clamp the real page's scroll.
+            match self.viewer_layout(&body) {
+                Some(layout) => {
+                    let scroll = self
+                        .viewer
+                        .as_ref()
+                        .map(|viewer| viewer.scroll.min(layout.max_scroll))
+                        .unwrap_or(0);
+                    Self::render_viewer_layout(layout, scroll)
+                }
+                None => Vec::new(),
+            }
+        } else {
+            match self.viewer_layout(&body) {
+                Some(layout) => {
+                    self.store_viewer_metrics(&layout);
+                    let scroll = match self.viewer.as_mut() {
+                        Some(viewer) => {
+                            viewer.scroll = viewer.scroll.min(layout.max_scroll);
+                            viewer.scroll
+                        }
+                        None => 0,
+                    };
+                    Self::render_viewer_layout(layout, scroll)
+                }
+                None => Vec::new(),
+            }
+        };
         let plain = to_plain_lines(&styled);
         self.styled_viewers.borrow_mut().push(styled);
         Effect::Viewer(plain)
+    }
+
+    fn store_viewer_metrics(&mut self, layout: &ViewerLayout) {
+        if self.viewer.is_none() {
+            return;
+        }
+        self.viewer_metrics = Some(ViewerMetrics {
+            revision: self.viewer_revision,
+            width: self.width,
+            height: self.height,
+            viewport: layout.viewport,
+            max_scroll: layout.max_scroll,
+            content_rows: layout.content_rows,
+        });
+    }
+
+    fn bump_viewer_revision(&mut self) {
+        self.viewer_revision = self.viewer_revision.wrapping_add(1);
+        self.viewer_metrics = None;
+    }
+
+    fn viewer_body(&self) -> Vec<StyledLine> {
+        let viewer = match self.viewer.as_ref() {
+            Some(viewer) => viewer,
+            None => return Vec::new(),
+        };
+        let mut body = Vec::new();
+        for record in &viewer.records {
+            body.extend(render_record_styled_with_style(
+                record,
+                self.width(),
+                &self.markdown_style,
+                &self.message_prefixes,
+            ));
+        }
+        body
     }
 
     /// Drain the structured commit lines emitted by the next commit effect.
@@ -753,18 +1096,37 @@ impl TerminalCore {
     // -- attach / snapshot -------------------------------------------------
 
     pub fn on_attached(&mut self, snapshot: Snapshot) -> Vec<Effect> {
+        self.attach_with(snapshot, true)
+    }
+
+    /// Initial resume attach for a long session whose history replay is
+    /// scheduled before committing anything. Unlike [`Self::on_attached`],
+    /// this emits no catch-up page request: live records stay buffered until
+    /// [`Self::adopt_replayed_transcript`] finishes the source-backed replay.
+    pub fn on_attached_replaying(&mut self, snapshot: Snapshot) -> Vec<Effect> {
+        self.attach_with(snapshot, false)
+    }
+
+    fn attach_with(&mut self, snapshot: Snapshot, request_catchup: bool) -> Vec<Effect> {
+        self.bump_transcript_revision();
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
-        if self.viewer.take().is_some() {
-            self.viewer_pending_page_down = false;
-            effects.push(Effect::ExitViewer);
-        }
-        if switched {
+        let switched_banner = switched.then(|| {
             let id = snapshot
                 .session
                 .clone()
                 .unwrap_or_else(|| "(in-memory)".to_string());
-            let lines = wrap_line(&format!("── session {id} ──"), self.width());
+            format!("── session {id} ──")
+        });
+        if self.viewer.take().is_some() {
+            self.viewer_pending_page_down = false;
+            self.viewer_reveal_bottom = false;
+            self.viewer_actual_body = false;
+            self.bump_viewer_revision();
+            effects.push(Effect::ExitViewer);
+        }
+        if let Some(banner) = switched_banner {
+            let lines = wrap_line(&banner, self.width());
             effects.push(self.emit_commit(styled::from_plain_lines(&lines)));
             self.partial.clear();
             self.provisional_tool = None;
@@ -778,6 +1140,28 @@ impl TerminalCore {
         }
         self.started = true;
         self.session = snapshot.session.clone();
+        if switched {
+            self.replay_notices
+                .retain(|notice| notice.session == self.session);
+            self.replay_notice_bytes = self
+                .replay_notices
+                .iter()
+                .map(|notice| notice.text.len())
+                .sum();
+            self.replay_streams
+                .retain(|stream| stream.session == self.session);
+            self.replay_truncated = false;
+            let banner = snapshot
+                .session
+                .clone()
+                .unwrap_or_else(|| "(in-memory)".to_string());
+            self.push_replay_notice(
+                self.session.clone(),
+                0,
+                format!("── session {banner} ──"),
+                ReplayNoticeTone::Plain,
+            );
+        }
         self.bound = snapshot.through;
         self.paging_done = false;
         self.buffered.clear();
@@ -853,12 +1237,14 @@ impl TerminalCore {
         let cursor = self.printed_here().saturating_add(1);
         if cursor <= self.bound {
             self.catchup_through = Some(self.bound);
-            effects.push(Effect::Page(PageToken {
-                purpose: PagePurpose::CatchUp,
-                session: self.session_key(),
-                through: self.bound,
-                cursor,
-            }));
+            if request_catchup {
+                effects.push(Effect::Page(PageToken {
+                    purpose: PagePurpose::CatchUp,
+                    session: self.session_key(),
+                    through: self.bound,
+                    cursor,
+                }));
+            }
         } else {
             self.paging_done = true;
             self.catchup_through = None;
@@ -878,6 +1264,65 @@ impl TerminalCore {
         effects.push(Effect::FetchDefinitions);
         effects.push(self.live());
         effects
+    }
+
+    /// Finish an initial long-session replay. Commits any buffered stable
+    /// preview blocks and preserves live accepted records newer than the
+    /// replayed boundary exactly once.
+    pub fn adopt_replayed_transcript(&mut self, boundary: &TranscriptBoundary) -> Vec<Effect> {
+        if boundary.session != self.session {
+            return vec![self.live()];
+        }
+        let through = boundary.through;
+        self.mark_printed(through);
+        // Replay already rendered the committed preview prefix. Advance the
+        // fresh stream through that exact source so it is never committed a
+        // second time; only blocks stable after the replay boundary follow.
+        let offset = boundary.committed_source_offset;
+        if offset > 0
+            && self.preview_key == boundary.preview
+            && offset <= self.partial.len()
+            && self.partial.is_char_boundary(offset)
+        {
+            let prefix = self.partial[..offset].to_string();
+            let _ = self.markdown.update(&prefix, self.width());
+            if self.markdown.committed_offset() == offset {
+                self.printed_source = offset;
+            }
+        }
+        self.paging_done = true;
+        self.catchup_through = None;
+        self.buffered.retain(|pos, _| *pos > through);
+        self.buffered_rendered.retain(|pos, _| *pos > through);
+        self.retained_printed = None;
+        // Stable blocks that had not yet committed belong after the replay
+        // boundary and before any live records accepted beyond it.
+        let mut effects = self.commit_stable_blocks();
+        effects.extend(self.flush_buffered());
+        effects.push(self.live());
+        effects
+    }
+
+    /// Prepare source-backed rows for D's replay schedule. The future owns
+    /// every snapshot it needs and never borrows the core across an await.
+    pub fn prepare_replay<P: SessionPort + 'static>(
+        &self,
+        port: Arc<P>,
+        host: Option<Arc<crate::extensions::host::Loaded>>,
+    ) -> impl std::future::Future<Output = ResultOf<TranscriptReplay>> + Send + 'static {
+        let snapshot = reflow::ReplaySnapshot {
+            boundary: self.transcript_boundary(),
+            width: self.width(),
+            active_turn: self.active_turn.is_some(),
+            open_call_ids: self.open_calls().into_iter().map(|call| call.id).collect(),
+            source_truncated: self.replay_truncated,
+            markdown_style: self.markdown_style.clone(),
+            prefixes: self.message_prefixes.clone(),
+            committed_preview_source: self.committed_preview_source(),
+            notices: self.replay_notices.clone(),
+            streams: self.replay_streams.clone(),
+        };
+        reflow::prepare_replay(port, host, snapshot)
     }
 
     // -- pages --------------------------------------------------------------
@@ -1014,6 +1459,7 @@ impl TerminalCore {
             // Stale reply: discard without touching the current page.
             return Vec::new();
         }
+        let reveal_bottom = std::mem::take(&mut self.viewer_reveal_bottom);
         let mut advance = None;
         match result {
             Ok(page) => {
@@ -1021,7 +1467,7 @@ impl TerminalCore {
                 viewer.next = page.next;
                 viewer.loading = false;
                 viewer.error = None;
-                viewer.scroll = 0;
+                viewer.scroll = if reveal_bottom { usize::MAX } else { 0 };
                 if self.viewer_pending_page_down {
                     self.viewer_pending_page_down = false;
                     if let Some(next) = viewer.next.take() {
@@ -1046,6 +1492,7 @@ impl TerminalCore {
                 self.viewer_pending_page_down = false;
             }
         }
+        self.bump_viewer_revision();
         let mut effects = Vec::new();
         if let Some(token) = advance {
             effects.push(Effect::Page(token));
@@ -1103,7 +1550,10 @@ impl TerminalCore {
                     self.on_turn_ended(&fault_label(&fault), true)
                 }
             }
-            LiveEvent::Overflow => vec![Effect::Attach],
+            LiveEvent::Overflow => {
+                self.bump_transcript_revision();
+                vec![Effect::Attach]
+            }
             LiveEvent::PendingInput { pending_input } => self.on_pending_input(pending_input),
             LiveEvent::Interrupted { turn, through } => self.on_interrupted(turn, through),
         }
@@ -1367,7 +1817,9 @@ impl TerminalCore {
         self.step = step;
         self.attempt = attempt;
         let key = (turn, step, attempt);
-        if self.preview_key != Some(key) {
+        let key_changed = self.preview_key != Some(key);
+        let old_committed = self.partial.get(..self.printed_source).map(str::to_string);
+        if key_changed {
             // New attempt (or step): its preview starts fresh. Blocks
             // already committed stay in scrollback untouched.
             self.preview_key = Some(key);
@@ -1379,6 +1831,9 @@ impl TerminalCore {
         match preview {
             Preview::Text(text) => {
                 self.partial = text;
+                if old_committed.as_deref() != self.partial.get(..self.printed_source) {
+                    self.bump_transcript_revision();
+                }
                 // While catch-up history is still being read, stable
                 // preview blocks must not commit ahead of earlier
                 // records; the accepted record prints them in order.
@@ -1424,6 +1879,9 @@ impl TerminalCore {
         self.attempt = attempt;
         let printed_any = self.printed_source > 0;
         let failed_attempt = attempt.saturating_sub(1).max(1);
+        if printed_any {
+            self.store_replay_stream();
+        }
         self.partial.clear();
         self.provisional_tool = None;
         self.printed_source = 0;
@@ -1437,10 +1895,18 @@ impl TerminalCore {
                 .map(|text| StyledLine::new(vec![Span::new(text, Token::new(tokens::WARNING))]))
                 .collect();
             effects.push(self.emit_commit(lines));
+            let marker = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
+            self.push_replay_notice(
+                self.session.clone(),
+                self.printed_here(),
+                marker,
+                ReplayNoticeTone::Warning,
+            );
             self.status = format!("retrying (attempt {attempt})");
         } else {
             self.status = format!("⟳ retrying (attempt {attempt})");
         }
+        self.retained_printed = None;
         effects.push(self.live());
         effects
     }
@@ -1461,7 +1927,7 @@ impl TerminalCore {
         self.preview_key = None;
         self.active_turn = None;
         self.phase_label = "idle".to_string();
-        self.status = "done".to_string();
+        self.status.clear();
         effects.push(self.live());
         effects
     }
@@ -1470,6 +1936,7 @@ impl TerminalCore {
         let mut effects = Vec::new();
         if discard_preview {
             if self.printed_source > 0 {
+                self.store_replay_stream();
                 let line = format!("[{label}]");
                 let lines: Vec<StyledLine> = wrap_line(&line, self.width())
                     .into_iter()
@@ -1478,11 +1945,18 @@ impl TerminalCore {
                     })
                     .collect();
                 effects.push(self.emit_commit(lines));
+                self.push_replay_notice(
+                    self.session.clone(),
+                    self.printed_here(),
+                    format!("[{label}]"),
+                    ReplayNoticeTone::Muted,
+                );
             }
             self.partial.clear();
             self.provisional_tool = None;
             self.printed_source = 0;
             self.reset_markdown_attempt();
+            self.retained_printed = None;
             self.preview_key = None;
         }
         self.calls.clear();
@@ -1842,9 +2316,9 @@ impl TerminalCore {
                     picker.select_last();
                 }
             }
-            InputEvent::Enter => return self.activate_picker(false),
+            InputEvent::Enter => return self.activate_picker(),
             InputEvent::Key(stroke) if stroke.key == "ctrl+s" => {
-                return self.activate_picker(true);
+                return self.activate_picker();
             }
             InputEvent::Key(stroke) if stroke.key == "ctrl+p" => {
                 self.picker = None;
@@ -1854,7 +2328,7 @@ impl TerminalCore {
             }
             InputEvent::Escape | InputEvent::InterruptKey => {
                 self.picker = None;
-                self.restore_submitted_draft();
+                self.submitted_text = None;
                 self.status.clear();
                 return vec![self.live()];
             }
@@ -1863,7 +2337,7 @@ impl TerminalCore {
         vec![self.live()]
     }
 
-    fn activate_picker(&mut self, save_default: bool) -> Vec<Effect> {
+    fn activate_picker(&mut self) -> Vec<Effect> {
         let Some(picker) = &self.picker else {
             return vec![self.live()];
         };
@@ -1880,12 +2354,14 @@ impl TerminalCore {
         }
         let key = entry.key;
         self.picker = None;
-        self.status = if save_default {
-            format!("saving {} as default…", model_label(&key))
-        } else {
-            format!("switching to {}…", model_label(&key))
-        };
-        vec![Effect::ProviderSelect { key, save_default }, self.live()]
+        self.status = format!("saving {} as default…", model_label(&key));
+        vec![
+            Effect::ProviderSelect {
+                key,
+                save_default: true,
+            },
+            self.live(),
+        ]
     }
 
     fn on_masked_input(&mut self, input: InputEvent) -> Vec<Effect> {
@@ -2129,7 +2605,7 @@ impl TerminalCore {
                 vec![Effect::Steer(turn, text), self.live()]
             }
             None => {
-                self.status = "sending…".to_string();
+                self.status.clear();
                 vec![Effect::Prompt(text), self.live()]
             }
         }
@@ -2302,7 +2778,7 @@ impl TerminalCore {
                 self.status = match reply {
                     ControlReply::Started(turn) => {
                         self.active_turn = Some(turn);
-                        format!("turn {turn} started")
+                        String::new()
                     }
                     ControlReply::Queued(turn) => {
                         self.active_turn = Some(turn);
@@ -2590,6 +3066,8 @@ impl TerminalCore {
             through.saturating_sub(VIEWER_PAGE as Pos - 1).max(1)
         };
         self.viewer_pending_page_down = false;
+        self.viewer_reveal_bottom = false;
+        self.viewer_actual_body = false;
         self.viewer = Some(ViewerState {
             id,
             session: self.session_key(),
@@ -2602,6 +3080,7 @@ impl TerminalCore {
             loading: true,
             scroll: 0,
         });
+        self.bump_viewer_revision();
         vec![
             Effect::EnterViewer,
             Effect::Page(PageToken {
@@ -2619,6 +3098,9 @@ impl TerminalCore {
             return Vec::new();
         }
         self.viewer_pending_page_down = false;
+        self.viewer_reveal_bottom = false;
+        self.viewer_actual_body = false;
+        self.bump_viewer_revision();
         // Committed scrollback was never touched by the viewer; the
         // live region redraws from current state, and any output
         // committed while open is flushed by the sink on return.
@@ -2631,6 +3113,7 @@ impl TerminalCore {
             InputEvent::Char('q') => self.close_viewer(),
             InputEvent::Char('r') => {
                 self.viewer_pending_page_down = false;
+                self.viewer_reveal_bottom = false;
                 let viewer = match self.viewer.as_mut() {
                     Some(viewer) => viewer,
                     None => return Vec::new(),
@@ -2643,6 +3126,7 @@ impl TerminalCore {
                     through: viewer.through,
                     cursor: viewer.cursor,
                 };
+                self.bump_viewer_revision();
                 vec![Effect::Page(token), self.emit_viewer()]
             }
             InputEvent::Char('j') | InputEvent::Down => {
@@ -2658,14 +3142,31 @@ impl TerminalCore {
                 vec![self.emit_viewer()]
             }
             InputEvent::PageDown => {
+                let Some((viewport, max_scroll)) = self.viewer_scroll_metrics() else {
+                    return Vec::new();
+                };
+                let scroll = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.scroll.min(max_scroll))
+                    .unwrap_or(0);
+                if scroll < max_scroll {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        viewer.scroll = scroll.saturating_add(viewport.max(1)).min(max_scroll);
+                    }
+                    return vec![self.emit_viewer()];
+                }
+                let mut advanced = false;
                 let token = match self.viewer.as_mut() {
                     Some(viewer) => match viewer.next.take() {
                         Some(next) => {
                             self.viewer_pending_page_down = false;
+                            self.viewer_reveal_bottom = false;
                             viewer.page_stack.push(viewer.cursor);
                             viewer.cursor = next;
                             viewer.loading = true;
                             viewer.error = None;
+                            advanced = true;
                             Some(PageToken {
                                 purpose: PagePurpose::Viewer { id: viewer.id },
                                 session: viewer.session.clone(),
@@ -2680,21 +3181,41 @@ impl TerminalCore {
                     },
                     None => None,
                 };
+                if advanced {
+                    self.bump_viewer_revision();
+                }
                 match token {
                     Some(token) => vec![Effect::Page(token), self.emit_viewer()],
                     None => vec![self.emit_viewer()],
                 }
             }
             InputEvent::PageUp => {
+                let Some((viewport, max_scroll)) = self.viewer_scroll_metrics() else {
+                    return Vec::new();
+                };
+                let scroll = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.scroll.min(max_scroll))
+                    .unwrap_or(0);
+                if scroll > 0 {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        viewer.scroll = scroll.saturating_sub(viewport.max(1));
+                    }
+                    return vec![self.emit_viewer()];
+                }
                 self.viewer_pending_page_down = false;
+                let mut changed = false;
                 let token = match self.viewer.as_mut() {
                     Some(viewer) => match viewer.page_stack.pop() {
                         Some(previous) => {
+                            self.viewer_reveal_bottom = true;
                             viewer.cursor = previous;
                             // Unknown until the page reply reports it.
                             viewer.next = None;
                             viewer.loading = true;
                             viewer.error = None;
+                            changed = true;
                             Some(PageToken {
                                 purpose: PagePurpose::Viewer { id: viewer.id },
                                 session: viewer.session.clone(),
@@ -2702,18 +3223,31 @@ impl TerminalCore {
                                 cursor: previous,
                             })
                         }
-                        None => None,
+                        None => {
+                            self.viewer_reveal_bottom = false;
+                            None
+                        }
                     },
-                    None => None,
+                    None => {
+                        self.viewer_reveal_bottom = false;
+                        None
+                    }
                 };
+                if changed {
+                    self.bump_viewer_revision();
+                }
                 match token {
                     Some(token) => vec![Effect::Page(token), self.emit_viewer()],
                     None => vec![self.emit_viewer()],
                 }
             }
             InputEvent::Resize { width, height } => {
+                let previous_width = self.width;
                 self.width = width.max(1);
                 self.height = height.max(1);
+                if self.viewer_actual_body && self.width == previous_width {
+                    self.recompute_viewer_metrics_for_height();
+                }
                 vec![
                     Effect::Resize {
                         width: self.width,
@@ -2726,33 +3260,25 @@ impl TerminalCore {
         }
     }
 
-    fn styled_viewer_lines(&self) -> Vec<StyledLine> {
-        let viewer = match self.viewer.as_ref() {
-            Some(viewer) => viewer,
-            None => return Vec::new(),
-        };
-        let mut body = Vec::new();
-        for record in &viewer.records {
-            body.extend(render_record_styled_with_style(
-                record,
-                self.width(),
-                &self.markdown_style,
-                &self.message_prefixes,
-            ));
+    fn viewer_scroll_metrics(&mut self) -> Option<(usize, usize)> {
+        self.viewer.as_ref()?;
+        if let Some(metrics) = self.viewer_metrics {
+            if metrics.revision == self.viewer_revision
+                && metrics.width == self.width
+                && metrics.height == self.height
+            {
+                return Some((metrics.viewport, metrics.max_scroll));
+            }
         }
-        self.styled_viewer_lines_with_body(&body)
+        let body = self.viewer_body();
+        let layout = self.viewer_layout(&body)?;
+        if !self.viewer_actual_body {
+            self.store_viewer_metrics(&layout);
+        }
+        Some((layout.viewport, layout.max_scroll))
     }
 
-    /// Render viewer chrome around pre-rendered current-page body rows.
-    pub fn viewer_frame_styled(&self, body: &[StyledLine]) -> Vec<StyledLine> {
-        self.styled_viewer_lines_with_body(body)
-    }
-
-    fn styled_viewer_lines_with_body(&self, body: &[StyledLine]) -> Vec<StyledLine> {
-        let viewer = match self.viewer.as_ref() {
-            Some(viewer) => viewer,
-            None => return Vec::new(),
-        };
+    fn viewer_header(&self, viewer: &ViewerState) -> Vec<StyledLine> {
         let session = viewer
             .session
             .clone()
@@ -2765,26 +3291,120 @@ impl TerminalCore {
             ),
             Token::new(tokens::TEXT_SECONDARY),
         )]);
-        let mut lines = styled::wrap_styled_line(&header, self.width());
+        let max_rows = (self.height as usize).max(1);
+        let mut header = styled::wrap_styled_line(&header, self.width());
+        header.truncate(max_rows);
+        header
+    }
+
+    fn viewer_layout(&self, body: &[StyledLine]) -> Option<ViewerLayout> {
+        let viewer = self.viewer.as_ref()?;
+        let header = self.viewer_header(viewer);
+        let max_rows = (self.height as usize).max(1);
+        let viewport = max_rows.saturating_sub(header.len());
+        let mut content = Vec::new();
         if viewer.loading && viewer.records.is_empty() {
-            lines.push(StyledLine::new(vec![Span::new(
+            content.push(StyledLine::new(vec![Span::new(
                 "loading…",
                 Token::new(tokens::TEXT_MUTED),
             )]));
         }
-        lines.extend(body.iter().cloned());
+        content.extend(body.iter().cloned());
         if let Some(error) = &viewer.error {
-            lines.push(StyledLine::new(vec![Span::new(
+            content.push(StyledLine::new(vec![Span::new(
                 format!("read failed: {error} — press r to retry"),
                 Token::new(tokens::ERROR),
             )]));
         }
-        let visible = (self.height as usize).saturating_sub(1).max(1);
+        let content_rows = content.len();
+        let max_scroll = if viewport == 0 {
+            0
+        } else {
+            content_rows.saturating_sub(viewport)
+        };
+        Some(ViewerLayout {
+            header,
+            content,
+            viewport,
+            max_scroll,
+            content_rows,
+        })
+    }
+
+    fn recompute_viewer_metrics_for_height(&mut self) {
+        let Some(metrics) = self.viewer_metrics else {
+            return;
+        };
+        if metrics.revision != self.viewer_revision || metrics.width != self.width {
+            return;
+        }
+        let max_rows = (self.height as usize).max(1);
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        let viewport = max_rows.saturating_sub(self.viewer_header(viewer).len());
+        let max_scroll = if viewport == 0 {
+            0
+        } else {
+            metrics.content_rows.saturating_sub(viewport)
+        };
+        self.viewer_metrics = Some(ViewerMetrics {
+            height: self.height,
+            viewport,
+            max_scroll,
+            ..metrics
+        });
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.scroll = viewer.scroll.min(max_scroll);
+        }
+    }
+
+    fn render_viewer_layout(layout: ViewerLayout, scroll: usize) -> Vec<StyledLine> {
+        let mut lines = layout.header;
+        let scroll = scroll.min(layout.max_scroll);
+        lines.extend(
+            layout
+                .content
+                .into_iter()
+                .skip(scroll)
+                .take(layout.viewport),
+        );
         lines
-            .into_iter()
-            .skip(viewer.scroll)
-            .take(visible)
-            .collect()
+    }
+
+    fn styled_viewer_lines(&self) -> Vec<StyledLine> {
+        let viewer = match self.viewer.as_ref() {
+            Some(viewer) => viewer,
+            None => return Vec::new(),
+        };
+        let body = self.viewer_body();
+        let layout = match self.viewer_layout(&body) {
+            Some(layout) => layout,
+            None => return Vec::new(),
+        };
+        Self::render_viewer_layout(layout, viewer.scroll)
+    }
+
+    /// Draw the viewer around a freshly rendered current-page body and
+    /// record that body's layout as authoritative for this revision.
+    pub fn viewer_frame_styled(&mut self, body: &[StyledLine]) -> Vec<StyledLine> {
+        if self.viewer.is_none() {
+            return Vec::new();
+        }
+        let layout = match self.viewer_layout(body) {
+            Some(layout) => layout,
+            None => return Vec::new(),
+        };
+        self.viewer_actual_body = true;
+        self.store_viewer_metrics(&layout);
+        let scroll = match self.viewer.as_mut() {
+            Some(viewer) => {
+                viewer.scroll = viewer.scroll.min(layout.max_scroll);
+                viewer.scroll
+            }
+            None => 0,
+        };
+        Self::render_viewer_layout(layout, scroll)
     }
 
     pub fn viewer_lines(&self) -> Vec<String> {
@@ -2929,7 +3549,7 @@ impl TerminalCore {
                 _ => {
                     let prompt_lines = wrap_line(&format!("models> {}▌", picker.query()), width);
                     let hint = wrap_line(
-                        "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close",
+                        "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close",
                         width,
                     );
                     let menu_budget = input_budget
@@ -3253,6 +3873,14 @@ mod tests {
             through: 2,
         });
         assert!(commits(&e4).is_empty(), "completion must not double-print");
+        assert!(
+            core.status.is_empty(),
+            "routine completion must clear status"
+        );
+        assert!(
+            !core.live_frame().iter().any(|line| line.trim() == "done"),
+            "routine completion must not render a done marker"
+        );
     }
 
     #[test]
@@ -3348,6 +3976,69 @@ mod tests {
         assert!(!committed.is_empty());
         assert!(committed.iter().all(|l| !l.contains("stable")));
         assert!(committed.join(" ").contains("one two"));
+    }
+
+    #[test]
+    fn start_and_completion_do_not_flash_routine_status() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "hello".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Prompt("hello".to_string())));
+        assert!(
+            core.status.is_empty(),
+            "submission must not set a sending status"
+        );
+        assert!(
+            !core
+                .live_frame()
+                .iter()
+                .any(|line| line.contains("sending")),
+            "submission must not flash a sending row"
+        );
+        let effects = core.on_control_reply(Ok(ControlReply::Started(7)));
+        assert_eq!(core.active_turn, Some(7));
+        assert!(
+            core.status.is_empty(),
+            "turn start must not set a routine status"
+        );
+        assert!(
+            !core
+                .live_frame()
+                .iter()
+                .any(|line| line.contains("started")),
+            "turn start must not render a started row"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Live(_)))
+        );
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 7,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("answer".to_string()),
+        });
+        let effects = core.on_live(LiveEvent::Completed {
+            turn: 7,
+            through: 1,
+        });
+        assert!(
+            core.status.is_empty(),
+            "completion must clear routine status"
+        );
+        assert!(
+            !core.live_frame().iter().any(|line| line.trim() == "done"),
+            "completion must not render a done marker"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Live(_)))
+        );
     }
 
     #[test]
@@ -4549,6 +5240,149 @@ mod tests {
             frame.iter().any(|line| line == "▌ cmd15"),
             "selected suggestion stays visible: {frame:?}"
         );
+    }
+
+    #[test]
+    fn picker_escape_consumes_submitted_provider_command_and_preserves_unrelated_draft() {
+        let overview = || ProviderOverview {
+            entries: Vec::new(),
+            default_model: None,
+            preferred: Vec::new(),
+            current_model: None,
+        };
+        // Dismissing a picker opened by `/models` consumes the submitted
+        // command instead of restoring it into the composer.
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "/models".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderOverview { query: Some(query) } if query.is_empty()
+        )));
+        let _ = core.on_provider_overview(Ok(overview()), Some(String::new()));
+        assert!(core.provider_picker().is_some());
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(core.provider_picker().is_none());
+        assert!(core.draft().is_empty(), "submitted /models is not restored");
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Live(_)))
+        );
+
+        // The same dismissal leaves an unrelated draft typed while the
+        // overview request was in flight untouched.
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "/model".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderOverview { query: Some(query) } if query.is_empty()
+        )));
+        for c in "keep this draft".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        assert_eq!(core.draft(), "keep this draft");
+        let _ = core.on_provider_overview(Ok(overview()), Some(String::new()));
+        assert!(core.provider_picker().is_some());
+        let _ = core.on_input(InputEvent::Escape);
+        assert!(core.provider_picker().is_none());
+        assert_eq!(core.draft(), "keep this draft");
+        // The submitted `/model` was consumed; a later provider error
+        // must not restore it over or after the unrelated draft.
+        for _ in 0..core.draft().chars().count() {
+            let _ = core.on_input(InputEvent::Backspace);
+        }
+        assert!(core.draft().is_empty());
+        let _ = core.on_provider_overview(
+            Err(Fault::Invalid("offline".to_string())),
+            Some(String::new()),
+        );
+        assert!(core.draft().is_empty(), "dismissed command is not restored");
+    }
+
+    #[test]
+    fn transcript_boundary_tracks_preview_source_and_reattach() {
+        let mut core = TerminalCore::new(80, 24);
+        let effects = core.on_attached(idle_snapshot(0));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Live(_)))
+        );
+        let first = core.transcript_boundary();
+        assert_eq!(first.session.as_deref(), Some("s1"));
+        assert_eq!(first.through, 0);
+        assert_eq!(first.preview, None);
+        assert_eq!(first.committed_source_offset, 0);
+
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 11,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("ab".to_string()),
+        });
+        let before = core.transcript_boundary();
+        assert_eq!(before.preview, Some((11, 1, 1)));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 11,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("cd".to_string()),
+        });
+        let corrected = core.transcript_boundary();
+        assert_eq!(corrected.preview, before.preview);
+        assert_eq!(
+            corrected.source_revision, before.source_revision,
+            "tail-only preview edits do not invalidate a replacement"
+        );
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 11,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("one\n\ntwo".to_string()),
+        });
+        let committed = core.transcript_boundary();
+        assert!(committed.committed_source_offset > 0);
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 11,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("ONE\n\ntwo".to_string()),
+        });
+        let corrected_prefix = core.transcript_boundary();
+        assert_eq!(
+            corrected_prefix.committed_source_offset,
+            committed.committed_source_offset
+        );
+        assert_ne!(
+            corrected_prefix.source_revision, committed.source_revision,
+            "same-length committed prefix corrections invalidate a replacement"
+        );
+
+        let accepted = Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                usage: None,
+                metadata: None,
+                text: "cd".to_string(),
+                calls: Vec::new(),
+            }),
+        };
+        let _ = core.on_live(LiveEvent::Accepted {
+            turn: 11,
+            record: accepted,
+        });
+        let printed = core.transcript_boundary();
+        assert!(printed.through >= 1);
+        let _ = core.on_attached(idle_snapshot(1));
+        assert!(core.transcript_boundary().source_revision > printed.source_revision);
     }
 
     fn viewer_token_purpose_id(token: &PageToken) -> u64 {

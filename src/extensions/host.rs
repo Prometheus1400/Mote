@@ -398,16 +398,16 @@ impl Loaded {
     }
 
     /// Record a diagnostic attributed to a live component (for example a
-    /// style callback that failed or returned malformed data).
+    /// UI callback that failed or returned malformed data).
     pub fn report_diagnostic(&self, owner: Option<&str>, message: impl Into<String>) {
         self.shared.diagnostic(owner, message);
     }
 
-    /// Monotonic revision for committed style registrations and selections.
+    /// Monotonic revision for committed UI surface registrations.
     /// Presentation caches key on this instead of walking the registry each
     /// frame.
-    pub fn style_revision(&self) -> u64 {
-        self.shared.style_revision.load(Ordering::SeqCst)
+    pub fn ui_revision(&self) -> u64 {
+        self.shared.ui_revision.load(Ordering::SeqCst)
     }
 
     /// All committed theme definitions by name. Definitions stay structured;
@@ -429,76 +429,29 @@ impl Loaded {
         self.shared.selected_theme.lock().unwrap().clone()
     }
 
-    /// The committed style selected by configuration or a runtime call.
-    pub fn selected_style(&self) -> Option<String> {
-        self.shared.selected_style.lock().unwrap().clone()
+    /// The committed component for one UI surface, if any.
+    pub fn ui_component(&self, surface: &str) -> Option<UiComponent> {
+        self.shared
+            .ui
+            .lock()
+            .unwrap()
+            .get(surface)
+            .map(|selection| selection.component.clone())
     }
 
-    /// Whether any style is registered. Hosts without the bundled appearance
-    /// assets and no plugin styles keep the plain UI without style warnings.
-    pub fn has_registered_styles(&self) -> bool {
-        !self.shared.styles.lock().unwrap().is_empty()
-    }
-
-    /// Resolve one registered style together with its `extends` chain.
-    /// Parent components are inherited individually and child entries
-    /// override them. Missing styles, unknown parents and cycles are reported
-    /// as readable errors so callers can show a diagnostic and use the
-    /// built-in readable fallback.
-    pub fn resolve_style(&self, name: &str) -> Result<ResolvedStyle, String> {
-        let styles = self.shared.styles.lock().unwrap();
-        if !styles.contains_key(name) {
-            return Err(format!("style '{name}' is not registered"));
-        }
-        let mut chain = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut current = name.to_string();
-        loop {
-            if !seen.insert(current.clone()) {
-                return Err(format!(
-                    "style '{name}' has an inheritance cycle at '{current}'"
-                ));
-            }
-            let Some(registration) = styles.get(&current) else {
-                let child = chain
-                    .last()
-                    .map(|(child, _): &(String, StyleRegistration)| child.as_str())
-                    .unwrap_or(name);
-                return Err(format!("style '{child}' extends unknown style '{current}'"));
-            };
-            chain.push((current.clone(), registration.clone()));
-            match &registration.extends {
-                Some(parent) => current = parent.clone(),
-                None => break,
-            }
-        }
-        let root = current;
-        let mut components = BTreeMap::new();
-        for (_, registration) in chain.into_iter().rev() {
-            for (component, choice) in registration.components {
-                components.insert(component, choice);
-            }
-        }
-        Ok(ResolvedStyle {
-            name: name.to_string(),
-            root,
-            components,
-        })
-    }
-
-    /// Invoke or read one resolved style component. Callback errors are
-    /// returned to the caller (never panic); static components clone their
-    /// structured value. Generation isolation prevents a stale callback from
-    /// surfacing output into a newly loaded host.
-    pub async fn invoke_style_component(
+    /// Invoke or read one UI component. Callback errors are returned to the
+    /// caller (never panic); static components clone their structured value.
+    /// Generation isolation prevents a stale callback from surfacing output
+    /// into a newly loaded host.
+    pub async fn invoke_ui_component(
         &self,
-        component: &StyleComponent,
+        component: &UiComponent,
         args: Vec<JsonValue>,
         services: Option<HostServices>,
     ) -> ResultOf<JsonValue> {
         match component {
-            StyleComponent::Static(value) => Ok(value.clone()),
-            StyleComponent::Callback { owner, export } => {
+            UiComponent::Static { value, .. } => Ok(value.clone()),
+            UiComponent::Callback { owner, export } => {
                 let generation = self.host.generation();
                 let value = self
                     .invoke_with(owner, export, CallbackKind::Export, args, services)
@@ -844,14 +797,13 @@ struct PendingRegs {
     autocomplete_rankers: Vec<Value>,
     refreshes: Vec<(String, Generation)>,
     themes: Vec<(String, JsonValue)>,
-    styles: Vec<PendingStyle>,
+    ui: Vec<PendingUi>,
     selected_theme: Option<String>,
-    selected_style: Option<String>,
 }
 
-/// Surface names a style can replace. These are the only valid fields in
-/// `mote.register_style(name, definition)`.
-pub const STYLE_COMPONENTS: [&str; 6] = [
+/// Surface names a UI hook can replace. These are the only fields of
+/// `mote.ui`.
+const UI_SURFACES: [&str; 6] = [
     "composer", "messages", "tools", "status", "picker", "markdown",
 ];
 
@@ -865,50 +817,42 @@ pub struct ThemeRegistration {
     pub definition: JsonValue,
 }
 
-/// One component supplied by a style. Static components are ordinary JSON
-/// (for example a table of layout choices); callback components are invoked
-/// with structured context data and may return styled-line tables or a view
-/// component.
+/// One component supplied for a UI surface. Static components are ordinary
+/// JSON (for example a table of layout choices); callback components are
+/// invoked with structured context data and may return styled-line tables or
+/// a view component. Both retain the registering owner for diagnostics.
 #[derive(Clone, Debug, PartialEq)]
-pub enum StyleComponent {
-    Static(JsonValue),
+pub enum UiComponent {
+    Static { owner: String, value: JsonValue },
     Callback { owner: String, export: String },
 }
 
-impl StyleComponent {
-    /// Owner attributed to diagnostics from this component, when it is a
-    /// Luau callback.
+impl UiComponent {
+    /// Owner attributed to diagnostics from this component.
     pub fn owner(&self) -> Option<&str> {
         match self {
-            StyleComponent::Static(_) => None,
-            StyleComponent::Callback { owner, .. } => Some(owner),
+            UiComponent::Static { owner, .. } | UiComponent::Callback { owner, .. } => Some(owner),
         }
     }
 }
 
-/// One committed style definition before inheritance is applied.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StyleRegistration {
-    pub owner: String,
-    pub name: String,
-    pub extends: Option<String>,
-    pub components: BTreeMap<String, StyleComponent>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UiRank {
+    Bundled,
+    Plugin,
+    Inline,
 }
 
-/// A style with `extends` resolved. `name` is the selected style; `root`
-/// is the furthest ancestor. Child components override parents
-/// individually while untouched components are inherited unchanged.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResolvedStyle {
-    pub name: String,
-    pub root: String,
-    pub components: BTreeMap<String, StyleComponent>,
+struct PendingUi {
+    surface: String,
+    component: UiComponent,
+    callback: Option<Value>,
+    rank: UiRank,
 }
 
-struct PendingStyle {
-    name: String,
-    extends: Option<String>,
-    components: BTreeMap<String, StyleComponent>,
+struct UiSelection {
+    rank: UiRank,
+    component: UiComponent,
 }
 
 struct ListenerInfo {
@@ -954,9 +898,8 @@ struct Shared {
     tool_filters: Mutex<Vec<ToolFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
     themes: Mutex<BTreeMap<String, ThemeRegistration>>,
-    styles: Mutex<BTreeMap<String, StyleRegistration>>,
+    ui: Mutex<BTreeMap<String, UiSelection>>,
     selected_theme: Mutex<Option<String>>,
-    selected_style: Mutex<Option<String>>,
     commands: Mutex<Vec<PluginCommand>>,
     views: Mutex<Vec<ViewRegistration>>,
     actions: Mutex<Vec<ViewActionRegistration>>,
@@ -971,7 +914,7 @@ struct Shared {
     /// missed.
     refresh_notify: tokio::sync::Notify,
     view_revisions: Mutex<BTreeMap<(String, String), u64>>,
-    style_revision: AtomicU64,
+    ui_revision: AtomicU64,
     events: Mutex<EventQueue>,
     /// Weak on purpose: the owner task holds this `Shared` (through the
     /// closures in the VM) and the drainer needs the handle, so a
@@ -1000,9 +943,8 @@ impl Shared {
             tool_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
             themes: Mutex::new(BTreeMap::new()),
-            styles: Mutex::new(BTreeMap::new()),
+            ui: Mutex::new(BTreeMap::new()),
             selected_theme: Mutex::new(None),
-            selected_style: Mutex::new(None),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
             actions: Mutex::new(Vec::new()),
@@ -1013,7 +955,7 @@ impl Shared {
             refresh_queue: Mutex::new(Vec::new()),
             refresh_notify: tokio::sync::Notify::new(),
             view_revisions: Mutex::new(BTreeMap::new()),
-            style_revision: AtomicU64::new(0),
+            ui_revision: AtomicU64::new(0),
             events: Mutex::new(EventQueue::default()),
             handle: Mutex::new(None),
             counter: AtomicU64::new(0),
@@ -1039,7 +981,6 @@ impl Shared {
     }
 
     fn apply_pending(&self, owner: &str, pending: PendingRegs) {
-        let style_changed = !pending.styles.is_empty() || pending.selected_style.is_some();
         for (export, value) in pending.exports {
             self.insert_function(owner, &export, value);
         }
@@ -1222,32 +1163,35 @@ impl Shared {
                 );
             }
         }
-        for style in pending.styles {
-            let mut styles = self.styles.lock().unwrap();
-            let replace = styles
-                .get(&style.name)
-                .map(|existing| Self::may_replace(&existing.owner, owner))
-                .unwrap_or(true);
-            if replace {
-                styles.insert(
-                    style.name.clone(),
-                    StyleRegistration {
-                        owner: owner.to_string(),
-                        name: style.name,
-                        extends: style.extends,
-                        components: style.components,
-                    },
-                );
+        for registration in pending.ui {
+            let mut ui = self.ui.lock().unwrap();
+            let replace = match ui.get(&registration.surface) {
+                Some(existing) => registration.rank >= existing.rank,
+                None => true,
+            };
+            if !replace {
+                continue;
             }
+            if let Some(callback) = registration.callback {
+                if let UiComponent::Callback {
+                    owner: callback_owner,
+                    export,
+                } = &registration.component
+                {
+                    self.insert_function(callback_owner, export, callback);
+                }
+            }
+            ui.insert(
+                registration.surface,
+                UiSelection {
+                    rank: registration.rank,
+                    component: registration.component,
+                },
+            );
+            self.ui_revision.fetch_add(1, Ordering::SeqCst);
         }
         if let Some(theme) = pending.selected_theme {
             *self.selected_theme.lock().unwrap() = Some(theme);
-        }
-        if let Some(style) = pending.selected_style {
-            *self.selected_style.lock().unwrap() = Some(style);
-        }
-        if style_changed {
-            self.style_revision.fetch_add(1, Ordering::SeqCst);
         }
         if !pending.candidates.is_empty() {
             let mut candidates = self.candidates.lock().unwrap();
@@ -1346,17 +1290,19 @@ struct PluginCtx {
     /// pending selections commit only when the init evaluation or the
     /// inline setup succeeds.
     allow_use: bool,
+    ui_rank: UiRank,
     committed: std::sync::atomic::AtomicBool,
 }
 
 impl PluginCtx {
-    fn new(owner: &str, shared: Arc<Shared>, allow_use: bool) -> Arc<PluginCtx> {
+    fn new(owner: &str, shared: Arc<Shared>, allow_use: bool, ui_rank: UiRank) -> Arc<PluginCtx> {
         Arc::new(PluginCtx {
             owner: owner.to_string(),
             shared,
             pending: Mutex::new(Some(PendingRegs::default())),
             contrib_seq: AtomicU64::new(0),
             allow_use,
+            ui_rank,
             committed: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -1442,65 +1388,51 @@ impl PluginCtx {
         }
     }
 
-    fn add_style(
-        &self,
-        name: String,
-        extends: Option<String>,
-        callbacks: Vec<(String, Value)>,
-        mut components: BTreeMap<String, StyleComponent>,
-    ) {
-        let mut exports = Vec::with_capacity(callbacks.len());
-        for (component, value) in callbacks {
-            let export = format!("style:{name}:{component}");
-            exports.push((export.clone(), value));
-            components.insert(
-                component,
-                StyleComponent::Callback {
+    fn add_ui(&self, surface: String, value: Value) -> mlua::Result<()> {
+        let (component, callback) = match value {
+            Value::Function(func) => {
+                let component = UiComponent::Callback {
                     owner: self.owner.clone(),
-                    export,
-                },
-            );
-        }
-        let style = PendingStyle {
-            name,
-            extends,
-            components,
+                    export: format!("ui.{surface}"),
+                };
+                (component, Some(Value::Function(func)))
+            }
+            Value::Table(table) => {
+                let json = lua_to_json(&Value::Table(table)).map_err(runtime_err)?;
+                let component = UiComponent::Static {
+                    owner: self.owner.clone(),
+                    value: json,
+                };
+                (component, None)
+            }
+            other => {
+                return Err(runtime_err(format!(
+                    "mote.ui.{surface} expects a function or table, got {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let registration = PendingUi {
+            surface,
+            component,
+            callback,
+            rank: self.ui_rank,
         };
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
-            Some(pending) => {
-                pending.exports.extend(exports);
-                pending.styles.push(style);
-            }
+            Some(pending) => pending.ui.push(registration),
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        exports,
-                        styles: vec![style],
+                        ui: vec![registration],
                         ..PendingRegs::default()
                     },
                 );
             }
         }
-    }
-
-    fn select_style(&self, name: String) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.selected_style = Some(name),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        selected_style: Some(name),
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        Ok(())
     }
 
     fn add_listener(&self, event: String, value: Value) {
@@ -2602,7 +2534,7 @@ fn make_mote_table(
             })?,
         )?;
     }
-    // --- themes and styles (terminal appearance, Phase 8C) ---
+    // --- themes and UI surfaces (terminal appearance, Phase 8C) ---
     {
         let c = ctx.clone();
         mote.raw_set(
@@ -2655,87 +2587,19 @@ fn make_mote_table(
         )?;
     }
     {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_style",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let (name, definition) = match values.as_slice() {
-                    [Value::String(name), Value::Table(definition)] => {
-                        (name.to_str()?.to_string(), definition)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_style expects (name, definition table)",
-                        ));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err("register_style: style name must not be empty"));
-                }
-                let mut extends = None;
-                let mut callbacks = Vec::new();
-                let mut components = BTreeMap::new();
-                for pair in definition.pairs::<Value, Value>() {
-                    let (key, value) = pair?;
-                    let Value::String(key) = key else {
-                        return Err(runtime_err(
-                            "register_style: definition fields must use string names",
-                        ));
-                    };
-                    let key = key.to_str()?.to_string();
-                    if key == "extends" {
-                        match value {
-                            Value::Nil => extends = None,
-                            Value::String(parent) => extends = Some(parent.to_str()?.to_string()),
-                            other => {
-                                return Err(runtime_err(format!(
-                                    "register_style: extends must be a string, got {}",
-                                    other.type_name()
-                                )));
-                            }
-                        }
-                        continue;
-                    }
-                    if !STYLE_COMPONENTS.contains(&key.as_str()) {
-                        return Err(runtime_err(format!(
-                            "register_style: unknown component '{key}' (expected one of {})",
-                            STYLE_COMPONENTS.join(", ")
-                        )));
-                    }
-                    match value {
-                        Value::Function(func) => {
-                            callbacks.push((key, Value::Function(func)));
-                        }
-                        Value::Nil => {}
-                        other => {
-                            let json = lua_to_json(&other).map_err(runtime_err)?;
-                            components.insert(key, StyleComponent::Static(json));
-                        }
-                    }
-                }
-                if let Some(parent) = &extends {
-                    if parent.is_empty() {
-                        return Err(runtime_err("register_style: extends must not be empty"));
-                    }
-                }
-                c.add_style(name, extends, callbacks, components);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "style",
-            lua.create_function(move |_lua, name: String| {
-                if name.is_empty() {
-                    return Err(runtime_err("style: style name must not be empty"));
-                }
-                c.select_style(name);
-                Ok(())
-            })?,
-        )?;
+        let ui = lua.create_table()?;
+        for surface in UI_SURFACES {
+            let c = ctx.clone();
+            let name = surface.to_string();
+            ui.raw_set(
+                surface,
+                lua.create_function(move |_lua, value: Value| {
+                    c.add_ui(name.clone(), value)?;
+                    Ok(())
+                })?,
+            )?;
+        }
+        mote.raw_set("ui", ui)?;
     }
     {
         let c = ctx.clone();
@@ -4088,7 +3952,7 @@ async fn load_inner(
             .unwrap_or_else(|| PathBuf::from("."));
         match std::fs::read_to_string(init_path) {
             Ok(source) => {
-                let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true);
+                let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
                 let env_result = make_env(
                     &lua,
                     &init_ctx,
@@ -4148,7 +4012,12 @@ async fn load_inner(
         if !spec.enabled {
             continue;
         }
-        let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some());
+        let ui_rank = if spec.inline.is_none() && bundled_map.contains_key(&spec.owner) {
+            UiRank::Bundled
+        } else {
+            UiRank::Plugin
+        };
+        let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some(), ui_rank);
         let result: Result<(), String> = async {
             let (setup_fn, returned) = if let Some((func, inline_env)) = &spec.inline {
                 let mote_table = make_mote_table(&lua, &ctx, install_home.clone())

@@ -121,9 +121,9 @@ fn all_scenarios() -> Vec<Scenario> {
         events: Vec::new(),
         inputs: Vec::new(),
         kind: FrameKind::Live,
-        expected: &["────", "› ", "Write a message…"],
-        absent: &["> "],
-        expected_tokens: &[tokens::COMPOSER_PROMPT, tokens::COMPOSER_BORDER],
+        expected: &["▏ Write a message…"],
+        absent: &["> ", "────"],
+        expected_tokens: &[tokens::COMPOSER_PROMPT, tokens::COMPOSER_PLACEHOLDER],
     });
 
     scenarios.push(Scenario {
@@ -208,13 +208,9 @@ fn all_scenarios() -> Vec<Scenario> {
         events: Vec::new(),
         inputs: vec![InputEvent::OpenViewer],
         kind: FrameKind::Viewer,
-        expected: &["✓ edit src/lib.rs", "edited src/lib.rs"],
+        expected: &["▸ edit src/lib.rs", "edited src/lib.rs"],
         absent: &[],
-        expected_tokens: &[
-            tokens::TOOL_SUCCESS,
-            tokens::DIFF_ADDED,
-            tokens::DIFF_REMOVED,
-        ],
+        expected_tokens: &[tokens::TEXT_MUTED, tokens::DIFF_ADDED, tokens::DIFF_REMOVED],
     });
 
     scenarios.push(Scenario {
@@ -295,7 +291,7 @@ fn all_scenarios() -> Vec<Scenario> {
         events: Vec::new(),
         inputs: vec![InputEvent::OpenViewer],
         kind: FrameKind::Viewer,
-        expected: &["[viewer", "history message 1"],
+        expected: &["[viewer", "history message"],
         absent: &[],
         expected_tokens: &[tokens::TEXT_SECONDARY, tokens::MESSAGE_USER],
     });
@@ -570,7 +566,7 @@ async fn load_appearance_host() -> Arc<Loaded> {
         .into_iter()
         .filter(|(owner, _)| {
             owner == "bundled.status"
-                || owner == "bundled.style.default"
+                || owner == "bundled.preset.default"
                 || owner.starts_with("bundled.theme.")
         })
         .collect();
@@ -664,21 +660,8 @@ fn trace_has_token(typed: &[TypedTraceEntry], expected: &str) -> bool {
     })
 }
 
-fn expected_backgrounds(name: &str) -> &'static [&'static str] {
-    match name {
-        "idle"
-        | "streaming"
-        | "markdown_document"
-        | "long_history"
-        | "theme_picker"
-        | "theme_picker_filtered"
-        | "compaction"
-        | "interruption" => &["message.userBackground"],
-        "successful_edits" => &["message.userBackground", "tool.successBackground"],
-        "failed_shell" => &["message.userBackground", "tool.errorBackground"],
-        "nested_execution" => &["message.userBackground", "tool.successBackground"],
-        _ => &[],
-    }
+fn expected_backgrounds(_name: &str) -> &'static [&'static str] {
+    &["message.userBackground"]
 }
 
 fn trace_has_background(typed: &[TypedTraceEntry], expected: &str) -> bool {
@@ -1207,7 +1190,7 @@ async fn interactive_appearance_preview() {
         "interactive preview covers every scripted appearance scenario"
     );
     println!(
-        "appearance preview: {} scenarios, {width}x{height}, theme {DEFAULT_THEME}, bundled styles, manual clock, fixture port",
+        "appearance preview: {} scenarios, {width}x{height}, theme {DEFAULT_THEME}, bundled UI hooks, manual clock, fixture port",
         scenarios.len()
     );
     for scenario in &scenarios {

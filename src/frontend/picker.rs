@@ -339,7 +339,7 @@ impl MaskedPrompt {
     }
 }
 
-/// Semantic presentation choices returned by the style component's `picker`
+/// Semantic presentation choices returned by the `picker` UI hook
 /// callback. Rust owns grouping, filtering, match highlighting, clipping and
 /// the scrolling window; Luau chooses markers, labels and semantic tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,7 +414,7 @@ impl Default for PickerPresentation {
             title: "Select model".to_string(),
             query_prefix: "models> ".to_string(),
             query_cursor: "▌".to_string(),
-            hint: "Enter select · Ctrl+S save default · Ctrl+P cycle · Esc close".to_string(),
+            hint: "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close".to_string(),
             empty_configured: "no models configured — use /login to connect a provider".to_string(),
             empty_filtered: "no models match this filter".to_string(),
             marker_selected: "▌".to_string(),
@@ -451,11 +451,11 @@ pub fn parse_picker_style(value: &JsonValue) -> Result<PickerStyle, String> {
         .any(|key| object.contains_key(*key))
     });
     if !structured {
-        return super::views::parse_style_lines(value).map(PickerStyle::Legacy);
+        return super::views::parse_ui_lines(value).map(PickerStyle::Legacy);
     }
     let object = value
         .as_object()
-        .ok_or_else(|| "picker style must be an object".to_string())?;
+        .ok_or_else(|| "picker UI component must be an object".to_string())?;
     let mut config = PickerPresentation::default();
     for (field, target) in [
         ("title", &mut config.title),

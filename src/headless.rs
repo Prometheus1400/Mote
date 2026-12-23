@@ -1994,7 +1994,7 @@ impl HeadlessCore {
             _ => 0,
         };
         let key = preferred[next].clone();
-        self.apply_route_under_guard(&actions, key, false).await
+        self.apply_route_under_guard(&actions, key, true).await
     }
 
     pub async fn provider_model(&self, arguments: Vec<String>) -> ResultOf<String> {
@@ -2056,7 +2056,7 @@ impl HeadlessCore {
             )));
         }
         let key = entry.key.clone();
-        self.apply_route_under_guard(&actions, key, false).await
+        self.apply_route_under_guard(&actions, key, true).await
     }
 
     pub async fn provider_login(&self, arguments: Vec<String>) -> ResultOf<ProviderActionReply> {

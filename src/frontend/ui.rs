@@ -40,8 +40,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::commands::{COMMAND_LOGIN, COMMAND_LOGOUT, COMMAND_MODEL, COMMAND_MODELS};
-
 use serde_json::json;
 
 use super::clock::{Clock, SystemClock};
@@ -51,10 +49,10 @@ use super::input::{InputEvent, PointerInput, PointerKind};
 use super::session_port::SessionAppearance;
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
-    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_style_lines,
+    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
 use crate::contracts::{CallActivity, Record, ViewActionRegistration};
-use crate::extensions::host::{Loaded, ResolvedStyle};
+use crate::extensions::host::{Loaded, UiComponent};
 
 /// Semantic tokens registered by the Phase 8A/8B contract. Style callbacks
 /// choose presentation tokens by these names; renderers resolve them through
@@ -73,12 +71,16 @@ pub fn valid_semantic_token(token: &str) -> bool {
             | "composer.prompt"
             | "composer.placeholder"
             | "message.user"
+            | "message.userBackground"
             | "message.assistant"
             | "tool.name"
             | "tool.argument"
             | "tool.running"
             | "tool.success"
             | "tool.error"
+            | "tool.pendingBackground"
+            | "tool.successBackground"
+            | "tool.errorBackground"
             | "diff.added"
             | "diff.removed"
             | "diff.addedBackground"
@@ -113,7 +115,7 @@ pub struct StatusDisplay {
     pub queued_count: usize,
 }
 
-/// One field selected by a style for the footer. Rust owns its formatting and
+/// One field selected by a UI hook for the footer. Rust owns its formatting and
 /// availability; Luau chooses the field list, order, labels and semantic tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusField {
@@ -190,7 +192,7 @@ impl StatusItem {
     }
 }
 
-/// Structured footer presentation returned by a style's `status` component.
+/// Structured footer presentation returned by a `status` UI hook.
 /// The legacy styled-line return remains supported for full replacements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusPresentation {
@@ -348,8 +350,8 @@ fn parse_status_items(value: &serde_json::Value, side: &str) -> Result<Vec<Statu
     Ok(out)
 }
 
-/// Parse the `status` component result: structured footer choices or legacy
-/// styled lines. An empty table stays a no-op legacy component.
+/// Parse the `status` hook result: structured footer choices or legacy
+/// styled lines. An empty table stays a no-op legacy result.
 pub fn parse_status_style(value: &serde_json::Value) -> Result<StatusStyle, String> {
     let structured = value.as_object().is_some_and(|object| {
         ["layout", "separator", "left", "right", "tokens", "labels"]
@@ -359,7 +361,7 @@ pub fn parse_status_style(value: &serde_json::Value) -> Result<StatusStyle, Stri
     if structured {
         StatusPresentation::from_json(value).map(StatusStyle::Structured)
     } else {
-        parse_style_lines(value).map(StatusStyle::Legacy)
+        parse_ui_lines(value).map(StatusStyle::Legacy)
     }
 }
 
@@ -439,7 +441,7 @@ fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
     vec![Span::new(text, Token::new(item.token.clone()))]
 }
 
-/// Pure Rust footer layout: style selects fields/order/tokens, Rust formats
+/// Pure Rust footer layout: the `status` hook selects fields/order/tokens, Rust formats
 /// available display data, measures, aligns and clips to the terminal width.
 /// Fields that are unknown or do not apply are omitted rather than invented.
 pub fn render_status_frame(
@@ -542,22 +544,12 @@ fn clip_footer_line(line: StyledLine, width: usize) -> StyledLine {
     StyledLine { spans, ..line }
 }
 
-/// Last resolved style for one host revision and selection. Resolution walks
-/// the inheritance chain once; spinner ticks and ordinary redraws reuse it.
-enum CachedStyle {
-    Ready(ResolvedStyle),
-    Fallback { style: ResolvedStyle, error: String },
-    Failed(String),
-}
-
 /// Inputs that can change the rendered footer. The spinner tick counter is
 /// deliberately absent: spinner animation belongs to the independent status
-/// widget, so ticks reuse the resolved style and previous footer output.
+/// widget, so ticks reuse the previous footer output.
 #[derive(Clone, PartialEq, Eq)]
-struct StyleStatusKey {
+struct UiStatusKey {
     revision: u64,
-    selected: Option<String>,
-    style: String,
     theme: String,
     width: usize,
     height: usize,
@@ -614,15 +606,15 @@ pub struct UiBridge {
     /// Theme identifier passed to view render callbacks and included in their
     /// cache key. Updated by the session's appearance selection.
     theme: String,
-    /// `(style_revision, selected_style, resolved)` for the current host.
-    style_cache: Option<(u64, Option<String>, CachedStyle)>,
+    /// `(ui_revision, status hook)` for the current host.
+    ui_status: Option<(u64, Option<UiComponent>)>,
     /// Structured footer rows rendered BELOW the composer by
     /// [`UiBridge::compose_live_frame`]. Independent status widgets stay in
     /// the above-composer view frame.
     style_rows: Vec<StyledLine>,
-    style_status_key: Option<StyleStatusKey>,
+    ui_status_key: Option<UiStatusKey>,
     status_output: Option<CachedStatusOutput>,
-    last_style_diagnostic: Option<String>,
+    last_ui_diagnostic: Option<String>,
     appearance: SessionAppearance,
     /// Monotonic clock shared with the terminal loop's scheduler. Work
     /// elapsed time is measured from the turn becoming active, not derived
@@ -649,11 +641,11 @@ impl UiBridge {
             views: ViewManager::new(),
             host: None,
             theme: String::new(),
-            style_cache: None,
+            ui_status: None,
             style_rows: Vec::new(),
-            style_status_key: None,
+            ui_status_key: None,
             status_output: None,
-            last_style_diagnostic: None,
+            last_ui_diagnostic: None,
             appearance: SessionAppearance::default(),
             clock: Arc::new(SystemClock),
             work_started: None,
@@ -702,7 +694,7 @@ impl UiBridge {
     }
 
     /// Typed footer rows for the last refresh, intended to be rendered below
-    /// the composer. Empty when the active style has no status presentation.
+    /// the composer. Empty when no `status` hook is registered.
     pub fn footer_rows(&self) -> &[StyledLine] {
         &self.style_rows
     }
@@ -763,11 +755,11 @@ impl UiBridge {
         self.frame = ViewFrame::default();
         self.drawn = None;
         self.host = host;
-        self.style_cache = None;
+        self.ui_status = None;
         self.style_rows.clear();
-        self.style_status_key = None;
+        self.ui_status_key = None;
         self.status_output = None;
-        self.last_style_diagnostic = None;
+        self.last_ui_diagnostic = None;
         core.set_footer_height(0);
         self.work_started = None;
         self.last_work_active = false;
@@ -810,13 +802,11 @@ impl UiBridge {
         let Some(loaded) = self.host.clone() else {
             return false;
         };
-        let style_input_changed = match &self.style_cache {
-            Some((revision, selection, _)) => {
-                *revision != loaded.style_revision() || *selection != loaded.selected_style()
-            }
+        let ui_input_changed = match &self.ui_status {
+            Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
         };
-        if !self.dirty && !style_input_changed && core.active_turn().is_none() {
+        if !self.dirty && !ui_input_changed && core.active_turn().is_none() {
             // No Luau callbacks while clean and idle — but the
             // pure-Rust tracker rows are still synced, so seeded
             // or just-closed tool groups never hide behind the
@@ -877,7 +867,7 @@ impl UiBridge {
             elapsed_millis,
         };
         let style_warning = self
-            .refresh_style_status(&loaded, snapshot, status_owned)
+            .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
         core.set_footer_height(self.style_rows.len());
         core.set_external_widgets(status_owned);
@@ -897,106 +887,46 @@ impl UiBridge {
         true
     }
 
-    fn note_style_error(
+    fn note_ui_error(
         &mut self,
         loaded: &Loaded,
         owner: Option<&str>,
         message: String,
     ) -> Option<String> {
-        if self.last_style_diagnostic.as_deref() == Some(message.as_str()) {
+        if self.last_ui_diagnostic.as_deref() == Some(message.as_str()) {
             return None;
         }
         loaded.report_diagnostic(owner, message.clone());
-        self.last_style_diagnostic = Some(message.clone());
+        self.last_ui_diagnostic = Some(message.clone());
         Some(message)
     }
 
-    /// Resolve the selected style through the host cache seam (falling back to
-    /// the bundled `default` style on a missing/broken selection), invoke its
-    /// `status` component with structured read-only context, and keep the typed
-    /// styled lines as the live footer. Widgets and editor state are untouched.
-    async fn refresh_style_status(
+    /// Invoke the independent `status` UI hook with structured read-only
+    /// context and keep the typed styled lines as the live footer. Widgets and
+    /// editor state are untouched. Missing hooks leave the footer empty.
+    async fn refresh_ui_status(
         &mut self,
         loaded: &Loaded,
         snapshot: StyleStatusSnapshot,
         status_owned: bool,
     ) -> Option<String> {
-        let revision = loaded.style_revision();
-        let selected = loaded.selected_style();
-        if selected.is_none() && !loaded.has_registered_styles() {
-            self.style_cache = None;
+        let revision = loaded.ui_revision();
+        if self.ui_status.as_ref().map(|(cached, _)| *cached) != Some(revision) {
+            self.ui_status = Some((revision, loaded.ui_component("status")));
+            self.status_output = None;
+        }
+        let component = self
+            .ui_status
+            .as_ref()
+            .and_then(|(_, component)| component.clone());
+        let Some(component) = component else {
             self.style_rows.clear();
-            self.style_status_key = None;
+            self.ui_status_key = None;
             self.status_output = None;
             return None;
-        }
-        let hit = self
-            .style_cache
-            .as_ref()
-            .is_some_and(|(rev, sel, _)| *rev == revision && *sel == selected);
-        if !hit {
-            let wanted = selected.clone().unwrap_or_else(|| "default".to_string());
-            let cached = match loaded.resolve_style(&wanted) {
-                Ok(style) => CachedStyle::Ready(style),
-                Err(error) => {
-                    let message = format!("style '{wanted}' could not be loaded: {error}");
-                    if wanted != "default" {
-                        match loaded.resolve_style("default") {
-                            Ok(style) => CachedStyle::Fallback {
-                                style,
-                                error: message,
-                            },
-                            Err(default_error) => CachedStyle::Failed(format!(
-                                "{message}; default style unavailable: {default_error}"
-                            )),
-                        }
-                    } else {
-                        CachedStyle::Failed(message)
-                    }
-                }
-            };
-            self.style_cache = Some((revision, selected.clone(), cached));
-            self.status_output = None;
-        }
-        let mut warning = None;
-        let is_fallback;
-        match self.style_cache.as_ref() {
-            Some((_, _, CachedStyle::Failed(error))) => {
-                warning = self.note_style_error(loaded, None, error.clone());
-                self.style_rows = fallback_style_rows();
-                self.status_output = None;
-                return warning;
-            }
-            Some((_, _, CachedStyle::Fallback { error, .. })) => {
-                warning = self.note_style_error(loaded, None, error.clone());
-                is_fallback = true;
-            }
-            _ => is_fallback = false,
-        }
-        let (style_name, component) = match self.style_cache.as_ref() {
-            Some((_, _, CachedStyle::Ready(style) | CachedStyle::Fallback { style, .. })) => {
-                (style.name.clone(), style.components.get("status").cloned())
-            }
-            _ => {
-                self.style_rows = fallback_style_rows();
-                self.status_output = None;
-                return warning;
-            }
         };
-        let Some(component) = component else {
-            self.style_rows = if is_fallback {
-                fallback_style_rows()
-            } else {
-                Vec::new()
-            };
-            self.style_status_key = None;
-            self.status_output = None;
-            return warning;
-        };
-        let key = StyleStatusKey {
+        let key = UiStatusKey {
             revision,
-            selected: selected.clone(),
-            style: style_name.clone(),
             theme: self.theme.clone(),
             width: snapshot.width,
             height: snapshot.height,
@@ -1009,17 +939,16 @@ impl UiBridge {
             appearance: snapshot.appearance.clone(),
             queued_count: snapshot.queued_count,
         };
-        let key_matches = self.style_status_key.as_ref() == Some(&key);
-        if !key_matches || self.status_output.is_none() {
+        let mut warning = None;
+        if self.ui_status_key.as_ref() != Some(&key) || self.status_output.is_none() {
             // The callback receives display state only. Prompt/reply text,
             // pending-input contents and time-varying tick state stay out of
-            // style callbacks; structured status fields render in Rust.
+            // status callbacks; structured status fields render in Rust.
             let arg = json!({
                 "surface": "status",
                 "width": snapshot.width,
                 "height": snapshot.height,
                 "theme": self.theme,
-                "style": style_name,
                 "active": key.active,
                 "phase": key.phase,
                 "step": key.step,
@@ -1036,9 +965,9 @@ impl UiBridge {
             });
             let owner = component.owner().map(str::to_string);
             let result = loaded
-                .invoke_style_component(&component, vec![arg], None)
+                .invoke_ui_component(&component, vec![arg], None)
                 .await;
-            self.style_status_key = Some(key);
+            self.ui_status_key = Some(key);
             self.status_output = None;
             match result {
                 Ok(value) => match parse_status_style(&value) {
@@ -1049,10 +978,9 @@ impl UiBridge {
                         self.status_output = Some(CachedStatusOutput::Lines(lines));
                     }
                     Err(error) => {
-                        let message =
-                            format!("style '{style_name}' status returned invalid data: {error}");
+                        let message = format!("ui.status callback returned invalid data: {error}");
                         if let Some(new_warning) =
-                            self.note_style_error(loaded, owner.as_deref(), message)
+                            self.note_ui_error(loaded, owner.as_deref(), message)
                         {
                             warning = Some(new_warning);
                         }
@@ -1060,9 +988,8 @@ impl UiBridge {
                     }
                 },
                 Err(fault) => {
-                    let message = format!("style '{style_name}' status failed: {fault:?}");
-                    if let Some(new_warning) =
-                        self.note_style_error(loaded, owner.as_deref(), message)
+                    let message = format!("ui.status callback failed: {fault:?}");
+                    if let Some(new_warning) = self.note_ui_error(loaded, owner.as_deref(), message)
                     {
                         warning = Some(new_warning);
                     }
@@ -1071,19 +998,12 @@ impl UiBridge {
             }
         }
         let display = snapshot.display();
-        let rendered = match self.status_output.as_ref() {
+        self.style_rows = match self.status_output.as_ref() {
             Some(CachedStatusOutput::Structured(presentation)) => {
                 render_status_frame(presentation, &display, snapshot.width)
             }
             Some(CachedStatusOutput::Lines(lines)) => lines.clone(),
             None => Vec::new(),
-        };
-        self.style_rows = if is_fallback {
-            let mut rows = fallback_style_rows();
-            rows.extend(rendered);
-            rows
-        } else {
-            rendered
         };
         warning
     }
@@ -1121,19 +1041,6 @@ impl UiBridge {
         let stroke = KeyStroke::from_input_event(event)?;
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
-        }
-        if stroke.key == "enter" {
-            let draft = core.composer().draft();
-            let name = draft
-                .trim_start()
-                .strip_prefix('/')
-                .and_then(|rest| rest.split_whitespace().next());
-            if matches!(
-                name,
-                Some(COMMAND_MODELS | COMMAND_MODEL | COMMAND_LOGIN | COMMAND_LOGOUT)
-            ) {
-                return Some(core.on_input(InputEvent::Enter));
-            }
         }
         let draft_before = core.composer().draft().to_string();
         let outcome = core
@@ -1379,7 +1286,7 @@ impl UiBridge {
         self.views.feed_tool_record(record)
     }
 
-    /// Keep active tool groups while discarding cached style headers.
+    /// Keep active tool groups while discarding cached hook headers.
     pub fn reset_tool_style_cache(&mut self) {
         self.views.reset_tool_style_cache();
     }
@@ -1446,7 +1353,7 @@ fn fallback_style_rows() -> Vec<StyledLine> {
     vec![StyledLine::new(vec![
         Span::new("⚠ ", "error".into()),
         Span::new(
-            "style unavailable — showing plain status",
+            "ui status unavailable — showing plain status",
             "text.muted".into(),
         ),
     ])]

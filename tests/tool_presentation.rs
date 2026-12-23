@@ -34,7 +34,7 @@ const UI_OWNERS: [&str; 5] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "bundled.style.default",
+    "bundled.preset.default",
 ];
 
 async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -45,28 +45,24 @@ async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
     Arc::new(
         host::load_with_home(None, specs, None)
             .await
-            .expect("tool presentation style fixture load"),
+            .expect("tool presentation UI fixture load"),
     )
 }
 
-const COUNTING_TOOLS_STYLE: &str = r#"return { setup = function()
+const COUNTING_TOOLS_PRESET: &str = r#"return { setup = function()
     local calls = 0
-    mote.register_style("counting-tools", {
-        extends = "default",
-        tools = function(ctx)
-            calls = calls + 1
-            return { spans = {
-                { text = "MARKER:" .. tostring(calls), token = "text.muted" },
-                { text = " " .. (ctx.name or ""), token = "tool.name" },
-                { text = " " .. (ctx.status or ""), token = "text.muted" },
-            } }
-        end,
-    })
-    mote.style("counting-tools")
+    mote.ui.tools(function(ctx)
+        calls = calls + 1
+        return { spans = {
+            { text = "MARKER:" .. tostring(calls), token = "text.muted" },
+            { text = " " .. (ctx.name or ""), token = "tool.name" },
+            { text = " " .. (ctx.status or ""), token = "text.muted" },
+        } }
+    end)
 end }"#;
 
 async fn load_counting_tools(marker: &str) -> Arc<Loaded> {
-    let source = COUNTING_TOOLS_STYLE.replace("MARKER", marker);
+    let source = COUNTING_TOOLS_PRESET.replace("MARKER", marker);
     load_tools_ui(Some(("test.counting-tools", source.as_str()))).await
 }
 
@@ -1125,7 +1121,7 @@ fn adapted_line_number_width_uses_digits_or_one() {
 }
 
 #[tokio::test]
-async fn bundled_tools_style_renders_grouped_running_success_interrupted_and_child() {
+async fn bundled_tools_hook_renders_grouped_running_success_interrupted_and_child() {
     let loaded = load_tools_ui(None).await;
     let mut tracker = ToolGroupTracker::new(80);
 
@@ -1136,8 +1132,8 @@ async fn bundled_tools_style_renders_grouped_running_success_interrupted_and_chi
     let rows = tracker.drain_live_rows_styled(&loaded).await;
     let header = rows
         .iter()
-        .find(|line| line.plain_text() == "✓ read src/agent_loop.rs · 3 lines")
-        .expect("bundled style renders the read header");
+        .find(|line| line.plain_text() == "▸ read src/agent_loop.rs · 3 lines")
+        .expect("bundled tools hook renders the read header");
     let span_with = |text: &str| {
         header
             .spans
@@ -1145,7 +1141,7 @@ async fn bundled_tools_style_renders_grouped_running_success_interrupted_and_chi
             .find(|span| span.text.contains(text))
             .unwrap_or_else(|| panic!("missing styled text {text:?}: {header:?}"))
     };
-    assert_eq!(span_with("✓").token.as_str(), tokens::TOOL_SUCCESS);
+    assert_eq!(span_with("▸").token.as_str(), tokens::TEXT_MUTED);
     assert_eq!(span_with("read").token.as_str(), tokens::TOOL_NAME);
     assert_eq!(
         span_with("src/agent_loop.rs").token.as_str(),
@@ -1160,7 +1156,7 @@ async fn bundled_tools_style_renders_grouped_running_success_interrupted_and_chi
     assert_eq!(rows[0].plain_text(), "⚙ 2 tool calls");
     assert!(
         rows.iter()
-            .any(|line| line.plain_text() == "⠹ shell cargo test"),
+            .any(|line| line.plain_text() == "▸ shell cargo test"),
         "{rows:?}"
     );
 
@@ -1264,8 +1260,8 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
     );
     assert!(
         rows.iter()
-            .any(|line| line.plain_text() == "✓ edit src/lib.rs · +1 -1"),
-        "grouped edit header uses the bundled style"
+            .any(|line| line.plain_text() == "▸ edit src/lib.rs · +1 -1"),
+        "grouped edit header uses the bundled tools hook"
     );
     assert!(
         rows.iter().all(|line| !line.plain_text().contains("0ms")),
@@ -1274,7 +1270,7 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
 }
 
 #[tokio::test]
-async fn tools_style_headers_cache_until_call_context_changes_or_host_switches() {
+async fn tools_hook_headers_cache_until_call_context_changes_or_host_switches() {
     let loaded = load_counting_tools("one").await;
     let mut tracker = ToolGroupTracker::new(80);
     let read = call("cache-1", "read", json!({"path": "a.rs"}));
@@ -1338,15 +1334,11 @@ async fn tools_style_headers_cache_until_call_context_changes_or_host_switches()
 }
 
 #[tokio::test]
-async fn invalid_tools_style_falls_back_once_until_the_call_context_changes() {
+async fn invalid_tools_hook_falls_back_once_until_the_call_context_changes() {
     let loaded = load_tools_ui(Some((
         "test.broken-tools",
         r#"return { setup = function()
-            mote.register_style("broken-tools", {
-                extends = "default",
-                tools = function(_ctx) return { spans = "not an array" } end,
-            })
-            mote.style("broken-tools")
+            mote.ui.tools(function(_ctx) return { spans = "not an array" } end)
         end }"#,
     )))
     .await;
@@ -1390,7 +1382,7 @@ async fn invalid_tools_style_falls_back_once_until_the_call_context_changes() {
 }
 
 #[tokio::test]
-async fn switching_to_a_host_without_styles_clears_cached_styled_headers() {
+async fn switching_to_a_host_without_ui_hooks_clears_cached_styled_headers() {
     let styled = load_tools_ui(None).await;
     let plain = Arc::new(
         host::load_with_home(None, Vec::<(String, String)>::new(), None)
@@ -1403,7 +1395,8 @@ async fn switching_to_a_host_without_styles_clears_cached_styled_headers() {
     assert!(tracker.feed_record(&assistant_record(1, vec![read])));
 
     let styled_rows = tracker.drain_live_rows_styled(&styled).await;
-    assert_eq!(styled_rows[0].plain_text(), "⠹ read src/a.rs");
+    assert_eq!(styled_rows[0].plain_text(), "");
+    assert_eq!(styled_rows[1].plain_text(), "▸ read src/a.rs");
     let plain_rows = tracker.drain_live_rows_styled(&plain).await;
     assert_eq!(plain_rows[0].plain_text(), "read src/a.rs");
     assert!(!plain_rows[0].plain_text().contains('⠹'));
@@ -1648,7 +1641,7 @@ async fn history_viewer_pairs_inside_page_and_keeps_boundary_split_readable() {
         "{call_rows:?}"
     );
     assert!(
-        call_rows.iter().any(|row| row.contains("⠹ edit")),
+        call_rows.iter().any(|row| row.contains("▸ edit")),
         "a page-bounded call without an outcome still shows recorded arguments: {call_rows:?}"
     );
     assert!(

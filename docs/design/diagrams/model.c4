@@ -63,7 +63,7 @@ model {
 
         **Commands (decision 0068)** Terminal and headless clients share a Rust command registry. The frontend handles editor actions locally. Both clients can invoke session commands by name and arguments.
 
-        **Owns:** Input handling, presentation state, composer, status and both transcript views (decision 0019). Active output stays live. Mote leaves committed scrollback untouched, including on resize. The alternate-screen viewer lays out recorded entries on demand for search and expansion.
+        **Owns:** Input handling, presentation state, composer, status and both transcript views (decisions 0019 and 0081). Routine updates stay live. The frontend rebuilds retained terminal output from source on resize, reload or theme confirmation. The alternate-screen viewer lays out recorded entries on demand for search and expansion.
 
         **Live rendering (decision 0048):** Rust composes the live area from the latest views. Rebuild a view when host inputs change or its owner requests a refresh. Multiple updates can share one frame.
 

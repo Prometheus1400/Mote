@@ -1,24 +1,29 @@
 row 00:
-  [fg=#b3b3b3 bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages"
+  [fg=#bac2de bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages"
 row 01:
-  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
+  [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 02:
-  [fg=#c0caf5 bg=#1a283f attrs=-] "› show markdown"
-  [fg=default bg=#1a283f attrs=-] "                                                                                                         "
+  [fg=default bg=#181825 attrs=-] " "
+  [fg=#cdd6f4 bg=#181825 attrs=-] "show markdown"
+  [fg=default bg=#181825 attrs=-] "                                                                                                          "
 row 03:
-  [fg=default bg=#1a283f attrs=-] "                                                                                                                        "
-row 04:
-  [fg=#e0af68 bg=default attrs=bold] "# Appearance"
-row 05: (blank)
-row 06:
-  [fg=#e6e6e6 bg=default attrs=-] "A "
-  [fg=#e6e6e6 bg=default attrs=bold] "bold"
-  [fg=#e6e6e6 bg=default attrs=-] " line with "
-  [fg=#bb9af7 bg=default attrs=-] "code"
-row 07: (blank)
-row 08:
-  [fg=#7a7a7a bg=default attrs=-] "• "
-  [fg=#e6e6e6 bg=default attrs=-] "item one"
+  [fg=default bg=#181825 attrs=-] "                                                                                                                        "
+row 04: (blank)
+row 05:
+  [fg=#cdd6f4 bg=default attrs=-] " "
+  [fg=#cba6f7 bg=default attrs=bold] "# Appearance"
+row 06: (blank)
+row 07:
+  [fg=#cdd6f4 bg=default attrs=-] " A "
+  [fg=#cdd6f4 bg=default attrs=bold] "bold"
+  [fg=#cdd6f4 bg=default attrs=-] " line with "
+  [fg=#fab387 bg=default attrs=-] "code"
+row 08: (blank)
 row 09:
-  [fg=#7a7a7a bg=default attrs=-] "• "
-  [fg=#e6e6e6 bg=default attrs=-] "item two"
+  [fg=#cdd6f4 bg=default attrs=-] " "
+  [fg=#9399b2 bg=default attrs=-] "• "
+  [fg=#cdd6f4 bg=default attrs=-] "item one"
+row 10:
+  [fg=#cdd6f4 bg=default attrs=-] " "
+  [fg=#9399b2 bg=default attrs=-] "• "
+  [fg=#cdd6f4 bg=default attrs=-] "item two"

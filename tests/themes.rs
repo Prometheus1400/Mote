@@ -18,7 +18,7 @@ use mote::terminal::frontend::theme::{
     BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeCatalog,
     ThemePicker, ThemeSession, load_preference, preference_path, save_preference,
 };
-use mote::terminal::frontend::views::parse_style_lines;
+use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{
     Attached, Attributes, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, OutputSink,
     Padding, Palette, QueueInput, RatatuiSink, ResolvedStyle, SessionPort, SharedQueueInput,
@@ -50,15 +50,15 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
     )
 }
 
-async fn load_default_style() -> Arc<Loaded> {
+async fn load_default_ui() -> Arc<Loaded> {
     let mut specs = bundled_specs(None);
     specs.extend(
-        BundledSources::embedded_only().specs_for(&["bundled.status", "bundled.style.default"]),
+        BundledSources::embedded_only().specs_for(&["bundled.status", "bundled.preset.default"]),
     );
     Arc::new(
         host::load_with_home(None, specs, None)
             .await
-            .expect("bundled theme and default style assets load offline"),
+            .expect("bundled theme and default UI assets load offline"),
     )
 }
 
@@ -96,7 +96,7 @@ async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi(
         ColorCapability::TrueColor,
         tokens::ACCENT,
     );
-    assert_eq!(dark.foreground, Color::Rgb(0x7a, 0xa2, 0xf7));
+    assert_eq!(dark.foreground, Color::Rgb(0xcb, 0xa6, 0xf7));
 
     let light = resolve_style(
         definitions.clone(),
@@ -128,7 +128,7 @@ async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi(
         ColorCapability::TrueColor,
         tokens::DIFF_ADDED_BACKGROUND,
     );
-    assert_eq!(added_bg.background, Color::Rgb(0x20, 0x3a, 0x2b));
+    assert_eq!(added_bg.background, Color::Rgb(0x20, 0x30, 0x2a));
     assert_eq!(added_bg.foreground, Color::Default);
 }
 
@@ -170,7 +170,7 @@ fn contrast_ratio(foreground: Color, background: Color) -> f64 {
 }
 
 #[tokio::test]
-async fn bundled_themes_define_distinct_row_backgrounds_with_readable_foregrounds() {
+async fn bundled_themes_keep_row_background_tokens_readable() {
     let loaded = load_themes(None).await;
     let definitions = loaded.theme_definitions();
     let foreground_pairs = [
@@ -212,19 +212,13 @@ async fn bundled_themes_define_distinct_row_backgrounds_with_readable_foreground
             }
             continue;
         }
-        let mut backgrounds = Vec::new();
         for token in ROW_BACKGROUND_TOKENS {
             let background = resolve(token).background;
             assert!(
                 matches!(background, Color::Rgb(..)),
                 "{name} {token} needs a truecolor background, got {background:?}"
             );
-            assert!(
-                !backgrounds.contains(&background),
-                "{name} {token} duplicates another row background"
-            );
             assert_eq!(resolve(token).foreground, Color::Default, "{name} {token}");
-            backgrounds.push(background);
         }
         for (foreground, background) in foreground_pairs {
             let ratio = contrast_ratio(
@@ -257,15 +251,15 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
         (
             "default-dark",
             [
-                ("markdown.heading", "#e0af68"),
-                ("markdown.link", "#7aa2f7"),
-                ("markdown.code", "#bb9af7"),
-                ("text.muted", "#7a7a7a"),
-                ("syntax.keyword", "#7aa2f7"),
-                ("syntax.string", "#9ece6a"),
-                ("syntax.comment", "#565f89"),
-                ("syntax.function", "#e0af68"),
-                ("syntax.type", "#bb9af7"),
+                ("markdown.heading", "#cba6f7"),
+                ("markdown.link", "#89b4fa"),
+                ("markdown.code", "#fab387"),
+                ("text.muted", "#9399b2"),
+                ("syntax.keyword", "#cba6f7"),
+                ("syntax.string", "#a6e3a1"),
+                ("syntax.comment", "#6c7086"),
+                ("syntax.function", "#89b4fa"),
+                ("syntax.type", "#f9e2af"),
             ],
         ),
         (
@@ -292,15 +286,14 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
 }
 
 #[tokio::test]
-async fn default_style_uses_semantic_row_backgrounds_and_padding() {
-    let loaded = load_default_style().await;
-    let default = loaded.resolve_style("default").expect("default style");
-    let messages = default.components.get("messages").unwrap();
-    let user = parse_style_lines(
+async fn default_style_uses_compact_unboxed_surfaces_and_distinct_role_identity() {
+    let loaded = load_default_ui().await;
+    let messages = loaded.ui_component("messages").expect("bundled messages");
+    let user = parse_ui_lines(
         &loaded
-            .invoke_style_component(
-                messages,
-                vec![json!({ "role": "user", "prefix": "› " })],
+            .invoke_ui_component(
+                &messages,
+                vec![json!({ "role": "user", "prefix": "unused-prefix" })],
                 None,
             )
             .await
@@ -308,62 +301,42 @@ async fn default_style_uses_semantic_row_backgrounds_and_padding() {
     )
     .unwrap();
     assert_eq!(user.len(), 1);
-    assert_eq!(user[0].plain_text(), "› ");
+    assert_eq!(user[0].plain_text(), "");
     assert_eq!(
         user[0].background,
         Some(Token::new("message.userBackground"))
     );
-    assert_eq!(user[0].padding, Padding::new(1, 1, 1, 0));
+    assert_eq!(user[0].padding, Padding::new(1, 1, 1, 1));
     assert_eq!(user[0].spans[0].token, Token::new("message.user"));
 
-    let assistant = loaded
-        .invoke_style_component(
-            messages,
-            vec![json!({ "role": "assistant", "prefix": "› " })],
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(parse_style_lines(&assistant).unwrap().is_empty());
+    let assistant = parse_ui_lines(
+        &loaded
+            .invoke_ui_component(
+                &messages,
+                vec![json!({ "role": "assistant", "prefix": "unused-prefix" })],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(assistant.len(), 2);
+    assert!(assistant[0].plain_text().is_empty());
+    assert_eq!(assistant[0].background, None);
+    assert_eq!(assistant[0].padding, Padding::default());
+    assert_eq!(assistant[1].plain_text(), " ");
+    assert_eq!(assistant[1].spans[0].token, Token::new("message.assistant"));
+    assert_eq!(assistant[1].background, None);
+    assert_eq!(assistant[1].padding, Padding::default());
 
-    let tools = default.components.get("tools").unwrap();
-    for (status, glyph, glyph_token, background, exit) in [
-        (
-            "running",
-            "⠹",
-            "tool.running",
-            "tool.pendingBackground",
-            None,
-        ),
-        ("unknown", "·", "text.muted", "tool.pendingBackground", None),
-        (
-            "unresolved",
-            "?",
-            "text.muted",
-            "tool.pendingBackground",
-            None,
-        ),
-        (
-            "success",
-            "✓",
-            "tool.success",
-            "tool.successBackground",
-            Some("exit 0"),
-        ),
-        (
-            "error",
-            "✗",
-            "tool.error",
-            "tool.errorBackground",
-            Some("exit 1"),
-        ),
-        (
-            "interrupted",
-            "⊘",
-            "text.muted",
-            "tool.errorBackground",
-            Some("signal 9"),
-        ),
+    let tools = loaded.ui_component("tools").expect("bundled tools");
+    for (status, glyph, glyph_token, exit) in [
+        ("running", "▸", "text.muted", None),
+        ("unknown", "▸", "text.muted", None),
+        ("unresolved", "?", "text.muted", None),
+        ("success", "▸", "text.muted", Some("exit 0")),
+        ("error", "✗", "tool.error", Some("exit 1")),
+        ("interrupted", "⊘", "text.muted", Some("signal 9")),
     ] {
         let mut context = json!({
             "name": "shell",
@@ -376,21 +349,28 @@ async fn default_style_uses_semantic_row_backgrounds_and_padding() {
             context["exit"] = json!(exit);
         }
         let value = loaded
-            .invoke_style_component(tools, vec![context], None)
+            .invoke_ui_component(&tools, vec![context], None)
             .await
             .unwrap();
-        let line = parse_style_lines(&value).unwrap().remove(0);
+        let mut lines = parse_ui_lines(&value).unwrap();
+        assert_eq!(lines.len(), 2, "{status}");
+        let separator = lines.remove(0);
+        assert!(separator.plain_text().is_empty(), "{status}");
+        assert_eq!(separator.background, None, "{status}");
+        assert_eq!(separator.padding, Padding::default(), "{status}");
+        let line = lines.remove(0);
         let expected = match exit {
             Some(exit) => format!("{glyph} shell cargo test · {exit} ⋯"),
             None => format!("{glyph} shell cargo test ⋯"),
         };
         assert_eq!(line.plain_text(), expected, "{status}");
-        assert_eq!(line.background, Some(Token::new(background)), "{status}");
-        assert_eq!(line.padding, Padding::new(1, 1, 1, 1), "{status}");
+        assert_eq!(line.background, None, "{status}");
+        assert_eq!(line.padding, Padding::new(0, 0, 0, 1), "{status}");
         assert_eq!(line.spans[0].token, Token::new(glyph_token), "{status}");
         assert_eq!(line.spans[1].token, Token::new("tool.name"), "{status}");
         assert_eq!(line.spans[3].token, Token::new("tool.argument"), "{status}");
         if exit.is_some() {
+            assert_eq!(line.spans[4].token, Token::new("text.muted"), "{status}");
             assert_eq!(line.spans[5].token, Token::new("text.muted"), "{status}");
             assert_eq!(line.spans[6].token, Token::new("text.muted"), "{status}");
         } else {
@@ -1732,7 +1712,7 @@ async fn real_sink_emits_truecolor_basic_ansi_and_no_color_for_the_active_theme(
     .await;
     assert!(dark.contains("PROBE theme=default-dark"), "{dark:?}");
     assert!(
-        dark.contains("38;2;122;162;247") || dark.contains("38;2;122;162;247"),
+        dark.contains("38;2;203;166;247"),
         "truecolor accent reaches backend: {dark:?}"
     );
 

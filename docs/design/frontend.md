@@ -1,6 +1,6 @@
 # Frontend and session runtime
 
-**Session handoff, rendering, input and command routing accepted · 2026-12-20** · [Engineering overview](../engineering-spec.md) · [Options and tradeoffs](../research/frontend-session.md)
+**Session handoff, rendering, input and command routing accepted · 2026-12-23** · [Engineering overview](../engineering-spec.md) · [Options and tradeoffs](../research/frontend-session.md)
 
 Under [Decision 0046](../decisions/0046-frontend-snapshot-and-subscription.md), the frontend gets current state and a subscription to later changes in one operation. It requests transcript pages as needed. Only the session decides whether work is running or complete. The frontend decides how to present it.
 
@@ -42,9 +42,13 @@ On submission the terminal separates the command name and arguments. In the [Lua
 
 - **Reopen tomorrow.** The [bundled store](../decisions/0045-bundled-jsonl-store.md) scans the chosen file once. A saved request with no outcome has an unknown result. Do not show it as running or rerun it. The old queue expired with the process.
 - **Join a running session.** Use the handoff above. An active Code Mode call can already have a completed read and another still running. The UI can show both, then match them to the [parent’s compact records](../decisions/0038-nested-tool-visibility.md).
-- **Open the transcript viewer.** Keep the existing subscription. The viewer requests recorded entries while the frontend continues tracking inline updates. On return, emit only new stable output in order. [Committed scrollback stays untouched](../decisions/0019-immutable-scrollback-and-transcript-viewer.md).
+- **Open the transcript viewer.** Keep the existing subscription. The viewer requests recorded entries while the frontend continues tracking inline updates. On return, emit only new stable output in order unless a [rebuild](../decisions/0081-rebuildable-terminal-output.md) is pending. In that case, include those updates once in the replacement.
 
-Scope pages to the active viewer, session and requested boundary. Discard stale replies. Keep the current page on read failure and offer retry. Print a boundary on session switches and track the last printed entry per session. If a resize obscures the live region’s position, start below existing output.
+Scope pages to the active viewer, session and requested boundary. Discard stale replies. Keep the current page on read failure and offer retry. Print a boundary on session switches and track the last printed entry per session. Never use a late page from a previous session to rebuild the current one.
+
+## Rebuilding terminal output
+
+[Phase 9](../implementation/terminal-reflow.md) will rebuild the retained transcript, including native scrollback, when a resize settles, `/reload` installs a new host or a theme choice is confirmed. Use original message content, tool records and frontend-only stream state. Prepare the replacement before clearing. The proposed inline clear-and-replay sequence may also remove earlier shell output from the pane.
 
 The frontend owns its draft, focus, live groups and record of what it already printed. An extension can change the grouping without changing which calls the session reports.
 
@@ -58,7 +62,7 @@ The frontend owns its draft, focus, live groups and record of what it already pr
 | Rust frontend | Close any [live tool group](../decisions/0020-live-tool-groups.md) before showing assistant text. Keep the current block editable and print finished blocks in order. Track how far the source has been printed independently of terminal width. |
 | Transcript viewer | Lay out the accepted message from history at the viewer’s width. Opening the viewer never changes printed rows. |
 
-On resize, rewrap only content that has yet to enter scrollback. A line that wrapped to three rows before a resize may occupy two afterward. Using the old row count to skip text could lose the next line. Keep a position in the original source and enough formatting state to continue an open code fence. The [Rust source notes](../research/references/streaming-markdown.md#what-to-adapt-in-rust) identify reusable logic and tests.
+During a rebuild, lay out stable blocks and the unfinished preview separately at the new width. A line that wrapped to three rows before a resize may occupy two afterward. Using the old row count to skip text could lose the next line. Keep a position in the original source and enough formatting state to continue an open code fence. The [Rust source notes](../research/references/streaming-markdown.md#what-to-adapt-in-rust) identify reusable logic and tests.
 
 On success, finish the remaining text once. Match the accepted message to the existing preview so the final message does not print twice. On an [interrupted attempt](../decisions/0047-streaming-markdown.md), discard the unprinted preview. If any text reached scrollback, mark the interruption below it. Otherwise a live retry indicator is enough. Each retry starts with a fresh preview. Only a successful response supplies a message to history.
 
@@ -72,7 +76,7 @@ Under [Decision 0048](../decisions/0048-reuse-live-views.md), Rust keeps the lat
 | Assistant text arrives | Rust updates the streaming block and any view whose supplied data changed. | Other widgets keep their output. Several text updates can share one frame. |
 | The chart receives prices | The extension updates its private state and requests a chart refresh. | Other widgets keep their output. The fetch happens outside drawing. |
 | The queue grows by a row | Rust supplies the new queue to its widget. | Rust can move other views without asking for new content unless their available space changes. |
-| The terminal narrows | Rust supplies new dimensions to affected views. | The chart can use the same prices to draw a shorter line. Printed rows stay untouched. |
+| The terminal narrows | Rust supplies new dimensions to affected views. | The chart can use the same prices to draw a shorter line. Rebuild retained summaries at the new width. |
 
 In the [spinner example](../research/live-rendering.md#two-widgets-with-different-clocks), the frontend combines requests that arrive before the next frame. It still processes session updates in order, including each accepted outcome. An idle frontend needs no animation timer when nothing visible is changing.
 
@@ -108,7 +112,7 @@ Mote supplies the width again when the terminal narrows, so the chart can redraw
 | Return | Luau returns built-in components, custom styled lines and references to registered actions. Rust takes a snapshot of that data, lays it out, clips overflow and caches it. |
 | Interact | Rust routes a local shortcut to the focused component’s named action. Luau reads its current selection and requests a refresh if the view changes. Rust also handles pointer targeting. |
 
-The [terminal appearance design](terminal-appearance.md) uses this contract for a bundled Luau style and independently selectable color themes. The [work orders](../implementation/terminal-appearance.md) cover styled output in the live region, history viewer and native scrollback.
+The [terminal appearance design](terminal-appearance.md) uses this contract for a bundled Luau preset and independently selectable color themes. The [work orders](../implementation/terminal-appearance.md) cover styled output in the live region, history viewer and native scrollback.
 
 ### Work Dock after a row moves
 

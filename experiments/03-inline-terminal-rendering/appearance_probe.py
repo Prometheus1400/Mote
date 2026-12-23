@@ -24,8 +24,16 @@ output (polling waits with timeouts; no fixed sleeps to advance state):
      tmux terminal flags and raw DEC private modes restored (cursor shown,
      alternate screen/mouse/bracketed-paste modes off)
 
-Each stage saves both styled (`capture-pane -p -e`) and plain frames for
-visual review, plus the raw pane output trace.  A JSON report records binary
+The captured raw pane trace must show one paired visible-clear and
+scrollback-purge replacement (`CSI 2 J` then `CSI 3 J`) per settled resize
+and none for /theme open, preview or cancel. The final scrollback markers
+are checked against the replay bytes after the last replacement purge.
+
+The default appearance is borderless: user and composer rows share a
+full-width padded `message.userBackground` band, with a one-space inset,
+no `›` prompt marker, and a thin `▏` caret. Each stage saves both styled
+(`capture-pane -p -e -N`) and plain frames for visual review, plus the raw
+pane output trace.  A JSON report records binary
 identity (sha256/size/mtime), tmux/TERM/platform, assertions, frame SGR
 counts, theme status and known limits.
 
@@ -58,7 +66,9 @@ _spec = importlib.util.spec_from_file_location(
 rp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rp)
 
-CURSOR = chr(0x258C)
+CURSOR = chr(0x258F)
+PICKER_CURSOR = chr(0x258C)
+PLACEHOLDER = "Write a message…"
 DRAFT = "appearance-draft-8h"
 SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -135,7 +145,7 @@ def _apply_sgr(style, params):
     return (fg, bg, tuple(sorted(attrs)))
 
 
-def normalize(text):
+def normalize(text, trim_trailing=True):
     """Canonicalize a styled capture to visible cells and their styles.
 
     Tmux/Ratatui may place SGR resets before or after a newline depending on
@@ -165,9 +175,229 @@ def normalize(text):
             cells.append((ch, style))
     if cells:
         lines.append(tuple(cells))
-    while lines and not lines[-1]:
-        lines.pop()
+    if trim_trailing:
+        while lines and not lines[-1]:
+            lines.pop()
     return tuple(lines)
+
+
+def row_text(row):
+    return "".join(ch for ch, _ in row)
+
+
+def row_blank(row):
+    return not row_text(row).strip()
+
+
+def uniform_row_background(row):
+    """Background shared by every cell, None for default, or "mixed"."""
+    if not row:
+        return None
+    bg = row[0][1][1]
+    if all(style[1] == bg for _, style in row):
+        return bg
+    return "mixed"
+
+
+def live_band_bounds(styled):
+    """Lines of the screen, start and end of the composer's uniform band,
+    and its background token.
+
+    The borderless composer follows the transcript and is surrounded by
+    full-width padded rows in its configured background. Locate the lowest
+    non-default uniform band row (footer rows below it may wrap) and walk
+    upward over contiguous rows sharing that background. Rows above the
+    transcript and unused rows below the footer stay outside the live band.
+    """
+    lines = normalize(styled)
+    band_end = None
+    bg = None
+    for index in range(len(lines) - 1, -1, -1):
+        candidate = uniform_row_background(lines[index])
+        if candidate not in (None, "mixed"):
+            band_end = index + 1
+            bg = candidate
+            break
+    if band_end is None:
+        return lines, None, None, None
+    start = band_end - 1
+    while start > 0 and uniform_row_background(lines[start - 1]) == bg:
+        start -= 1
+    return lines, start, band_end, bg
+
+
+def live_frame_rows(styled):
+    """Styled rows of the borderless composer band through the footer."""
+    lines, start, _, _ = live_band_bounds(styled)
+    if start is None:
+        return ()
+    return tuple(lines[start:])
+
+
+def live_frame_plain(styled):
+    return tuple(
+        "".join(ch for ch, _ in row).rstrip()
+        for row in live_frame_rows(styled)
+    )
+
+
+def composer_band_rows(styled, width):
+    """Composer rows from its padded top row through its padded bottom row.
+
+    Every band cell must share one non-default background and span the full
+    pane width; the band must contain the caret glyph. Menu rows are included
+    while a completion menu is open.
+    """
+    lines, start, end, bg = live_band_bounds(styled)
+    if start is None or end is None or bg is None or bg == "mixed":
+        return None
+    band = lines[start:end]
+    if not band or any(len(row) != width for row in band):
+        return None
+    if any(uniform_row_background(row) != bg for row in band):
+        return None
+    if not any(CURSOR in row_text(row) for row in band):
+        return None
+    return band
+
+
+def empty_composer_band(styled, width):
+    """The three baseline band rows: blank pad, caret+placeholder, blank pad."""
+    band = composer_band_rows(styled, width)
+    if band is None or len(band) != 3:
+        return None
+    top, content, bottom = band
+    if not row_blank(top) or not row_blank(bottom):
+        return None
+    pattern = (r" " + re.escape(CURSOR) + r" ?" +
+               re.escape(PLACEHOLDER))
+    if not re.fullmatch(pattern, row_text(content).rstrip()):
+        return None
+    return band
+
+
+def empty_composer_style_check(styled, width):
+    band = empty_composer_band(styled, width)
+    if band is None:
+        return False
+    top, content, bottom = band
+    bg = uniform_row_background(top)
+    text = row_text(content)
+    caret_index = text.index(CURSOR)
+    placeholder_index = text.index(PLACEHOLDER)
+    caret_style = content[caret_index][1]
+    placeholder_style = content[placeholder_index][1]
+    return (
+        bg is not None
+        and uniform_row_background(bottom) == bg
+        and uniform_row_background(content) == bg
+        and text[0] == " "
+        and content[0][1][1] == bg
+        and caret_style[0] is not None
+        and placeholder_style[0] is not None
+        and caret_style[0] != placeholder_style[0]
+        and caret_style[1] == bg
+        and placeholder_style[1] == bg
+    )
+
+
+def band_follows_marker(styled, expected_marker):
+    """True when the last transcript row is expected_marker directly above
+    the composer's padded top row (no default-blank gap)."""
+    lines, start, _, _ = live_band_bounds(styled)
+    if start is None or start == 0:
+        return False
+    previous = lines[start - 1]
+    return (
+        row_text(previous).rstrip() == " " + expected_marker
+        and uniform_row_background(previous) is None
+    )
+
+
+def transcript_layout_checks(styled, width):
+    """Check padded user bands and one-space-inset assistant prose.
+
+    Returns (users, bad_users, assistants, bad_assistants, problems).
+    Only fully visible rows are classified; the first clipped row above the
+    viewport is ignored.
+    """
+    lines, start, _, composer_bg = live_band_bounds(styled)
+    users = []
+    bad_users = []
+    assistants = []
+    bad_assistants = []
+    for index, row in enumerate(lines):
+        text = row_text(row).rstrip()
+        if re.fullmatch(r" u\d+", text):
+            if index == 0 or index + 1 >= len(lines):
+                continue
+            name = text.strip()
+            users.append(name)
+            issues = []
+            if len(row) != width:
+                issues.append(f"user row width {len(row)} != {width}")
+            if uniform_row_background(row) != composer_bg:
+                issues.append("user row not on composer background band")
+            if text != " " + name or "›" in text:
+                issues.append(f"bad user inset or marker: {text!r}")
+            marker_index = text.index(name[0])
+            if row[marker_index][1][0] is None:
+                issues.append("user text has no foreground style")
+            for label, neighbour in (("above", lines[index - 1]),
+                                     ("below", lines[index + 1])):
+                if (
+                    len(neighbour) != width
+                    or not row_blank(neighbour)
+                    or uniform_row_background(neighbour) != composer_bg
+                ):
+                    issues.append(f"user padding {label} not blank band row")
+            if issues:
+                bad_users.append((name, issues))
+        match = re.fullmatch(r" (a\d+|seed-tail-\d+)", text)
+        if match:
+            if index == 0 or index + 1 >= len(lines):
+                continue
+            name = match.group(1)
+            assistants.append(name)
+            issues = []
+            if uniform_row_background(row) is not None:
+                issues.append("assistant row has non-default background")
+            if text != " " + name or "›" in text:
+                issues.append(f"bad assistant inset or marker: {text!r}")
+            marker_index = text.index(name[0])
+            if row[marker_index][1][0] is None:
+                issues.append("assistant text has no foreground style")
+            separator = lines[index - 1]
+            if not row_blank(separator) or uniform_row_background(separator) is not None:
+                issues.append("assistant lacks default blank leading separator")
+            following = lines[index + 1]
+            if (
+                len(following) != width
+                or uniform_row_background(following) != composer_bg
+                or not row_blank(following)
+            ):
+                issues.append("assistant has trailing spacer or non-band next row")
+            if issues:
+                bad_assistants.append((name, issues))
+    problems = []
+    if not users:
+        problems.append("no fully visible seeded user row")
+    if not assistants:
+        problems.append("no fully visible seeded assistant row")
+    if bad_users:
+        problems.append(f"bad user rows={bad_users}")
+    if bad_assistants:
+        problems.append(f"bad assistant rows={bad_assistants}")
+    return users, bad_users, assistants, bad_assistants, problems
+
+
+def picker_rows_present(plain):
+    return (
+        theme_picker_header_present(plain)
+        or theme_picker_hint_present(plain)
+        or theme_picker_query(plain) is not None
+        or bool(theme_picker_rows(plain))
+    )
 
 
 def sgr_count(text):
@@ -279,7 +509,9 @@ class Tmux:
         self.run("pipe-pane", "-t", target)
 
     def capture_styled(self, target="main", scrollback=False):
-        args = ["capture-pane", "-p", "-e", "-t", target]
+        # -N preserves trailing default/style-only cells so full-width padded
+        # rows and their backgrounds are captured even when they are blank.
+        args = ["capture-pane", "-p", "-e", "-N", "-t", target]
         if scrollback:
             args += ["-S", "-"]
         proc = self.run(*args)
@@ -376,16 +608,18 @@ def wait_stable(tmux, target, predicate, desc, timeout, allow_dead=False,
 def completion_menu_rows(plain):
     """Rows of the composer completion menu from the live screen.
 
-    The structured composer marks the selected completion with a leading
-    marker glyph (default "▌"), unselected rows with blanks, and shows the
-    suggestion's detail after an em dash plus its source in parentheses.
+    The structured composer marks the selected completion with a marker glyph
+    (default "▌"), unselected rows with blanks, and shows the suggestion's
+    detail after an em dash plus its source in parentheses. The borderless
+    default adds one leading padding space, so accept both indented and bare
+    marker rows.
     """
     rows = []
     for line in plain.splitlines():
         if " — " not in line:
             continue
-        selected = line.startswith("▌ ")
-        unselected = line.startswith("  ") and not selected
+        selected = line.startswith(" ▌ ") or line.startswith("▌ ")
+        unselected = not selected and line.startswith("   ")
         if selected or unselected:
             source_match = re.search(r"\(([^()]*)\)\s*$", line)
             rows.append({
@@ -400,24 +634,27 @@ def menu_looks_open(plain):
     return bool(completion_menu_rows(plain))
 
 
-def composer_slash_present(plain):
-    # Structured composer uses the styled prompt marker (default "›") and
-    # cursor glyph; legacy plain composer used ">".
+def composer_prompt_present(plain):
+    pattern = re.escape(CURSOR) + r" ?" + re.escape(PLACEHOLDER)
     return any(
-        line.strip().startswith(("› /", "> /"))
+        re.search(pattern, line)
         for line in plain.splitlines())
 
 
-def composer_rule_widths(plain):
-    return sorted({
-        len(line.strip())
-        for line in plain.splitlines()
-        if line.strip() and set(line.strip()) == {"─"}
-    })
+def composer_slash_present(plain):
+    # Borderless composer puts the caret next to the draft; accept the old
+    # prompt markers as plain fallback without treating history as a draft.
+    for line in plain.splitlines():
+        stripped = line.strip()
+        if CURSOR in stripped and stripped.replace(CURSOR, "") == "/":
+            return True
+        if stripped.startswith(("› /", "> /")):
+            return True
+    return False
 
 
-def composer_matches_width(plain, width):
-    return width in composer_rule_widths(plain)
+def composer_matches_width(styled, width):
+    return composer_band_rows(styled, width) is not None
 
 
 def visible_draft(plain, draft):
@@ -467,7 +704,7 @@ def theme_picker_query(plain):
     for line in plain.splitlines():
         match = re.match(r"(?i)^\s*themes?>\s*(.*)$", line)
         if match:
-            return match.group(1).replace(CURSOR, "").strip()
+            return match.group(1).replace(CURSOR, "").replace(PICKER_CURSOR, "").strip()
     return None
 
 
@@ -512,7 +749,7 @@ def discover_theme_command(tmux, runtime_root, binary, init_path, timeout):
     try:
         wait_stable(
             tmux, "discover",
-            lambda plain, styled: CURSOR in plain,
+            lambda plain, styled: composer_prompt_present(plain),
             "discovery idle marker", timeout)
         tmux.send_literal("discover", "/commands")
         styled, plain = wait_stable(
@@ -593,6 +830,210 @@ def wait_raw_restore(raw_path, timeout):
         time.sleep(0.01)
 
 
+VISIBLE_CLEAR_SEQ = b"\x1b[2J"
+SCROLLBACK_PURGE_SEQ = b"\x1b[3J"
+REPLACEMENT_PURGE_SEQ = b"\x1b[2J\x1b[3J"
+SYNC_END_SEQ = b"\x1b[?2026l"
+RAW_SETTLE_QUIET_SECONDS = 0.15
+
+
+def raw_trace_bytes(raw_path):
+    try:
+        with open(raw_path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return b""
+
+
+def wait_raw_trace_quiet(raw_path, timeout,
+                         quiet=RAW_SETTLE_QUIET_SECONDS):
+    deadline = time.monotonic() + timeout
+    last = None
+    last_change = time.monotonic()
+    while True:
+        raw = raw_trace_bytes(raw_path)
+        now = time.monotonic()
+        if last is None or raw != last:
+            last = raw
+            last_change = now
+        elif now - last_change >= quiet:
+            return raw
+        if now >= deadline:
+            return raw
+        time.sleep(0.01)
+
+
+def wait_raw_replacement_settled(raw_path, start_offset, timeout,
+                                 quiet=RAW_SETTLE_QUIET_SECONDS):
+    deadline = time.monotonic() + timeout
+    last_len = None
+    last_change = time.monotonic()
+    while True:
+        raw = raw_trace_bytes(raw_path)
+        segment = raw[start_offset:]
+        purge_at = segment.find(SCROLLBACK_PURGE_SEQ)
+        matched = (
+            purge_at >= 0
+            and SYNC_END_SEQ in segment[
+                purge_at + len(SCROLLBACK_PURGE_SEQ):])
+        now = time.monotonic()
+        if last_len is None or len(raw) != last_len:
+            last_len = len(raw)
+            last_change = now
+        if matched and now - last_change >= quiet:
+            return raw
+        if now >= deadline:
+            return raw
+        time.sleep(0.01)
+
+
+def clear_trace_counts(segment):
+    visible = len(re.findall(re.escape(VISIBLE_CLEAR_SEQ), segment))
+    scrollback = len(re.findall(re.escape(SCROLLBACK_PURGE_SEQ), segment))
+    replacement = len(re.findall(re.escape(REPLACEMENT_PURGE_SEQ), segment))
+    return {
+        "visible_clears": visible,
+        "scrollback_purges": scrollback,
+        "replacement_purges": replacement,
+    }
+
+
+def run_short_history_probe(tmux, runtime_root, binary, init_path,
+                            artifact_dir, stages, width, height, timeout,
+                            assertion, require):
+    """Prove a short transcript is not bottom-pinned and grows/shrinks its
+    composer band directly after the final reply, leaving unused rows below
+    the footer rather than as a gap above the composer."""
+    root = os.path.join(runtime_root, "short-history")
+    store = os.path.join(root, "store")
+    work = os.path.join(root, "work")
+    home = os.path.join(root, "home")
+    entries = 2
+    rp.seed_store(store, work, entries)
+    child_args = ["--session", "s1", "--store", store, "--dir", work,
+                  "--init", init_path, "--home", home]
+    tail = f"seed-tail-{entries}"
+    result = {"entries": entries}
+    tmux.start_session("short", width, height, work)
+    try:
+        tmux.respawn("short", work, binary, child_args)
+        styled, plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                composer_matches_width(styled, width)
+                and CURSOR in plain and tail in plain),
+            "short history idle", timeout)
+        save_frame(artifact_dir, "short-idle", styled, stages)
+        baseline = normalize(styled)
+        base_band = composer_band_rows(styled, width)
+        require("short history renders padded borderless composer",
+                base_band is not None,
+                f"band={live_frame_plain(styled)}")
+        require("short history composer follows final reply without gap",
+                band_follows_marker(styled, tail),
+                f"tail={tail} band={live_frame_plain(styled)}")
+        plain_lines = strip_ansi(styled).split("\n")
+        visible_indices = [
+            index for index, line in enumerate(plain_lines) if line.strip()
+        ]
+        footer_index = visible_indices[-1] if visible_indices else -1
+        trailing_blank = [
+            line for line in plain_lines[footer_index + 1:] if not line.strip()
+        ]
+        result["footer_row_1based"] = footer_index + 1
+        result["unused_rows_below_footer"] = len(trailing_blank)
+        require("short history leaves unused rows below footer",
+                footer_index < height - 1 and bool(trailing_blank),
+                f"footer row {footer_index + 1} of {height}; "
+                f"lines={plain_lines}")
+        _, bad_users, _, bad_assistants, problems = (
+            transcript_layout_checks(styled, width))
+        require("short history uses padded user bands and inset assistant prose",
+                not problems,
+                f"bad users={bad_users} bad assistants={bad_assistants} "
+                f"problems={problems}")
+
+        # A completion menu adds band rows, then Escape keeps slash while
+        # clearing with Ctrl-C must restore the exact short live frame.
+        tmux.send_literal("short", "/")
+        menu_styled, menu_plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                composer_slash_present(plain) and menu_looks_open(plain)
+                and composer_matches_width(styled, width)),
+            "short history menu open", timeout)
+        save_frame(artifact_dir, "short-menu", menu_styled, stages)
+        require("short history menu opens inside padded composer band",
+                composer_band_rows(menu_styled, width) is not None
+                and menu_looks_open(menu_plain),
+                f"plain={menu_plain}")
+        require("open menu keeps transcript touching composer band",
+                band_follows_marker(menu_styled, tail),
+                f"band={live_frame_plain(menu_styled)}")
+        tmux.send_key("short", "Escape")
+        escaped_styled, escaped_plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                composer_slash_present(plain)
+                and not menu_looks_open(plain)
+                and composer_matches_width(styled, width)),
+            "short history menu dismissal", timeout)
+        require("menu dismissal keeps composer directly after transcript",
+                band_follows_marker(escaped_styled, tail),
+                f"band={live_frame_plain(escaped_styled)}")
+        tmux.send_key("short", "C-c")
+        cleared_styled, cleared_plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                not composer_slash_present(plain)
+                and composer_matches_width(styled, width)),
+            "short history slash clear", timeout)
+        save_frame(artifact_dir, "short-menu-clear", cleared_styled, stages)
+        require("menu close and draft clear restore short live frame",
+                normalize(cleared_styled) == baseline
+                and band_follows_marker(cleared_styled, tail),
+                f"baseline={live_frame_plain(styled)} "
+                f"cleared={live_frame_plain(cleared_styled)}")
+
+        # Wrapping a long draft adds a padded band row; Ctrl-C shrinks it
+        # back with no latent blank gap and no footer misplacement.
+        long_draft = "x" * (width + 8)
+        tmux.send_literal("short", long_draft)
+        wrapped_styled, wrapped_plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                "x" * 20 in plain
+                and composer_matches_width(styled, width)
+                and len(composer_band_rows(styled, width) or ())
+                > len(base_band)),
+            "short history wrapped draft", timeout)
+        save_frame(artifact_dir, "short-wrapped", wrapped_styled, stages)
+        require("wrapped draft expands composer band after transcript",
+                band_follows_marker(wrapped_styled, tail),
+                f"band={live_frame_plain(wrapped_styled)}")
+        tmux.send_key("short", "C-c")
+        restored_styled, restored_plain = wait_stable(
+            tmux, "short",
+            lambda plain, styled: (
+                "x" * 20 not in plain
+                and composer_matches_width(styled, width)),
+            "short history draft shrink", timeout)
+        save_frame(artifact_dir, "short-draft-shrink", restored_styled, stages)
+        require("draft shrink restores short live frame without gap",
+                normalize(restored_styled) == baseline
+                and band_follows_marker(restored_styled, tail),
+                f"baseline={live_frame_plain(styled)} "
+                f"restored={live_frame_plain(restored_styled)}")
+        assertion("short history layout probe completed",
+                  True, f"{result}")
+        return result
+    finally:
+        try:
+            tmux.run("kill-session", "-t", "short")
+        except Exception:
+            pass
+
+
 def run_probe(args, report):
     runtime_root = short_runtime_root()
     report["runtime_dir"] = runtime_root
@@ -617,6 +1058,35 @@ def run_probe(args, report):
         assertion(name, ok, detail)
         if not ok:
             raise ProbeFailure(detail or name)
+
+    raw_clear_segments = []
+
+    def check_clear_trace(stage, raw_bytes, start, end, expect_single):
+        counts = clear_trace_counts(raw_bytes[start:end])
+        entry = {
+            "stage": stage,
+            "start": start,
+            "end": end,
+            "bytes": end - start,
+            **counts,
+        }
+        raw_clear_segments.append(entry)
+        if expect_single:
+            ok = (counts["visible_clears"] == 1
+                  and counts["scrollback_purges"] == 1
+                  and counts["replacement_purges"] == 1)
+            prefix = "single replacement purge after settled"
+        else:
+            ok = (counts["visible_clears"] == 0
+                  and counts["scrollback_purges"] == 0
+                  and counts["replacement_purges"] == 0)
+            prefix = "no replacement purge during"
+        assertion(
+            f"{prefix} {stage}", ok,
+            f"bytes={start}..{end} "
+            f"visible_clears={counts['visible_clears']} "
+            f"scrollback_purges={counts['scrollback_purges']} "
+            f"replacement_purges={counts['replacement_purges']}")
 
     try:
         binary = report["binary"]["realpath"]
@@ -653,15 +1123,50 @@ def run_probe(args, report):
         styled, plain = wait_stable(
             tmux, "main",
             lambda plain, styled: (
-                CURSOR in plain and seed_tail in plain),
+                composer_matches_width(styled, args.cols)
+                and CURSOR in plain and seed_tail in plain),
             "idle marker and seeded history", args.timeout)
         save_frame(artifact_dir, "idle", styled, stages)
         assertion("idle reached with seeded history",
                   CURSOR in plain and seed_tail in plain,
                   f"marker and {seed_tail} visible")
-        assertion("structured composer shows bordered prompt",
-                  composer_matches_width(plain, args.cols) and "›" in plain,
-                  f"border width {args.cols}, prompt marker visible")
+        if os.path.isfile(raw_path):
+            with open(raw_path, "rb") as fh:
+                idle_raw = fh.read()
+            idle_banners = rp.ff.routine_banner_lines(rp.ff.stripped(idle_raw))
+            report.setdefault("raw_output", {})["idle_routine_banners"] = idle_banners
+            assertion("no routine provider/session startup banners in raw stream",
+                      not idle_banners,
+                      f"bytes={len(idle_raw)} banners={idle_banners}")
+        else:
+            assertion("raw stream captured for startup banner check",
+                      False, "pipe-pane output file missing")
+        idle_band = composer_band_rows(styled, args.cols)
+        require("structured composer shows full-width padded borderless band",
+                idle_band is not None,
+                f"band width {args.cols}, bg cells and caret visible")
+        band_text = "".join(row_text(row) for row in idle_band)
+        require("borderless composer has no rule or › prompt marker",
+                "─" not in band_text and "›" not in band_text,
+                f"band={tuple(row_text(row).rstrip() for row in idle_band)}")
+        require("empty composer has top/content/bottom band rows",
+                empty_composer_band(styled, args.cols) is not None,
+                f"band={live_frame_plain(styled)}")
+        assertion("empty composer draws inset caret and distinct placeholder styles",
+                  empty_composer_style_check(styled, args.cols),
+                  f"band={live_frame_plain(styled)} sgr={sgr_count(styled)}")
+        users, bad_users, assistants, bad_assistants, problems = (
+            transcript_layout_checks(styled, args.cols))
+        assertion("seeded user messages use full-width padded bands and inset text",
+                  bool(users) and not bad_users,
+                  f"users={users} bad={bad_users}")
+        assertion("assistant replies use one-space inset and default blank separator",
+                  bool(assistants) and not bad_assistants,
+                  f"assistants={assistants} bad={bad_assistants}")
+        assertion("composer band directly follows transcript without blank gap",
+                  band_follows_marker(styled, seed_tail)
+                  and not (problems and any("no fully visible" in p for p in problems)),
+                  f"marker={seed_tail} band={live_frame_plain(styled)}")
 
         # Typing a plain draft, without Enter.
         tmux.send_literal("main", DRAFT)
@@ -704,6 +1209,9 @@ def run_probe(args, report):
                   composer_slash_present(plain)
                   and not menu_looks_open(plain),
                   "menu closed, draft '/' still visible")
+        assertion("composer band touches transcript after menu dismissal",
+                  band_follows_marker(styled, seed_tail),
+                  f"tail={seed_tail} band={live_frame_plain(styled)}")
 
         # Clear the slash draft with Ctrl-C (ordinary draft clear, not quit).
         tmux.send_key("main", "C-c")
@@ -718,44 +1226,72 @@ def run_probe(args, report):
             tmux, "main",
             lambda plain, styled: visible_draft(plain, DRAFT),
             "draft before resize", args.timeout)
+        raw_resize_start = len(wait_raw_trace_quiet(raw_path, args.timeout))
 
+        narrow_ready = lambda plain, styled: (
+            tmux.pane_size("main")
+            == (args.narrow_cols, args.narrow_rows)
+            and composer_matches_width(styled, args.narrow_cols)
+            and visible_draft(plain, DRAFT))
         tmux.run("resize-window", "-t", "main", "-x", str(args.narrow_cols),
                  "-y", str(args.narrow_rows), check=True)
         styled, plain = wait_stable(
-            tmux, "main",
-            lambda plain, styled: (
-                tmux.pane_size("main")
-                == (args.narrow_cols, args.narrow_rows)
-                and composer_matches_width(plain, args.narrow_cols)
-                and visible_draft(plain, DRAFT)),
+            tmux, "main", narrow_ready,
             "narrow resize with draft", args.timeout)
+        narrow_raw = wait_raw_replacement_settled(
+            raw_path, raw_resize_start, args.timeout)
+        styled, plain = wait_stable(
+            tmux, "main", narrow_ready,
+            "narrow resize after replacement replay", args.timeout)
         save_frame(artifact_dir, "resize-narrow", styled, stages)
         assertion("draft survives narrow resize", visible_draft(plain, DRAFT),
                   f"{args.narrow_cols}x{args.narrow_rows}")
+        check_clear_trace("narrow resize", narrow_raw, raw_resize_start,
+                          len(narrow_raw), True)
+        raw_resize_start = len(narrow_raw)
 
+        wide_ready = lambda plain, styled: (
+            tmux.pane_size("main") == (args.wide_cols, args.wide_rows)
+            and composer_matches_width(styled, args.wide_cols)
+            and visible_draft(plain, DRAFT))
         tmux.run("resize-window", "-t", "main", "-x", str(args.wide_cols),
                  "-y", str(args.wide_rows), check=True)
         styled, plain = wait_stable(
-            tmux, "main",
-            lambda plain, styled: (
-                tmux.pane_size("main") == (args.wide_cols, args.wide_rows)
-                and composer_matches_width(plain, args.wide_cols)
-                and visible_draft(plain, DRAFT)),
+            tmux, "main", wide_ready,
             "wide resize with draft", args.timeout)
+        wide_raw = wait_raw_replacement_settled(
+            raw_path, raw_resize_start, args.timeout)
+        styled, plain = wait_stable(
+            tmux, "main", wide_ready,
+            "wide resize after replacement replay", args.timeout)
         save_frame(artifact_dir, "resize-wide", styled, stages)
         assertion("draft survives wide resize", visible_draft(plain, DRAFT),
                   f"{args.wide_cols}x{args.wide_rows}")
+        check_clear_trace("wide resize", wide_raw, raw_resize_start,
+                          len(wide_raw), True)
+        raw_resize_start = len(wide_raw)
 
         # Restore ordinary dimensions before theme/quit checks.
+        ordinary_ready = lambda plain, styled: (
+            tmux.pane_size("main") == (args.cols, args.rows)
+            and composer_matches_width(styled, args.cols)
+            and visible_draft(plain, DRAFT))
         tmux.run("resize-window", "-t", "main", "-x", str(args.cols),
                  "-y", str(args.rows), check=True)
-        wait_stable(
-            tmux, "main",
-            lambda plain, styled: (
-                tmux.pane_size("main") == (args.cols, args.rows)
-                and composer_matches_width(plain, args.cols)
-                and visible_draft(plain, DRAFT)),
+        styled, plain = wait_stable(
+            tmux, "main", ordinary_ready,
             "ordinary resize with draft", args.timeout)
+        ordinary_raw = wait_raw_replacement_settled(
+            raw_path, raw_resize_start, args.timeout)
+        styled, plain = wait_stable(
+            tmux, "main", ordinary_ready,
+            "ordinary resize after replacement replay", args.timeout)
+        save_frame(artifact_dir, "resize-ordinary", styled, stages)
+        assertion("draft survives ordinary resize", visible_draft(plain, DRAFT),
+                  f"{args.cols}x{args.rows}")
+        check_clear_trace("ordinary resize", ordinary_raw, raw_resize_start,
+                          len(ordinary_raw), True)
+        raw_resize_start = len(ordinary_raw)
 
         theme_checked = False
         assertion("bundled theme names discovered", len(THEME_NAMES) == 14,
@@ -774,6 +1310,8 @@ def run_probe(args, report):
                 lambda plain, styled: not visible_draft(plain, DRAFT),
                 "theme baseline", args.timeout)
             save_frame(artifact_dir, "theme-before", before_styled, stages)
+            raw_theme_start = len(wait_raw_trace_quiet(
+                raw_path, args.timeout))
 
             tmux.send_literal("main", "/theme")
             styled, plain = wait_stable(
@@ -805,6 +1343,8 @@ def run_probe(args, report):
                       and open_selected == "default-dark",
                       f"rows={open_rows} selected={open_selected}")
             report["theme"]["initial_selected"] = open_selected
+            raw_preview_start = len(wait_raw_trace_quiet(
+                raw_path, args.timeout))
 
             # Preview with the picker's next-row key, observed through a
             # changed styled capture (colors/attributes should change).
@@ -827,17 +1367,37 @@ def run_probe(args, report):
                       f"sgr open={sgr_count(open_styled)} "
                       f"preview={sgr_count(preview_styled)}")
 
-            # Escape cancels preview; live screen must return to baseline.
+            # Escape cancels preview. A taller picker may have pushed
+            # committed history into native scrollback, so only the
+            # bottom-docked styled LIVE rows must match the baseline.
             tmux.send_key("main", "Escape")
-            cancel_styled, _ = wait_stable(
+            cancel_styled, cancel_plain = wait_stable(
                 tmux, "main",
-                lambda plain, styled: (
-                    normalize(styled) == normalize(before_styled)),
-                "theme cancel restores baseline", args.timeout)
+                lambda plain, styled: not picker_rows_present(plain),
+                "theme cancel returns to live frame", args.timeout)
             save_frame(artifact_dir, "theme-cancel", cancel_styled, stages)
-            assertion("theme cancel restores prior styled screen",
-                      normalize(cancel_styled) == normalize(before_styled),
-                      "canonical styled cells equal pre-theme baseline")
+            before_live = live_frame_rows(before_styled)
+            cancel_live = live_frame_rows(cancel_styled)
+            assertion("theme cancel restores identical styled LIVE rows",
+                      bool(before_live) and cancel_live == before_live,
+                      f"baseline={live_frame_plain(before_styled)} "
+                      f"cancel={live_frame_plain(cancel_styled)}")
+            assertion("theme cancel keeps composer band after transcript",
+                      band_follows_marker(cancel_styled, seed_tail),
+                      f"tail={seed_tail} band={live_frame_plain(cancel_styled)}")
+            cancel_history_plain = strip_ansi(
+                tmux.capture_styled("main", scrollback=True))
+            assertion("theme cancel leaks no picker rows",
+                      not picker_rows_present(cancel_plain)
+                      and not picker_rows_present(cancel_history_plain),
+                      f"live={live_frame_plain(cancel_styled)}")
+            cancel_raw = wait_raw_trace_quiet(raw_path, args.timeout)
+            cancel_end = len(cancel_raw)
+            check_clear_trace("theme open/preview/cancel", cancel_raw,
+                              raw_theme_start, cancel_end, False)
+            check_clear_trace("theme preview/cancel", cancel_raw,
+                              raw_preview_start, cancel_end, False)
+            raw_filtered_start = cancel_end
 
             # Reopen and filter the 14-name picker; rows must narrow to the
             # matching sorted subset with the first match selected.
@@ -877,16 +1437,26 @@ def run_probe(args, report):
                       f"rows={theme_picker_rows(filtered_plain)} "
                       f"selected={theme_picker_selected(filtered_plain)}")
             tmux.send_key("main", "Escape")
-            filtered_cancel, _ = wait_stable(
+            filtered_cancel, filtered_cancel_plain = wait_stable(
                 tmux, "main",
-                lambda plain, styled: (
-                    normalize(styled) == normalize(before_styled)),
-                "filtered theme cancel restores baseline", args.timeout)
+                lambda plain, styled: not picker_rows_present(plain),
+                "filtered theme cancel returns to live frame", args.timeout)
             save_frame(artifact_dir, "theme-filtered-cancel",
                        filtered_cancel, stages)
-            assertion("filtered theme cancel restores prior styled screen",
-                      normalize(filtered_cancel) == normalize(before_styled),
-                      "canonical styled cells equal pre-theme baseline")
+            filtered_live = live_frame_rows(filtered_cancel)
+            assertion("filtered theme cancel restores identical styled LIVE rows",
+                      bool(before_live) and filtered_live == before_live,
+                      f"baseline={live_frame_plain(before_styled)} "
+                      f"cancel={live_frame_plain(filtered_cancel)}")
+            filtered_cancel_history_plain = strip_ansi(
+                tmux.capture_styled("main", scrollback=True))
+            assertion("filtered theme cancel leaks no picker rows",
+                      not picker_rows_present(filtered_cancel_plain)
+                      and not picker_rows_present(filtered_cancel_history_plain),
+                      f"live={live_frame_plain(filtered_cancel)}")
+            filtered_raw = wait_raw_trace_quiet(raw_path, args.timeout)
+            check_clear_trace("filtered theme preview/cancel", filtered_raw,
+                              raw_filtered_start, len(filtered_raw), False)
             theme_info["status"] = "checked"
             theme_info["detail"] = (
                 "sorted picker with default-dark, next-row preview, filtered "
@@ -930,28 +1500,92 @@ def run_probe(args, report):
             seed_markers.append(f"u{i}")
             seed_markers.append(
                 tail_marker if 2 * i == args.entries else f"a{i}")
-        marker_counts = {
-            marker: len(re.findall(
+        marker_counts = {}
+        marker_positions = []
+        for marker in dict.fromkeys(seed_markers + [tail_marker]):
+            matches = list(re.finditer(
                 rf"(?<![A-Za-z0-9_-]){re.escape(marker)}(?![A-Za-z0-9_-])",
                 scrollback_plain))
-            for marker in dict.fromkeys(seed_markers + [tail_marker])
-        }
-        assertion("scrollback preserves seeded history without duplication or loss",
+            marker_counts[marker] = len(matches)
+            marker_positions.extend((match.start(), marker) for match in matches)
+        observed_markers = [marker for _, marker in sorted(marker_positions)]
+        expected_markers = seed_markers
+        assertion("scrollback preserves seeded history in order without duplication or loss",
                   marker_counts[tail_marker] == 1
-                  and all(marker_counts[m] == 1 for m in seed_markers),
+                  and all(marker_counts[m] == 1 for m in seed_markers)
+                  and observed_markers == expected_markers,
                   f"{tail_marker} count={marker_counts[tail_marker]}; "
-                  f"marker counts={marker_counts}")
+                  f"marker counts={marker_counts}; "
+                  f"observed order={observed_markers}; "
+                  f"expected order={expected_markers}")
 
         # Close pipe and wait for flushed raw bytes with terminal restoration.
         tmux.close_pipe("main")
         raw, restored = wait_raw_restore(raw_path, 3.0)
-        report["raw_output"] = {
+        raw_output = report.setdefault("raw_output", {})
+        total_clear_counts = clear_trace_counts(raw)
+        raw_output.update({
             "file": "raw-output.bin",
             "bytes": len(raw),
             "terminal_restore": restored,
-        }
+            "clear_segments": raw_clear_segments,
+            "total_clear_counts": total_clear_counts,
+        })
         assertion("raw output captured", len(raw) > 0,
                   f"{len(raw)} bytes in raw-output.bin")
+        expected_resizes = sum(
+            1 for segment in raw_clear_segments
+            if segment["stage"].endswith(" resize"))
+        assertion(
+            "no unaccounted replacement purges outside settled resizes",
+            total_clear_counts["scrollback_purges"] == expected_resizes
+            and total_clear_counts["replacement_purges"] == expected_resizes,
+            f"settled_resizes={expected_resizes} "
+            f"scrollback_purges={total_clear_counts['scrollback_purges']} "
+            f"replacement_purges={total_clear_counts['replacement_purges']}")
+        last_purge_at = raw.rfind(SCROLLBACK_PURGE_SEQ)
+        if last_purge_at >= 0:
+            raw_tail_text = rp.ff.stripped(
+                raw[last_purge_at + len(SCROLLBACK_PURGE_SEQ):])
+            raw_tail_counts = {}
+            raw_tail_positions = []
+            for marker in dict.fromkeys(seed_markers + [tail_marker]):
+                matches = list(re.finditer(
+                    rf"(?<![A-Za-z0-9_-]){re.escape(marker)}"
+                    rf"(?![A-Za-z0-9_-])", raw_tail_text))
+                raw_tail_counts[marker] = len(matches)
+                raw_tail_positions.extend(
+                    (match.start(), marker) for match in matches)
+            raw_tail_order = [
+                marker for _, marker in sorted(raw_tail_positions)]
+            raw_output["final_scrollback_anchor"] = {
+                "last_replacement_purge_byte": last_purge_at,
+                "raw_tail_marker_counts": raw_tail_counts,
+                "raw_tail_order": raw_tail_order,
+                "scrollback_order": observed_markers,
+            }
+            assertion(
+                "final scrollback is anchored after the last replacement replay",
+                all(raw_tail_counts[m] == 1 for m in seed_markers)
+                and raw_tail_order == expected_markers
+                and observed_markers == raw_tail_order,
+                f"last_replacement_purge_byte={last_purge_at} "
+                f"raw_tail_order={raw_tail_order} "
+                f"scrollback_order={observed_markers}")
+        else:
+            raw_output["final_scrollback_anchor"] = {
+                "last_replacement_purge_byte": None,
+            }
+            assertion(
+                "final scrollback is anchored after the last replacement replay",
+                False, "no scrollback purge found in raw trace")
+        raw_banners = rp.ff.routine_banner_lines(rp.ff.stripped(raw))
+        scroll_banners = rp.ff.routine_banner_lines(scrollback_plain)
+        report["raw_output"]["routine_banners"] = raw_banners
+        report["raw_output"]["scrollback_routine_banners"] = scroll_banners
+        assertion("no routine provider/session startup banners",
+                  not raw_banners and not scroll_banners,
+                  f"raw={raw_banners} scrollback={scroll_banners}")
         assertion("terminal cursor visibility restored",
                   restored["cursor_visible_after_restore"],
                   f"DEC mode 25 last={restored['cursor_mode_last']}")
@@ -969,6 +1603,10 @@ def run_probe(args, report):
         assertion("keypad mode off after exit",
                   flags.get("keypad_flag") == "0",
                   f"flags={flags}")
+
+        report["short_history"] = run_short_history_probe(
+            tmux, runtime_root, binary, init_path, artifact_dir, stages,
+            args.cols, args.rows, args.timeout, assertion, require)
         report["status"] = "ok" if not failures else "failed"
     except ProbeFailure as err:
         report["failure"] = str(err)
@@ -1053,7 +1691,7 @@ def main(argv=None):
             "needs the 8B/8G binding and is not exercised here.",
             "When /theme becomes available the probe expects its picker to "
             "show the bundled theme names and Down to change the preview "
-            "before Escape restores the styled baseline; adjust that key or "
+            "before Escape restores the styled LIVE rows; adjust that key or "
             "label gate when 8B/8D settles the picker.",
             "Detached tmux only (TERM=xterm-256color, capture-pane -p -e); "
             "Rex/SSH/other terminals and real cursor blink are not tested.",

@@ -1,27 +1,40 @@
 //! Terminal output behind a sink trait so the core is testable with a
 //! capturing writer. Two kinds of writes are traced separately:
 //!
-//! - **committed** lines enter native scrollback exactly once and are
-//!   never rewritten (Decision 0019);
+//! - **committed** lines enter native scrollback exactly once (Decision
+//!   0019); explicit **replaced** rows rebuild the retained transcript
+//!   and are traced separately from commits;
 //! - **live** lines redraw only the live region (Decision 0048), so a
 //!   spinner tick costs one live write and zero committed writes.
 //!
-//! The real sink is an inline Ratatui terminal: committed lines go
-//! through `insert_before`, live lines draw in the inline viewport,
-//! and the viewer uses the alternate screen. Commits issued while the
-//! viewer is open are buffered and flushed, in order, on return.
+//! The real sink is an inline crossterm/Ratatui renderer: committed
+//! history starts at the top, the live frame follows it immediately,
+//! and unused rows stay below. Committed rows enter native scrollback
+//! once; the viewer uses the full alternate screen. Commits issued
+//! while the viewer is open are buffered and flushed, in order, on
+//! return.
+//!
+//! Live-frame replacement is cursor-relative so native resize reflow
+//! and scrollback restoration are respected without rewriting
+//! committed rows. The viewport and history-insertion approach adapt
+//! openai/codex at 16dc7ef1e1e334790a685683969d64c4190d66e7
+//! (`codex-rs/tui/src/insert_history.rs` and
+//! `codex-rs/tui/src/tui/scrollback.rs`). Full-screen live frames clear
+//! before scrolling so stale rows never enter scrollback.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ratatui::Terminal;
-use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
+use crossterm::queue;
+use crossterm::style::{Attribute, Colors, SetAttribute, SetColors};
+use crossterm::terminal::{
+    BeginSynchronizedUpdate, Clear as CtsClear, ClearType as CtsClearType, EndSynchronizedUpdate,
+};
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, IntoCrossterm, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color as RatColor, Modifier, Style};
-use ratatui::text::{Line as RatLine, Span as RatSpan, Text as RatText};
-use ratatui::widgets::Widget;
 
 use crate::terminal::frontend::clock::Clock;
 use crate::terminal::frontend::styled::{
@@ -30,8 +43,11 @@ use crate::terminal::frontend::styled::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WriteKind {
-    /// Lines appended to native scrollback (printed once, immutable).
+    /// Lines appended to native scrollback.
     Committed,
+    /// Complete retained transcript rows supplied to the replacement
+    /// operation. Never counted as an ordinary commit.
+    Replaced,
     /// Lines drawn in the live region (redrawn freely).
     Live,
     /// Lines drawn in the alternate-screen viewer.
@@ -104,6 +120,13 @@ pub trait OutputSink: Send {
     fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.commit(&styled::to_plain_lines(lines))
     }
+    /// Replace the retained inline transcript with complete rows
+    /// rendered at the current width. Custom sinks that do not
+    /// implement terminal replay keep their existing output intact:
+    /// the default is a no-op and never appends a second copy.
+    fn replace_styled(&mut self, _lines: &[StyledLine]) -> io::Result<()> {
+        Ok(())
+    }
     fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.live(&styled::to_plain_lines(lines))
     }
@@ -172,6 +195,15 @@ impl CaptureSink {
             .collect()
     }
 
+    pub fn styled_replaced(&self) -> Vec<StyledLine> {
+        self.typed_trace()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Replaced)
+            .map(|entry| entry.lines.clone())
+            .unwrap_or_default()
+    }
+
     pub fn styled_live(&self) -> Vec<StyledLine> {
         self.typed_trace()
             .iter()
@@ -203,6 +235,40 @@ impl CaptureSink {
             .iter()
             .filter(|entry| entry.kind == WriteKind::Committed)
             .count()
+    }
+
+    pub fn replaced_writes(&self) -> usize {
+        self.trace()
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Replaced)
+            .count()
+    }
+
+    /// Resulting retained transcript after folding commits and explicit
+    /// replacements in write order. Live/viewer writes do not alter it.
+    pub fn transcript(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        for entry in self.trace() {
+            match entry.kind {
+                WriteKind::Committed => rows.extend(entry.lines),
+                WriteKind::Replaced => rows = entry.lines,
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    /// Styled counterpart of [`CaptureSink::transcript`].
+    pub fn styled_transcript(&self) -> Vec<StyledLine> {
+        let mut rows = Vec::new();
+        for entry in self.typed_trace() {
+            match entry.kind {
+                WriteKind::Committed => rows.extend(entry.lines),
+                WriteKind::Replaced => rows = entry.lines,
+                _ => {}
+            }
+        }
+        rows
     }
 
     pub fn live_writes(&self) -> usize {
@@ -269,6 +335,11 @@ impl OutputSink for CaptureSink {
 
     fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.record_styled(WriteKind::Committed, lines);
+        Ok(())
+    }
+
+    fn replace_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.record_styled(WriteKind::Replaced, lines);
         Ok(())
     }
 
@@ -495,6 +566,10 @@ impl<W: Write> TrackedBackend<W> {
             .store(basic, std::sync::atomic::Ordering::Relaxed);
     }
 
+    fn flush(&mut self) -> io::Result<()> {
+        Write::flush(&mut self.inner)
+    }
+
     fn known_size(&self) -> Option<Size> {
         self.size_override
             .or_else(|| Backend::size(&self.inner).ok())
@@ -531,6 +606,30 @@ impl<W: Write> TrackedBackend<W> {
         self.cursor = Some(pos);
         Ok(pos)
     }
+
+    /// Reset scroll region/styles, home, clear the visible screen and, on
+    /// terminals that support it, purge saved rows before homing again.
+    /// Adapted from openai/codex at
+    /// 16dc7ef1e1e334790a685683969d64c4190d66e7
+    /// (`codex-rs/tui/src/custom_terminal.rs::clear_scrollback_and_visible_screen_ansi`,
+    /// used by `tui.rs::clear_for_replay`). Mote writes the same sequence
+    /// through tracked cursor state so the next replay starts at home without
+    /// a cursor query; known non-purging terminals omit `CSI 3J` and use
+    /// visible-only redraw.
+    fn clear_for_replay(&mut self, purge_scrollback: bool) -> io::Result<()> {
+        const PURGE: &[u8] = b"\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
+        const VISIBLE_ONLY: &[u8] = b"\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[H";
+        Write::write_all(
+            self,
+            if purge_scrollback {
+                PURGE
+            } else {
+                VISIBLE_ONLY
+            },
+        )?;
+        self.cursor = Some(Position { x: 0, y: 0 });
+        Ok(())
+    }
 }
 
 impl<W: Write> Write for TrackedBackend<W> {
@@ -550,13 +649,15 @@ impl<W: Write> Backend for TrackedBackend<W> {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        let cells: Vec<(u16, u16, Cell)> =
-            content.map(|(x, y, cell)| (x, y, cell.clone())).collect();
+        let mut last = None;
         Backend::draw(
             &mut self.inner,
-            cells.iter().map(|(x, y, cell)| (*x, *y, cell)),
+            content.map(|(x, y, cell)| {
+                last = Some((x, y));
+                (x, y, cell)
+            }),
         )?;
-        if let Some(&(x, y, _)) = cells.last() {
+        if let Some((x, y)) = last {
             // Printing one cell leaves the cursor one step right of
             // it, held on the last column when the cell is the
             // final one. Only the row is load-bearing for the
@@ -637,26 +738,56 @@ impl<W: Write> Backend for TrackedBackend<W> {
 }
 
 /// Real inline terminal on top of crossterm + Ratatui.
+///
+/// Committed history starts at the top of the screen and the live
+/// viewport follows it immediately; unused rows stay below the frame.
+/// Live redraws and history appends are positioned relative to the
+/// tracked cursor so native resize/reflow behavior is preserved. The
+/// resize model and scrollback fallback adapt openai/codex at
+/// 16dc7ef1e1e334790a685683969d64c4190d66e7
+/// (`codex-rs/tui/src/insert_history.rs`,
+/// `codex-rs/tui/src/tui/scrollback.rs`). The viewer uses the full
+/// alternate screen independently of the inline live frame.
+const COMMITTED_WIDTH_LIMIT: usize = u16::MAX as usize;
+
 pub struct RatatuiSink<W: Write> {
-    terminal: Terminal<TrackedBackend<W>>,
+    backend: TrackedBackend<W>,
     live_lines: Vec<StyledLine>,
     pending_commits: Vec<StyledLine>,
+    /// Replacement requested while the alternate-screen viewer owns the
+    /// terminal. Applied once, after leaving the viewer. Commits queued
+    /// before the replacement are discarded rather than appended beside it.
+    pending_replacement: Option<Vec<StyledLine>>,
     palette: Box<dyn Palette + Send + Sync>,
     explicit_palette: bool,
     in_viewer: bool,
-    clear_live_first: bool,
-    /// Geometry of the last drawn live frame:
-    /// `(first_row_y, start_index, drawn_rows)`.
-    last_live: Option<(u16, usize, usize)>,
+    viewer_lines: Vec<StyledLine>,
+    prev_live: Option<Buffer>,
+    prev_viewer: Option<Buffer>,
     pointer_capture: bool,
-    /// Configured inline cap: the live area never grows past it,
-    /// whatever height a resize reports.
-    cap_height: u16,
-    /// Effective live height: `min(reported, cap)`, at least 1.
-    /// Live draws clip to the last `height` lines so the composer
-    /// (the final line) can never be pushed out of the viewport
-    /// by a tall resize.
-    height: u16,
+    screen: Size,
+    /// Main-screen dimensions while the alternate viewer is active.
+    main_screen: Size,
+    viewport: Rect,
+    last_live: Option<(u16, usize, usize)>,
+    /// Visible committed physical rows on the main screen, above live.
+    history_rows: u16,
+    /// Occupied cell width of each committed logical row, used to model
+    /// the terminal's native reflow footprint across resizes.
+    committed_widths: Vec<u16>,
+    /// Whether the terminal restores rows pushed into scrollback by a
+    /// prior height shrink when the window grows again (tmux does;
+    /// Rex keeps ordinary scrollback and only shifts for cursor
+    /// visibility).
+    resize_restores_scrollback: bool,
+    /// Rows pushed out of the active screen by height shrinks that the
+    /// terminal may restore on a subsequent grow.
+    pending_resize_push: u16,
+    /// Whether replay may purge native scrollback with `CSI 3J`. Unknown ANSI
+    /// terminals keep this enabled because silent `CSI 3J` failure cannot be
+    /// detected without a query; known non-purging terminals use visible-only
+    /// redraw.
+    purge_scrollback: bool,
 }
 
 impl<W: Write> RatatuiSink<W> {
@@ -696,6 +827,10 @@ impl<W: Write> RatatuiSink<W> {
         }
     }
 
+    fn crossterm_color(color: Color) -> crossterm::style::Color {
+        Self::numeric_to_color(color).into_crossterm()
+    }
+
     fn resolved_to_style(style: ResolvedStyle) -> Style {
         let mut modifiers = Modifier::empty();
         if style.attributes.bold {
@@ -716,53 +851,45 @@ impl<W: Write> RatatuiSink<W> {
             .add_modifier(modifiers)
     }
 
-    fn styled_text(lines: &[StyledLine], width: u16, palette: &dyn Palette) -> RatText<'static> {
-        let typed = styled::layout_styled_lines(lines, width.max(1) as usize, palette);
-        let rendered: Vec<RatLine<'static>> = typed
-            .into_iter()
-            .map(|cells| {
-                let mut spans: Vec<RatSpan<'static>> = Vec::new();
-                let mut current_style: Option<ResolvedStyle> = None;
-                let mut current_text = String::new();
-                let flush = |spans: &mut Vec<RatSpan<'static>>,
-                             text: &mut String,
-                             style: Option<ResolvedStyle>| {
-                    if let Some(style) = style {
-                        if !text.is_empty() {
-                            spans.push(RatSpan::styled(
-                                std::mem::take(text),
-                                Self::resolved_to_style(style),
-                            ));
-                        }
-                    }
-                };
-                for cell in cells {
-                    if cell.symbol.is_empty() {
-                        continue;
-                    }
-                    if current_style != Some(cell.style) {
-                        flush(&mut spans, &mut current_text, current_style);
-                        current_style = Some(cell.style);
-                    }
-                    current_text.push_str(&cell.symbol);
-                }
-                flush(&mut spans, &mut current_text, current_style);
-                RatLine::from(spans)
-            })
-            .collect();
-        RatText::from(rendered)
+    fn default_style(style: ResolvedStyle) -> bool {
+        style.foreground == Color::Default
+            && style.background == Color::Default
+            && !style.attributes.bold
+            && !style.attributes.dim
+            && !style.attributes.italic
+            && !style.attributes.underline
     }
 
     pub fn new(writer: W, inline_height: u16) -> io::Result<RatatuiSink<W>> {
         RatatuiSink::new_with_startup_lines(writer, inline_height, &[])
     }
 
-    /// Start with lines of pre-terminal output (provider/session
-    /// info, diagnostics) already printed by the caller. The first
-    /// cursor ask clears the visible screen and homes the cursor,
-    /// so those lines are committed to scrollback immediately
-    /// after the anchor — visible above the live prompt instead
-    /// of erased by the clear.
+    fn terminal_restores_scrollback() -> bool {
+        std::env::var_os("TMUX").is_some()
+            || std::env::var("TERM_PROGRAM").is_ok_and(|value| value == "tmux")
+    }
+
+    fn terminal_purges_scrollback() -> bool {
+        !std::env::var("TERM").is_ok_and(|value| value == "dumb")
+    }
+
+    /// Test seam for terminals whose grow restores shrink-pushed rows.
+    #[doc(hidden)]
+    pub fn with_resize_scrollback_restore(mut self, enabled: bool) -> Self {
+        self.resize_restores_scrollback = enabled;
+        self
+    }
+
+    /// Explicit capability for embedders and tests: redirect replay on
+    /// terminals known not to purge scrollback (`CSI 3J` ignored). Disabled
+    /// replay clears only the visible screen and writes the newest transcript
+    /// rows that fit above the live frame, so old saved rows are neither
+    /// purged nor duplicated. Defaults to enabled for unknown ANSI terminals.
+    pub fn with_scrollback_purge(mut self, enabled: bool) -> Self {
+        self.purge_scrollback = enabled;
+        self
+    }
+
     /// Build a sink against a fixed terminal size. Used by offline render
     /// fixtures; the writer must implement `Write` (for example a buffer).
     pub fn new_with_size(
@@ -772,8 +899,11 @@ impl<W: Write> RatatuiSink<W> {
         height: u16,
     ) -> io::Result<RatatuiSink<W>> {
         let mut backend = TrackedBackend::new(writer);
-        backend.size_override = Some(Size { width, height });
-        RatatuiSink::with_backend(backend, inline_height, &[])
+        backend.size_override = Some(Size {
+            width: width.max(1),
+            height: height.max(1),
+        });
+        RatatuiSink::with_backend(backend, inline_height, &[], false)
     }
 
     pub fn new_with_startup_lines(
@@ -781,39 +911,58 @@ impl<W: Write> RatatuiSink<W> {
         inline_height: u16,
         startup_lines: &[String],
     ) -> io::Result<RatatuiSink<W>> {
-        RatatuiSink::with_backend(TrackedBackend::new(writer), inline_height, startup_lines)
+        let mut sink = RatatuiSink::with_backend(
+            TrackedBackend::new(writer),
+            inline_height,
+            startup_lines,
+            Self::terminal_restores_scrollback(),
+        )?;
+        sink.purge_scrollback = Self::terminal_purges_scrollback();
+        Ok(sink)
     }
 
     fn with_backend(
-        backend: TrackedBackend<W>,
-        inline_height: u16,
+        mut backend: TrackedBackend<W>,
+        _inline_height: u16,
         startup_lines: &[String],
+        restore_on_grow: bool,
     ) -> io::Result<RatatuiSink<W>> {
-        let cap_height = inline_height.max(1);
-        let startup_width = backend.size()?.width.max(1) as usize;
-        let options = ratatui::TerminalOptions {
-            viewport: ratatui::Viewport::Inline(cap_height),
+        let known = backend.size()?;
+        let screen = Size {
+            width: known.width.max(1),
+            height: known.height.max(1),
         };
-        let terminal = Terminal::with_options(backend, options)?;
+        backend.size_override = Some(screen);
+        // Establish the known cursor position without querying the
+        // terminal (the first ask clears only the visible screen and
+        // homes the cursor).
+        backend.get_cursor_position()?;
+        let viewport = Rect::new(0, 0, screen.width, 1);
         let mut sink = RatatuiSink {
-            terminal,
+            backend,
             live_lines: Vec::new(),
             pending_commits: Vec::new(),
+            pending_replacement: None,
             palette: Box::new(styled::DefaultPalette),
             explicit_palette: false,
             in_viewer: false,
-            clear_live_first: false,
-            last_live: None,
+            viewer_lines: Vec::new(),
+            prev_live: None,
+            prev_viewer: None,
             pointer_capture: false,
-            cap_height,
-            height: cap_height,
+            screen,
+            main_screen: screen,
+            viewport,
+            last_live: None,
+            history_rows: 0,
+            committed_widths: Vec::new(),
+            resize_restores_scrollback: restore_on_grow,
+            pending_resize_push: 0,
+            purge_scrollback: true,
         };
+        sink.backend.hide_cursor()?;
         if !startup_lines.is_empty() {
-            // The terminal is constructed (and the visible screen
-            // cleared/homed) before this commit, so the replayed
-            // lines land in scrollback above the live area. Wrap
-            // each startup row at the actual terminal width here;
-            // ordinary commits keep their existing behavior.
+            let startup_width = sink.screen.width as usize;
             let wrapped = startup_lines
                 .iter()
                 .flat_map(|line| {
@@ -822,59 +971,188 @@ impl<W: Write> RatatuiSink<W> {
                 .collect::<Vec<_>>();
             sink.commit_lines(&wrapped)?;
         }
+        sink.backend.flush()?;
         Ok(sink)
     }
 
-    /// Effective live height after the last resize (or at start).
+    /// Effective live viewport height after the last frame.
     pub fn height(&self) -> u16 {
-        self.height
+        self.viewport.height
     }
 
-    fn clamp_height(&self, reported: u16) -> u16 {
-        clamp_height(self.cap_height, reported)
+    fn reset_style(&mut self) -> io::Result<()> {
+        queue!(
+            self.backend,
+            SetAttribute(Attribute::Reset),
+            SetColors(Colors::new(
+                crossterm::style::Color::Reset,
+                crossterm::style::Color::Reset
+            ))
+        )
     }
 
-    /// The last `height` lines: the composer is always the final
-    /// live line, so clipping keeps it visible while older live
-    /// lines (above the viewport, i.e. in scrollback room) drop.
-    fn clipped<'a>(&self, lines: &'a [StyledLine]) -> &'a [StyledLine] {
-        clip_styled_lines(lines, self.height)
-    }
-
-    fn draw_live(&mut self) -> io::Result<()> {
-        let lines: Vec<StyledLine> = self.clipped(&self.live_lines).to_vec();
-        let start = self.live_lines.len().saturating_sub(lines.len());
-        self.draw_lines_at(&lines, Some(start))
-    }
-
-    fn draw_lines(&mut self, lines: &[StyledLine]) -> io::Result<()> {
-        self.draw_lines_at(lines, None)
-    }
-
-    fn draw_styled_at(
-        &mut self,
-        lines: &[StyledLine],
-        live_start: Option<usize>,
-    ) -> io::Result<()> {
-        let owned = lines.to_vec();
-        let drawn_y = std::cell::Cell::new(0u16);
-        let drawn_rows = std::cell::Cell::new(0usize);
-        let palette = self.palette.as_ref();
-        self.terminal.draw(|frame| {
-            let area = frame.area();
-            drawn_y.set(area.y);
-            drawn_rows.set((area.height as usize).min(owned.len()));
-            let text = Self::styled_text(&owned, area.width, palette);
-            text.render(area, frame.buffer_mut());
-        })?;
-        if let Some(start) = live_start {
-            self.last_live = Some((drawn_y.get(), start, drawn_rows.get()));
+    fn set_style(&mut self, style: ResolvedStyle) -> io::Result<()> {
+        let fg = Self::crossterm_color(style.foreground);
+        let bg = Self::crossterm_color(style.background);
+        queue!(
+            self.backend,
+            SetAttribute(Attribute::Reset),
+            SetColors(Colors::new(fg, bg))
+        )?;
+        if style.attributes.bold {
+            queue!(self.backend, SetAttribute(Attribute::Bold))?;
+        }
+        if style.attributes.dim {
+            queue!(self.backend, SetAttribute(Attribute::Dim))?;
+        }
+        if style.attributes.italic {
+            queue!(self.backend, SetAttribute(Attribute::Italic))?;
+        }
+        if style.attributes.underline {
+            queue!(self.backend, SetAttribute(Attribute::Underlined))?;
         }
         Ok(())
     }
 
-    fn draw_lines_at(&mut self, lines: &[StyledLine], live_start: Option<usize>) -> io::Result<()> {
-        self.draw_styled_at(lines, live_start)
+    fn move_to(&mut self, x: u16, y: u16) -> io::Result<()> {
+        self.backend.set_cursor_position(Position { x, y })
+    }
+
+    fn clear_screen_all(&mut self) -> io::Result<()> {
+        self.reset_style()?;
+        self.move_to(0, 0)?;
+        queue!(self.backend, CtsClear(CtsClearType::All))?;
+        self.move_to(0, 0)?;
+        self.backend.flush()
+    }
+
+    fn render_rows_buffer(&self, area: Rect, rows: &[styled::TypedLine]) -> Buffer {
+        let mut buffer = Buffer::empty(area);
+        for (row_index, line) in rows.iter().take(area.height as usize).enumerate() {
+            let y = area.y + row_index as u16;
+            for (column, cell) in line.cells.iter().take(area.width as usize).enumerate() {
+                if cell.symbol.is_empty() {
+                    // Continuation cell of a wide glyph. The main cell
+                    // already covers this column; never print a space
+                    // here (that was the wide-glyph corruption).
+                    continue;
+                }
+                let x = area.x + column as u16;
+                buffer.set_stringn(
+                    x,
+                    y,
+                    &cell.symbol,
+                    (area.width as usize).saturating_sub(column),
+                    Self::resolved_to_style(cell.style),
+                );
+            }
+        }
+        buffer
+    }
+
+    fn draw_diff(&mut self, previous: Option<&Buffer>, next: &Buffer) -> io::Result<()> {
+        let blank;
+        let base = match previous {
+            Some(previous) if previous.area == next.area => previous,
+            _ => {
+                blank = Buffer::empty(next.area);
+                &blank
+            }
+        };
+        let diffs = base.diff(next);
+        if !diffs.is_empty() {
+            self.backend.draw(diffs.into_iter())?;
+        }
+        Ok(())
+    }
+
+    /// Write one laid-out styled row starting at the current cursor
+    /// column, clearing the rest of the row first. Wide continuation
+    /// cells are skipped so wide glyphs print contiguously.
+    fn write_typed_row_here(&mut self, line: &styled::TypedLine) -> io::Result<()> {
+        self.write_bytes(b"\r")?;
+        self.reset_style()?;
+        queue!(self.backend, CtsClear(CtsClearType::CurrentLine))?;
+        let last = line
+            .cells
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, cell)| {
+                if cell.symbol.is_empty() {
+                    return None;
+                }
+                if cell.symbol == " " && Self::default_style(cell.style) {
+                    return None;
+                }
+                Some(index)
+            });
+        let Some(last) = last else {
+            return Ok(());
+        };
+        let mut current_style: Option<ResolvedStyle> = None;
+        for cell in &line.cells[..=last] {
+            if cell.symbol.is_empty() {
+                continue;
+            }
+            if current_style != Some(cell.style) {
+                self.set_style(cell.style)?;
+                current_style = Some(cell.style);
+            }
+            write!(self.backend, "{}", cell.symbol)?;
+        }
+        Ok(())
+    }
+
+    /// Used display columns of one laid-out committed row. Plain
+    /// trailing spaces do not occupy terminal cells, while styled
+    /// background cells and wide glyphs do and therefore wrap on a
+    /// narrower resize.
+    fn typed_row_used_width(line: &styled::TypedLine) -> u16 {
+        let mut used = 0u16;
+        for (column, cell) in line.cells.iter().enumerate() {
+            if cell.symbol.is_empty() {
+                continue;
+            }
+            if cell.symbol == " " && Self::default_style(cell.style) {
+                continue;
+            }
+            let width = styled::display_width(&cell.symbol).max(1);
+            used = used.max((column + width).min(u16::MAX as usize) as u16);
+        }
+        used
+    }
+
+    /// Clear the previously painted live frame relative to the cursor.
+    /// The cursor sits on the frame's last physical row (terminal resize
+    /// reflow keeps it on the last wrapped row); clearing upward wipes
+    /// only live rows and never touches committed history above them.
+    /// Leaves the cursor on the top cleared row when `true` is returned.
+    fn clear_old_live(&mut self) -> io::Result<bool> {
+        let Some(buffer) = self.prev_live.take() else {
+            return Ok(false);
+        };
+        let screen_height = self.screen.height.max(1);
+        let rows = Self::live_reflow_heights(&buffer, self.screen.width.max(1))
+            .into_iter()
+            .sum::<usize>()
+            .clamp(1, screen_height as usize) as u16;
+        self.reset_style()?;
+        self.write_bytes(b"\r")?;
+        queue!(self.backend, CtsClear(CtsClearType::CurrentLine))?;
+        for _ in 1..rows {
+            self.write_bytes(b"\x1b[1A\r")?;
+            queue!(self.backend, CtsClear(CtsClearType::CurrentLine))?;
+        }
+        Ok(true)
+    }
+
+    fn move_cursor_up(&mut self) -> io::Result<()> {
+        self.write_bytes(b"\x1b[1A")
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.backend.write_all(bytes)
     }
 
     fn flush_commits(&mut self) -> io::Result<()> {
@@ -882,66 +1160,396 @@ impl<W: Write> RatatuiSink<W> {
             return Ok(());
         }
         let lines = std::mem::take(&mut self.pending_commits);
-        let height = lines.len() as u16;
-        let palette = self.palette.as_ref();
-        self.terminal.insert_before(height, |buf: &mut Buffer| {
-            let area = Rect {
-                x: 0,
-                y: 0,
-                width: buf.area.width,
-                height: height.min(buf.area.height),
+        let width = self.screen.width.max(1);
+        let rows = styled::layout_styled_lines(&lines, width as usize, self.palette.as_ref());
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let had_live = self.clear_old_live()?;
+        let screen_height = self.screen.height.max(1);
+        if !had_live && self.history_rows > 0 {
+            // Cursor is on the last committed row; step onto the next
+            // row. At the screen bottom this scrolls the top committed
+            // row into native scrollback.
+            self.write_bytes(b"\r\n")?;
+            if self.history_rows >= screen_height {
+                self.history_rows = screen_height - 1;
+            }
+        }
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                self.write_bytes(b"\r\n")?;
+            }
+            if self.committed_widths.len() < COMMITTED_WIDTH_LIMIT {
+                self.committed_widths.push(Self::typed_row_used_width(row));
+            }
+            self.write_typed_row_here(row)?;
+        }
+        self.write_bytes(b"\r")?;
+        self.reset_style()?;
+        let count = rows.len().min(u16::MAX as usize) as u16;
+        self.history_rows = self.history_rows.saturating_add(count).min(screen_height);
+        let y = self.history_rows.min(screen_height.saturating_sub(1));
+        self.viewport = Rect::new(0, y, width, 1);
+        self.backend.flush()
+    }
+
+    fn draw_live(&mut self) -> io::Result<()> {
+        let had_live = self.clear_old_live()?;
+        self.draw_live_after_clear(had_live)
+    }
+
+    /// Draw the current live frame after any old frame has been cleared.
+    /// `had_live` means the cursor is already on the top cleared live
+    /// row; otherwise it rests on the last committed row (or row zero).
+    fn draw_live_after_clear(&mut self, had_live: bool) -> io::Result<()> {
+        self.draw_live_after_clear_with_flush(had_live, true)
+    }
+
+    fn draw_live_after_clear_with_flush(&mut self, had_live: bool, flush: bool) -> io::Result<()> {
+        let width = self.screen.width.max(1);
+        let screen_height = self.screen.height.max(1);
+        if self.live_lines.is_empty() {
+            if had_live && self.history_rows > 0 {
+                self.move_cursor_up()?;
+            }
+            self.prev_live = None;
+            let y = self.history_rows.min(screen_height.saturating_sub(1));
+            self.viewport = Rect::new(0, y, width, 1);
+            self.last_live = Some((y, 0, 0));
+            self.backend.hide_cursor()?;
+            return if flush { self.backend.flush() } else { Ok(()) };
+        }
+        let (planned, start) = self.live_planned();
+        let desired_height = planned.len().max(1).min(screen_height as usize) as u16;
+        if !had_live && self.history_rows > 0 {
+            self.write_bytes(b"\r\n")?;
+            if self.history_rows >= screen_height {
+                self.history_rows = screen_height - 1;
+            }
+        }
+        let shown = planned.len().min(desired_height as usize);
+        for (index, row) in planned.iter().take(shown).enumerate() {
+            if index > 0 {
+                self.write_bytes(b"\r\n")?;
+            }
+            self.write_typed_row_here(row)?;
+        }
+        if let Some(last) = planned.get(shown.saturating_sub(1)) {
+            let column = Self::typed_row_used_width(last).clamp(1, width);
+            write!(self.backend, "\x1b[{column}G")?;
+        }
+        self.reset_style()?;
+        self.history_rows = self
+            .history_rows
+            .min(screen_height.saturating_sub(desired_height));
+        let area = Rect::new(0, 0, width, desired_height);
+        let next = self.render_rows_buffer(area, &planned);
+        self.prev_live = Some(next);
+        let y = self.history_rows;
+        self.viewport = Rect::new(0, y, width, desired_height);
+        self.last_live = Some((y, start, planned.len().min(desired_height as usize)));
+        self.backend.hide_cursor()?;
+        if flush { self.backend.flush() } else { Ok(()) }
+    }
+
+    fn draw_viewer(&mut self) -> io::Result<()> {
+        let width = self.screen.width.max(1);
+        let height = self.screen.height.max(1);
+        let planned =
+            styled::layout_styled_lines(&self.viewer_lines, width as usize, self.palette.as_ref());
+        let area = Rect::new(0, 0, width, height);
+        let next = self.render_rows_buffer(area, &planned);
+        let previous = self.prev_viewer.take();
+        self.draw_diff(previous.as_ref(), &next)?;
+        self.prev_viewer = Some(next);
+        self.backend.hide_cursor()?;
+        self.move_to(0, height.saturating_sub(1))?;
+        self.backend.flush()
+    }
+
+    fn live_planned(&self) -> (Vec<styled::TypedLine>, usize) {
+        let width = self.screen.width.max(1) as usize;
+        let screen_height = self.screen.height.max(1) as usize;
+        let total = self.live_lines.len();
+        let shown = total.min(screen_height);
+        let start = total - shown;
+        (
+            styled::layout_styled_lines(&self.live_lines[start..], width, self.palette.as_ref()),
+            start,
+        )
+    }
+
+    fn visible_replay_capacity(&self) -> usize {
+        let height = self.screen.height.max(1) as usize;
+        if self.live_lines.is_empty() {
+            return height;
+        }
+        let (live, _) = self.live_planned();
+        height.saturating_sub(live.len().max(1).min(height))
+    }
+
+    fn live_reflow_heights(buffer: &Buffer, new_width: u16) -> Vec<usize> {
+        let width = new_width.max(1) as usize;
+        let height = buffer.area.height as usize;
+        let mut rows = Vec::with_capacity(height);
+        for y in 0..height {
+            let mut used = 0usize;
+            for x in 0..buffer.area.width {
+                let Some(cell) = buffer.cell(Position::new(
+                    buffer.area.x + x as u16,
+                    buffer.area.y + y as u16,
+                )) else {
+                    continue;
+                };
+                let symbol = cell.symbol();
+                if symbol.is_empty() {
+                    continue;
+                }
+                let style = cell.style();
+                let plain_space = symbol == " "
+                    && style.fg == Some(RatColor::Reset)
+                    && style.bg == Some(RatColor::Reset)
+                    && style.add_modifier.is_empty();
+                if plain_space {
+                    continue;
+                }
+                let cell_width = styled::display_width(symbol).max(1);
+                used = used.max(x as usize + cell_width);
+            }
+            rows.push(if used == 0 { 1 } else { used.div_ceil(width) });
+        }
+        rows
+    }
+
+    #[cfg(test)]
+    fn live_reflow_height(buffer: &Buffer, new_width: u16) -> usize {
+        Self::live_reflow_heights(buffer, new_width)
+            .into_iter()
+            .sum()
+    }
+
+    fn total_committed_rows(&self, width: u16) -> usize {
+        if self.committed_widths.len() >= COMMITTED_WIDTH_LIMIT {
+            return COMMITTED_WIDTH_LIMIT;
+        }
+        let width = width.max(1) as usize;
+        let mut total = 0usize;
+        for &used in &self.committed_widths {
+            let height = if used == 0 {
+                1
+            } else {
+                (used as usize).div_ceil(width).max(1)
             };
-            let text = Self::styled_text(&lines, area.width, palette);
-            text.render(area, buf);
-        })?;
+            total = total.saturating_add(height);
+            if total >= COMMITTED_WIDTH_LIMIT {
+                return COMMITTED_WIDTH_LIMIT;
+            }
+        }
+        total
+    }
+
+    /// Update the top-anchored history model after a native resize.
+    ///
+    /// Native width changes reflow committed and live rows. Height shrink
+    /// keeps the hidden cursor visible: only rows above the new height are
+    /// pushed out, not the full height delta. On grow Rex leaves scrollback
+    /// alone, while tmux restores rows pushed by prior shrinks (but not
+    /// ordinary scrollback). Live bytes are painted cursor-relatively, so
+    /// this model tracks pointer/clearing geometry rather than deciding
+    /// where to write absolute rows.
+    fn apply_resize_model(&mut self, old_screen: Size, new_size: Size, old_live_rows: usize) {
+        let old_width = old_screen.width.max(1);
+        let old_height = old_screen.height.max(1) as usize;
+        let new_width = new_size.width.max(1);
+        let new_height = new_size.height.max(1) as usize;
+        let committed = self.total_committed_rows(new_width);
+        let active_history = self.history_rows as usize;
+        let live = old_live_rows.min(old_height).min(new_height);
+        let history_at_width = if new_width != old_width {
+            committed.min(old_height.saturating_sub(live))
+        } else {
+            active_history.min(committed)
+        };
+        let mut history = history_at_width;
+        if new_height < old_height {
+            let extent = (history_at_width + live).min(old_height);
+            let shift = extent.saturating_sub(new_height);
+            let pushed = shift.min(history_at_width);
+            history = history_at_width.saturating_sub(shift);
+            if self.resize_restores_scrollback {
+                self.pending_resize_push =
+                    (self.pending_resize_push as usize + pushed).min(u16::MAX as usize) as u16;
+            }
+        } else if new_height > old_height {
+            if self.resize_restores_scrollback {
+                let delta = new_height - old_height;
+                let restore = (self.pending_resize_push as usize).min(delta);
+                let cap = new_height.saturating_sub(live);
+                history = (history_at_width + restore).min(committed).min(cap);
+                let restored = history.saturating_sub(history_at_width);
+                self.pending_resize_push = self.pending_resize_push.saturating_sub(restored as u16);
+            }
+        }
+        history = history.min(new_height.saturating_sub(live));
+        self.history_rows = history.min(u16::MAX as usize) as u16;
+    }
+
+    fn reconcile_main_resize(&mut self, old_screen: Size, new_size: Size) -> io::Result<()> {
+        let new_width = new_size.width.max(1);
+        let old_live = self
+            .prev_live
+            .as_ref()
+            .map(|buffer| {
+                Self::live_reflow_heights(buffer, new_width)
+                    .into_iter()
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        self.apply_resize_model(old_screen, new_size, old_live);
         Ok(())
     }
-}
 
-/// Effective live height for a reported terminal height under an
-/// inline cap: at most the cap, at least one row.
-fn clamp_height(cap: u16, reported: u16) -> u16 {
-    reported.min(cap).max(1)
-}
-
-#[cfg(test)]
-fn clip_lines(lines: &[String], limit: u16) -> &[String] {
-    let limit = limit as usize;
-    if lines.len() > limit {
-        &lines[lines.len() - limit..]
-    } else {
-        lines
+    /// Update the committed-row model of a hidden main screen resized
+    /// while the alternate viewer is active. No bytes are sent to the
+    /// hidden screen; the cursor is left on its last committed row.
+    fn resize_hidden_main(&mut self, old_screen: Size, new_size: Size) {
+        self.apply_resize_model(old_screen, new_size, 0);
+        self.viewport = Rect::new(
+            0,
+            self.history_rows
+                .min(new_size.height.max(1).saturating_sub(1)),
+            new_size.width.max(1),
+            self.viewport.height.max(1),
+        );
     }
-}
 
-fn clip_styled_lines(lines: &[StyledLine], limit: u16) -> &[StyledLine] {
-    let limit = limit as usize;
-    if lines.len() > limit {
-        &lines[lines.len() - limit..]
-    } else {
-        lines
+    /// Replace the inline terminal with complete rows laid out at the
+    /// current width. Adapted from openai/codex at
+    /// 16dc7ef1e1e334790a685683969d64c4190d66e7
+    /// (`codex-rs/tui/src/tui.rs::clear_for_replay` and
+    /// `codex-rs/tui/src/custom_terminal.rs::clear_scrollback_and_visible_screen_ansi`).
+    /// Mote additionally brackets the clear, prepared replay and live frame in
+    /// synchronized output, resets all row/cursor/diff geometry with the same
+    /// operation, and discards queued old-width commits. Without scrollback
+    /// purge, only the newest rows fitting above the live frame are written.
+    fn replay_structured_lines(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        let width = self.screen.width.max(1);
+        let rows = styled::layout_styled_lines(lines, width as usize, self.palette.as_ref());
+        let skip = if self.purge_scrollback {
+            0
+        } else {
+            rows.len().saturating_sub(self.visible_replay_capacity())
+        };
+        let rows = &rows[skip..];
+        let widths = rows
+            .iter()
+            .take(COMMITTED_WIDTH_LIMIT)
+            .map(Self::typed_row_used_width)
+            .collect::<Vec<_>>();
+        if let Err(error) = queue!(self.backend, BeginSynchronizedUpdate) {
+            let _ = queue!(self.backend, EndSynchronizedUpdate);
+            let _ = self.backend.flush();
+            return Err(error);
+        }
+        let mut result = self.write_prepared_replay(&rows, widths);
+        let end = queue!(self.backend, EndSynchronizedUpdate);
+        if result.is_ok() {
+            result = end;
+        }
+        let flush = self.backend.flush();
+        if result.is_ok() {
+            result = flush;
+        }
+        result
     }
-}
 
-impl<W: Write> RatatuiSink<W> {
+    fn write_prepared_replay(
+        &mut self,
+        rows: &[styled::TypedLine],
+        widths: Vec<u16>,
+    ) -> io::Result<()> {
+        self.backend.clear_for_replay(self.purge_scrollback)?;
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                self.write_bytes(b"\r\n")?;
+            }
+            self.write_typed_row_here(row)?;
+        }
+        if !rows.is_empty() {
+            self.write_bytes(b"\r")?;
+            self.reset_style()?;
+        }
+        let width = self.screen.width.max(1);
+        let screen_height = self.screen.height.max(1);
+        self.committed_widths = widths;
+        self.history_rows = rows.len().min(screen_height as usize) as u16;
+        self.pending_resize_push = 0;
+        self.prev_live = None;
+        self.prev_viewer = None;
+        self.last_live = None;
+        let y = self.history_rows.min(screen_height.saturating_sub(1));
+        self.viewport = Rect::new(0, y, width, 1);
+        self.draw_live_after_clear_with_flush(false, false)
+    }
+
+    /// Leave every terminal mode this sink can own in a usable state after
+    /// an exit or write error: main screen, pointer capture off, default
+    /// style, visible cursor. Best-effort across independent failures.
+    fn restore_terminal_modes(&mut self) -> io::Result<()> {
+        let mut first_error = None;
+        if self.in_viewer {
+            match self.backend.leave_alternate_screen() {
+                Ok(()) => {
+                    self.in_viewer = false;
+                    self.viewer_lines.clear();
+                    self.prev_viewer = None;
+                    self.screen = self.main_screen;
+                    self.backend.size_override = Some(self.screen);
+                }
+                Err(error) => first_error = Some(error),
+            }
+        }
+        if self.pointer_capture {
+            self.pointer_capture = false;
+            if let Err(error) = queue!(self.backend, crossterm::event::DisableMouseCapture) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        for result in [
+            self.reset_style(),
+            self.backend.show_cursor(),
+            self.backend.flush(),
+        ] {
+            if let Err(error) = result {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        self.backend.cursor = None;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn commit_lines(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
         }
         if self.in_viewer {
-            // Committed scrollback stays untouched by the viewer;
-            // new stable output is emitted in order on return.
             self.pending_commits.extend(lines.iter().cloned());
             return Ok(());
         }
         self.pending_commits.extend(lines.iter().cloned());
         self.flush_commits()?;
-        // Starting below existing output after a resize whose effect
-        // on the live position is uncertain.
-        if self.clear_live_first {
-            self.clear_live_first = false;
+        if !self.live_lines.is_empty() {
+            self.draw_live()?;
         }
-        self.draw_live()
+        Ok(())
     }
 }
 
@@ -958,7 +1566,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         &mut self,
         capability: crate::terminal::frontend::theme::ColorCapability,
     ) {
-        self.terminal.backend_mut().set_basic_ansi(matches!(
+        self.backend.set_basic_ansi(matches!(
             capability,
             crate::terminal::frontend::theme::ColorCapability::Ansi16
         ));
@@ -972,6 +1580,23 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         self.commit_lines(lines)
     }
 
+    fn replace_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        if self.in_viewer {
+            self.pending_commits.clear();
+            self.pending_replacement = Some(lines.to_vec());
+            return Ok(());
+        }
+        self.pending_replacement = None;
+        self.pending_commits.clear();
+        match self.replay_structured_lines(lines) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = self.restore_terminal_modes();
+                Err(error)
+            }
+        }
+    }
+
     fn live(&mut self, lines: &[String]) -> io::Result<()> {
         self.live_styled(&styled::from_plain_lines(lines))
     }
@@ -980,10 +1605,6 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         self.live_lines = lines.to_vec();
         if self.in_viewer {
             return Ok(());
-        }
-        if self.clear_live_first {
-            self.terminal.clear()?;
-            self.clear_live_first = false;
         }
         self.draw_live()
     }
@@ -998,23 +1619,29 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         }
         self.pointer_capture = enabled;
         if enabled {
-            crossterm::execute!(
-                self.terminal.backend_mut(),
-                crossterm::event::EnableMouseCapture
-            )?;
+            queue!(self.backend, crossterm::event::EnableMouseCapture)?;
         } else {
-            crossterm::execute!(
-                self.terminal.backend_mut(),
-                crossterm::event::DisableMouseCapture
-            )?;
+            queue!(self.backend, crossterm::event::DisableMouseCapture)?;
         }
         Ok(())
     }
 
     fn enter_viewer(&mut self) -> io::Result<()> {
-        self.terminal.backend_mut().enter_alternate_screen()?;
-        self.terminal.clear()?;
+        // Remove the inline live frame before switching screens so a
+        // main-screen resize behind the alternate screen cannot reflow
+        // live rows into history. Leave the saved main cursor on the last
+        // committed row; the frame is redrawn from live_lines on exit.
+        let had_live = self.clear_old_live()?;
+        if had_live && self.history_rows > 0 {
+            self.move_cursor_up()?;
+        }
+        self.prev_live = None;
+        self.backend.enter_alternate_screen()?;
+        self.clear_screen_all()?;
         self.in_viewer = true;
+        self.main_screen = self.screen;
+        self.viewer_lines.clear();
+        self.prev_viewer = None;
         Ok(())
     }
 
@@ -1026,64 +1653,201 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         if !self.in_viewer {
             return Ok(());
         }
-        self.draw_lines(lines)
+        self.viewer_lines = lines.to_vec();
+        self.draw_viewer()
     }
 
     fn exit_viewer(&mut self) -> io::Result<()> {
         if !self.in_viewer {
             return Ok(());
         }
-        self.terminal.backend_mut().leave_alternate_screen()?;
+        if let Err(error) = self.backend.leave_alternate_screen() {
+            let _ = self.restore_terminal_modes();
+            return Err(error);
+        }
         self.in_viewer = false;
-        self.terminal.clear()?;
-        self.flush_commits()?;
-        self.draw_live()
+        self.viewer_lines.clear();
+        self.prev_viewer = None;
+        self.screen = self.main_screen;
+        self.backend.size_override = Some(self.screen);
+        let result = if let Some(mut rows) = self.pending_replacement.take() {
+            rows.append(&mut self.pending_commits);
+            self.replay_structured_lines(&rows)
+        } else {
+            self.flush_commits().and_then(|_| self.draw_live())
+        };
+        if let Err(error) = result {
+            let _ = self.restore_terminal_modes();
+            return Err(error);
+        }
+        Ok(())
     }
 
-    fn resize(&mut self, _width: u16, height: u16) -> io::Result<()> {
-        // Enforce the effective height: a taller terminal does not
-        // grow the live area past the inline cap, leaving the rows
-        // above it for native scrollback (and the composer inside
-        // the viewport the terminal actually has).
-        self.height = self.clamp_height(height);
-        self.terminal.autoresize()?;
-        // The live region's position may be uncertain after a resize;
-        // start below existing output on the next frame. Committed
-        // rows above the viewport are never rewritten.
-        self.clear_live_first = true;
+    fn resize(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let new_size = Size { width, height };
+        if new_size == self.screen {
+            return Ok(());
+        }
+        if self.in_viewer {
+            let old_main = self.main_screen;
+            self.resize_hidden_main(old_main, new_size);
+            self.main_screen = new_size;
+            self.screen = new_size;
+            self.backend.size_override = Some(new_size);
+            self.clear_screen_all()?;
+            self.prev_viewer = None;
+            if !self.viewer_lines.is_empty() {
+                self.draw_viewer()?;
+            }
+            return Ok(());
+        }
+        let old_screen = self.screen;
+        self.reconcile_main_resize(old_screen, new_size)?;
+        self.screen = new_size;
+        self.main_screen = new_size;
+        self.backend.size_override = Some(new_size);
+        let had_live = self.clear_old_live()?;
+        if !self.live_lines.is_empty() {
+            self.draw_live_after_clear(had_live)?;
+        } else {
+            if had_live && self.history_rows > 0 {
+                self.move_cursor_up()?;
+            }
+            self.prev_live = None;
+            let y = self.history_rows.min(new_size.height.saturating_sub(1));
+            self.viewport = Rect::new(0, y, new_size.width.max(1), 1);
+            self.last_live = Some((y, 0, 0));
+            self.backend.hide_cursor()?;
+            self.backend.flush()?;
+        }
         Ok(())
     }
 
     fn finish(&mut self) -> io::Result<()> {
+        let mut first_error = None;
         if self.in_viewer {
-            self.exit_viewer()?;
+            if let Err(error) = self.exit_viewer() {
+                first_error = Some(error);
+            }
         }
-        // Mouse capture must not outlive the terminal session:
-        // leaving it on would keep the user's shell reporting
-        // pointer events. No-op when already disabled.
-        if self.pointer_capture {
-            self.set_pointer_capture(false)?;
+        if let Err(error) = self.restore_terminal_modes() {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
         }
-        self.terminal.show_cursor()?;
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::frontend::clock::ManualClock;
 
     #[test]
-    fn effective_height_clamps_to_cap_and_clip_keeps_composer() {
-        // Pure helpers: constructing a RatatuiSink needs a TTY.
-        assert_eq!(clamp_height(3, 50), 3, "tall terminal stays at cap");
-        assert_eq!(clamp_height(3, 2), 2);
-        assert_eq!(clamp_height(3, 0), 1);
-        // Live clipping keeps the last lines, composer included.
-        let lines: Vec<String> = ["a", "b", "c", "> draft"].map(str::to_string).to_vec();
-        assert_eq!(clip_lines(&lines, 3), &lines[1..]);
-        assert_eq!(clip_lines(&lines, 2), &lines[2..]);
-        assert_eq!(clip_lines(&lines, 9), &lines[..]);
+    fn replacement_is_traced_separately_and_folds_into_transcript() {
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+        let mut sink = CaptureSink::new(clock);
+        let old_one = styled::from_plain_lines(&["old one".to_string()]);
+        let old_two = styled::from_plain_lines(&["old two".to_string()]);
+        let replacement = styled::from_plain_lines(&["new one".to_string()]);
+        let new_two = styled::from_plain_lines(&["new two".to_string()]);
+        sink.commit_styled(&old_one).unwrap();
+        sink.commit_styled(&old_two).unwrap();
+        sink.replace_styled(&replacement).unwrap();
+        sink.commit_styled(&new_two).unwrap();
+        assert_eq!(sink.committed(), ["old one", "old two", "new two"]);
+        assert_eq!(sink.committed_writes(), 3);
+        assert_eq!(sink.replaced_writes(), 1);
+        assert_eq!(sink.styled_replaced(), replacement);
+        assert_eq!(sink.transcript(), ["new one", "new two"]);
+        assert_eq!(
+            sink.styled_transcript(),
+            [replacement[0].clone(), new_two[0].clone()]
+        );
+    }
+
+    #[test]
+    fn default_replacement_keeps_custom_sink_output_intact() {
+        struct LegacySink {
+            committed: Vec<String>,
+        }
+        impl OutputSink for LegacySink {
+            fn commit(&mut self, lines: &[String]) -> io::Result<()> {
+                self.committed.extend_from_slice(lines);
+                Ok(())
+            }
+            fn live(&mut self, _lines: &[String]) -> io::Result<()> {
+                Ok(())
+            }
+            fn enter_viewer(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn viewer(&mut self, _lines: &[String]) -> io::Result<()> {
+                Ok(())
+            }
+            fn exit_viewer(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn resize(&mut self, _width: u16, _height: u16) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = LegacySink {
+            committed: vec!["old".to_string()],
+        };
+        sink.replace_styled(&styled::from_plain_lines(&["rebuilt".to_string()]))
+            .unwrap();
+        assert_eq!(sink.committed, ["old"]);
+    }
+
+    #[test]
+    fn live_height_follows_actual_frame_rows() {
+        let (backend, _written) = tracked_backend();
+        let mut sink = RatatuiSink::with_backend(backend, 23, &[], false).unwrap();
+        sink.live(&["one".to_string(), "two".to_string()]).unwrap();
+        assert_eq!(sink.height(), 2);
+        assert_eq!(sink.last_live_area(), Some((0, 0, 2)));
+        sink.live(&["only".to_string()]).unwrap();
+        assert_eq!(sink.height(), 1);
+        assert_eq!(sink.last_live_area(), Some((0, 0, 1)));
+    }
+
+    #[test]
+    fn live_reflow_height_reads_styled_buffer_at_screen_offsets() {
+        let mut buffer = Buffer::empty(Rect::new(0, 20, 80, 3));
+        buffer.set_stringn(
+            0,
+            20,
+            &"─".repeat(80),
+            80,
+            Style::default().fg(RatColor::Blue),
+        );
+        buffer.set_stringn(
+            0,
+            21,
+            &" ".repeat(80),
+            80,
+            Style::default().bg(RatColor::Red),
+        );
+        buffer.set_stringn(
+            0,
+            22,
+            &" ".repeat(80),
+            80,
+            Style::default().fg(RatColor::Reset).bg(RatColor::Reset),
+        );
+        // Border and styled background spaces occupy 80 columns and wrap to
+        // two rows at width 50; plain trailing spaces do not reflow.
+        assert_eq!(
+            RatatuiSink::<SharedWriter>::live_reflow_height(&buffer, 50),
+            5
+        );
     }
 
     #[derive(Clone, Default)]
@@ -1249,14 +2013,13 @@ mod tests {
         // pure local work plus the clear+home anchor.
         let (backend, written) = tracked_backend();
         let started = Instant::now();
-        let mut sink = RatatuiSink::with_backend(backend, 2, &[]).unwrap();
+        let mut sink = RatatuiSink::with_backend(backend, 2, &[], false).unwrap();
         sink.live(&["> ".to_string()]).unwrap();
         assert!(
             started.elapsed() < std::time::Duration::from_millis(500),
             "sink construction must be effectively instant"
         );
-        // Top-anchored two-row viewport in a 24-row terminal: the
-        // prompt starts near the top, not a screenful down.
+        // Bottom-docked one-row live viewport in a 24-row terminal.
         assert_eq!(sink.last_live_area(), Some((0, 0, 1)));
         let bytes = written_bytes(&written);
         assert!(
@@ -1278,7 +2041,7 @@ mod tests {
         );
         // A later resize (and the clear it arms) must reuse tracked
         // state, not query the terminal again.
-        sink.terminal.backend_mut().size_override = Some(Size {
+        sink.backend.size_override = Some(Size {
             width: 80,
             height: 10,
         });
@@ -1302,7 +2065,7 @@ mod tests {
             "mote: offline scripted model".to_string(),
             "mote: session s1 (resume with --session s1)".to_string(),
         ];
-        let mut sink = RatatuiSink::with_backend(backend, 2, &startup).unwrap();
+        let mut sink = RatatuiSink::with_backend(backend, 2, &startup, false).unwrap();
         sink.live(&["> ".to_string()]).unwrap();
         let bytes = written_bytes(&written);
         let text = String::from_utf8_lossy(&bytes);
@@ -1366,7 +2129,7 @@ mod tests {
                 .to_string(),
             "mote: diagnostic: bundled.context: context store failed".to_string(),
         ];
-        let mut sink = RatatuiSink::with_backend(backend, 2, &startup).unwrap();
+        let mut sink = RatatuiSink::with_backend(backend, 2, &startup, false).unwrap();
         sink.live(&["> ".to_string()]).unwrap();
         let bytes = written_bytes(&written);
         let clear_at = bytes
@@ -1428,7 +2191,7 @@ mod tests {
                 .to_string(),
             "mote: session 0123456789abcdef0123456789abcdef0123 (resume with --session 0123456789abcdef0123456789abcdef0123)".to_string(),
         ];
-        let mut sink = RatatuiSink::with_backend(backend, 23, &startup).unwrap();
+        let mut sink = RatatuiSink::with_backend(backend, 23, &startup, false).unwrap();
         let first = styled::from_plain_lines(&[
             "older live".to_string(),
             "› ▌ Write a message…".to_string(),
@@ -1436,7 +2199,7 @@ mod tests {
         ]);
         sink.live_styled(&first).unwrap();
         let resize_at = written_bytes(&written).len();
-        sink.terminal.backend_mut().size_override = Some(Size {
+        sink.backend.size_override = Some(Size {
             width: 117,
             height: 60,
         });
@@ -1458,8 +2221,12 @@ mod tests {
             "resize must not clear the visible screen"
         );
         assert!(
-            text.contains("\u{1b}[2;1H"),
-            "resize clear starts below the preserved startup row: {text:?}"
+            text.contains("\u{1b}[2K\u{1b}[1A\r\u{1b}[2K\u{1b}[1A\r\u{1b}[2K"),
+            "resize clears the old live rows cursor-relatively: {text:?}"
+        );
+        assert!(
+            !text.contains(";1H"),
+            "resize must not address committed or live rows by absolute row: {text:?}"
         );
         assert!(
             !text.contains("\u{1b}[6n"),
@@ -1477,6 +2244,6 @@ mod tests {
                 "startup row stays in native scrollback: {line:?}"
             );
         }
-        assert!(sink.height() == 23);
+        assert_eq!(sink.height(), 2);
     }
 }

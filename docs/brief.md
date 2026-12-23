@@ -1,6 +1,6 @@
 # Mote project brief
 
-Status: Working project direction · Updated: 2026-12-20
+Status: Working project direction · Updated: 2026-12-23
 
 Mote is a fast, terminal-native coding agent with a minimal core and more extensibility than Pi. Modularity serves Mote first. Judge each boundary by how it helps users and extension authors change the agent’s behavior. Supporting the agent loop as a standalone library for other applications is optional.
 
@@ -29,7 +29,7 @@ Mote combines those foundations with a Rust core and Luau extensions, extending 
 - **MCP client.** The [native Rust client](decisions/0033-native-mcp-client.md) supplies server tools through the ordinary tool system. Extensions can check calls and customize presentation.
 - **Model providers.** Support [API keys and subscription sign-in](decisions/0065-provider-authentication.md). Use a [dedicated OpenAI Responses adapter](decisions/0066-openai-responses-adapter.md) and a shared Rust crate for other providers. Switching among supported providers should be straightforward. Adding or replacing adapters through extensions is a nice-to-have.
 - **Independent frontend:** Decouple rendering from the runtime and expose UI composition and customization to extensions.
-- **Native scrollback.** Keep streaming output, active tools, status and the composer live. Leave committed rows to the terminal, including on resize. Use a [separate transcript viewer](decisions/0019-immutable-scrollback-and-transcript-viewer.md) for search, navigation and expanded details.
+- **Native scrollback.** Keep streaming output, active tools, status and the composer live. [Rebuild retained output](decisions/0081-rebuildable-terminal-output.md) on resize, plugin reload or theme confirmation without changing conversation history. Use a [separate transcript viewer](decisions/0019-immutable-scrollback-and-transcript-viewer.md) for search, navigation and expanded details.
 - **Performance:** Target startup under 50 ms on modern hardware, with fast extension loading, reload, and streaming rendering. This is a target, not a measured result; hardware and the exact measurement boundary still need definition.
 
 ## Motivation and regressions to avoid

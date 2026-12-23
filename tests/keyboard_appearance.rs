@@ -131,6 +131,11 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
             .any(|control| control.key == "enter" && control.description.contains("submit"))
     );
 
+    assert!(composer_lines.contains("home — move to the start of the line"));
+    assert!(composer_lines.contains("end — move to the end of the line"));
+    assert!(composer_lines.contains("up — move up one line, or previous item in an open menu"));
+    assert!(composer_lines.contains("down — move down one line, or next item in an open menu"));
+
     // Global bindings are contextual on composer focus; view-local
     // bindings are listed but marked inactive here.
     assert!(composer_lines.contains("ctrl+c — keyboard-fixture.interrupt (global)"));
@@ -186,9 +191,10 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
         .lines()
         .join("\n");
     assert!(model.contains("focus: model picker"));
+    assert!(model.contains("enter — save the selected model as default"));
     assert!(model.contains("ctrl+s — save the selected model as default"));
-    assert!(model.contains("ctrl+p — close the picker and cycle provider"));
-    assert!(model.contains("escape — cancel and restore the draft"));
+    assert!(model.contains("ctrl+p — close the picker, cycle provider, and save as default"));
+    assert!(model.contains("escape — dismiss the picker and the submitted command"));
 }
 
 #[tokio::test]

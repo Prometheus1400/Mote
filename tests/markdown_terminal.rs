@@ -29,7 +29,7 @@ const UI_OWNERS: [&str; 5] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "bundled.style.default",
+    "bundled.preset.default",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -40,7 +40,7 @@ async fn load_probe_host(init: &Path) -> Arc<Loaded> {
     Arc::new(
         host::load_with_home(Some(init), bundled_ui(), None)
             .await
-            .expect("style probe host loads offline"),
+            .expect("appearance probe host loads offline"),
     )
 }
 
@@ -258,24 +258,25 @@ async fn custom_style_streams_semantic_blocks_and_accepts_only_suffix() {
     std::fs::write(
         &init,
         r###"
-mote.register_style("markdown-probe", {
-    extends = "default",
-    markdown = function(_ctx)
-        return {
-            heading_marker = "##",
-            quote_marker = ">",
-            list_bullet = "*",
-            code_indent = 1,
-            heading = { token = "accent", attributes = { bold = true } },
-        }
-    end,
-})
-mote.style("markdown-probe")
+mote.ui.markdown(function(_ctx)
+    return {
+        heading_marker = "##",
+        quote_marker = ">",
+        list_bullet = "*",
+        code_indent = 1,
+        heading = { token = "accent", attributes = { bold = true } },
+    }
+end)
 "###,
     )
     .unwrap();
     let host = load_probe_host(&init).await;
-    assert_eq!(host.selected_style().as_deref(), Some("markdown-probe"));
+    assert_eq!(
+        host.ui_component("markdown")
+            .and_then(|component| component.owner().map(str::to_string))
+            .as_deref(),
+        Some("init")
+    );
 
     let first = "# Heading\n\n> quote\n\n- item\n\nText **bold** and `inline` and [link](https://example.com).\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\nOpen tail".to_string();
     let second = format!("{first} still open");
@@ -665,19 +666,15 @@ async fn custom_messages_prefixes_receive_only_role_and_render_once() {
     std::fs::write(
         &init,
         r###"
-mote.register_style("prefix-probe", {
-    extends = "default",
-    messages = function(ctx)
-        if ctx.text ~= nil then
-            error("messages must not receive message text")
-        end
-        if ctx.role == "assistant" then
-            return { spans = { { text = "A> ", token = "accent" } } }
-        end
-        return { spans = { { text = "U> ", token = "message.user" } } }
-    end,
-})
-mote.style("prefix-probe")
+mote.ui.messages(function(ctx)
+    if ctx.text ~= nil then
+        error("messages must not receive message text")
+    end
+    if ctx.role == "assistant" then
+        return { spans = { { text = "A> ", token = "accent" } } }
+    end
+    return { spans = { { text = "U> ", token = "message.user" } } }
+end)
 "###,
     )
     .unwrap();

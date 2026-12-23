@@ -7,13 +7,13 @@ Sign in once, choose a default in `/models`, then run `mote` without flags. The 
 ## User-visible behavior
 
 - `/login` connects a provider. `/logout` removes its stored access and invalidates the account’s catalog and default. Show when an environment variable still supplies credentials. Never expose tokens in the draft, transcript, diagnostics or extension callbacks.
-- `/models` and `/model` open the same searchable picker. Show provider, account label, model ID and availability. Enter selects for this session; Ctrl+S saves a default for new sessions. `/model <id>` switches directly when unambiguous. Show qualified choices on a collision. Ctrl+P cycles through preferred models.
+- `/models` and `/model` open the same searchable picker. Show provider, account label, model ID and availability. Enter and Ctrl+S select the highlighted model. `/model <id>` switches directly when unambiguous. Show qualified choices on a collision. Ctrl+P cycles through preferred models. Each successful selection becomes the default for new sessions. Moving the highlight or closing the picker does not change the default.
 - `mote --list-models` lists configured models without opening a session. Accept `--models` as a listing alias. Keep `--login`, `--account`, `--connection` and `--model`. An explicit route overrides a resumed session’s selection, then the saved default, without rewriting either preference on launch.
 - With no configured route, retain the labeled scripted mode and show how to connect. A missing or revoked selected account must not silently switch providers, spend API credit or return scripted answers. Keep the draft editable and offer `/login` or `/models`.
 
 ### Connecting a provider
 
-Run `mote`, then `/login chatgpt` for browser sign-in or `/login opencode-go` for a masked Console key prompt. Never put a key on the command line. Open `/models` and press Ctrl+S on a model to make it the default. Use `/logout chatgpt ACCOUNT` or `/logout opencode-go` to disconnect that provider.
+Run `mote`, then `/login chatgpt` for browser sign-in or `/login opencode-go` for a masked Console key prompt. Never put a key on the command line. Open `/models` and press Enter to select a model and remember it for new sessions. Use `/logout chatgpt ACCOUNT` or `/logout opencode-go` to disconnect that provider.
 
 OpenCode Go supports `deepseek-v4.1-flash`. Mote only uses the Go endpoint. To stop at the subscription limit, turn off **Use balance** in Console. See [Go routing and tool support](../research/opencode-go.md) for the billing policy and unverified gateway behavior.
 
@@ -39,7 +39,7 @@ Own `src/providers/auth.rs`, `src/providers/catalog.rs` and user settings persis
 
 Own `src/commands.rs`, `src/headless.rs`, `src/session.rs` and frontend picker code. Use the [shared command registry](../decisions/0068-shared-command-registry.md) and existing view and focus contracts. Keep authentication in Rust. Preserve the draft on dismissal and selection. Reject switches during an active turn so retries retain the same route. On an idle switch, update model identity and context limits together. Persist the session choice for resume; never persist credentials with it.
 
-**Gate:** Run `cargo test --locked --test terminal_controls` and focused picker tests. Cover filtering, duplicate IDs, keyboard navigation, default versus temporary selection, resume, unavailable selections and a refresh that reorders the highlighted row.
+**Gate:** Run `cargo test --locked --test terminal_controls` and focused picker tests. Cover filtering, duplicate IDs, keyboard navigation, remembered selection versus a one-off launch override, resume, unavailable selections and a refresh that reorders the highlighted row.
 
 ### 7D · Connect OpenCode Go
 

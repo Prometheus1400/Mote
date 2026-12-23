@@ -37,9 +37,12 @@
 //! [`RouteOutcome`]; until then the core's own draft handling is
 //! untouched.
 
-use serde_json::{Value, json};
+use std::cell::Cell;
 
-use super::styled::{Alignment, Attributes, Span, StyledLine, Token};
+use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
@@ -298,6 +301,10 @@ pub struct Composer {
     typing_run: bool,
     menu: MenuState,
     warnings: Vec<String>,
+    layout_width: Cell<usize>,
+    layout_cursor_width: Cell<usize>,
+    preferred_column: Option<usize>,
+    known_commands: Vec<String>,
 }
 
 impl Composer {
@@ -357,6 +364,7 @@ impl Composer {
         self.draft = text.to_string();
         self.cursor = self.clamp(cursor);
         self.selection = None;
+        self.preferred_column = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.open_group = None;
@@ -547,14 +555,15 @@ impl Composer {
                 self.undo_stack.push(before);
             }
         }
-        self.draft != before_text
+        let changed = self.draft != before_text;
+        self.preferred_column = None;
+        changed
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.apply_edit_ops(
-            &[EditOp::ReplaceSelection {
-                text: text.to_string(),
-            }],
+            &[EditOp::ReplaceSelection { text: normalized }],
             UndoGroupDirective::None,
         )
     }
@@ -592,12 +601,14 @@ impl Composer {
         self.cursor = self.clamp(index);
         self.selection = None;
         self.typing_run = false;
+        self.preferred_column = None;
     }
     pub fn set_selection(&mut self, anchor: usize, head: usize) {
         let (a, h) = (self.clamp(anchor), self.clamp(head));
         self.selection = Some((a, h));
         self.cursor = h;
         self.typing_run = false;
+        self.preferred_column = None;
     }
     pub fn current_token(&self) -> (usize, usize, String) {
         let chars: Vec<char> = self.draft.chars().collect();
@@ -639,8 +650,9 @@ impl Composer {
                         self.delete_range(s, e);
                     }
                     None if self.cursor > 0 => {
+                        let start = self.previous_grapheme_boundary(self.cursor);
                         let at = self.cursor;
-                        self.delete_range(at - 1, at);
+                        self.delete_range(start, at);
                     }
                     None => {}
                 }
@@ -653,25 +665,103 @@ impl Composer {
                     }
                     None if self.cursor < self.char_len() => {
                         let at = self.cursor;
-                        self.delete_range(at, at + 1);
+                        let end = self.next_grapheme_boundary(at);
+                        self.delete_range(at, end);
                     }
                     None => {}
                 }
                 DefaultAction::Edited
             }
-            "left" | "right" | "home" | "end" => {
-                let target = match key {
-                    "left" => self.cursor.saturating_sub(1),
-                    "right" => (self.cursor + 1).min(self.char_len()),
-                    "home" => 0,
-                    _ => self.char_len(),
-                };
+            "left" => {
+                let target = self.previous_grapheme_boundary(self.cursor);
                 self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "right" => {
+                let target = self.next_grapheme_boundary(self.cursor);
+                self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "home" => {
+                let target = line_start_offset(&self.draft, self.cursor);
+                self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "end" => {
+                let target = line_end_offset(&self.draft, self.cursor);
+                self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "up" => {
+                self.move_vertical(-1);
+                DefaultAction::Edited
+            }
+            "down" => {
+                self.move_vertical(1);
                 DefaultAction::Edited
             }
             "enter" | "alt+enter" => DefaultAction::Submit,
             _ => DefaultAction::Unhandled,
         }
+    }
+
+    fn previous_grapheme_boundary(&self, at: usize) -> usize {
+        previous_grapheme_boundary(&self.draft, at)
+    }
+
+    fn next_grapheme_boundary(&self, at: usize) -> usize {
+        next_grapheme_boundary(&self.draft, at)
+    }
+
+    fn move_vertical(&mut self, delta: isize) -> bool {
+        let width = match self.layout_width.get() {
+            0 => usize::MAX / 4,
+            width => width,
+        };
+        let cursor_width = match self.layout_cursor_width.get() {
+            0 => 1,
+            width => width,
+        };
+        let layout = ComposerLayout::new(&self.draft, width, self.cursor, cursor_width);
+        let (row, column) = layout.marker_position();
+        let target = row as isize + delta;
+        if target < 0 || target as usize >= layout.rows.len() {
+            return false;
+        }
+        let preferred = self.preferred_column.unwrap_or(column);
+        self.preferred_column = Some(preferred);
+        self.cursor = layout.cursor_in_row(&self.draft, target as usize, preferred);
+        self.selection = None;
+        self.typing_run = false;
+        true
+    }
+
+    fn complete_known_slash_command(&self) -> bool {
+        let trimmed = self.draft.trim();
+        let Some(rest) = trimmed.strip_prefix('/') else {
+            return false;
+        };
+        let Some(name) = rest.split_whitespace().next() else {
+            return false;
+        };
+        if name.is_empty() || name != rest {
+            return false;
+        }
+        let Some(selected) = self.menu.selected_suggestion() else {
+            return false;
+        };
+        if selected.insert_text != trimmed
+            || selected.label != name
+            || selected.source != format!("command:{name}")
+        {
+            return false;
+        }
+        if self.known_commands.iter().any(|known| known == name) {
+            return true;
+        }
+        crate::commands::builtin_definitions()
+            .iter()
+            .any(|definition| definition.name == name)
     }
 
     /// The one table argument offered to the selected editor.
@@ -804,8 +894,13 @@ impl Composer {
                 }
             }
             "enter" if self.menu.selected.is_some() => {
-                let _ = self.menu_accept();
-                Some(RouteOutcome::MenuHandled(MenuAction::Accept))
+                if self.complete_known_slash_command() {
+                    self.menu.close();
+                    Some(RouteOutcome::Submit)
+                } else {
+                    let _ = self.menu_accept();
+                    Some(RouteOutcome::MenuHandled(MenuAction::Accept))
+                }
             }
             "escape" => {
                 self.menu.dismiss();
@@ -854,6 +949,12 @@ impl Composer {
         definitions: Option<&[CommandDefinition]>,
     ) -> AutocompleteOutcome {
         let mut warnings: Vec<String> = Vec::new();
+        if let Some(definitions) = definitions {
+            self.known_commands = definitions
+                .iter()
+                .map(|definition| definition.name.clone())
+                .collect();
+        }
         let (token_start, token_end, prefix) = self.current_token();
         let default_range = (token_start, token_end);
         let mut suggestions: Vec<Suggestion> = Vec::new();
@@ -1534,6 +1635,8 @@ pub struct ComposerPresentation {
     pub menu_rows: usize,
     pub menu_selected: String,
     pub menu_unselected: String,
+    pub background: Option<String>,
+    pub padding: Padding,
     pub tokens: ComposerTokens,
 }
 
@@ -1549,6 +1652,8 @@ impl Default for ComposerPresentation {
             menu_rows: 5,
             menu_selected: "▌".to_string(),
             menu_unselected: " ".to_string(),
+            background: None,
+            padding: Padding::default(),
             tokens: ComposerTokens::default(),
         }
     }
@@ -1558,7 +1663,7 @@ impl ComposerPresentation {
     pub fn from_json(value: &Value) -> Result<ComposerPresentation, String> {
         let object = value
             .as_object()
-            .ok_or_else(|| "composer style must be an object".to_string())?;
+            .ok_or_else(|| "composer UI component must be an object".to_string())?;
         let mut config = ComposerPresentation::default();
         for (field, target) in [
             ("prompt", &mut config.prompt),
@@ -1604,6 +1709,43 @@ impl ComposerPresentation {
             config.border = value
                 .as_bool()
                 .ok_or_else(|| "composer field 'border' must be a boolean".to_string())?;
+        }
+        if let Some(value) = object.get("background") {
+            config.background = match value {
+                Value::Null => None,
+                Value::String(token) if super::ui::valid_semantic_token(token) => {
+                    Some(token.clone())
+                }
+                Value::String(token) => {
+                    return Err(format!(
+                        "composer background references unknown token '{token}'"
+                    ));
+                }
+                _ => {
+                    return Err(
+                        "composer field 'background' must be a token string or null".to_string()
+                    );
+                }
+            };
+        }
+        if let Some(value) = object.get("padding") {
+            let padding = value
+                .as_object()
+                .ok_or_else(|| "composer field 'padding' must be an object".to_string())?;
+            let number = |key: &str| -> Result<usize, String> {
+                match padding.get(key) {
+                    None => Ok(0),
+                    Some(value) => value.as_u64().map(|value| value as usize).ok_or_else(|| {
+                        format!("composer padding '{key}' must be a non-negative integer")
+                    }),
+                }
+            };
+            config.padding = Padding {
+                top: number("top")?,
+                right: number("right")?,
+                bottom: number("bottom")?,
+                left: number("left")?,
+            };
         }
         if let Some(value) = object.get("max_rows") {
             config.max_rows = value
@@ -1677,8 +1819,10 @@ impl ComposerPresentation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComposerFrame {
     pub border_top: Option<StyledLine>,
+    pub padding_top: Vec<StyledLine>,
     pub content_rows: Vec<StyledLine>,
     pub menu_rows: Vec<StyledLine>,
+    pub padding_bottom: Vec<StyledLine>,
     pub border_bottom: Option<StyledLine>,
     pub cursor: Option<ComposerCursor>,
     pub scroll: usize,
@@ -1691,8 +1835,10 @@ impl ComposerFrame {
         if let Some(line) = &self.border_top {
             lines.push(line.clone());
         }
+        lines.extend(self.padding_top.iter().cloned());
         lines.extend(self.content_rows.iter().cloned());
         lines.extend(self.menu_rows.iter().cloned());
+        lines.extend(self.padding_bottom.iter().cloned());
         if let Some(line) = &self.border_bottom {
             lines.push(line.clone());
         }
@@ -1716,56 +1862,351 @@ pub enum ComposerStyle {
     Legacy(Vec<StyledLine>),
 }
 
-/// Parse the `composer` style component. A legacy component returning styled
+/// Parse the `composer` UI hook. A legacy hook returning styled lines
 /// lines/spans keeps working; structured keys enable the native composer.
 pub fn parse_composer_style(value: &Value) -> Result<ComposerStyle, String> {
     let structured = value.as_object().is_some_and(|object| {
-        [
-            "prompt",
-            "placeholder",
-            "cursor",
-            "border",
-            "border_glyph",
-            "max_rows",
-            "menu_rows",
-            "markers",
-            "tokens",
-        ]
-        .iter()
-        .any(|key| object.contains_key(*key))
+        !object.contains_key("spans")
+            && !object.contains_key("type")
+            && [
+                "prompt",
+                "placeholder",
+                "cursor",
+                "border",
+                "border_glyph",
+                "max_rows",
+                "menu_rows",
+                "markers",
+                "tokens",
+                "background",
+                "padding",
+            ]
+            .iter()
+            .any(|key| object.contains_key(*key))
     });
     if structured {
         Ok(ComposerStyle::Structured(ComposerPresentation::from_json(
             value,
         )?))
     } else {
-        super::views::parse_style_lines(value).map(ComposerStyle::Legacy)
+        super::views::parse_ui_lines(value).map(ComposerStyle::Legacy)
     }
 }
 
-#[derive(Clone, Copy)]
-struct DisplayCell {
-    ch: char,
-    index: usize,
-    selected: bool,
+#[derive(Clone, Debug)]
+struct LayoutCell {
+    start: usize,
+    end: usize,
+    text: String,
+    marker: bool,
     width: usize,
 }
 
-fn display_width_char(ch: char) -> usize {
-    use unicode_width::UnicodeWidthChar as _;
-    if ch.is_control() {
-        1
-    } else {
-        ch.width().unwrap_or(0)
+#[derive(Clone, Debug)]
+struct VisualRow {
+    cells: Vec<LayoutCell>,
+}
+
+#[derive(Clone, Debug)]
+struct ComposerLayout {
+    rows: Vec<VisualRow>,
+    content_width: usize,
+    cursor_width: usize,
+}
+
+impl ComposerLayout {
+    fn new(draft: &str, content_width: usize, cursor: usize, cursor_width: usize) -> Self {
+        let content_width = content_width.max(1);
+        let cursor_width = cursor_width.max(1);
+        let cursor = cursor.min(draft.chars().count());
+        let mut rows = Vec::new();
+        let mut current = Vec::new();
+        let mut used = 0usize;
+        let mut offset = 0usize;
+        let mut cursor_inserted = false;
+        for grapheme in draft.graphemes(true) {
+            let start = offset;
+            let end = start + grapheme.chars().count();
+            offset = end;
+            if !cursor_inserted && cursor <= start {
+                push_layout_marker(
+                    &mut rows,
+                    &mut current,
+                    &mut used,
+                    content_width,
+                    start,
+                    cursor_width,
+                );
+                cursor_inserted = true;
+            }
+            if is_line_break(grapheme) {
+                rows.push(VisualRow {
+                    cells: std::mem::take(&mut current),
+                });
+                used = 0;
+                continue;
+            }
+            let (mut text, mut width) = layout_grapheme(grapheme, used);
+            if width > 0 && used > 0 && used + width > content_width {
+                rows.push(VisualRow {
+                    cells: std::mem::take(&mut current),
+                });
+                used = 0;
+                (text, width) = layout_grapheme(grapheme, 0);
+            }
+            current.push(LayoutCell {
+                start,
+                end,
+                text,
+                marker: false,
+                width,
+            });
+            used += width;
+            if !cursor_inserted && cursor <= end {
+                push_layout_marker(
+                    &mut rows,
+                    &mut current,
+                    &mut used,
+                    content_width,
+                    cursor,
+                    cursor_width,
+                );
+                cursor_inserted = true;
+            }
+        }
+        if !cursor_inserted {
+            push_layout_marker(
+                &mut rows,
+                &mut current,
+                &mut used,
+                content_width,
+                cursor,
+                cursor_width,
+            );
+        }
+        rows.push(VisualRow { cells: current });
+        Self {
+            rows,
+            content_width,
+            cursor_width,
+        }
+    }
+
+    fn marker_position(&self) -> (usize, usize) {
+        for (row_index, row) in self.rows.iter().enumerate() {
+            let mut column = 0usize;
+            for cell in &row.cells {
+                if cell.marker {
+                    return (row_index, column);
+                }
+                column += cell.width;
+            }
+        }
+        (0, 0)
+    }
+
+    fn cursor_in_row(&self, draft: &str, row_index: usize, preferred_column: usize) -> usize {
+        let mut best: Option<(usize, usize)> = None;
+        let mut consider = |offset: usize, row: usize, used: usize| {
+            let (marker_row, column) = if used > 0 && used + self.cursor_width > self.content_width
+            {
+                (row + 1, 0)
+            } else {
+                (row, used)
+            };
+            if marker_row == row_index
+                && best.is_none_or(|(_, best_column)| {
+                    column.abs_diff(preferred_column) < best_column.abs_diff(preferred_column)
+                })
+            {
+                best = Some((offset, column));
+            }
+        };
+
+        let mut row = 0usize;
+        let mut used = 0usize;
+        let mut offset = 0usize;
+        consider(offset, row, used);
+        for grapheme in draft.graphemes(true) {
+            offset += grapheme.chars().count();
+            if is_line_break(grapheme) {
+                row += 1;
+                used = 0;
+            } else {
+                let mut width = layout_width(grapheme, used);
+                if width > 0 && used > 0 && used + width > self.content_width {
+                    row += 1;
+                    used = 0;
+                    width = layout_width(grapheme, 0);
+                }
+                used += width;
+            }
+            consider(offset, row, used);
+        }
+        best.map_or(0, |(offset, _)| offset)
     }
 }
 
-fn sanitize_char(ch: char) -> char {
-    if ch.is_control() && ch != '\n' && ch != '\r' {
-        ' '
-    } else {
-        ch
+fn push_layout_marker(
+    rows: &mut Vec<VisualRow>,
+    current: &mut Vec<LayoutCell>,
+    used: &mut usize,
+    content_width: usize,
+    cursor: usize,
+    cursor_width: usize,
+) {
+    if *used > 0 && *used + cursor_width > content_width {
+        rows.push(VisualRow {
+            cells: std::mem::take(current),
+        });
+        *used = 0;
     }
+    current.push(LayoutCell {
+        start: cursor,
+        end: cursor,
+        text: String::new(),
+        marker: true,
+        width: cursor_width,
+    });
+    *used += cursor_width;
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Viewport {
+    scroll: usize,
+    capacity: usize,
+    show_above: bool,
+    show_below: bool,
+}
+
+fn viewport_for(total: usize, cursor: usize, budget: usize) -> Viewport {
+    let budget = budget.max(1);
+    if total <= budget {
+        return Viewport {
+            scroll: 0,
+            capacity: total,
+            show_above: false,
+            show_below: false,
+        };
+    }
+    if budget < 3 {
+        return Viewport {
+            scroll: cursor.saturating_sub(budget - 1).min(total - budget),
+            capacity: budget,
+            show_above: false,
+            show_below: false,
+        };
+    }
+    let single_indicator_capacity = budget - 1;
+    let scroll = cursor
+        .saturating_sub(single_indicator_capacity - 1)
+        .min(total - single_indicator_capacity);
+    if scroll == 0 {
+        return Viewport {
+            scroll: 0,
+            capacity: single_indicator_capacity,
+            show_above: false,
+            show_below: true,
+        };
+    }
+    if scroll >= total - single_indicator_capacity {
+        return Viewport {
+            scroll: total - single_indicator_capacity,
+            capacity: single_indicator_capacity,
+            show_above: true,
+            show_below: false,
+        };
+    }
+    let capacity = budget - 2;
+    let scroll = cursor
+        .saturating_sub(capacity.saturating_sub(1))
+        .clamp(1, total - capacity - 1);
+    Viewport {
+        scroll,
+        capacity,
+        show_above: true,
+        show_below: true,
+    }
+}
+
+fn is_line_break(grapheme: &str) -> bool {
+    grapheme == "\n" || grapheme == "\r" || grapheme == "\r\n"
+}
+
+fn layout_width(grapheme: &str, column: usize) -> usize {
+    if grapheme == "\t" {
+        return 4 - (column % 4);
+    }
+    if grapheme.chars().any(char::is_control) {
+        return super::styled::display_width(grapheme);
+    }
+    unicode_width::UnicodeWidthStr::width(grapheme)
+}
+
+fn layout_grapheme(grapheme: &str, column: usize) -> (String, usize) {
+    if grapheme == "\t" {
+        let width = 4 - (column % 4);
+        return (" ".repeat(width), width);
+    }
+    let sanitized: String = grapheme
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let width = super::styled::display_width(&sanitized);
+    (sanitized, width)
+}
+
+fn previous_grapheme_boundary(draft: &str, at: usize) -> usize {
+    let at = at.min(draft.chars().count());
+    let mut previous = 0usize;
+    let mut offset = 0usize;
+    for grapheme in draft.graphemes(true) {
+        let start = offset;
+        offset += grapheme.chars().count();
+        if start < at {
+            previous = start;
+        } else {
+            break;
+        }
+    }
+    previous
+}
+
+fn next_grapheme_boundary(draft: &str, at: usize) -> usize {
+    let at = at.min(draft.chars().count());
+    let mut offset = 0usize;
+    for grapheme in draft.graphemes(true) {
+        offset += grapheme.chars().count();
+        if offset > at {
+            return offset;
+        }
+    }
+    offset
+}
+
+fn line_start_offset(draft: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = draft.chars().collect();
+    let mut at = cursor.min(chars.len());
+    while at > 0 && chars[at - 1] != '\n' && chars[at - 1] != '\r' {
+        at -= 1;
+    }
+    at
+}
+
+fn line_end_offset(draft: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = draft.chars().collect();
+    let mut at = cursor.min(chars.len());
+    while at < chars.len() && chars[at] != '\n' && chars[at] != '\r' {
+        at += 1;
+    }
+    at
+}
+
+fn indicator_line(text: String, token: &str, width: usize) -> StyledLine {
+    clip_styled_line(
+        &StyledLine::new(vec![Span::new(text, Token::new(token))]).with_alignment(Alignment::Left),
+        width,
+    )
 }
 
 impl Composer {
@@ -1784,7 +2225,7 @@ impl Composer {
         let chrome = if show_borders { 2 } else { 0 };
         let available = usable_height.saturating_sub(chrome).max(1);
         let menu_open = self.menu.is_open() && presentation.menu_rows > 0;
-        let menu_budget = if menu_open {
+        let menu_budget_without_padding = if menu_open {
             presentation
                 .menu_rows
                 .min(self.menu.suggestions.len())
@@ -1792,14 +2233,58 @@ impl Composer {
         } else {
             0
         };
+        let spare = available.saturating_sub(1 + menu_budget_without_padding);
+        let top_pad = presentation.padding.top.min(1).min(spare);
+        let bottom_pad = presentation
+            .padding
+            .bottom
+            .min(1)
+            .min(spare.saturating_sub(top_pad));
+        let inner_available = available.saturating_sub(top_pad + bottom_pad).max(1);
+        let menu_budget = if menu_open {
+            presentation
+                .menu_rows
+                .min(self.menu.suggestions.len())
+                .min(inner_available.saturating_sub(1))
+        } else {
+            0
+        };
         let content_budget = presentation
             .max_rows
             .max(1)
-            .min(available.saturating_sub(menu_budget).max(1));
+            .min(inner_available.saturating_sub(menu_budget).max(1));
 
-        // Prefix is the Luau-selected prompt on the first visual row and
-        // continuation indentation on wrapped rows. Leave at least one column
-        // for content even in a narrow terminal.
+        let min_content = 1usize;
+        let mut left = presentation
+            .padding
+            .left
+            .min(width.saturating_sub(min_content));
+        let mut right = presentation
+            .padding
+            .right
+            .min(width.saturating_sub(min_content).saturating_sub(left));
+        if left + right + min_content > width {
+            left = 0;
+            right = 0;
+        }
+        let inner_width = width.saturating_sub(left + right).max(1);
+        let background = presentation
+            .background
+            .as_ref()
+            .map(|token| Token::new(token.clone()));
+        let band_line = |mut line: StyledLine| {
+            line.padding = Padding {
+                top: 0,
+                right,
+                bottom: 0,
+                left,
+            };
+            if let Some(background) = &background {
+                line.background = Some(background.clone());
+            }
+            line
+        };
+
         let prompt = super::styled::sanitize_text(&presentation.prompt);
         let cursor_glyph = super::styled::sanitize_text(&presentation.cursor);
         let cursor_glyph = if cursor_glyph.is_empty() {
@@ -1807,132 +2292,50 @@ impl Composer {
         } else {
             cursor_glyph
         };
-        let max_prefix = width.saturating_sub(1);
+        let max_prefix = inner_width.saturating_sub(1);
         let prompt_prefix = truncate_width(&prompt, max_prefix);
         let prompt_width = super::styled::display_width(&prompt_prefix);
-        let prefix_width = prompt_width + usize::from(prompt_width + 1 <= max_prefix);
-        let prefix_text = if prefix_width > prompt_width {
+        let prefix_text = if prompt_prefix.is_empty() {
+            String::new()
+        } else if prompt_width + 1 <= max_prefix {
             format!("{prompt_prefix} ")
         } else {
             prompt_prefix
         };
         let prefix_width = super::styled::display_width(&prefix_text);
         let continuation = " ".repeat(prefix_width);
-        let content_width = width.saturating_sub(prefix_width).max(1);
+        let content_width = inner_width.saturating_sub(prefix_width).max(1);
 
-        let draft = self.draft.replace('\r', "");
-        let chars: Vec<char> = draft.chars().collect();
-        let cursor = self.cursor.min(chars.len());
+        let draft = &self.draft;
+        let char_len = draft.chars().count();
+        let cursor_scalar = self.cursor.min(char_len);
         let selected_range = self.selected_range();
         let cursor_width = super::styled::display_width(&cursor_glyph).max(1);
 
-        // Build logical rows of display cells, inserting the cursor marker in
-        // the character stream before wrapping so it never disappears at the
-        // right or bottom edge. Wrapping is hard (multiline drafts preserve
-        // explicit newlines and fill the bounded width).
-        let mut rows: Vec<Vec<DisplayCell>> = Vec::new();
-        let mut current: Vec<DisplayCell> = Vec::new();
-        let mut used = 0usize;
-        let mut cursor_row = 0usize;
-        let mut cursor_inserted = false;
-
-        let push_marker = |current: &mut Vec<DisplayCell>,
-                           used: &mut usize,
-                           row: &mut usize,
-                           rows: &mut Vec<Vec<DisplayCell>>| {
-            let marker_width = cursor_width;
-            if *used > 0 && *used + marker_width > content_width {
-                rows.push(std::mem::take(current));
-                *used = 0;
-                *row += 1;
-            }
-            // Marker cells are normal display cells with a synthetic index
-            // `usize::MAX`; renderer recognizes them as cursor glyphs.
-            for ch in cursor_glyph.chars() {
-                current.push(DisplayCell {
-                    ch,
-                    index: usize::MAX,
-                    selected: false,
-                    width: display_width_char(ch).max(1),
-                });
-            }
-            *used += marker_width;
-        };
-
-        let mut index = 0usize;
-        while index <= chars.len() {
-            if !cursor_inserted && cursor == index {
-                push_marker(&mut current, &mut used, &mut cursor_row, &mut rows);
-                cursor_inserted = true;
-            }
-            if index == chars.len() {
-                break;
-            }
-            let ch = sanitize_char(chars[index]);
-            if ch == '\n' {
-                rows.push(std::mem::take(&mut current));
-                used = 0;
-                cursor_row += 1;
-                index += 1;
-                continue;
-            }
-            let ch_width = display_width_char(ch).max(if ch == '\t' { 1 } else { 0 });
-            // Preserve zero-width combining characters with the current cell.
-            if ch_width > 0 && used > 0 && used + ch_width > content_width {
-                rows.push(std::mem::take(&mut current));
-                used = 0;
-                cursor_row += 1;
-            }
-            let selected = selected_range.is_some_and(|(start, end)| index >= start && index < end);
-            current.push(DisplayCell {
-                ch,
-                index,
-                selected,
-                width: ch_width,
-            });
-            used += ch_width;
-            index += 1;
-        }
-        if !cursor_inserted {
-            push_marker(&mut current, &mut used, &mut cursor_row, &mut rows);
-        }
-        if !current.is_empty() || rows.is_empty() {
-            rows.push(current);
-        }
-
-        // Account for rows after the marker: `cursor_row` tracks only wraps
-        // before the marker. Find the marker row directly to keep wrapping
-        // after the cursor from affecting its position.
-        let mut marker_row = None;
-        let mut marker_column = None;
-        for (row_index, row) in rows.iter().enumerate() {
-            if let Some(marker_pos) = row.iter().position(|cell| cell.index == usize::MAX) {
-                marker_row = Some(row_index);
-                let mut column = 0usize;
-                for cell in &row[..marker_pos] {
-                    column += cell.width;
-                }
-                marker_column = Some(column);
-                break;
-            }
-        }
-        let marker_row = marker_row.unwrap_or(rows.len().saturating_sub(1));
-        let marker_column = marker_column.unwrap_or(0);
+        let layout = ComposerLayout::new(draft, content_width, cursor_scalar, cursor_width);
+        self.layout_width.set(content_width);
+        self.layout_cursor_width.set(cursor_width);
+        let rows = &layout.rows;
+        let (marker_row, marker_column) = layout.marker_position();
 
         let total_rows = rows.len().max(1);
-        let scroll = if marker_row >= content_budget {
-            marker_row + 1 - content_budget
-        } else if total_rows <= content_budget {
-            0
-        } else {
-            // Keep a full initial viewport while the cursor is near the top.
-            0
-        };
+        let viewport = viewport_for(total_rows, marker_row, content_budget);
+        let scroll = viewport.scroll;
 
         let placeholder = super::styled::sanitize_text(&presentation.placeholder);
         let mut content_rows: Vec<StyledLine> = Vec::new();
-        let is_empty = chars.is_empty();
-        for row_index in scroll..total_rows.min(scroll + content_budget) {
+        let is_empty = draft.is_empty();
+        if viewport.show_above {
+            let hidden = viewport.scroll;
+            let suffix = if hidden == 1 { "" } else { "s" };
+            content_rows.push(band_line(indicator_line(
+                format!("  ↑ {hidden} more draft line{suffix}"),
+                &presentation.tokens.continuation,
+                inner_width,
+            )));
+        }
+        let visible_end = (viewport.scroll + viewport.capacity).min(total_rows);
+        for row_index in viewport.scroll..visible_end {
             let prefix = if row_index == 0 {
                 &prefix_text
             } else {
@@ -1945,21 +2348,18 @@ impl Composer {
             };
             let mut spans: Vec<Span> = Vec::new();
             if !prefix.is_empty() {
-                if row_index == 0 {
-                    // Prompt token; keep trailing space in same span.
-                    spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
-                } else {
-                    spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
-                }
+                spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
             }
-            let row = rows.get(row_index).cloned().unwrap_or_default();
-            if is_empty && row.iter().all(|cell| cell.index == usize::MAX) {
-                // Empty draft: cursor marker followed by placeholder.
+            let row = rows
+                .get(row_index)
+                .map(|row| row.cells.as_slice())
+                .unwrap_or(&[]);
+            if is_empty && !row.is_empty() && row.iter().all(|cell| cell.marker) {
                 let mut cursor_span = String::new();
                 let mut cursor_seen = false;
-                for cell in &row {
-                    if cell.index == usize::MAX {
-                        cursor_span.push(cell.ch);
+                for cell in row {
+                    if cell.marker {
+                        cursor_span.push_str(&cursor_glyph);
                         cursor_seen = true;
                     }
                 }
@@ -1977,7 +2377,7 @@ impl Composer {
                     ));
                 }
                 let line = StyledLine::new(spans).with_alignment(Alignment::Left);
-                content_rows.push(clip_styled_line(&line, width));
+                content_rows.push(band_line(clip_styled_line(&line, inner_width)));
                 continue;
             }
             let mut run_text = String::new();
@@ -2002,36 +2402,42 @@ impl Composer {
                 spans.push(span);
                 *run_selected = false;
             };
-            for cell in &row {
-                if cell.index == usize::MAX {
+            for cell in row {
+                if cell.marker {
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
                     run_token = presentation.tokens.cursor.clone();
                     run_selected = false;
-                    run_text.push(cell.ch);
+                    run_text.push_str(&cursor_glyph);
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
                     continue;
                 }
-                let token = if cell.selected {
-                    presentation.tokens.text.clone()
-                } else {
-                    presentation.tokens.text.clone()
-                };
+                let selected =
+                    selected_range.is_some_and(|(start, end)| cell.start < end && cell.end > start);
+                let token = presentation.tokens.text.clone();
                 if run_text.is_empty() {
                     run_token = token;
-                    run_selected = cell.selected;
-                } else if run_selected != cell.selected || run_token != token {
+                    run_selected = selected;
+                } else if run_selected != selected || run_token != token {
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
                     run_token = token;
-                    run_selected = cell.selected;
+                    run_selected = selected;
                 }
-                run_text.push(cell.ch);
+                run_text.push_str(&cell.text);
             }
             flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
             let line = StyledLine::new(spans).with_alignment(Alignment::Left);
-            content_rows.push(clip_styled_line(&line, width));
+            content_rows.push(band_line(clip_styled_line(&line, inner_width)));
+        }
+        if viewport.show_below {
+            let hidden = total_rows.saturating_sub(viewport.scroll + viewport.capacity);
+            let suffix = if hidden == 1 { "" } else { "s" };
+            content_rows.push(band_line(indicator_line(
+                format!("  ↓ {hidden} more draft line{suffix}"),
+                &presentation.tokens.continuation,
+                inner_width,
+            )));
         }
         if content_rows.is_empty() {
-            // Extremely small frame: show the cursor alone at the current row.
             let prefix = if marker_row == 0 {
                 &prefix_text
             } else {
@@ -2042,19 +2448,24 @@ impl Composer {
             } else {
                 &presentation.tokens.continuation
             };
-            let line = StyledLine::new(vec![
-                Span::new(prefix.clone(), Token::new(token.clone())),
-                Span::new(
-                    cursor_glyph.clone(),
-                    Token::new(presentation.tokens.cursor.clone()),
-                ),
-            ]);
-            content_rows.push(clip_styled_line(&line, width));
+            let mut spans = Vec::new();
+            if !prefix.is_empty() {
+                spans.push(Span::new(prefix.clone(), Token::new(token.clone())));
+            }
+            spans.push(Span::new(
+                cursor_glyph.clone(),
+                Token::new(presentation.tokens.cursor.clone()),
+            ));
+            let line = StyledLine::new(spans);
+            content_rows.push(band_line(clip_styled_line(&line, inner_width)));
         }
 
         let cursor = ComposerCursor {
-            row: marker_row.saturating_sub(scroll),
-            column: prefix_width
+            row: marker_row
+                .saturating_sub(scroll)
+                .saturating_add(usize::from(viewport.show_above)),
+            column: left
+                .saturating_add(prefix_width)
                 .saturating_add(marker_column)
                 .min(width.saturating_sub(1)),
             absolute_row: marker_row,
@@ -2068,18 +2479,24 @@ impl Composer {
                 .selected
                 .unwrap_or(0)
                 .min(menu_total.saturating_sub(1));
-            let menu_scroll = if selected >= menu_budget {
-                selected + 1 - menu_budget
-            } else {
-                0
-            };
+            let menu_view = viewport_for(menu_total, selected, menu_budget);
+            if menu_view.show_above {
+                let hidden = menu_view.scroll;
+                let suffix = if hidden == 1 { "" } else { "s" };
+                menu_rows.push(band_line(indicator_line(
+                    format!("  ↑ {hidden} more suggestion{suffix}"),
+                    &presentation.tokens.menu_detail,
+                    inner_width,
+                )));
+            }
+            let menu_end = (menu_view.scroll + menu_view.capacity).min(menu_total);
             for (row_index, suggestion) in self
                 .menu
                 .suggestions
                 .iter()
                 .enumerate()
-                .skip(menu_scroll)
-                .take(menu_budget)
+                .skip(menu_view.scroll)
+                .take(menu_end.saturating_sub(menu_view.scroll))
             {
                 let selected_row = row_index == selected;
                 let marker = if selected_row {
@@ -2112,7 +2529,16 @@ impl Composer {
                     ));
                 }
                 let line = StyledLine::new(spans).with_alignment(Alignment::Left);
-                menu_rows.push(clip_styled_line(&line, width));
+                menu_rows.push(band_line(clip_styled_line(&line, inner_width)));
+            }
+            if menu_view.show_below {
+                let hidden = menu_total.saturating_sub(menu_view.scroll + menu_view.capacity);
+                let suffix = if hidden == 1 { "" } else { "s" };
+                menu_rows.push(band_line(indicator_line(
+                    format!("  ↓ {hidden} more suggestion{suffix}"),
+                    &presentation.tokens.menu_detail,
+                    inner_width,
+                )));
             }
         }
 
@@ -2123,20 +2549,41 @@ impl Composer {
             border_glyph
         };
         let border_line = || {
-            StyledLine::new(vec![Span::new(
+            let mut line = StyledLine::new(vec![Span::new(
                 border_glyph.repeat(width),
                 Token::new(presentation.tokens.border.clone()),
-            )])
+            )]);
+            if let Some(background) = &background {
+                line.background = Some(background.clone());
+            }
+            line
         };
         let (border_top, border_bottom) = if show_borders {
             (Some(border_line()), Some(border_line()))
         } else {
             (None, None)
         };
+        let blank_padding_line = {
+            let mut line = StyledLine::default();
+            line.padding = Padding {
+                top: 0,
+                right,
+                bottom: 0,
+                left,
+            };
+            if let Some(background) = &background {
+                line.background = Some(background.clone());
+            }
+            line
+        };
+        let padding_top = vec![blank_padding_line.clone(); top_pad];
+        let padding_bottom = vec![blank_padding_line; bottom_pad];
         ComposerFrame {
             border_top,
+            padding_top,
             content_rows,
             menu_rows,
+            padding_bottom,
             border_bottom,
             cursor: Some(cursor),
             scroll,

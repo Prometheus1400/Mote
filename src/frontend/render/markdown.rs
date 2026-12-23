@@ -262,7 +262,7 @@ fn parse_syntax_styles(
     Ok(())
 }
 
-/// Parse the display-only `markdown` style component choice object.
+/// Parse the display-only `markdown` UI hook choice object.
 ///
 /// The input carries semantic tokens/attributes only (no colors or ANSI).
 /// Missing fields keep the readable semantic defaults; malformed typed
@@ -271,7 +271,7 @@ fn parse_syntax_styles(
 pub fn parse_style_choices(value: &serde_json::Value) -> Result<MarkdownStyle, String> {
     let object = value
         .as_object()
-        .ok_or_else(|| "markdown style must be an object".to_string())?;
+        .ok_or_else(|| "markdown UI component must be an object".to_string())?;
     let mut style = MarkdownStyle::default();
     for (key, target) in [
         ("body", &mut style.body),

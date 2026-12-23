@@ -89,15 +89,15 @@ pub const ASSET_THEME_ROSE_PINE: BundledAsset = BundledAsset {
     relative_path: "ui/themes/rose-pine.luau",
     embedded: include_str!("../../bundled/ui/themes/rose-pine.luau"),
 };
-pub const ASSET_DEFAULT_STYLE: BundledAsset = BundledAsset {
-    owner: "bundled.style.default",
-    relative_path: "ui/styles/default/init.luau",
-    embedded: include_str!("../../bundled/ui/styles/default/init.luau"),
+pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
+    owner: "bundled.preset.default",
+    relative_path: "ui/presets/default/init.luau",
+    embedded: include_str!("../../bundled/ui/presets/default/init.luau"),
 };
 
 /// Every bundled asset. Context first, then the store, then UI defaults whose
 /// ordinary registration calls must run before user configuration selects a
-/// style or theme.
+/// UI hook or theme.
 pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_CONTEXT_MANAGER,
     ASSET_PROMPT_BUILDER,
@@ -111,7 +111,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_THEME_CATPPUCCIN,
     ASSET_THEME_TOKYO_NIGHT,
     ASSET_THEME_ROSE_PINE,
-    ASSET_DEFAULT_STYLE,
+    ASSET_DEFAULT_PRESET,
 ];
 
 /// Where bundled source comes from. The mode is fixed per
@@ -288,7 +288,7 @@ mod tests {
                 "bundled.theme.catppuccin",
                 "bundled.theme.tokyo-night",
                 "bundled.theme.rose-pine",
-                "bundled.style.default",
+                "bundled.preset.default",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());

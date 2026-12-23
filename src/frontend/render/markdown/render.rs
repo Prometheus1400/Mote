@@ -71,9 +71,12 @@ enum Inline {
 }
 
 fn parse_document(source: &str) -> Vec<Block> {
-    let events: Vec<Event<'static>> = Parser::new_ext(source, Options::ENABLE_TABLES)
-        .map(Event::into_static)
-        .collect();
+    let events: Vec<Event<'static>> = Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    )
+    .map(Event::into_static)
+    .collect();
     let mut index = 0usize;
     parse_blocks(&events, &mut index, |_| false)
 }

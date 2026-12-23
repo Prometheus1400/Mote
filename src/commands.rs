@@ -465,8 +465,8 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new(NEWLINE_KEY, "insert a newline (LF); Enter or CR submits"),
             HelpControl::new("alt+enter", "submit as a follow-up"),
             HelpControl::new("tab", "complete or move through an open menu"),
-            HelpControl::new("up", "previous item in an open menu"),
-            HelpControl::new("down", "next item in an open menu"),
+            HelpControl::new("up", "move up one line, or previous item in an open menu"),
+            HelpControl::new("down", "move down one line, or next item in an open menu"),
             HelpControl::new(
                 "escape",
                 "dismiss an open menu, otherwise cancel collection or clear the draft; never interrupts",
@@ -481,8 +481,8 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("delete", "delete at the cursor"),
             HelpControl::new("left", "move the cursor left"),
             HelpControl::new("right", "move the cursor right"),
-            HelpControl::new("home", "move to the start of the draft"),
-            HelpControl::new("end", "move to the end of the draft"),
+            HelpControl::new("home", "move to the start of the line"),
+            HelpControl::new("end", "move to the end of the line"),
         ],
         HelpFocus::View { .. } => vec![
             HelpControl::new(
@@ -530,11 +530,14 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("pagedown", "next page of models"),
             HelpControl::new("home", "first model"),
             HelpControl::new("end", "last model"),
-            HelpControl::new("enter", "select the model"),
+            HelpControl::new("enter", "save the selected model as default"),
             HelpControl::new("ctrl+s", "save the selected model as default"),
-            HelpControl::new("ctrl+p", "close the picker and cycle provider"),
-            HelpControl::new("escape", "cancel and restore the draft"),
-            HelpControl::new("ctrl+c", "cancel and restore the draft"),
+            HelpControl::new(
+                "ctrl+p",
+                "close the picker, cycle provider, and save as default",
+            ),
+            HelpControl::new("escape", "dismiss the picker and the submitted command"),
+            HelpControl::new("ctrl+c", "dismiss the picker and the submitted command"),
         ],
     }
 }

@@ -39,7 +39,9 @@ Usage:
     provider_probe.py --smoke [--timeout SECONDS] [BINARY]
 
 `--smoke` runs two isolated launches per scenario and additionally checks
-the startup line / readiness expectations in the stripped traces.
+fresh-editor prompt and readiness expectations, and that routine
+provider/session startup banners are absent from the stripped traces.
+Warnings and diagnostics remain allowed.
 """
 
 import argparse
@@ -74,7 +76,6 @@ ff = load_module("first_frame", os.path.join(HERE, "first_frame.py"))
 rp = load_module("release_probe", os.path.join(HERE, "release_probe.py"))
 
 Probe = ff.Probe
-MARKER = ff.MARKER
 CTRL_C = ff.CTRL_C
 SENTINEL = rp.SENTINEL
 TARGET_MS = 50.0
@@ -85,49 +86,42 @@ SCENARIOS = [
         "route": "scripted",
         "cache": "empty",
         "stalled": False,
-        "startup_tokens": ["offline scripted model", "mote: session s1"],
     },
     {
         "name": "scripted-warm",
         "route": "scripted",
         "cache": "warm",
         "stalled": False,
-        "startup_tokens": ["offline scripted model", "mote: session s1"],
     },
     {
         "name": "chatgpt-empty",
         "route": "chatgpt",
         "cache": "empty",
         "stalled": False,
-        "startup_tokens": ["provider chatgpt", "probe-account", "probe-model"],
     },
     {
         "name": "chatgpt-warm",
         "route": "chatgpt",
         "cache": "warm",
         "stalled": False,
-        "startup_tokens": ["provider chatgpt", "probe-account", "probe-model"],
     },
     {
         "name": "go-empty",
         "route": "opencode-go",
         "cache": "empty",
         "stalled": False,
-        "startup_tokens": ["provider opencode-go", "deepseek-v4.1-flash"],
     },
     {
         "name": "go-warm",
         "route": "opencode-go",
         "cache": "warm",
         "stalled": False,
-        "startup_tokens": ["provider opencode-go", "deepseek-v4.1-flash"],
     },
     {
         "name": "chatgpt-stalled",
         "route": "chatgpt",
         "cache": "empty",
         "stalled": True,
-        "startup_tokens": ["provider chatgpt", "probe-account", "probe-model"],
     },
 ]
 
@@ -245,7 +239,8 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
         "ready_marker_present": False,
         "prompt_seen": False,
         "sentinel_echoed": False,
-        "startup_seen": False,
+        "routine_banners": [],
+        "banners_absent": False,
         "exit_code": None,
         "killed": False,
         "trace_bytes": 0,
@@ -265,7 +260,7 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
     status = None
     killed = False
     try:
-        if probe.wait_for(MARKER, timeout):
+        if rp.wait_prompt_ready(probe, timeout):
             t_prompt = time.monotonic_ns()
             result["prompt_seen"] = True
             result["spawn_to_first_prompt_ms"] = round(
@@ -301,11 +296,12 @@ def run_one(binary_copy, tmp, scene, width, height, timeout,
     finally:
         text = ff.stripped(bytes(probe.buffer))
         result["trace_bytes"] = len(probe.buffer)
-        result["startup_seen"] = all(
-            token in text for token in scene["startup_tokens"])
-        if not result["startup_seen"]:
+        result["routine_banners"] = ff.routine_banner_lines(text)
+        result["banners_absent"] = not result["routine_banners"]
+        if not result["banners_absent"]:
             result["failures"].append(
-                "startup/provider line not visible in trace")
+                "routine startup banner visible: "
+                + ", ".join(result["routine_banners"]))
         try:
             result["ready_marker_present"] = os.path.exists(ready_file)
             if result["ready_marker_present"]:
@@ -360,7 +356,8 @@ def print_result(res):
     print(f"sentinel_echo_latency_ms: {res['sentinel_echo_latency_ms']}")
     print(f"spawn_to_ready_ms: {res['spawn_to_ready_ms']}")
     print(f"sentinel_echoed: {res['sentinel_echoed']}")
-    print(f"startup_seen: {res['startup_seen']}")
+    print(f"routine_banners: {res['routine_banners']}")
+    print(f"banners_absent: {res['banners_absent']}")
     print(f"exit_code: {res['exit_code']}")
     print(f"killed: {res['killed']}")
     print(f"trace_bytes: {res['trace_bytes']}")
@@ -525,8 +522,9 @@ def main(argv):
                     # Smoke checks every trace condition explicitly.
                     if not res["prompt_seen"]:
                         failures.append(f"{label}: smoke missing prompt")
-                    if not res["startup_seen"]:
-                        failures.append(f"{label}: smoke missing startup line")
+                    if not res["banners_absent"]:
+                        failures.append(
+                            f"{label}: smoke saw routine startup banner")
                     if scene["stalled"] and res["ready_marker_present"]:
                         failures.append(
                             f"{label}: smoke stalled discovery marked ready")

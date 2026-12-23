@@ -1,0 +1,697 @@
+//! Source-backed transcript replay for Phase 9B.
+//!
+//! The retained transcript is rendered from accepted session records (plus
+//! the committed streaming source prefix), not from previously wrapped rows.
+//! Reads run newest-to-oldest through the bounded page API and stop at the
+//! source-byte, page and display-row budgets. Older history remains available
+//! through the transcript viewer (`Ctrl-T`), which the leading notice names.
+//!
+//! The backward newest-tail policy and the leading notice reserve rows from
+//! the display-row cap are adapted from OpenAI Codex
+//! `codex-rs/tui/src/app/resize_reflow.rs` at commit
+//! `16dc7ef1e1e334790a685683969d64c4190d66e7` (Apache-2.0; attribution in
+//! `third_party/codex/NOTICE`). Local changes: reads Mote's paged `Record`
+//! source instead of `HistoryCell`s, accounts for retained source bytes and
+//! page reads, renders through Mote's Markdown/tool/group hooks, suppresses
+//! unresolved live calls in an active turn, and appends Mote-only lifecycle
+//! notices.
+
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::{
+    REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone, ReplayStats,
+    ReplayStream, TRANSCRIPT_REPLAY_PAGE_BUDGET, TRANSCRIPT_ROW_BUDGET,
+    TRANSCRIPT_SOURCE_BYTE_BUDGET, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
+    TranscriptReplay, bounded_suffix,
+};
+use crate::contracts::{Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
+use crate::extensions::host::Loaded;
+use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
+use crate::terminal::frontend::render::{
+    MessagePrefixes, apply_message_prefix, message_body_width, render_record_styled_with_style,
+    wrap_line,
+};
+use crate::terminal::frontend::session_port::SessionPort;
+use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens};
+use crate::terminal::frontend::tool_presentation::ToolHistorySummaryState;
+
+const OLDER_HISTORY_NOTICE: &str =
+    "Earlier messages are available — press Ctrl-T to view the full transcript";
+
+#[derive(Clone)]
+pub(super) struct ReplaySnapshot {
+    pub boundary: TranscriptBoundary,
+    pub width: usize,
+    pub active_turn: bool,
+    pub open_call_ids: HashSet<String>,
+    pub source_truncated: bool,
+    pub markdown_style: MarkdownStyle,
+    pub prefixes: MessagePrefixes,
+    pub committed_preview_source: String,
+    pub notices: Vec<ReplayNotice>,
+    pub streams: Vec<ReplayStream>,
+}
+
+type KeyedRows = (Pos, u8, u64, Vec<StyledLine>);
+
+pub(super) fn prepare_replay<P: SessionPort + 'static>(
+    port: Arc<P>,
+    host: Option<Arc<Loaded>>,
+    snapshot: ReplaySnapshot,
+) -> impl Future<Output = ResultOf<TranscriptReplay>> + Send + 'static {
+    async move {
+        let started = Instant::now();
+        let mut stats = ReplayStats::default();
+        let rows = replay_inner(port, host, &snapshot, &mut stats).await?;
+        stats.elapsed_nanos = started.elapsed().as_nanos() as u64;
+        Ok(TranscriptReplay {
+            boundary: snapshot.boundary.clone(),
+            rows,
+            stats,
+        })
+    }
+}
+
+async fn replay_inner<P: SessionPort + 'static>(
+    port: Arc<P>,
+    host: Option<Arc<Loaded>>,
+    snapshot: &ReplaySnapshot,
+    stats: &mut ReplayStats,
+) -> ResultOf<Vec<StyledLine>> {
+    let width = snapshot.width.max(1);
+    let boundary = &snapshot.boundary;
+
+    // The committed preview is the newest source; keep its tail within the
+    // same byte budget before spending the rest on accepted records. Core
+    // already bounds the captured snapshot before cloning; keep this sink
+    // boundary defensive for other callers.
+    let committed_source = bounded_suffix(
+        &snapshot.committed_preview_source,
+        TRANSCRIPT_SOURCE_BYTE_BUDGET,
+    );
+    let source_bytes = committed_source.len();
+    let mut retained_bytes = source_bytes;
+    let mut remaining = TRANSCRIPT_SOURCE_BYTE_BUDGET.saturating_sub(retained_bytes);
+    let mut history_truncated = snapshot.source_truncated
+        || committed_source.len() < snapshot.committed_preview_source.len();
+
+    // Discarded attempts have their own modest budget and count cap so a
+    // large abandoned stream cannot evict accepted history.
+    let mut selected_streams: Vec<(ReplayStream, String)> = Vec::new();
+    let mut stream_remaining = TRANSCRIPT_STREAM_BYTE_BUDGET;
+    let mut stream_retained_bytes = 0usize;
+    for stream in snapshot.streams.iter().rev() {
+        if stream.session != boundary.session {
+            continue;
+        }
+        if selected_streams.len() >= REPLAY_NOTICE_LIMIT || stream_remaining == 0 {
+            history_truncated = true;
+            break;
+        }
+        let text = bounded_suffix(&stream.source, stream_remaining);
+        if text.is_empty() {
+            history_truncated = true;
+            continue;
+        }
+        if text.len() < stream.source.len() {
+            history_truncated = true;
+        }
+        stream_remaining -= text.len();
+        stream_retained_bytes += text.len();
+        selected_streams.push((stream.clone(), text));
+    }
+    selected_streams.reverse();
+    if snapshot.notices.len().saturating_sub(REPLAY_NOTICE_LIMIT) > 0
+        || snapshot
+            .notices
+            .iter()
+            .map(|notice| notice.text.len())
+            .sum::<usize>()
+            > REPLAY_NOTICE_BYTE_BUDGET
+    {
+        history_truncated = true;
+    }
+    stats.peak_retained_bytes = retained_bytes + stream_retained_bytes;
+
+    let mut retained: BTreeMap<Pos, Record> = BTreeMap::new();
+    let mut cursor = boundary.through;
+    let mut exhausted = cursor == 0;
+    let mut stop = remaining == 0;
+    if stop && cursor > 0 {
+        history_truncated = true;
+    }
+
+    let capacity_rows = TRANSCRIPT_ROW_BUDGET;
+    let mut raw_rows: Vec<StyledLine> = Vec::new();
+    let mut rendered_count: Option<usize> = None;
+    let mut pages_to_fetch = 1usize;
+    let mut page_hint: Option<usize> = None;
+    let mut tool_summary = host.as_ref().map(|_| {
+        let mut summary = ToolHistorySummaryState::new();
+        summary.preserve_header_cache();
+        summary
+    });
+
+    loop {
+        if !stop && !exhausted && cursor > 0 && stats.pages_read < TRANSCRIPT_REPLAY_PAGE_BUDGET {
+            let mut windows = 0usize;
+            while windows < pages_to_fetch
+                && !stop
+                && !exhausted
+                && cursor > 0
+                && stats.pages_read < TRANSCRIPT_REPLAY_PAGE_BUDGET
+            {
+                let fetched =
+                    fetch_window(port.as_ref(), boundary, cursor, stats, &mut page_hint).await?;
+                windows += 1;
+                if fetched.page_budget_exhausted {
+                    history_truncated = true;
+                    stop = true;
+                    break;
+                }
+                for record in fetched.records.into_iter().rev() {
+                    if record.pos == 0
+                        || record.pos > boundary.through
+                        || record.pos > cursor
+                        || retained.contains_key(&record.pos)
+                    {
+                        continue;
+                    }
+                    let bytes = record_source_bytes(&record);
+                    if bytes > remaining {
+                        if retained.is_empty() {
+                            if let Some(fitted) = fit_record(record, remaining) {
+                                let used = record_source_bytes(&fitted);
+                                remaining -= used;
+                                retained_bytes += used;
+                                stats.peak_retained_bytes = stats
+                                    .peak_retained_bytes
+                                    .max(retained_bytes + stream_retained_bytes);
+                                retained.insert(fitted.pos, fitted);
+                            }
+                        }
+                        history_truncated = true;
+                        stop = true;
+                        break;
+                    }
+                    remaining -= bytes;
+                    retained_bytes += bytes;
+                    stats.peak_retained_bytes = stats
+                        .peak_retained_bytes
+                        .max(retained_bytes + stream_retained_bytes);
+                    retained.insert(record.pos, record);
+                }
+                cursor = fetched.next_cursor;
+                if cursor == 0 {
+                    exhausted = true;
+                }
+            }
+        }
+
+        if rendered_count != Some(retained.len()) || rendered_count.is_none() {
+            let records: Vec<Record> = retained.values().cloned().collect();
+            raw_rows = render_replay_rows(
+                snapshot,
+                &records,
+                &selected_streams,
+                &committed_source,
+                host.as_deref(),
+                tool_summary.as_mut(),
+            )
+            .await;
+            rendered_count = Some(retained.len());
+        }
+        stats.retained_records = retained.len();
+        stats.retained_source_bytes = retained_bytes + stream_retained_bytes;
+
+        // Stop pulling older records as soon as the current newest tail can
+        // fill the display budget. Dense outputs thus avoid laying out whole
+        // pages of older history that trimming would discard.
+        if raw_rows.len() >= capacity_rows && cursor > 0 && !exhausted {
+            history_truncated = true;
+            break;
+        }
+        if stop || exhausted || cursor == 0 {
+            if !exhausted && cursor > 0 {
+                history_truncated = true;
+            }
+            break;
+        }
+        if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+            history_truncated = true;
+            break;
+        }
+
+        // Estimate the next batch from measured rows per retained record so
+        // short/dense pages fill the tail without reading far past it.
+        let records = retained.len().max(1);
+        let average_rows = (raw_rows.len() / records).max(1);
+        let missing = capacity_rows.saturating_sub(raw_rows.len()).max(1);
+        let need_records = missing.div_ceil(average_rows).max(1);
+        let remaining_pages = TRANSCRIPT_REPLAY_PAGE_BUDGET.saturating_sub(stats.pages_read);
+        if remaining_pages == 0 {
+            history_truncated = true;
+            break;
+        }
+        pages_to_fetch = need_records
+            .div_ceil(MAX_PAGE_ENTRIES)
+            .clamp(1, remaining_pages);
+    }
+
+    stats.retained_records = retained.len();
+    stats.retained_source_bytes = retained_bytes + stream_retained_bytes;
+
+    let mut rebuilt = raw_rows;
+    if rebuilt.len() > TRANSCRIPT_ROW_BUDGET {
+        let drop = rebuilt.len() - TRANSCRIPT_ROW_BUDGET;
+        rebuilt.drain(..drop);
+        history_truncated = true;
+    }
+    if history_truncated && !rebuilt.is_empty() {
+        let notice = replay_notice_rows(
+            &ReplayNotice {
+                session: boundary.session.clone(),
+                after: 0,
+                order: u64::MAX,
+                text: OLDER_HISTORY_NOTICE.to_string(),
+                tone: ReplayNoticeTone::Muted,
+            },
+            width,
+        );
+        let available = TRANSCRIPT_ROW_BUDGET.saturating_sub(notice.len());
+        if available > 0 {
+            if rebuilt.len() > available {
+                let drop = rebuilt.len() - available;
+                rebuilt.drain(..drop);
+            }
+            let mut with_notice = notice;
+            with_notice.extend(rebuilt);
+            rebuilt = with_notice;
+        }
+    }
+    stats.rendered_rows = rebuilt.len();
+    stats.truncated = history_truncated;
+    Ok(rebuilt)
+}
+
+/// Fetch the contiguous accepted positions `window_start..=cursor` (wrapping
+/// any valid short/incomplete page via `next`) within the shared page budget.
+/// Missing, empty, gapped, reordered or prematurely-short pages fail the
+/// replay instead of producing a transcript with silently dropped records.
+async fn fetch_window<P: SessionPort>(
+    port: &P,
+    boundary: &TranscriptBoundary,
+    cursor: Pos,
+    stats: &mut ReplayStats,
+    page_hint: &mut Option<usize>,
+) -> ResultOf<WindowFetch> {
+    let window_span = page_hint
+        .unwrap_or(MAX_PAGE_ENTRIES)
+        .clamp(1, MAX_PAGE_ENTRIES);
+    let window_start = cursor.saturating_sub(window_span as Pos - 1).max(1);
+    let mut page_cursor = window_start;
+    let mut collected = Vec::new();
+    loop {
+        if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+            return Ok(WindowFetch {
+                records: Vec::new(),
+                next_cursor: cursor,
+                page_budget_exhausted: true,
+            });
+        }
+        let limit = (cursor.saturating_sub(page_cursor) as usize)
+            .saturating_add(1)
+            .clamp(1, MAX_PAGE_ENTRIES);
+        let page = port
+            .page(boundary.session.clone(), cursor, page_cursor, limit)
+            .await?;
+        stats.pages_read += 1;
+        stats.records_read += page.records.len();
+        let returned_len = page.records.len();
+        if page.records.is_empty() {
+            return Err(Fault::Read(format!(
+                "replay page at {page_cursor} was empty for target {cursor}"
+            )));
+        }
+        let mut expected = page_cursor;
+        for record in page.records {
+            if record.pos != expected || record.pos > cursor {
+                return Err(Fault::Read(format!(
+                    "replay page at {page_cursor} expected position {expected} through {cursor}, got {}",
+                    record.pos
+                )));
+            }
+            expected = expected.saturating_add(1);
+            collected.push(record);
+        }
+        let target_next = cursor.saturating_add(1);
+        match page.next {
+            None => {
+                if expected != target_next {
+                    return Err(Fault::Read(format!(
+                        "replay page at {page_cursor} ended at {} before {cursor}",
+                        expected.saturating_sub(1)
+                    )));
+                }
+                return Ok(WindowFetch {
+                    records: collected,
+                    next_cursor: window_start.saturating_sub(1),
+                    page_budget_exhausted: false,
+                });
+            }
+            Some(next) if next == expected && next <= target_next => {
+                if expected == target_next {
+                    return Ok(WindowFetch {
+                        records: collected,
+                        next_cursor: window_start.saturating_sub(1),
+                        page_budget_exhausted: false,
+                    });
+                }
+                // A valid short page may wrap via `next`, but when each page
+                // advances only a little and the remaining page budget cannot
+                // reach the newest target, switch to one-record newest-first
+                // reads so the retained tail stays the newest tail.
+                let remaining_pages =
+                    TRANSCRIPT_REPLAY_PAGE_BUDGET.saturating_sub(stats.pages_read);
+                let needed = target_next.saturating_sub(expected) as usize;
+                if returned_len < limit && *page_hint != Some(1) && needed > remaining_pages {
+                    *page_hint = Some(1);
+                    if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+                        return Ok(WindowFetch {
+                            records: Vec::new(),
+                            next_cursor: cursor,
+                            page_budget_exhausted: true,
+                        });
+                    }
+                    let newest = port
+                        .page(boundary.session.clone(), cursor, cursor, 1)
+                        .await?;
+                    stats.pages_read += 1;
+                    stats.records_read += newest.records.len();
+                    if newest.records.is_empty()
+                        || newest.records.iter().enumerate().any(|(index, record)| {
+                            record.pos != cursor.saturating_sub(index as Pos)
+                        })
+                        || newest
+                            .records
+                            .first()
+                            .is_none_or(|record| record.pos != cursor)
+                    {
+                        return Err(Fault::Read(format!(
+                            "replay newest page at {cursor} did not return the target record"
+                        )));
+                    }
+                    match newest.next {
+                        None => {
+                            if newest.records.len() != 1 {
+                                return Err(Fault::Read(format!(
+                                    "replay newest page at {cursor} returned an invalid length"
+                                )));
+                            }
+                        }
+                        Some(next) if newest.records.len() == 1 && next == cursor + 1 => {}
+                        Some(next) => {
+                            return Err(Fault::Read(format!(
+                                "replay newest page at {cursor} returned invalid next {next}"
+                            )));
+                        }
+                    }
+                    return Ok(WindowFetch {
+                        records: newest.records,
+                        next_cursor: cursor.saturating_sub(1),
+                        page_budget_exhausted: false,
+                    });
+                }
+                page_cursor = next;
+            }
+            Some(next) => {
+                return Err(Fault::Read(format!(
+                    "replay page at {page_cursor} returned invalid next {next} after {} for target {cursor}",
+                    expected.saturating_sub(1)
+                )));
+            }
+        }
+    }
+}
+
+struct WindowFetch {
+    records: Vec<Record>,
+    next_cursor: Pos,
+    page_budget_exhausted: bool,
+}
+async fn render_replay_rows(
+    snapshot: &ReplaySnapshot,
+    records: &[Record],
+    selected_streams: &[(ReplayStream, String)],
+    committed_source: &str,
+    host: Option<&Loaded>,
+    summary: Option<&mut ToolHistorySummaryState>,
+) -> Vec<StyledLine> {
+    let width = snapshot.width.max(1);
+    // Calls still open in the session live in the streaming/group tracker.
+    // Suppress only the trailing unresolved occurrence of an open call id;
+    // an earlier turn may have used the same id and already resolved it.
+    let suppressed =
+        unresolved_call_positions(records, snapshot.active_turn, &snapshot.open_call_ids);
+    let filtered_records: Vec<Record> = if suppressed.is_empty() {
+        records.to_vec()
+    } else {
+        records
+            .iter()
+            .map(|record| match &record.entry {
+                Entry::Assistant(reply) => {
+                    let mut filtered = reply.clone();
+                    let mut index = 0usize;
+                    filtered.calls.retain(|_| {
+                        let call_index = index;
+                        index += 1;
+                        !suppressed.contains(&(record.pos, call_index))
+                    });
+                    Record {
+                        pos: record.pos,
+                        entry: Entry::Assistant(filtered),
+                    }
+                }
+                _ => record.clone(),
+            })
+            .collect()
+    };
+
+    let mut rows_by_pos: BTreeMap<Pos, Vec<StyledLine>> = BTreeMap::new();
+    let mut tail_rows = Vec::new();
+    if let (Some(loaded), Some(summary)) = (host, summary) {
+        summary.clear_pending_calls();
+        let blocks = summary
+            .render_page_styled(
+                loaded,
+                &filtered_records,
+                width,
+                &snapshot.markdown_style,
+                &snapshot.prefixes,
+            )
+            .await;
+        for block in blocks {
+            rows_by_pos.insert(block.pos, block.rows);
+        }
+        if snapshot.active_turn {
+            // Pending calls belong to the live tracker, not historical rows.
+            let _ = summary.drain_pending_calls();
+        } else {
+            tail_rows = summary.finish_styled(loaded, width).await;
+        }
+    } else {
+        for record in &filtered_records {
+            rows_by_pos.insert(
+                record.pos,
+                render_record_styled_with_style(
+                    record,
+                    width,
+                    &snapshot.markdown_style,
+                    &snapshot.prefixes,
+                ),
+            );
+        }
+    }
+
+    let first_pos = records.first().map(|record| record.pos);
+    let last_pos = records.last().map(|record| record.pos).unwrap_or(0);
+    let mut events: Vec<KeyedRows> = Vec::new();
+    for record in records {
+        events.push((
+            record.pos,
+            0,
+            record.pos,
+            rows_by_pos.remove(&record.pos).unwrap_or_default(),
+        ));
+    }
+    for (stream, source) in selected_streams {
+        if stream.after > 0 {
+            match first_pos {
+                Some(first) if stream.after >= first => {}
+                _ => continue,
+            }
+        }
+        let body_width = message_body_width(width, &snapshot.prefixes.assistant);
+        let body = markdown::render(source, body_width, &snapshot.markdown_style);
+        let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
+        events.push((stream.after, 1, stream.order, lines));
+    }
+    for notice in &snapshot.notices {
+        if notice.session != snapshot.boundary.session {
+            continue;
+        }
+        if notice.after > 0 {
+            match first_pos {
+                Some(first) if notice.after >= first => {}
+                _ => continue,
+            }
+        }
+        events.push((
+            notice.after,
+            1,
+            notice.order,
+            replay_notice_rows(notice, width),
+        ));
+    }
+    if !tail_rows.is_empty() {
+        events.push((last_pos, 2, 0, tail_rows));
+    }
+    if !committed_source.is_empty() {
+        let body_width = message_body_width(width, &snapshot.prefixes.assistant);
+        let body = markdown::render(committed_source, body_width, &snapshot.markdown_style);
+        let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
+        events.push((Pos::MAX, 3, 0, lines));
+    }
+    events.sort_by_key(|(pos, kind, order, _)| (*pos, *kind, *order));
+
+    let mut rebuilt: Vec<StyledLine> = Vec::new();
+    for (_, _, _, rows) in events {
+        rebuilt.extend(rows);
+    }
+    rebuilt
+}
+
+fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
+    let token = match notice.tone {
+        ReplayNoticeTone::Plain => tokens::TEXT_PRIMARY,
+        ReplayNoticeTone::Muted => tokens::TEXT_MUTED,
+        ReplayNoticeTone::Warning => tokens::WARNING,
+    };
+    wrap_line(&notice.text, width.max(1))
+        .into_iter()
+        .map(|text| StyledLine::new(vec![Span::new(text, Token::new(token))]))
+        .collect()
+}
+
+fn unresolved_call_positions(
+    records: &[Record],
+    active_turn: bool,
+    open_call_ids: &HashSet<String>,
+) -> HashSet<(Pos, usize)> {
+    let mut pending: Vec<(String, Pos, usize)> = Vec::new();
+    for record in records {
+        match &record.entry {
+            Entry::Assistant(reply) => {
+                for (index, call) in reply.calls.iter().enumerate() {
+                    pending.push((call.id.clone(), record.pos, index));
+                }
+            }
+            Entry::Tool(outcome) => {
+                if let Some(index) = pending.iter().rposition(|(id, _, _)| id == &outcome.id) {
+                    pending.remove(index);
+                }
+            }
+            Entry::User(_) | Entry::Extension(_) => pending.clear(),
+        }
+    }
+    pending
+        .into_iter()
+        .filter(|(id, _, _)| active_turn || open_call_ids.contains(id))
+        .map(|(_, pos, index)| (pos, index))
+        .collect()
+}
+fn record_source_bytes(record: &Record) -> usize {
+    match &record.entry {
+        Entry::User(text) => text.len(),
+        Entry::Assistant(reply) => {
+            reply.text.len()
+                + reply
+                    .calls
+                    .iter()
+                    .map(|call| call.id.len() + call.name.len() + call.args.len())
+                    .sum::<usize>()
+        }
+        Entry::Tool(outcome) => {
+            outcome.id.len()
+                + outcome.content.len()
+                + outcome
+                    .children
+                    .iter()
+                    .map(|child| child.id.len() + child.name.len() + child.parent.len())
+                    .sum::<usize>()
+        }
+        Entry::Extension(extension) => {
+            extension.owner.len()
+                + extension.kind.len()
+                + serde_json::to_string(&extension.payload)
+                    .map(|payload| payload.len())
+                    .unwrap_or(0)
+        }
+    }
+}
+
+fn fit_record(mut record: Record, budget: usize) -> Option<Record> {
+    if budget == 0 {
+        return None;
+    }
+    if record_source_bytes(&record) <= budget {
+        return Some(record);
+    }
+    match &mut record.entry {
+        Entry::User(text) => {
+            *text = bounded_suffix(text, budget);
+        }
+        Entry::Assistant(reply) => {
+            let calls_bytes: usize = reply
+                .calls
+                .iter()
+                .map(|call| call.id.len() + call.name.len() + call.args.len())
+                .sum();
+            if calls_bytes >= budget {
+                reply.calls.clear();
+                reply.text = bounded_suffix(&reply.text, budget);
+            } else {
+                reply.text = bounded_suffix(&reply.text, budget - calls_bytes);
+            }
+        }
+        Entry::Tool(outcome) => {
+            let children_bytes: usize = outcome
+                .children
+                .iter()
+                .map(|child| child.id.len() + child.name.len() + child.parent.len())
+                .sum();
+            if outcome.id.len() + children_bytes >= budget {
+                outcome.children.clear();
+                let available = budget.saturating_sub(outcome.id.len());
+                outcome.content = bounded_suffix(&outcome.content, available);
+            } else {
+                let available = budget - outcome.id.len() - children_bytes;
+                outcome.content = bounded_suffix(&outcome.content, available);
+            }
+        }
+        Entry::Extension(extension) => {
+            let serialized = serde_json::to_string(&extension.payload).unwrap_or_default();
+            extension.payload = serde_json::Value::String(String::new());
+            let base = extension.owner.len() + extension.kind.len() + 2;
+            if base >= budget {
+                return None;
+            }
+            extension.payload =
+                serde_json::Value::String(bounded_suffix(&serialized, budget - base));
+        }
+    }
+    (record_source_bytes(&record) <= budget).then_some(record)
+}

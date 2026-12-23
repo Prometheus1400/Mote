@@ -136,6 +136,12 @@ impl MarkdownStream {
         self.state.committed_offset
     }
 
+    /// Source bytes through [`Self::committed_offset`], captured when
+    /// blocks were committed.
+    pub fn committed_source(&self) -> &str {
+        &self.state.committed_source
+    }
+
     /// Whether the cumulative source stopped matching the attempt after
     /// output had already been committed. A diverged stream is frozen until
     /// [`MarkdownStream::reset`].

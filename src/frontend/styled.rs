@@ -960,6 +960,70 @@ fn place_wrap_segment(
     }
 }
 
+fn place_overlong_word(glyphs: &[StyledGlyph], start: usize, end: usize, buffer: &mut WrapBuffer) {
+    if !buffer.current.is_empty() && buffer.has_text {
+        flush_wrap_row(buffer);
+    }
+    let mut position = start;
+    while position < end {
+        if buffer.current_width >= buffer.line_limit {
+            flush_wrap_row(buffer);
+        }
+        let mut fit_end = position;
+        let mut fit_width = 0usize;
+        let mut last_soft: Option<(usize, usize)> = None;
+        while fit_end < end {
+            let glyph_width = glyphs[fit_end].width;
+            let used = buffer.current_width + fit_width;
+            if used > 0 && used + glyph_width > buffer.line_limit {
+                break;
+            }
+            fit_width += glyph_width;
+            fit_end += 1;
+            if glyph_ends_soft_word_break(&glyphs[fit_end - 1]) {
+                last_soft = Some((fit_end, fit_width));
+            }
+            if buffer.current_width + fit_width >= buffer.line_limit {
+                break;
+            }
+        }
+        if fit_end == position {
+            flush_wrap_row(buffer);
+            continue;
+        }
+        let at_end = fit_end == end;
+        let break_at = if at_end {
+            end
+        } else {
+            match last_soft {
+                Some((soft_end, soft_width))
+                    if buffer.current_width + soft_width >= buffer.line_limit / 2 =>
+                {
+                    soft_end
+                }
+                _ => fit_end,
+            }
+        };
+        let break_width = if break_at == fit_end {
+            fit_width
+        } else {
+            glyphs[position..break_at]
+                .iter()
+                .map(|glyph| glyph.width)
+                .sum()
+        };
+        buffer
+            .current
+            .extend_from_slice(&glyphs[position..break_at]);
+        buffer.current_width += break_width;
+        buffer.has_text = true;
+        position = break_at;
+        if position < end {
+            flush_wrap_row(buffer);
+        }
+    }
+}
+
 /// Wrap a styled line to `width` columns, preserving span tokens,
 /// attributes, backgrounds, alignment and padding. Horizontal padding is
 /// part of `width`, so the wrapped content box is `width - left - right`.
@@ -1026,29 +1090,10 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
             .map(|glyph| glyph.text.as_str())
             .collect();
         let is_url = is_url_like_token(&word_text);
-        if is_url {
+        if is_url || word_width <= line_limit {
             place_wrap_segment(&glyphs, &mut buffer, word_start, word_end, word_width);
         } else {
-            let mut segment_start = word_start;
-            let mut segment_width = 0usize;
-            for (offset, glyph) in glyphs[word_start..word_end].iter().enumerate() {
-                segment_width += glyph.width;
-                if glyph_ends_soft_word_break(glyph) {
-                    let segment_end = word_start + offset + 1;
-                    place_wrap_segment(
-                        &glyphs,
-                        &mut buffer,
-                        segment_start,
-                        segment_end,
-                        segment_width,
-                    );
-                    segment_start = segment_end;
-                    segment_width = 0;
-                }
-            }
-            if segment_start < word_end {
-                place_wrap_segment(&glyphs, &mut buffer, segment_start, word_end, segment_width);
-            }
+            place_overlong_word(&glyphs, word_start, word_end, &mut buffer);
         }
         index = word_end;
     }
@@ -1271,9 +1316,57 @@ mod tests {
         )]);
         let rows: Vec<String> = wrap_styled_line(&soft, 10)
             .iter()
+            .map(|line| line.plain_text().trim_end_matches(' ').to_string())
+            .collect();
+        assert_eq!(rows, vec!["a", "foo-barbaz"]);
+    }
+
+    #[test]
+    fn keeps_fitting_words_intact_and_fills_rows_for_overlong_words() {
+        let line = StyledLine::new(vec![Span::new(
+            "open /login PgUp/PgDn",
+            Token::new(tokens::TEXT_PRIMARY),
+        )]);
+        let rows: Vec<String> = wrap_styled_line(&line, 10)
+            .iter()
+            .map(|line| line.plain_text().trim_end_matches(' ').to_string())
+            .collect();
+        assert_eq!(rows, vec!["open", "/login", "PgUp/PgDn"]);
+
+        let long = format!("L80-{}", "c".repeat(76));
+        let line = StyledLine::new(vec![Span::new(long, Token::new(tokens::TEXT_PRIMARY))]);
+        let rows: Vec<String> = wrap_styled_line(&line, 78)
+            .iter()
             .map(StyledLine::plain_text)
             .collect();
-        assert_eq!(rows, vec!["a foo-", "barbaz"]);
+        assert_eq!(
+            rows,
+            vec![format!("L80-{}", "c".repeat(74)), "cc".to_string()]
+        );
+    }
+
+    #[test]
+    fn overlong_words_respect_odd_widths_for_wide_and_mixed_glyphs() {
+        let cjk = StyledLine::new(vec![Span::new(
+            "中中中中",
+            Token::new(tokens::TEXT_PRIMARY),
+        )]);
+        let rows: Vec<String> = wrap_styled_line(&cjk, 3)
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect();
+        assert_eq!(rows, vec!["中", "中", "中", "中"]);
+
+        let mixed = StyledLine::new(vec![Span::new(
+            "abcdef中a",
+            Token::new(tokens::TEXT_PRIMARY),
+        )]);
+        let rows: Vec<String> = wrap_styled_line(&mixed, 3)
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect();
+        assert_eq!(rows, vec!["abc", "def", "中a"]);
+        assert_eq!(rows.concat(), "abcdef中a");
     }
 
     #[test]

@@ -27,10 +27,12 @@ Usage:
 
 `--smoke` is the separate trace-assertion run (short history only):
   * good widget plugin -> the stripped trace must show the widget's
-    rendered line (`probe-widget renders=...`) above the composer;
+    rendered line (`probe-widget renders=...`) above the composer, and
+    no routine provider/session startup banner or diagnostic;
   * bad setup plugin (setup raises `probe-bad-setup`) -> the trace
-    must show the startup line `mote: diagnostic: ...probe-bad-setup...`
-    that main prints before the terminal takes over.
+    must show the warning `mote: diagnostic: ...probe-bad-setup...`
+    that main prints before the terminal takes over, with no routine
+    provider/session startup banner.
 Plugin init uses the list-of-paths table format exercised by
 tests/terminal_controls.rs (`return { "./widget.luau" }`).
 
@@ -64,12 +66,15 @@ MARKER = ff.MARKER
 CTRL_C = ff.CTRL_C
 CURSOR = ff.CURSOR
 
-# Match the actual empty composer row (default user prefix plus editable
-# cursor), not just the cursor glyph: the glyph alone can appear in
-# replayed or plugin output before the prompt is ready.
-PROMPT_MARKER = f"› {CURSOR}"
+# Match the borderless empty composer row (caret plus placeholder), not
+# just the cursor glyph: the glyph alone can appear in replayed or plugin
+# output before the prompt is ready. The composer may put a space between
+# the caret and placeholder.
+PROMPT_MARKER = re.compile(
+    re.escape(CURSOR) + r" ?" + re.escape(ff.PLACEHOLDER))
 
-# One distinctive ASCII key is echoed immediately as "Q▌". A longer
+# One distinctive ASCII key is echoed immediately next to the composer
+# cursor. A longer
 # sentinel can be split across redraws by startup catch-up (or spinner
 # ticks), so its characters are no longer contiguous in the stripped
 # trace even though each key was accepted.
@@ -168,11 +173,11 @@ def scrubbed_env(tmp):
 
 
 def wait_prompt_ready(probe, timeout):
-    """Wait for the real empty composer row (prefix + editable cursor)
-    in the ANSI-stripped output."""
+    """Wait for the real empty composer row (caret + placeholder) in the
+    ANSI-stripped output."""
     end = time.monotonic() + timeout
     while True:
-        if PROMPT_MARKER in ff.stripped(bytes(probe.buffer)):
+        if PROMPT_MARKER.search(ff.stripped(bytes(probe.buffer))):
             return True
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -230,7 +235,8 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
               "spawn_to_sentinel_echo_ms": None,
               "sentinel_echoed": False,
               "widget_visible": False, "bad_setup_seen": False,
-              "diagnostics": [], "failures": [], "killed": False,
+              "routine_banners": [], "diagnostics": [],
+              "failures": [], "killed": False,
               "exit_status": None, "trace_bytes": 0}
     status = None
     killed = False
@@ -273,6 +279,11 @@ def run_one(binary_copy, tmp, entries, width, height, timeout,
         result["trace_bytes"] = len(probe.buffer)
         result["widget_visible"] = WIDGET_RE.search(text) is not None
         result["bad_setup_seen"] = BAD_SETUP_TOKEN in text
+        result["routine_banners"] = ff.routine_banner_lines(text)
+        if result["routine_banners"]:
+            result["failures"].append(
+                "routine startup banner visible: "
+                + ", ".join(result["routine_banners"]))
         result["diagnostics"] = diagnostic_lines(bytes(probe.buffer))
         if (result["failures"] or label.startswith("smoke")) and trace_dir:
             os.makedirs(trace_dir, exist_ok=True)
@@ -304,6 +315,7 @@ def print_result(res):
     print(f"sentinel_echoed: {res['sentinel_echoed']}")
     print(f"widget_visible: {res['widget_visible']}")
     print(f"bad_setup_seen: {res['bad_setup_seen']}")
+    print(f"routine_banners: {res['routine_banners']}")
     print(f"diagnostics: {' | '.join(res['diagnostics'])}")
     print(f"child_killed: {res['killed']}")
     print(f"exit_status: {res['exit_status']}")
@@ -390,15 +402,26 @@ def main(argv):
                 print_result(res)
                 failures.extend(f"smoke-{kind}: {f}"
                                 for f in res["failures"])
-            if not smoke["good"]["widget_visible"]:
+            good = smoke["good"]
+            if not good["widget_visible"]:
                 failures.append(
                     "smoke-good: widget line not visible in trace")
+            if good["diagnostics"] or good["bad_setup_seen"]:
+                failures.append(
+                    "smoke-good: unexpected diagnostic lines "
+                    f"{good['diagnostics']}")
+            if good["routine_banners"]:
+                failures.append(
+                    "smoke-good: routine startup banner visible")
             bad = smoke["bad"]
             if not bad["bad_setup_seen"] or not any(
                     BAD_SETUP_TOKEN in d for d in bad["diagnostics"]):
                 failures.append(
                     "smoke-bad: no mote diagnostic line carrying "
                     "probe-bad-setup in trace")
+            if bad["routine_banners"]:
+                failures.append(
+                    "smoke-bad: routine startup banner visible")
             for failure in failures:
                 print(f"failure: {failure}")
             print(f"temp_root: {tmp_root}{' (kept)' if opts.keep else ''}")

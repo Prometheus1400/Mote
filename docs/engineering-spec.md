@@ -1,6 +1,6 @@
 # Mote engineering specification
 
-**Engineering draft · 2026-12-21** · [Implementation plan](implementation-plan.md) · [Three architecture diagrams](design/diagrams.md) · [Code reuse and Rust crates](design/source-map.md) · [Decision records](decisions/README.md)
+**Engineering draft · 2026-12-23** · [Implementation plan](implementation-plan.md) · [Three architecture diagrams](design/diagrams.md) · [Code reuse and Rust crates](design/source-map.md) · [Decision records](decisions/README.md)
 
 Mote is a terminal coding agent you can change through Luau extensions. A user can replace editing behavior, the tools the model calls, or the way Mote remembers a long conversation without rebuilding Rust. Bundled behavior uses the same public contracts as user extensions.
 
@@ -135,6 +135,8 @@ A [Work Dock](research/extension-communication.md#open-work-dock-halfway-through
 The [frontend](design/frontend.md) receives a [snapshot and a subscription](decisions/0046-frontend-snapshot-and-subscription.md) in one operation. It requests transcript pages through the snapshot’s history position as needed. If [an edit finishes while history loads](design/frontend.md#an-edit-finishes-while-the-first-page-loads), the terminal receives the result once and matches it to the pending call.
 
 The frontend keeps unfinished text, active tool groups, widgets and the composer live. The [streaming policy](decisions/0047-streaming-markdown.md) lets a finished paragraph enter native scrollback while a table below it can still change width. If generation stops, the frontend discards the unfinished preview and marks any printed text as interrupted. Each retry starts with a fresh preview.
+
+[Phase 9](implementation/terminal-reflow.md) will rebuild retained terminal output on resize, successful plugin reload and confirmed theme changes. The frontend owns replay, including source offsets and interruptions that never became session entries. Reuse the session’s bounded reads and current presentation hooks. Do not rerun tools, models or setup, or advance session positions. Clearing native scrollback may remove pre-launch shell output from the pane.
 
 Only the successful assistant message enters history. A separate transcript viewer lays out retained entries on demand. In the [checklist example](research/terminal-rendering.md#follow-one-checklist-update), the live count advances to three while the earlier result still shows two. Opening the viewer never reruns tools.
 

@@ -22,7 +22,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0016. Continue loading extensions and block sessions missing a required component](0016-extension-load-failures.md) | Accepted |
 | [0017. Let Luau callbacks yield while waiting for Rust](0017-cooperative-luau-callbacks.md) | Accepted |
 | [0018. Give Rust responsibility for turn cancellation](0018-rust-owned-cancellation.md) | Accepted |
-| [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Accepted |
+| [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Partially superseded by [0081](0081-rebuildable-terminal-output.md) |
 | [0020. Keep tool groups live across model responses](0020-live-tool-groups.md) | Accepted |
 | [0021. Combine built-in components with custom styled lines](0021-components-and-styled-lines.md) | Accepted |
 | [0022. Scope UI actions to the focused component by default](0022-scoped-ui-actions.md) | Accepted |
@@ -84,6 +84,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0078. Rust calculates the request budget](0078-request-budget.md) | Accepted |
 | [0079. Collect prompt contributions once per agent step](0079-prompt-timing.md) | Accepted |
 | [0080. Keep unit and integration tests independent of live models](0080-offline-model-tests.md) | Accepted |
+| [0081. Rebuild native terminal output from transcript source](0081-rebuildable-terminal-output.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

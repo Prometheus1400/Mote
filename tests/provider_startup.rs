@@ -434,7 +434,7 @@ async fn provider_startup_probe() {
         )),
         _ => unreachable!(),
     };
-    let (model, resolver, model_alias, limits, provider_label) = match launch_key.clone() {
+    let (model, resolver, model_alias, limits) = match launch_key.clone() {
         Some(key) => {
             runtime.set_launch_override(true);
             let prepared = runtime
@@ -444,34 +444,18 @@ async fn provider_startup_probe() {
             if is_go {
                 ready.mark();
             }
-            let label = match &key.account {
-                Some(account) => format!(
-                    "provider {} account {} model {}",
-                    key.connection, account, key.model
-                ),
-                None => format!("provider {} model {}", key.connection, key.model),
-            };
             (
                 prepared.model,
                 prepared.resolver,
                 Some(key.model.clone()),
                 prepared.limits,
-                label,
             )
         }
         None => {
             let model: Arc<dyn Model> = Arc::new(ScriptedModel);
             let resolver: Arc<dyn ModelResolver> = Arc::new(ScriptedResolver);
             ready.mark();
-            (
-                model,
-                resolver,
-                None,
-                SCRIPTED_LIMITS,
-                "offline scripted model - no provider is configured; connect one with \
-                 /login or /models (replies are labeled (scripted) echoes)"
-                    .to_string(),
-            )
+            (model, resolver, None, SCRIPTED_LIMITS)
         }
     };
 
@@ -504,10 +488,8 @@ async fn provider_startup_probe() {
         panic!("resume probe session failed: {fault:?}");
     }
 
-    let mut startup_lines: Vec<String> = vec![format!("mote: {provider_label}")];
-    if let Some(id) = headless.session_id() {
-        startup_lines.push(format!("mote: session {id}"));
-    }
+    // Interactive startup omits routine provider and session banners.
+    let mut startup_lines: Vec<String> = Vec::new();
     let command_diagnostics = headless.command_diagnostics();
     for diagnostic in &command_diagnostics {
         startup_lines.push(format!("mote: command diagnostic: {diagnostic}"));

@@ -1,8 +1,10 @@
 row 00:
-  [fg=#4b5263 bg=default attrs=-] "────────────────────────────────────────────────────────────────────────────────"
+  [fg=default bg=#181825 attrs=-] "                                                                                "
 row 01:
-  [fg=#7aa2f7 bg=default attrs=-] "› ▌"
-  [fg=#e6e6e6 bg=default attrs=-] " "
-  [fg=#6b7280 bg=default attrs=-] "Write a message…"
+  [fg=default bg=#181825 attrs=-] " "
+  [fg=#cba6f7 bg=#181825 attrs=-] "▏"
+  [fg=#cdd6f4 bg=#181825 attrs=-] " "
+  [fg=#9399b2 bg=#181825 attrs=-] "Write a message…"
+  [fg=default bg=#181825 attrs=-] "                                                             "
 row 02:
-  [fg=#4b5263 bg=default attrs=-] "────────────────────────────────────────────────────────────────────────────────"
+  [fg=default bg=#181825 attrs=-] "                                                                                "

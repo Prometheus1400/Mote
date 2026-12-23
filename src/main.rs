@@ -774,7 +774,7 @@ async fn run() -> Result<(), String> {
             println!(
                 "no models listed yet — use /login for ChatGPT, or launch with \
                  `mote --connection api-key --model ID` (or anthropic) and refresh \
-                 choices with /models (Ctrl+S)"
+                 choices with /models (Enter)"
             );
         } else {
             for entry in entries {
@@ -925,6 +925,39 @@ async fn run() -> Result<(), String> {
     outcome
 }
 
+fn startup_lines(
+    headless: bool,
+    provider_label: &str,
+    session_id: Option<&str>,
+    command_diagnostics: &[String],
+    diagnostics: &[mote::extensions::host::Diagnostic],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if headless {
+        lines.push(format!("mote: {provider_label}"));
+        if let Some(id) = session_id {
+            lines.push(format!("mote: session {id} (resume with --session {id})"));
+        }
+    }
+    for diagnostic in command_diagnostics {
+        lines.push(format!("mote: command diagnostic: {diagnostic}"));
+    }
+    // Plugin setup/load warnings collected at VM open are not part
+    // of the registry diagnostics above; surface them here too.
+    // Registry messages routed into diagnostics() at VM open were
+    // already included above and are not repeated.
+    for diagnostic in diagnostics {
+        if command_diagnostics.contains(&diagnostic.message) {
+            continue;
+        }
+        match &diagnostic.owner {
+            Some(owner) => lines.push(format!("mote: diagnostic: {owner}: {}", diagnostic.message)),
+            None => lines.push(format!("mote: diagnostic: {}", diagnostic.message)),
+        }
+    }
+    lines
+}
+
 async fn open_and_run(
     headless: &Arc<PersistentHeadless>,
     cli: &Cli,
@@ -937,36 +970,19 @@ async fn open_and_run(
         PlannedSession::Resume(id) => headless.resume(id).await.map_err(format)?,
         PlannedSession::Create(id) => headless.create(id).await.map_err(format)?,
     };
-    // Startup lines (provider/session info, diagnostics). In
-    // headless mode they are printed directly. Interactively they
-    // are handed to the terminal instead: startup clears only the
-    // visible screen and homes the cursor, which would erase
-    // anything printed beforehand, so the terminal commits these
-    // lines to scrollback above the live prompt right after its
-    // anchor — visible rather than lost.
-    let mut startup_lines: Vec<String> = vec![format!("mote: {provider_label}")];
-    if let Some(id) = headless.session_id() {
-        startup_lines.push(format!("mote: session {id} (resume with --session {id})"));
-    }
-    let command_diagnostics = headless.command_diagnostics();
-    for diagnostic in &command_diagnostics {
-        startup_lines.push(format!("mote: command diagnostic: {diagnostic}"));
-    }
-    // Plugin setup/load warnings collected at VM open are not part
-    // of the registry diagnostics above; surface them here too.
-    // Registry messages routed into diagnostics() at VM open were
-    // already included above and are not repeated.
-    for diagnostic in headless.diagnostics() {
-        if command_diagnostics.contains(&diagnostic.message) {
-            continue;
-        }
-        match &diagnostic.owner {
-            Some(owner) => {
-                startup_lines.push(format!("mote: diagnostic: {owner}: {}", diagnostic.message))
-            }
-            None => startup_lines.push(format!("mote: diagnostic: {}", diagnostic.message)),
-        }
-    }
+    // Startup diagnostics. In headless mode routine provider/session
+    // banners are printed directly too. Interactively only warnings and
+    // errors are handed to the terminal: startup clears only the visible
+    // screen and homes the cursor, which would erase anything printed
+    // beforehand, so the terminal commits these lines to scrollback above
+    // the live prompt right after its anchor — visible rather than lost.
+    let startup_lines = startup_lines(
+        cli.headless,
+        provider_label,
+        headless.session_id().as_deref(),
+        &headless.command_diagnostics(),
+        &headless.diagnostics(),
+    );
     if cli.headless {
         for line in &startup_lines {
             eprintln!("{line}");
@@ -1005,6 +1021,50 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Cli, String> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
         cli.ok_or_else(|| "help requested".to_string())
+    }
+
+    #[test]
+    fn interactive_startup_omits_routine_banners_but_keeps_warnings_and_headless_labels() {
+        let command_diagnostics = vec!["ambiguous command owner".to_string()];
+        let diagnostics = vec![
+            mote::extensions::host::Diagnostic::new(None, "ambiguous command owner"),
+            mote::extensions::host::Diagnostic::new(
+                Some("plugin.example".to_string()),
+                "setup warning",
+            ),
+            mote::extensions::host::Diagnostic::new(None, "host warning"),
+        ];
+
+        assert_eq!(
+            startup_lines(
+                false,
+                "provider chatgpt model gpt-a",
+                Some("s1"),
+                &command_diagnostics,
+                &diagnostics,
+            ),
+            [
+                "mote: command diagnostic: ambiguous command owner",
+                "mote: diagnostic: plugin.example: setup warning",
+                "mote: diagnostic: host warning",
+            ]
+        );
+        assert_eq!(
+            startup_lines(
+                true,
+                "provider chatgpt model gpt-a",
+                Some("s1"),
+                &command_diagnostics,
+                &diagnostics,
+            ),
+            [
+                "mote: provider chatgpt model gpt-a",
+                "mote: session s1 (resume with --session s1)",
+                "mote: command diagnostic: ambiguous command owner",
+                "mote: diagnostic: plugin.example: setup warning",
+                "mote: diagnostic: host warning",
+            ]
+        );
     }
 
     #[test]
@@ -1551,7 +1611,7 @@ mod tests {
         }
 
         fn is_idle_prompt(line: &str) -> bool {
-            line.trim() == "› ▌ Write a message…"
+            line.trim() == "▏ Write a message…"
         }
 
         fn has_idle_status(trace: &Trace, status: &str) -> bool {
@@ -1560,6 +1620,31 @@ mod tests {
                     && entry.lines.iter().any(|line| line.trim() == status)
                     && entry.lines.iter().any(|line| is_idle_prompt(line))
             })
+        }
+
+        fn is_idle_live_frame(lines: &[String]) -> bool {
+            const SPINNER_GLYPHS: [char; 10] = [
+                '\u{280b}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}',
+                '\u{2827}', '\u{2807}', '\u{280f}',
+            ];
+            lines.iter().any(|line| is_idle_prompt(line))
+                && !lines
+                    .iter()
+                    .flat_map(|line| line.chars())
+                    .any(|ch| SPINNER_GLYPHS.contains(&ch))
+        }
+
+        fn has_idle_live_after_committed(trace: &Trace, committed: &str) -> bool {
+            let trace = trace.lock().unwrap();
+            let Some(committed_at) = trace.iter().rposition(|entry| {
+                entry.kind == WriteKind::Committed
+                    && entry.lines.iter().any(|line| line.contains(committed))
+            }) else {
+                return false;
+            };
+            trace[committed_at + 1..]
+                .iter()
+                .any(|entry| entry.kind == WriteKind::Live && is_idle_live_frame(&entry.lines))
         }
 
         async fn wait_trace(trace: &Trace, check: impl Fn(&Trace) -> bool) {
@@ -1656,8 +1741,7 @@ mod tests {
                 "validated turn completed, got {event:?}"
             );
             wait_trace(&running.trace, |trace| {
-                trace_has(trace, WriteKind::Committed, "validated reply")
-                    && has_idle_status(trace, "done")
+                has_idle_live_after_committed(trace, "validated reply")
             })
             .await;
             assert_eq!(h.transport.requests(), 1);

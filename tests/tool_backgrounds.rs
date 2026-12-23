@@ -1,6 +1,6 @@
-//! Tool header decoration coverage for Phase 8F. Styles provide semantic
-//! backgrounds and padding on their header line; Rust propagates that
-//! presentation over the Rust-owned detail rows without another callback.
+//! Tool header decoration coverage for Phase 8F. UI tool hooks provide
+//! semantic backgrounds and padding on their header line; Rust propagates
+//! that presentation over the Rust-owned detail rows without another callback.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::render::MessagePrefixes;
 use mote::terminal::frontend::render::markdown::MarkdownStyle;
 use mote::terminal::frontend::styled::{
-    DefaultPalette, Span, StyledLine, Token, layout_styled_line, tokens,
+    DefaultPalette, Padding, Span, StyledLine, Token, layout_styled_line, tokens,
 };
 use mote::terminal::frontend::tool_presentation::{
     PresentationLimits, ToolDetailLevel, ToolHistorySummaryState, ToolPresentation,
@@ -28,7 +28,7 @@ const UI_OWNERS: [&str; 5] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "bundled.style.default",
+    "bundled.preset.default",
 ];
 
 async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -39,7 +39,7 @@ async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
     Arc::new(
         host::load_with_home(None, specs, None)
             .await
-            .expect("tool background style fixture load"),
+            .expect("tool background UI fixture load"),
     )
 }
 
@@ -123,84 +123,95 @@ fn edit_fixture() -> (Call, Outcome) {
 }
 
 #[tokio::test]
-async fn default_summary_and_full_view_propagate_tool_background_and_padding() {
+async fn default_summary_and_full_view_render_compact_unboxed_tools() {
     let loaded = load_ui(None).await;
     let (ed, result) = edit_fixture();
     let records = turn_records(&ed, &result);
-    let success_background = TOOL_SUCCESS_BACKGROUND;
 
     let summary = summary_rows(&loaded, &records, 64).await;
-    assert!(
-        summary.iter().all(|line| !line.plain_text().is_empty()),
-        "compact summaries do not add top or bottom blank rows"
-    );
-    let header = summary
-        .iter()
-        .find(|line| line.plain_text().starts_with('✓'))
-        .expect("default header");
-    assert_eq!(background(header), Some(success_background));
-    assert_eq!(header.padding.left, 1);
-    assert_eq!(header.padding.right, 1);
-    let removed = summary
-        .iter()
-        .find(|line| line.plain_text() == "1 -old")
-        .expect("removed diff row");
-    assert_eq!(
-        background(removed),
-        Some(tokens::DIFF_REMOVED_BACKGROUND),
-        "explicit diff line backgrounds survive header propagation"
-    );
-    assert_eq!(removed.padding.left, 1);
-    assert_eq!(removed.padding.right, 1);
-    let added = summary
-        .iter()
-        .find(|line| line.plain_text() == "1 +new")
-        .expect("added diff row");
-    assert_eq!(background(added), Some(tokens::DIFF_ADDED_BACKGROUND));
-    assert_eq!(added.padding.left, 1);
-    let detail = summary
-        .iter()
-        .find(|line| line.plain_text().contains("Replaced 1 occurrence"))
-        .expect("bounded result row");
-    assert_eq!(
-        background(detail),
-        Some(success_background),
-        "plain detail rows inherit the header background"
-    );
-    assert_eq!(detail.padding.left, 1);
-    assert_eq!(detail.padding.right, 1);
-
     let full = full_rows(&loaded, &records, 64).await;
-    let first = full.first().expect("top padding row");
-    let last = full.last().expect("bottom padding row");
-    assert!(first.plain_text().is_empty());
-    assert!(last.plain_text().is_empty());
-    assert_eq!(background(first), Some(success_background));
-    assert_eq!(background(last), Some(success_background));
-    assert!(
-        full.iter().any(|line| line.plain_text().starts_with('✓')),
-        "header remains visible inside the padded full block"
-    );
-    for diff in [
-        tokens::DIFF_REMOVED_BACKGROUND,
-        tokens::DIFF_ADDED_BACKGROUND,
-    ] {
+    for (label, rows) in [("summary", &summary), ("full", &full)] {
+        assert_eq!(
+            rows.iter()
+                .filter(|line| line.plain_text().is_empty())
+                .count(),
+            1,
+            "{label}: only the grouping separator is blank; no boxed top/bottom padding"
+        );
         assert!(
-            full.iter().any(|line| background(line) == Some(diff)),
-            "full view preserves explicit diff background {diff}"
+            rows.first()
+                .is_some_and(|line| line.plain_text().is_empty()),
+            "{label}: grouping separator precedes the compact header"
+        );
+        assert!(
+            rows.last()
+                .is_some_and(|line| !line.plain_text().is_empty()),
+            "{label}: no bottom padding row"
+        );
+        assert!(
+            rows.iter().all(|line| {
+                line.padding.top == 0
+                    && line.padding.right == 0
+                    && line.padding.bottom == 0
+                    && line.padding.left <= 1
+            }),
+            "{label}: default tools add no vertical or right padding"
+        );
+        let header = rows
+            .iter()
+            .find(|line| line.plain_text().starts_with("▸ edit src/lib.rs"))
+            .expect("default header");
+        assert!(
+            header.plain_text().contains("+1 -1"),
+            "{label}: compact summary remains beside the header: {:?}",
+            header.plain_text()
+        );
+        assert_eq!(background(header), None, "{label}: header is unboxed");
+        assert_eq!(
+            (
+                header.padding.top,
+                header.padding.right,
+                header.padding.bottom,
+                header.padding.left,
+            ),
+            (0, 0, 0, 1),
+            "{label}: compact header reserves one leading cell"
+        );
+        let removed = rows
+            .iter()
+            .find(|line| line.plain_text() == "1 -old")
+            .expect("removed diff row");
+        assert_eq!(
+            background(removed),
+            Some(tokens::DIFF_REMOVED_BACKGROUND),
+            "{label}: explicit diff backgrounds remain"
+        );
+        let added = rows
+            .iter()
+            .find(|line| line.plain_text() == "1 +new")
+            .expect("added diff row");
+        assert_eq!(background(added), Some(tokens::DIFF_ADDED_BACKGROUND));
+        let detail = rows
+            .iter()
+            .find(|line| line.plain_text().contains("Replaced 1 occurrence"))
+            .expect("bounded result row");
+        assert_eq!(
+            background(detail),
+            None,
+            "{label}: plain detail rows are unboxed"
+        );
+        assert!(
+            rows.iter().all(|line| !matches!(
+                background(line),
+                Some(TOOL_PENDING_BACKGROUND | TOOL_SUCCESS_BACKGROUND | TOOL_ERROR_BACKGROUND)
+            )),
+            "{label}: default tools never apply row background tokens"
         );
     }
-    let plain_result = full
-        .iter()
-        .find(|line| line.plain_text().contains("Replaced 1 occurrence"))
-        .expect("full result row");
-    assert_eq!(background(plain_result), Some(success_background));
-    assert_eq!(plain_result.padding.left, 1);
-    assert_eq!(plain_result.padding.right, 1);
 }
 
 #[tokio::test]
-async fn grouped_summaries_stay_compact_without_vertical_padding_rows() {
+async fn grouped_summaries_separate_calls_without_boxing_rows() {
     let loaded = load_ui(None).await;
     let first = call("read-1", "read", json!({"path": "src/a.rs"}));
     let second = call("read-2", "read", json!({"path": "src/b.rs"}));
@@ -221,52 +232,56 @@ async fn grouped_summaries_stay_compact_without_vertical_padding_rows() {
     ];
 
     let rows = summary_rows(&loaded, &records, 64).await;
-    assert!(
-        rows.iter().all(|line| !line.plain_text().is_empty()),
-        "each compact summary keeps only its own header and detail rows"
+    let texts: Vec<String> = rows.iter().map(StyledLine::plain_text).collect();
+    assert_eq!(
+        texts.len(),
+        6,
+        "two compact calls produce header/detail rows: {texts:?}"
     );
-    let success = rows
-        .iter()
-        .find(|line| line.plain_text().starts_with("✓ read"))
-        .expect("success header");
-    let error = rows
-        .iter()
-        .find(|line| line.plain_text().starts_with("✗ read"))
-        .expect("error header");
-    assert_eq!(background(success), Some(TOOL_SUCCESS_BACKGROUND));
-    assert_eq!(background(error), Some(TOOL_ERROR_BACKGROUND));
-    let one = rows
-        .iter()
-        .find(|line| line.plain_text() == "one")
-        .expect("first result");
-    assert_eq!(background(one), Some(TOOL_SUCCESS_BACKGROUND));
-    let two = rows
-        .iter()
-        .find(|line| line.plain_text() == "two")
-        .expect("second result");
-    assert_eq!(background(two), Some(TOOL_ERROR_BACKGROUND));
+    assert_eq!(texts[0], "");
+    assert!(texts[1].starts_with("▸ read"), "{:?}", texts[1]);
+    assert_eq!(texts[2], "one");
+    assert_eq!(texts[3], "");
+    assert!(texts[4].starts_with("✗ read"), "{:?}", texts[4]);
+    assert_eq!(texts[5], "two");
+    assert!(
+        rows.iter().all(|line| line.background.is_none()),
+        "default tool rows are unboxed: {rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|line| {
+            line.padding.top == 0
+                && line.padding.right == 0
+                && line.padding.bottom == 0
+                && line.padding.left <= 1
+        }),
+        "default tool rows add no vertical or right padding: {rows:#?}"
+    );
+    assert_eq!(rows[0].padding, Default::default());
+    assert_eq!(rows[3].padding, Default::default());
+    for row in [1, 2, 4, 5] {
+        assert_eq!(rows[row].padding, Padding::new(0, 0, 0, 1));
+    }
+    assert_eq!(rows[1].spans[0].token, Token::new("text.muted"));
+    assert_eq!(rows[4].spans[0].token, Token::new("tool.error"));
 }
 
 const COUNTING_DECORATED_TOOLS: &str = r##"return { setup = function()
     local calls = 0
-    mote.register_style("quiet-tools", {
-        extends = "default",
-        tools = function(ctx)
-            calls = calls + 1
-            return {
-                spans = {
-                    { text = "CALL-" .. tostring(calls) .. " " .. (ctx.name or ""), token = "tool.name" },
-                },
-                background = "tool.pendingBackground",
-                padding = { left = 1, right = 1, top = 1, bottom = 1 },
-            }
-        end,
-    })
-    mote.style("quiet-tools")
+    mote.ui.tools(function(ctx)
+        calls = calls + 1
+        return {
+            spans = {
+                { text = "CALL-" .. tostring(calls) .. " " .. (ctx.name or ""), token = "tool.name" },
+            },
+            background = "tool.pendingBackground",
+            padding = { left = 1, right = 1, top = 1, bottom = 1 },
+        }
+    end)
 end }"##;
 
 #[tokio::test]
-async fn decoration_uses_one_header_callback_regardless_of_style_name() {
+async fn decoration_uses_one_header_callback_regardless_of_hook_source() {
     let loaded = load_ui(Some(("test.quiet-tools", COUNTING_DECORATED_TOOLS))).await;
     let read = call("read-1", "read", json!({"path": "src/main.rs"}));
     let result = outcome("read-1", Status::Succeeded, "alpha\nbeta\n");
@@ -281,7 +296,7 @@ async fn decoration_uses_one_header_callback_regardless_of_style_name() {
     assert!(
         rows.iter()
             .all(|line| !line.plain_text().contains("CALL-2")),
-        "detail propagation must not invoke the style callback again"
+        "detail propagation must not invoke the tools hook again"
     );
     let first = rows.first().unwrap();
     let last = rows.last().unwrap();
@@ -301,13 +316,9 @@ async fn decoration_uses_one_header_callback_regardless_of_style_name() {
 }
 
 const PLAIN_TOOLS: &str = r#"return { setup = function()
-    mote.register_style("plain-tools", {
-        extends = "default",
-        tools = function(_ctx)
-            return { spans = { { text = "PLAIN", token = "tool.name" } } }
-        end,
-    })
-    mote.style("plain-tools")
+    mote.ui.tools(function(_ctx)
+        return { spans = { { text = "PLAIN", token = "tool.name" } } }
+    end)
 end }"#;
 
 #[tokio::test]
@@ -335,17 +346,13 @@ async fn undecorated_header_leaves_full_detail_rows_unchanged() {
 }
 
 const DECORATED_SHORT_HEADER: &str = r##"return { setup = function()
-    mote.register_style("short-decorated", {
-        extends = "default",
-        tools = function(_ctx)
-            return {
-                spans = { { text = "H", token = "tool.name" } },
-                background = "tool.pendingBackground",
-                padding = { left = 1, right = 1, top = 1, bottom = 1 },
-            }
-        end,
-    })
-    mote.style("short-decorated")
+    mote.ui.tools(function(_ctx)
+        return {
+            spans = { { text = "H", token = "tool.name" } },
+            background = "tool.pendingBackground",
+            padding = { left = 1, right = 1, top = 1, bottom = 1 },
+        }
+    end)
 end }"##;
 
 #[tokio::test]
@@ -384,17 +391,13 @@ async fn inset_reserves_width_and_stays_safe_when_narrow_or_colorless() {
 }
 
 const HIGH_PADDING_TOOLS: &str = r##"return { setup = function()
-    mote.register_style("high-padding", {
-        extends = "default",
-        tools = function(_ctx)
-            return {
-                spans = { { text = "HEAD", token = "tool.name" } },
-                background = "tool.pendingBackground",
-                padding = { left = 99, right = 99, top = 99, bottom = 99 },
-            }
-        end,
-    })
-    mote.style("high-padding")
+    mote.ui.tools(function(_ctx)
+        return {
+            spans = { { text = "HEAD", token = "tool.name" } },
+            background = "tool.pendingBackground",
+            padding = { left = 99, right = 99, top = 99, bottom = 99 },
+        }
+    end)
 end }"##;
 
 #[tokio::test]
@@ -475,7 +478,7 @@ async fn default_shell_header_uses_exit_only_and_output_appears_once_as_detail()
     ] {
         let header = rows
             .iter()
-            .find(|line| line.plain_text().starts_with('✓'))
+            .find(|line| line.plain_text().starts_with('▸'))
             .expect("shell header");
         let header_text = header.plain_text();
         assert!(

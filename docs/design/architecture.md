@@ -1,6 +1,6 @@
 # Mote architecture
 
-Status: Draft component proposal · Updated: 2026-12-20
+Status: Draft component proposal · Updated: 2026-12-23
 
 Mote runs [one active session per process](../decisions/0072-session-extension-lifetime.md). The session runtime owns the conversation. The agent loop runs one step at a time. Rust coordinates execution and Luau extensions supply replaceable behavior. The [brief](../brief.md) explains why these boundaries matter for Mote.
 
@@ -92,7 +92,7 @@ Keep three representations distinct:
 - **Model context:** the input selected or derived for a particular model request, including external context representations.
 - **Rendered transcript.** The frontend provides a compact inline view and a separate detailed viewer over the same conversation.
 
-[Decision 0019](../decisions/0019-immutable-scrollback-and-transcript-viewer.md) keeps active tools, unfinished text, the composer and widgets live. Once stable rows enter native scrollback, their components leave routine rendering. A spinner tick should visit no committed entries. Mote leaves committed rows untouched even on resize.
+[Decision 0019](../decisions/0019-immutable-scrollback-and-transcript-viewer.md) keeps active tools, unfinished text, the composer and widgets live. Once stable rows enter native scrollback, their components leave routine rendering. A spinner tick should visit no committed entries. [Decision 0081](../decisions/0081-rebuildable-terminal-output.md) allows the frontend to rebuild retained output on resize, successful reload or theme confirmation. [Phase 9](../implementation/terminal-reflow.md) keeps that work out of the session runtime and tests the effects of clearing native scrollback.
 
 Under [Decision 0047](../decisions/0047-streaming-markdown.md), the [frontend](frontend.md#streaming-a-reply) prints stable blocks while later text remains live. A paragraph can enter scrollback while a table below it is still growing. If [generation fails during the table](frontend.md#streaming-a-reply), the paragraph stays visible with an interruption notice. The session records only the successful response.
 
