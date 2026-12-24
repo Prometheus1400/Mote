@@ -1494,6 +1494,8 @@ fn fit_horizontal_padding(left: usize, right: usize, width: usize) -> (usize, us
 
 const MAX_TOOL_GROUP_LINES: usize = 1000;
 const MAX_TOOL_GROUP_TEXT_BYTES: usize = 256 * 1024;
+const MAX_TOOL_DETAIL_LINES: usize = 10_000;
+const MAX_TOOL_DETAIL_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) async fn render_timed_tool_group(
     loaded: &Loaded,
@@ -1667,8 +1669,26 @@ impl ToolStyleCache {
         width: usize,
         limits: &PresentationLimits,
     ) -> Vec<StyledLine> {
+        self.render_tool_mode(loaded, tool, level, width, limits, false)
+            .await
+    }
+
+    async fn render_tool_mode(
+        &mut self,
+        loaded: &Loaded,
+        tool: &ToolPresentation,
+        level: ToolDetailLevel,
+        width: usize,
+        limits: &PresentationLimits,
+        raw: bool,
+    ) -> Vec<StyledLine> {
         let width = width.max(1);
-        let header = self.header_lines(loaded, tool).await;
+        let header = if raw {
+            let context = tool.header_context();
+            vec![fallback_header(tool, &context)]
+        } else {
+            self.header_lines(loaded, tool).await
+        };
         let mut decoration = header_decoration(&header);
         decoration.top = decoration.top.min(1);
         decoration.bottom = decoration.bottom.min(1);
@@ -1688,9 +1708,17 @@ impl ToolStyleCache {
         }
         let inset = decoration.left.saturating_add(decoration.right);
         let detail_width = width.saturating_sub(inset).max(1);
-        out.extend(
+        let body = if raw {
+            raw_detail_lines(tool, detail_width)
+        } else if level == ToolDetailLevel::Full {
+            self.custom_detail_lines(loaded, tool, detail_width)
+                .await
+                .unwrap_or_else(|| presentation_detail_lines(tool, level, detail_width, limits))
+        } else {
             presentation_detail_lines(tool, level, detail_width, limits)
-                .into_iter()
+        };
+        out.extend(
+            body.into_iter()
                 .map(|line| decoration.detail_line(line, width)),
         );
         if level == ToolDetailLevel::Full {
@@ -1698,6 +1726,111 @@ impl ToolStyleCache {
         }
         out
     }
+
+    async fn custom_detail_lines(
+        &self,
+        loaded: &Loaded,
+        tool: &ToolPresentation,
+        width: usize,
+    ) -> Option<Vec<StyledLine>> {
+        let context = group_context::tool_detail_context(tool, width);
+        for component in loaded.tool_detail_components(&tool.name) {
+            let value = match loaded
+                .invoke_ui_component(&component, vec![context.clone()], None)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    loaded.report_diagnostic(
+                        component.owner(),
+                        format!("ui.tool_detail callback failed: {error:?}"),
+                    );
+                    continue;
+                }
+            };
+            if value.is_null() {
+                continue;
+            }
+            let lines = match parse_ui_lines(&value) {
+                Ok(lines) => lines,
+                Err(error) => {
+                    loaded.report_diagnostic(
+                        component.owner(),
+                        format!("ui.tool_detail callback returned invalid data: {error}"),
+                    );
+                    continue;
+                }
+            };
+            let text_bytes = lines
+                .iter()
+                .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
+                .sum::<usize>();
+            if lines.len() > MAX_TOOL_DETAIL_LINES || text_bytes > MAX_TOOL_DETAIL_TEXT_BYTES {
+                loaded.report_diagnostic(component.owner(), format!("ui.tool_detail callback returned oversized output: {} lines, {text_bytes} bytes", lines.len()));
+                continue;
+            }
+            let mut body: Vec<StyledLine> = lines
+                .iter()
+                .flat_map(|line| wrap_styled_line(line, width.max(1)))
+                .collect();
+            append_child_lines(&mut body, &tool.children, width.max(1));
+            return Some(body);
+        }
+        None
+    }
+}
+
+fn raw_detail_lines(tool: &ToolPresentation, width: usize) -> Vec<StyledLine> {
+    let mut out = Vec::new();
+    out.extend(styled_content_lines(
+        "Recorded arguments:",
+        tokens::TEXT_MUTED,
+        None,
+        width,
+    ));
+    out.extend(styled_content_lines(
+        &tool.raw_args,
+        tokens::TOOL_ARGUMENT,
+        None,
+        width,
+    ));
+    if let Ok(args) = serde_json::from_str::<Value>(&tool.raw_args) {
+        out.extend(styled_content_lines(
+            "Parsed arguments:",
+            tokens::TEXT_MUTED,
+            None,
+            width,
+        ));
+        let pretty = serde_json::to_string_pretty(&args).unwrap_or_else(|_| args.to_string());
+        out.extend(styled_content_lines(
+            &pretty,
+            tokens::TOOL_ARGUMENT,
+            None,
+            width,
+        ));
+    }
+    out.extend(styled_content_lines(
+        "Recorded result:",
+        tokens::TEXT_MUTED,
+        None,
+        width,
+    ));
+    match tool.result.as_ref() {
+        Some(result) => out.extend(styled_content_lines(
+            &result.content,
+            tokens::TEXT_MUTED,
+            None,
+            width,
+        )),
+        None => out.extend(styled_content_lines(
+            "(no recorded result)",
+            tokens::TEXT_MUTED,
+            None,
+            width,
+        )),
+    }
+    append_child_lines(&mut out, &tool.children, width);
+    out
 }
 
 /// Rows for one recorded history entry, in recorded position order.
@@ -1851,6 +1984,7 @@ async fn render_tool_history_page(
     width: usize,
     markdown_style: &MarkdownStyle,
     prefixes: &MessagePrefixes,
+    raw: bool,
 ) -> Vec<ToolHistoryRecordRows> {
     let width = width.max(1);
     let limits = PresentationLimits::default();
@@ -1877,7 +2011,14 @@ async fn render_tool_history_page(
                     let tool = ToolPresentation::from_recorded(call, outcome);
                     rows.extend(
                         cache
-                            .render_tool(loaded, &tool, ToolDetailLevel::Full, width, &limits)
+                            .render_tool_mode(
+                                loaded,
+                                &tool,
+                                ToolDetailLevel::Full,
+                                width,
+                                &limits,
+                                raw,
+                            )
                             .await,
                     );
                 }
@@ -1911,6 +2052,7 @@ async fn render_tool_history_page(
 pub struct ToolHistoryViewer {
     headers: ToolStyleCache,
     page: Option<CachedToolHistoryPage>,
+    raw: bool,
 }
 
 struct CachedToolHistoryPage {
@@ -1919,11 +2061,19 @@ struct CachedToolHistoryPage {
     markdown_style: MarkdownStyle,
     prefixes: MessagePrefixes,
     blocks: Vec<ToolHistoryRecordRows>,
+    raw: bool,
 }
 
 impl ToolHistoryViewer {
     pub fn new() -> ToolHistoryViewer {
         ToolHistoryViewer::default()
+    }
+
+    pub fn set_raw(&mut self, raw: bool) {
+        if self.raw != raw {
+            self.raw = raw;
+            self.page = None;
+        }
     }
 
     pub async fn render_page_styled(
@@ -1943,6 +2093,7 @@ impl ToolHistoryViewer {
                 && page.width == width
                 && page.markdown_style == *markdown_style
                 && page.prefixes == *prefixes
+                && page.raw == self.raw
         });
         if reusable {
             return self
@@ -1966,6 +2117,7 @@ impl ToolHistoryViewer {
             width,
             markdown_style,
             prefixes,
+            self.raw,
         )
         .await;
         self.page = Some(CachedToolHistoryPage {
@@ -1974,6 +2126,7 @@ impl ToolHistoryViewer {
             markdown_style: markdown_style.clone(),
             prefixes: prefixes.clone(),
             blocks: blocks.clone(),
+            raw: self.raw,
         });
         blocks
     }
@@ -1997,6 +2150,7 @@ pub async fn render_tool_history_styled(
         width,
         markdown_style,
         prefixes,
+        false,
     )
     .await
 }

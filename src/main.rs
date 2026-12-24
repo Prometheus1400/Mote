@@ -20,6 +20,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clap::Parser;
 use mote::contracts::{
     CancelToken, DirectModel, DirectRequest, Entry, Event, Fault, InvokeOutcome, Limits, Message,
     Model, ModelAddress, ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request,
@@ -219,60 +220,100 @@ fn parse_cli() -> Result<Option<Cli>, String> {
     parse_cli_from(std::env::args().skip(1))
 }
 
+#[derive(Debug, Parser)]
+#[command(name = "mote", disable_version_flag = true, override_help = USAGE, args_override_self = true)]
+struct CliArgs {
+    #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "headless")]
+    interactive: bool,
+    #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "interactive")]
+    headless: bool,
+    #[arg(long, allow_hyphen_values = true)]
+    store: Option<PathBuf>,
+    #[arg(long, allow_hyphen_values = true)]
+    dir: Option<PathBuf>,
+    #[arg(long, allow_hyphen_values = true)]
+    init: Option<PathBuf>,
+    #[arg(long, allow_hyphen_values = true)]
+    home: Option<PathBuf>,
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "new")]
+    session: Option<String>,
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "session")]
+    new: Option<String>,
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "invoke")]
+    prompt: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    invoke: Option<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "invoke", action = clap::ArgAction::Append)]
+    arg: Vec<String>,
+    #[arg(long, allow_hyphen_values = true, action = clap::ArgAction::Append)]
+    mcp: Vec<String>,
+    #[arg(long, allow_hyphen_values = true, action = clap::ArgAction::Append)]
+    hide_tool: Vec<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "model")]
+    connection: Option<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "connection")]
+    model: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    login: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    account: Option<String>,
+    #[arg(long, alias = "models", action = clap::ArgAction::SetTrue)]
+    list_models: bool,
+}
+
 fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, String> {
+    let parsed = match CliArgs::try_parse_from(std::iter::once("mote".to_string()).chain(args)) {
+        Ok(parsed) => parsed,
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => return Ok(None),
+        Err(error) => {
+            let message = error.to_string();
+            let first_line = message.lines().next().unwrap_or("invalid arguments");
+            let message = match error.kind() {
+                clap::error::ErrorKind::UnknownArgument => first_line
+                    .split_once("unexpected argument '")
+                    .and_then(|(_, tail)| tail.split_once("' found"))
+                    .map(|(argument, _)| format!("unknown option {argument}"))
+                    .unwrap_or_else(|| first_line.to_string()),
+                _ if first_line.contains("value is required for '") => first_line
+                    .split_once("for '")
+                    .and_then(|(_, tail)| tail.split_once(" <"))
+                    .map(|(argument, _)| format!("{argument} needs a value"))
+                    .unwrap_or_else(|| first_line.to_string()),
+                _ => first_line.to_string(),
+            };
+            return Err(format!("{message}\n\n{USAGE}"));
+        }
+    };
     let mut cli = Cli {
-        store: PathBuf::from(".mote/store"),
-        dir: PathBuf::from("."),
+        store: parsed.store.unwrap_or_else(|| PathBuf::from(".mote/store")),
+        dir: parsed.dir.unwrap_or_else(|| PathBuf::from(".")),
+        init: parsed.init,
+        home: parsed.home,
+        session: parsed.session,
+        new: parsed.new,
+        headless: parsed.headless,
+        connection: parsed
+            .connection
+            .as_deref()
+            .map(ConnectionArg::parse)
+            .transpose()?,
+        model: parsed.model,
+        login: parsed.login,
+        account: parsed.account,
+        list_models: parsed.list_models,
+        prompt: parsed.prompt,
+        invoke: parsed.invoke,
+        invoke_args: parsed.arg,
+        hide_tools: parsed.hide_tool,
         ..Default::default()
     };
-    let mut args = args.peekable();
-    while let Some(arg) = args.next() {
-        let (flag, inline_value) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
-                (flag.to_string(), Some(value.to_string()))
-            }
-            _ => (arg, None),
-        };
-        let mut take_value = |name: &str| -> Result<String, String> {
-            if let Some(value) = inline_value.clone() {
-                return Ok(value);
-            }
-            args.next()
-                .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
-        };
-        match flag.as_str() {
-            "-h" | "--help" => return Ok(None),
-            "--interactive" => cli.headless = false,
-            "--headless" => cli.headless = true,
-            "--store" => cli.store = PathBuf::from(take_value("--store")?),
-            "--dir" => cli.dir = PathBuf::from(take_value("--dir")?),
-            "--init" => cli.init = Some(PathBuf::from(take_value("--init")?)),
-            "--home" => cli.home = Some(PathBuf::from(take_value("--home")?)),
-            "--session" => cli.session = Some(take_value("--session")?),
-            "--new" => cli.new = Some(take_value("--new")?),
-            "--prompt" => cli.prompt = Some(take_value("--prompt")?),
-            "--invoke" => cli.invoke = Some(take_value("--invoke")?),
-            "--arg" => cli.invoke_args.push(take_value("--arg")?),
-            "--mcp" => {
-                let value = take_value("--mcp")?;
-                let config = parse_mcp_spec(&value, &cli.mcp_servers)?;
-                cli.mcp_servers.push(config);
-            }
-            "--hide-tool" => {
-                let value = take_value("--hide-tool")?;
-                if value.trim().is_empty() {
-                    return Err(format!("--hide-tool needs a tool name\n\n{USAGE}"));
-                }
-                cli.hide_tools.push(value);
-            }
-            "--connection" => {
-                cli.connection = Some(ConnectionArg::parse(&take_value("--connection")?)?)
-            }
-            "--model" => cli.model = Some(take_value("--model")?),
-            "--login" => cli.login = Some(take_value("--login")?),
-            "--account" => cli.account = Some(take_value("--account")?),
-            "--list-models" | "--models" => cli.list_models = true,
-            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+    for value in parsed.mcp {
+        let config = parse_mcp_spec(&value, &cli.mcp_servers)?;
+        cli.mcp_servers.push(config);
+    }
+    for value in &cli.hide_tools {
+        if value.trim().is_empty() {
+            return Err(format!("--hide-tool needs a tool name\n\n{USAGE}"));
         }
     }
     if cli.prompt.is_some() && !cli.headless {
@@ -1021,6 +1062,47 @@ mod tests {
         assert_eq!(cli.model, None);
         assert_eq!(cli.login, None);
         assert_eq!(cli.account, None);
+        assert!(!cli.headless);
+    }
+
+    #[test]
+    fn clap_cli_preserves_help_alias_repeats_and_hyphenated_values() {
+        assert!(
+            parse_cli_from(["--help".to_string()].into_iter())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_cli_from(["--not-a-flag".to_string()].into_iter())
+                .unwrap_err()
+                .contains("unknown option --not-a-flag")
+        );
+        assert!(
+            parse_cli_from(["--prompt".to_string()].into_iter())
+                .unwrap_err()
+                .contains("--prompt needs a value")
+        );
+
+        let cli = parse(&["--headless", "--prompt", "-literal"]).unwrap();
+        assert_eq!(cli.prompt.as_deref(), Some("-literal"));
+        let cli = parse(&["--headless", "--prompt", "--interactive"]).unwrap();
+        assert_eq!(cli.prompt.as_deref(), Some("--interactive"));
+        let cli = parse(&[
+            "--headless",
+            "--arg",
+            "one",
+            "--arg",
+            "two",
+            "--invoke",
+            "run",
+        ])
+        .unwrap();
+        assert_eq!(cli.invoke_args, ["one", "two"]);
+        let cli = parse(&["--models"]).unwrap();
+        assert!(cli.list_models);
+        let cli = parse(&["--headless", "--interactive", "--headless"]).unwrap();
+        assert!(cli.headless);
+        let cli = parse(&["--headless", "--interactive"]).unwrap();
         assert!(!cli.headless);
     }
 

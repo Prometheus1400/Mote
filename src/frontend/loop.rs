@@ -422,7 +422,12 @@ async fn resolve_live_frame<S: OutputSink>(
     pointer_capture: &mut bool,
     lines: &[String],
 ) -> Result<Vec<StyledLine>, Fault> {
-    if bridge.has_host() && core.viewer().is_none() {
+    if core.viewer().is_some() {
+        return Ok(core
+            .take_styled_live()
+            .unwrap_or_else(|| crate::terminal::frontend::styled::from_plain_lines(lines)));
+    }
+    if bridge.has_host() {
         // Refresh only when dirty (or, inside `refresh`, when a turn
         // drives the spinner); then render the core frame with bridge
         // rows folded in. While idle and clean this is a recompute of
@@ -545,6 +550,7 @@ where
     // here so enable/disable is issued only on change, and so
     // every exit path can turn it back off.
     let mut pointer_capture = false;
+    let mut viewer_saved_pointer_capture: Option<bool> = None;
     // Session identity of the last attach, to reset view/tool
     // state on a switch (the first attach is `None` here).
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
@@ -1058,14 +1064,22 @@ where
                         // guessed from frame lengths.
                         bridge.note_drawn(sink.last_live_area());
                     }
-                    Effect::EnterViewer => sink
-                        .enter_viewer()
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::EnterViewer => {
+                        viewer_saved_pointer_capture = Some(pointer_capture);
+                        if !pointer_capture {
+                            sink.set_pointer_capture(true)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                            pointer_capture = true;
+                        }
+                        sink.enter_viewer()
+                            .map_err(|error| Fault::Read(error.to_string()))?;
+                    }
                     Effect::Viewer(lines) => {
                         let loaded = bridge.host().cloned();
                         let styled = match (loaded, core.viewer()) {
                             (Some(loaded), Some(viewer)) => {
                                 let records = viewer.records.clone();
+                                history_viewer.set_raw(viewer.raw);
                                 let blocks = history_viewer
                                     .render_page_styled(
                                         &loaded,
@@ -1090,9 +1104,16 @@ where
                         }
                         .map_err(|error| Fault::Read(error.to_string()))?;
                     }
-                    Effect::ExitViewer => sink
-                        .exit_viewer()
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::ExitViewer => {
+                        sink.exit_viewer()
+                            .map_err(|error| Fault::Read(error.to_string()))?;
+                        let restore = viewer_saved_pointer_capture.take().unwrap_or(false);
+                        if pointer_capture != restore {
+                            sink.set_pointer_capture(restore)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                            pointer_capture = restore;
+                        }
+                    }
                     Effect::Resize { width, height } => sink
                         .resize(width, height)
                         .map_err(|error| Fault::Read(error.to_string()))?,
@@ -1505,7 +1526,8 @@ where
                                 .strip_prefix('/')
                                 .and_then(|rest| rest.split_whitespace().next())
                                 == Some("theme");
-                        let effects = if core.provider_modal_active()
+                        let effects = if core.viewer().is_some()
+                            || core.provider_modal_active()
                             || is_provider_global_shortcut(&event)
                             || theme_command_submit
                         {
@@ -2640,6 +2662,52 @@ mod tests {
             return last
         end, { view = "dock" })
     end }"#;
+
+    #[tokio::test]
+    async fn loop_viewer_captures_mouse_restores_policy_and_never_commits_viewer_rows() {
+        async fn run(host: Option<Arc<crate::extensions::host::Loaded>>) -> Vec<bool> {
+            let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+            let capture = sink.pointer_capture_handle();
+            let trace = sink.trace_handle();
+            let mut initial = FakeState::default();
+            initial.host = host;
+            let state = Arc::new(StdMutex::new(initial));
+            let port = Arc::new(fake_port(&state, Vec::new()));
+            run_terminal(
+                port,
+                QueueInput::new([InputEvent::OpenViewer, InputEvent::Escape]),
+                sink,
+                Arc::new(ManualClock::new()),
+                LoopConfig::default(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                trace
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| entry.kind != WriteKind::Committed),
+                "opening and closing viewer must not write native scrollback"
+            );
+            capture.lock().unwrap().clone()
+        }
+
+        let calls = run(None).await;
+        assert_eq!(
+            calls,
+            [true, false],
+            "viewer captures and restores uncaptured state: {calls:?}"
+        );
+
+        let host = load_host(&[("capture.dock", CLICK_DOCK_SOURCE)]).await;
+        let calls = run(Some(host)).await;
+        assert_eq!(
+            calls,
+            [true, false],
+            "viewer preserves prior capture through close and terminal cleanup: {calls:?}"
+        );
+    }
 
     #[tokio::test]
     async fn loop_click_dispatches_pointer_target_at_nonzero_row() {

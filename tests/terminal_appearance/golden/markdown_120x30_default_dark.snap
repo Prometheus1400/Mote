@@ -1,5 +1,5 @@
 row 00:
-  [fg=#bac2de bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages"
+  [fg=#bac2de bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages, / page, n/N find, v custom"
 row 01:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 02:

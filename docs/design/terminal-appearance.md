@@ -89,6 +89,52 @@ Rust tracks [stable blocks](../decisions/0047-streaming-markdown.md) and passes 
 
 The Rust implementation adapts parts of [Codex’s TUI](https://github.com/openai/codex/tree/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/tui/src): word and URL wrapping, table and fence detection, streaming highlights and diff gutters. Mote keeps the output as semantic spans so the same rows can use different palettes. Source comments identify the adaptations; the [license](../../third_party/codex/LICENSE) and [notice](../../third_party/codex/NOTICE) accompany them.
 
+## Detailed tool rendering
+
+**Implemented · 2026-12-24.** Tools and UI extensions can render the body of a recorded tool in the transcript viewer without replacing its execution handler. The compact transcript still uses `mote.ui.tool_group`; `mote.ui.tools` supplies individual tool headers.
+
+A tool plugin registers its default body alongside its execution handler:
+
+```lua
+mote.register_tool_detail("inspect", function(ctx)
+    return { "Inspection result", ctx.result and ctx.result.content or "No recorded result" }
+end)
+```
+
+A preset or user configuration can override one tool's detailed body:
+
+```lua
+mote.ui.tool_detail("inspect", function(ctx)
+    return { { spans = { { text = ctx.result and ctx.result.content or "", token = "text.primary" } } } }
+end)
+```
+
+Callbacks receive the available width, call identity, status, complete recorded arguments, parsed input, result content and compact child identities. They return the usual UI lines or components; `nil` defers. Children carry only retained identities and statuses, not reconstructed output. See [the public Lua types](../../types/mote.lua) for the context fields.
+
+```mermaid
+flowchart LR
+    A[Recorded tool] --> B[Explicit UI override]
+    B -->|defer or failure| C[Selected tool owner's default]
+    C -->|defer or failure| D[Rust fallback]
+    B --> E[Validated body]
+    C --> E
+    D --> E
+    E --> F[Rust wrapping and viewer layout]
+```
+
+An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal bundled/plugin/user priority. The bundled preset registers native detail bodies through this same API. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
+
+### Viewer controls
+
+Open the alternate-screen viewer with **F2** or **Ctrl-T**. Mote scrolls the viewer itself; it does not append viewer rows to native terminal scrollback. Closing it restores the inline conversation.
+
+- **v** switches between custom detail rendering and raw recorded arguments/results. Raw mode bypasses custom headers and bodies.
+- **j/k**, arrow keys and the mouse wheel scroll; **Home/End** reach the loaded page's ends. **PgUp/PgDn** scroll within the page, then request adjacent history pages at the boundary.
+- **/** enters a case-insensitive search of the loaded page's rendered body; **Enter** applies it, **n/N** navigate matches, and **Esc** cancels search entry. Search does not scan unloaded session history.
+- **q/Esc** closes the viewer; **r** retries the current page read.
+
+Interactive expansion inside the main transcript is outside this contract.
+
 ## Configuring a look
 
 Set a palette in `init.lua`. A choice saved through `/theme` takes precedence over the palette named here.

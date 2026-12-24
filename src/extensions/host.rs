@@ -243,6 +243,40 @@ impl Loaded {
         &self.tool_defs
     }
 
+    /// Detail renderers for one exact tool name: the winning explicit UI
+    /// override first, followed by its selected tool owner's default. When
+    /// no extension owner was selected, the highest-ranked registered
+    /// default is used (ties resolve to the latest registration).
+    pub fn tool_detail_components(&self, name: &str) -> Vec<UiComponent> {
+        let mut components = Vec::with_capacity(2);
+        if let Some(selection) = self
+            .shared
+            .ui
+            .lock()
+            .unwrap()
+            .get(&tool_detail_ui_key(name))
+        {
+            components.push(selection.component.clone());
+        }
+
+        let defaults = self.shared.tool_detail_defaults.lock().unwrap();
+        let selected_owner = self.selected(&format!("tool.{name}"));
+        let default = match selected_owner {
+            Some(owner) => defaults
+                .iter()
+                .rev()
+                .find(|entry| entry.name == name && entry.owner == owner),
+            None => defaults
+                .iter()
+                .filter(|entry| entry.name == name)
+                .max_by_key(|entry| (entry.rank, entry.order)),
+        };
+        if let Some(default) = default {
+            components.push(default.component.clone());
+        }
+        components
+    }
+
     /// Committed `mote.register_command` registrations (live: commands
     /// registered from later callbacks are included). Command names are
     /// exclusive roles resolved by `crate::commands::CommandRegistry`,
@@ -797,6 +831,7 @@ struct PendingRegs {
     tool_checks: Vec<(String, Value)>,
     tool_filters: Vec<Value>,
     tool_defs: Vec<(String, String, Availability)>,
+    tool_detail_defaults: Vec<(String, Value, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
     views: Vec<(String, String, bool, Value)>,
@@ -1026,6 +1061,18 @@ struct UiSelection {
     order: u64,
 }
 
+struct ToolDetailDefault {
+    owner: String,
+    name: String,
+    component: UiComponent,
+    rank: UiRank,
+    order: u64,
+}
+
+fn tool_detail_ui_key(name: &str) -> String {
+    format!("tool_detail:{name}")
+}
+
 struct ListenerInfo {
     owner: String,
     event: String,
@@ -1068,6 +1115,7 @@ struct Shared {
     tool_checks: Mutex<Vec<ToolCheckRef>>,
     tool_filters: Mutex<Vec<ToolFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
+    tool_detail_defaults: Mutex<Vec<ToolDetailDefault>>,
     themes: Mutex<BTreeMap<String, ThemeRegistration>>,
     ui: Mutex<BTreeMap<String, UiSelection>>,
     selected_theme: Mutex<Option<String>>,
@@ -1113,6 +1161,7 @@ impl Shared {
             tool_checks: Mutex::new(Vec::new()),
             tool_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
+            tool_detail_defaults: Mutex::new(Vec::new()),
             themes: Mutex::new(BTreeMap::new()),
             ui: Mutex::new(BTreeMap::new()),
             selected_theme: Mutex::new(None),
@@ -1211,6 +1260,23 @@ impl Shared {
                 name,
                 schema,
                 availability,
+            });
+        }
+        for (name, value, rank) in pending.tool_detail_defaults {
+            let export = format!("tool-detail:{name}");
+            self.insert_function(owner, &export, value);
+            let mut defaults = self.tool_detail_defaults.lock().unwrap();
+            defaults.retain(|entry| !(entry.owner == owner && entry.name == name));
+            let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            defaults.push(ToolDetailDefault {
+                owner: owner.to_string(),
+                name,
+                component: UiComponent::Callback {
+                    owner: owner.to_string(),
+                    export,
+                },
+                rank,
+                order,
             });
         }
         for (role, owner) in pending.explicit {
@@ -1685,6 +1751,24 @@ impl PluginCtx {
                     &self.owner,
                     PendingRegs {
                         tool_filters: vec![value],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_tool_detail_default(&self, name: String, value: Value) {
+        let registration = (name, value, self.ui_rank);
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.tool_detail_defaults.push(registration),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        tool_detail_defaults: vec![registration],
                         ..PendingRegs::default()
                     },
                 );
@@ -2486,6 +2570,24 @@ fn make_mote_table(
     {
         let c = ctx.clone();
         mote.raw_set(
+            "register_tool_detail",
+            lua.create_function(move |_lua, (name, callback): (String, Value)| {
+                if name.trim().is_empty() {
+                    return Err(runtime_err("register_tool_detail: name must not be empty"));
+                }
+                if !matches!(&callback, Value::Function(_)) {
+                    return Err(runtime_err(
+                        "register_tool_detail: callback must be a function",
+                    ));
+                }
+                c.add_tool_detail_default(name, callback);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
             "register_tool",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
@@ -2807,6 +2909,24 @@ end"#,
                 })?,
             )?;
         }
+        {
+            let c = ctx.clone();
+            ui.raw_set(
+                "tool_detail",
+                lua.create_function(move |_lua, (name, callback): (String, Value)| {
+                    if name.trim().is_empty() {
+                        return Err(runtime_err("mote.ui.tool_detail: name must not be empty"));
+                    }
+                    let Value::Function(_) = callback else {
+                        return Err(runtime_err(
+                            "mote.ui.tool_detail: callback must be a function",
+                        ));
+                    };
+                    c.add_ui(tool_detail_ui_key(&name), callback)?;
+                    Ok(())
+                })?,
+            )?;
+        }
         ui.raw_set(
             "display_width",
             lua.create_function(|_lua, text: String| {
@@ -3022,6 +3142,76 @@ end"#,
                 }
                 mark_array(lua, &array)?;
                 Ok(array)
+            })?,
+        )?;
+        ui.raw_set(
+            "detail_diff_rows",
+            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
+                let width = ui_width(width, 0);
+                if width == 0 {
+                    return Ok(Value::Table(lua.create_table()?));
+                }
+                let json = lua_to_json(&value).map_err(runtime_err)?;
+                let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
+                    .map_err(runtime_err)?;
+                let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
+                    .into_iter()
+                    .map(|row| {
+                        use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
+                        let kind = match row.sign {
+                            '+' => DiffLineKind::Addition,
+                            '-' => DiffLineKind::Removal,
+                            _ => DiffLineKind::Context,
+                        };
+                        let text = row
+                            .spans
+                            .into_iter()
+                            .map(|span| span.text)
+                            .collect::<String>()
+                            .replace(
+                                '\t',
+                                crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
+                            );
+                        DiffRow {
+                            kind,
+                            sign: kind.gutter_sign(),
+                            old_line: (kind == DiffLineKind::Removal).then_some(row.number),
+                            new_line: (kind != DiffLineKind::Removal).then_some(row.number),
+                            text,
+                            text_token: kind.text_token(),
+                            background_token: kind.background_token(),
+                        }
+                    })
+                    .collect();
+                let mut lines =
+                    crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
+                        .into_iter()
+                        .flat_map(|line| {
+                            crate::terminal::frontend::styled::wrap_styled_line(&line, width)
+                        })
+                        .collect::<Vec<_>>();
+                for line in &mut lines {
+                    while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
+                        let Some(span) = line.spans.last_mut() else {
+                            break;
+                        };
+                        if span.text.is_empty() {
+                            line.spans.pop();
+                        } else if span
+                            .text
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_whitespace)
+                        {
+                            span.text.pop();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let serialized =
+                    serde_json::to_value(lines).map_err(|error| runtime_err(error.to_string()))?;
+                json_to_lua(lua, &serialized)
             })?,
         )?;
         ui.raw_set(
@@ -6136,6 +6326,197 @@ return {}
     }
 
     #[tokio::test]
+    async fn tool_detail_components_apply_ui_and_tool_owner_precedence() {
+        let bundled_default = r#"return { setup = function()
+            mote.register_tool("read", function() return "native" end)
+            mote.register_tool_detail("read", function() return "native detail" end)
+        end }"#;
+        let no_override = load(None, bundled(&[("bundled.native", bundled_default)]))
+            .await
+            .unwrap();
+        let components = no_override.tool_detail_components("read");
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].owner(), Some("bundled.native"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"mote.ui.tool_detail("read", function() return "explicit" end)"#,
+        );
+        let with_override = load(Some(&init), bundled(&[("bundled.native", bundled_default)]))
+            .await
+            .unwrap();
+        let components = with_override.tool_detail_components("read");
+        assert_eq!(components.len(), 2);
+        assert_eq!(components[0].owner(), Some("init"));
+        assert_eq!(components[1].owner(), Some("bundled.native"));
+    }
+
+    #[tokio::test]
+    async fn tool_detail_defaults_are_transactional_and_ranked_without_tool_owner() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "bad-detail",
+                    r#"return { setup = function()
+                        mote.register_tool_detail("mcp__failed_setup", function() return "leak" end)
+                        mote.ui.tool_detail("ui_failed_setup", function() return "leak" end)
+                        error("setup failed")
+                    end }"#,
+                ),
+                (
+                    "bundled.first",
+                    r#"return { setup = function()
+                        mote.register_tool_detail("mcp__inspect", function() return "first" end)
+                    end }"#,
+                ),
+                (
+                    "bundled.last",
+                    r#"return { setup = function()
+                        mote.register_tool_detail("mcp__inspect", function() return "last" end)
+                    end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            loaded
+                .tool_detail_components("mcp__failed_setup")
+                .is_empty()
+        );
+        assert!(loaded.tool_detail_components("ui_failed_setup").is_empty());
+        assert!(loaded.exports_of("bad-detail").is_empty());
+        assert_eq!(
+            loaded
+                .tool_detail_components("mcp__inspect")
+                .iter()
+                .map(UiComponent::owner)
+                .collect::<Vec<_>>(),
+            vec![Some("bundled.last")]
+        );
+        assert!(
+            loaded
+                .live_diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.owner.as_deref() == Some("bad-detail"))
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_detail_ui_rank_is_bundled_then_plugin_then_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "plugin.lua",
+            r#"return { setup = function()
+                mote.ui.tool_detail("mcp__rank", function() return "plugin" end)
+            end }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+                mote.ui.tool_detail("mcp__rank", function() return "inline" end)
+                return { { "./plugin.lua" } }
+            "#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[(
+                "bundled.rank",
+                r#"return { setup = function()
+                    mote.ui.tool_detail("mcp__rank", function() return "bundled" end)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let components = loaded.tool_detail_components("mcp__rank");
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].owner(), Some("init"));
+    }
+
+    #[tokio::test]
+    async fn runtime_tool_detail_registration_bumps_ui_revision() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "runtime-detail",
+                r#"return { setup = function()
+                    mote.provide("detail_probe", {
+                        register = function()
+                            mote.register_tool_detail("mcp__runtime", function() return "runtime" end)
+                        end,
+                    })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let revision = loaded.ui_revision();
+        call_ok(
+            &loaded,
+            "runtime-detail",
+            "detail_probe.register",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert!(loaded.ui_revision() > revision);
+        assert_eq!(
+            loaded.tool_detail_components("mcp__runtime")[0].owner(),
+            Some("runtime-detail")
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_detail_registration_rejects_blank_names_and_non_functions() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "invalid-detail",
+                r#"return { setup = function()
+                    pcall(mote.register_tool_detail, " ", function() end)
+                    pcall(mote.register_tool_detail, "mcp__bad", "not a function")
+                    pcall(mote.ui.tool_detail, "", function() end)
+                    pcall(mote.ui.tool_detail, "mcp__bad", false)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.tool_detail_components("mcp__bad").is_empty());
+        assert!(loaded.exports_of("invalid-detail").is_empty());
+    }
+
+    #[tokio::test]
+    async fn selected_tool_owner_without_detail_renderer_hides_other_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"mote.register_tool("read", function() return "replacement" end)"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[(
+                "bundled.native",
+                r#"return { setup = function()
+                    mote.register_tool("read", function() return "native" end)
+                    mote.register_tool_detail("read", function() return "native detail" end)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.selected("tool.read"), Some("init"));
+        assert!(loaded.tool_detail_components("read").is_empty());
+    }
+
+    #[tokio::test]
     async fn invalid_availability_fails_setup_and_leaks_nothing() {
         let loaded = load(
             None,
@@ -8224,6 +8605,75 @@ return {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ui_detail_diff_rows_preserve_wrapped_content_within_width() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "ui.detail-diff",
+                r#"return { setup = function()
+                    mote.provide("detail_diff", { probe = function()
+                        local rows = {
+                            { number = 1, sign = "+", text = "abcdefghijk" },
+                            { number = 2, sign = "-", text = "lmnopqrst" },
+                        }
+                        local lines = mote.ui.detail_diff_rows(rows, 8)
+                        assert(#lines > #rows)
+                        local content = ""
+                        for _, line in ipairs(lines) do
+                            assert(line.spans ~= nil)
+                            assert(mote.ui.spans_width(line.spans) <= 8)
+                            for _, span in ipairs(line.spans) do
+                                content = content .. span.text
+                            end
+                        end
+                        for _, char in ipairs({"a", "k", "l", "t"}) do
+                            assert(content:find(char, 1, true) ~= nil)
+                        end
+                        for _, width in ipairs({1, 2}) do
+                            local narrow = mote.ui.detail_diff_rows({
+                                { number = 1234, sign = "+", text = "abcdefgh" },
+                            }, width)
+                            for _, line in ipairs(narrow) do
+                                local line_text = ""
+                                for _, span in ipairs(line.spans) do line_text = line_text .. span.text end
+                                assert(mote.ui.spans_width(line.spans) <= width,
+                                    tostring(width) .. ":" .. line_text)
+                            end
+                        end
+                        local unicode = mote.ui.detail_diff_rows({
+                            { number = 1234, sign = "-", text = "界éabcdef" },
+                        }, 2)
+                        local unicode_content = ""
+                        for _, line in ipairs(unicode) do
+                            assert(mote.ui.spans_width(line.spans) <= 2)
+                            for _, span in ipairs(line.spans) do
+                                unicode_content = unicode_content .. span.text
+                            end
+                        end
+                        assert(unicode_content:find("界", 1, true) ~= nil)
+                        assert(unicode_content:find("é", 1, true) ~= nil)
+                        assert(#mote.ui.detail_diff_rows(rows, 0) == 0)
+                        return "ok"
+                    end })
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call_ok(
+                &loaded,
+                "ui.detail-diff",
+                "detail_diff.probe",
+                CallbackKind::Export,
+                vec![],
+            )
+            .await,
+            json!("ok")
+        );
     }
 
     #[tokio::test]

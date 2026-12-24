@@ -363,6 +363,50 @@ return function(mote, options)
         return { layout = layout, icon = override.icon, preview = base.preview, codemode = base.codemode, hide_successful = base.hide_successful }
     end
 
+    local function register_detail(name)
+        mote.register_tool_detail(name, function(ctx)
+            local chunks = {}
+            if name == "edit" and type(ctx.input) == "table" and type(ctx.input.diff) == "table" then
+                for _, line in ipairs(mote.ui.detail_diff_rows(ctx.input.diff, ctx.width)) do
+                    chunks[#chunks + 1] = line
+                end
+            elseif name == "write" and type(ctx.input) == "table" and type(ctx.input.content) == "string" then
+                local rows = {}
+                if ctx.input.content ~= "" then
+                    rows = mote.ui.split_span_lines({ { text = ctx.input.content, token = "diff.added" } })
+                    if string.sub(ctx.input.content, -1) == "\n" then table.remove(rows) end
+                end
+                for _, spans in ipairs(rows) do
+                    table.insert(spans, 1, { text = "+", token = "diff.added" })
+                    chunks[#chunks + 1] = { spans = spans }
+                end
+            elseif name == "codemode" and type(ctx.input) == "table" and type(ctx.input.code) == "string" then
+                chunks[#chunks + 1] = ctx.input.code
+            end
+            if type(ctx.result) == "table" and type(ctx.result.content) == "string" then
+                chunks[#chunks + 1] = ctx.result.content
+            end
+            local out = {}
+            for _, chunk in ipairs(chunks) do
+                if type(chunk) == "table" and chunk.spans ~= nil then
+                    out[#out + 1] = chunk
+                elseif chunk ~= "" then
+                    local rows = mote.ui.split_span_lines({ { text = chunk, token = "text.muted" } })
+                    if string.sub(chunk, -1) == "\n" then table.remove(rows) end
+                    for _, spans in ipairs(rows) do
+                        out[#out + 1] = { spans = spans }
+                    end
+                end
+            end
+            return out
+        end)
+    end
+    register_detail("read")
+    register_detail("edit")
+    register_detail("write")
+    register_detail("shell")
+    register_detail("codemode")
+
     local function render(ctx)
         local all_calls = type(ctx.calls) == "table" and ctx.calls or {}
         local calls = {}

@@ -321,6 +321,47 @@
 
 ---@alias MoteToolHandler fun(call: MoteToolExecutionContext): MoteOutcomeData|MoteJsonValue|nil
 
+---@class MoteToolDetailResult
+---@field content string
+
+---@class MoteToolDetailDiffRow
+---@field number number
+---@field sign string
+---@field text string
+
+---@class MoteToolDetailInput
+---@field path? string|nil
+---@field offset? number|nil
+---@field limit? number|nil
+---@field diff? MoteToolDetailDiffRow[]
+---@field content? string|nil
+---@field command? string|nil
+---@field code? string|nil
+---@field server? string
+---@field tool? string
+---@field arguments? MoteJsonValue
+
+---@class MoteToolDetailChild
+---@field call_id string
+---@field name string
+---@field parent string
+---@field kind MoteToolKind
+---@field status MoteToolStatus
+
+---@class MoteToolDetailContext
+---@field name string
+---@field call_id string
+---@field kind MoteToolKind
+---@field status MoteToolStatus
+---@field width number
+---@field raw_args string
+---@field args MoteJsonValue
+---@field input MoteToolDetailInput
+---@field result? MoteToolDetailResult
+---@field children MoteToolDetailChild[]
+
+---@alias MoteToolDetailRenderer fun(ctx: MoteToolDetailContext): MoteUiReturn
+
 ---@class MoteToolSpec
 ---@field name string
 ---@field execute? MoteToolHandler
@@ -1129,7 +1170,9 @@ function mote.store.io.close(handle) end
 
 ---@class MoteUiLine
 ---@field spans MoteStyledSpan[]
+---@field alignment? MoteTextAlignment
 ---@field padding? MotePadding
+---@field background? MoteSemanticToken
 ---@field tag? string
 
 ---@class MoteUiRowSpec
@@ -1216,6 +1259,12 @@ function mote.ui.fit_spans_right(left, right, width, options) end
 ---@param options? MoteUiDiffOptions
 ---@return MoteStyledSpan[][]
 function mote.ui.format_diff_rows(rows, width, options) end
+
+---Render full-width inline detail diff lines using Mote's native diff layout.
+---@param rows MoteToolDetailDiffRow[]
+---@param width number
+---@return MoteUiLine[]
+function mote.ui.detail_diff_rows(rows, width) end
 
 ---@param spec MoteUiRowSpec
 ---@param width number
@@ -1310,6 +1359,13 @@ function mote.tool_filter(callback) end
 ---@overload fun(name: string, execute: MoteToolHandler, schema?: string|MoteJsonObject): nil
 ---@overload fun(spec: MoteToolSpec): nil
 function mote.register_tool(name, execute) end
+
+---Register a default detailed renderer for this tool. The frontend invokes
+---it with recorded call/result data; returning nil defers to the next renderer.
+---@param name string
+---@param callback MoteToolDetailRenderer
+---@return nil
+function mote.register_tool_detail(name, callback) end
 
 ---@param name string
 ---@param handler MoteCommandHandler
@@ -1448,6 +1504,13 @@ function mote.ui.messages(registration) end
 ---@param registration MoteToolsRegistration
 ---@return nil
 function mote.ui.tools(registration) end
+
+---Register an explicit detailed-rendering override for one tool name.
+---Returning nil defers to the tool-owned renderer or generic fallback.
+---@param name string
+---@param callback MoteToolDetailRenderer
+---@return nil
+function mote.ui.tool_detail(name, callback) end
 
 ---@param registration MoteToolGroupRegistration
 ---@return nil

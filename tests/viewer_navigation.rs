@@ -311,6 +311,175 @@ fn drawn_previous_viewer_page_opens_at_actual_bottom() {
 }
 
 #[test]
+fn viewer_search_uses_rendered_current_page_and_escape_only_cancels_entry() {
+    use mote::terminal::frontend::input::{PointerInput, PointerKind};
+    let (mut core, token) = opened_viewer(120, 6);
+    let _ = core.on_page(
+        token,
+        Ok(Page {
+            records: vec![user(1, "source")],
+            next: Some(3),
+        }),
+    );
+    let body = actual_rows(8);
+    let _ = core.viewer_frame_styled(&body);
+
+    let _ = core.on_input(InputEvent::Char('/'));
+    let _ = core.on_input(InputEvent::Pointer(PointerInput {
+        column: 1,
+        row: 2,
+        kind: PointerKind::ScrollDown,
+    }));
+    assert_eq!(
+        core.viewer().unwrap().scroll,
+        3,
+        "wheel remains active during search entry"
+    );
+    for ch in "actual06".chars() {
+        let _ = core.on_input(InputEvent::Char(ch));
+    }
+    let frame = core.viewer_lines().join("\\n");
+    assert!(
+        frame.contains("page-local") && frame.contains("search: actual06"),
+        "{frame}"
+    );
+    let _ = core.on_input(InputEvent::Escape);
+    assert!(
+        core.viewer().is_some(),
+        "Esc cancels entry without closing viewer"
+    );
+    assert!(
+        !core
+            .viewer_lines()
+            .join("\\n")
+            .contains("page-local search: actual06")
+    );
+
+    let _ = core.on_input(InputEvent::Char('/'));
+    for ch in "actual06".chars() {
+        let _ = core.on_input(InputEvent::Char(ch));
+    }
+    let _ = core.on_input(InputEvent::Enter);
+    assert_eq!(core.viewer().unwrap().scroll, 5);
+    assert!(core.viewer_lines().join(" ").contains("page-local"));
+    let _ = core.on_input(InputEvent::Char('n'));
+    assert_eq!(
+        core.viewer().unwrap().scroll,
+        5,
+        "single match wraps to itself"
+    );
+    let _ = core.on_input(InputEvent::Char('j'));
+    assert_eq!(
+        core.viewer().unwrap().scroll,
+        6,
+        "search does not pin scroll"
+    );
+
+    let resized = core.on_input(InputEvent::Resize {
+        width: 120,
+        height: 8,
+    });
+    assert!(
+        resized
+            .iter()
+            .any(|effect| matches!(effect, Effect::Resize { height: 8, .. }))
+    );
+    let _ = core.on_input(InputEvent::Char('/'));
+    let effects = core.on_input(InputEvent::InterruptKey);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ExitViewer))
+    );
+    assert!(core.viewer().is_none(), "Ctrl-C closes during search entry");
+}
+
+#[test]
+fn plain_viewer_search_updates_on_page_change_and_empty_query_clears_matches() {
+    let (mut core, token) = opened_viewer(120, 6);
+    let _ = core.on_page(
+        token,
+        Ok(Page {
+            records: vec![user(1, &numbered_rows(20))],
+            next: Some(3),
+        }),
+    );
+
+    let _ = core.on_input(InputEvent::Char('/'));
+    for ch in "row20".chars() {
+        let _ = core.on_input(InputEvent::Char(ch));
+    }
+    let _ = core.on_input(InputEvent::Enter);
+    let initial_frame = core.viewer_lines().join(" ");
+    assert!(
+        initial_frame.contains("page-local") && initial_frame.contains("/row20/ (1/1)"),
+        "{initial_frame}"
+    );
+    let next = page_token(&core.on_input(InputEvent::PageDown)).expect("next page");
+    let changed_page = (1..=20)
+        .map(|row| format!("alt{row:02}"))
+        .chain(["different".to_string()])
+        .collect::<Vec<_>>()
+        .join("\\n");
+    let _ = core.on_page(
+        next,
+        Ok(Page {
+            records: vec![user(3, &changed_page)],
+            next: None,
+        }),
+    );
+    let frame = core.viewer_lines().join(" ");
+    assert!(
+        frame.contains("page-local") && frame.contains("/row20/ (0/0)"),
+        "{frame}"
+    );
+
+    let _ = core.on_input(InputEvent::Char('/'));
+    for ch in "different".chars() {
+        let _ = core.on_input(InputEvent::Char(ch));
+    }
+    let _ = core.on_input(InputEvent::Enter);
+    let _ = core.on_input(InputEvent::Char('j'));
+    let _ = core.on_input(InputEvent::Char('/'));
+    let _ = core.on_input(InputEvent::Enter);
+    let before_next = core.viewer().unwrap().scroll;
+    let _ = core.on_input(InputEvent::Char('n'));
+    assert_eq!(core.viewer().unwrap().scroll, before_next);
+    assert!(!core.viewer_lines().join(" ").contains("page-local /"));
+}
+
+#[test]
+fn viewer_wheel_home_end_and_raw_toggle_are_viewer_local() {
+    use mote::terminal::frontend::input::{PointerInput, PointerKind};
+    let (mut core, token) = opened_viewer(120, 6);
+    let _ = core.on_page(
+        token,
+        Ok(Page {
+            records: vec![user(1, "source")],
+            next: None,
+        }),
+    );
+    let body = actual_rows(20);
+    let _ = core.viewer_frame_styled(&body);
+    let _ = core.on_input(InputEvent::Pointer(PointerInput {
+        column: 1,
+        row: 2,
+        kind: PointerKind::ScrollDown,
+    }));
+    assert_eq!(core.viewer().unwrap().scroll, 3);
+    let _ = core.on_input(InputEvent::Char('v'));
+    assert!(core.viewer().unwrap().raw);
+    assert!(core.viewer_lines().join(" ").contains("v raw"));
+    let _ = core.on_input(InputEvent::End);
+    assert_eq!(core.viewer().unwrap().scroll, 15);
+    let _ = core.on_input(InputEvent::Home);
+    assert_eq!(core.viewer().unwrap().scroll, 0);
+    let _ = core.on_input(InputEvent::Char('v'));
+    assert!(!core.viewer().unwrap().raw);
+    assert!(core.viewer_lines().join(" ").contains("v custom"));
+}
+
+#[test]
 fn drawn_viewer_body_is_reclamped_on_height_resize() {
     let (mut core, token) = opened_viewer(120, 6);
     let _ = core.on_page(

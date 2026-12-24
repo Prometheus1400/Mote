@@ -34,6 +34,42 @@ struct GroupDiffRow {
 }
 
 /// Bounded structured context for one recorded tool call in a tool group.
+pub(super) fn tool_detail_context(tool: &ToolPresentation, width: usize) -> Value {
+    let args = serde_json::from_str::<Value>(&tool.raw_args).unwrap_or(Value::Null);
+    let input = match &tool.input {
+        ToolInput::Read { path, range } => {
+            serde_json::json!({"path": path, "offset": range.and_then(|range| range.offset), "limit": range.and_then(|range| range.limit)})
+        }
+        ToolInput::Edit { path, diff } => {
+            serde_json::json!({"path": path, "diff": diff.as_ref().map(|diff| diff.rows.iter().map(|row| serde_json::json!({"number": row.new_line.or(row.old_line).unwrap_or(0), "sign": row.sign.to_string(), "text": row.text})).collect::<Vec<_>>()).unwrap_or_default()})
+        }
+        ToolInput::Write { path, content } => serde_json::json!({"path": path, "content": content}),
+        ToolInput::Shell { command } => serde_json::json!({"command": command}),
+        ToolInput::CodeMode { code } => serde_json::json!({"code": code}),
+        ToolInput::Mcp {
+            server,
+            tool,
+            arguments,
+        } => serde_json::json!({"server": server, "tool": tool, "arguments": arguments}),
+        ToolInput::Generic { arguments } => serde_json::json!({"arguments": arguments}),
+    };
+    serde_json::json!({
+        "name": tool.name,
+        "call_id": tool.call_id,
+        "kind": kind_name(tool.kind),
+        "status": tool.state.style_status(),
+        "width": width.max(1),
+        "raw_args": tool.raw_args,
+        "args": args,
+        "input": input,
+        "result": tool.result.as_ref().map(|result| serde_json::json!({"content": result.content})),
+        "children": tool.children.iter().map(|child| serde_json::json!({
+            "call_id": child.call_id, "name": child.name, "parent": child.parent,
+            "kind": kind_name(child.kind), "status": child.state.style_status()
+        })).collect::<Vec<_>>(),
+    })
+}
+
 pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
     let summary = tool.summary();
     let limits = PresentationLimits::default();

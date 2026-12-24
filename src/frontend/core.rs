@@ -162,6 +162,12 @@ pub struct ViewerState {
     pub error: Option<String>,
     pub loading: bool,
     pub scroll: usize,
+    pub raw: bool,
+    search_entry: Option<String>,
+    search_query: Option<String>,
+    search_matches: Vec<usize>,
+    search_index: Option<usize>,
+    rendered_body: Vec<StyledLine>,
 }
 
 struct ViewerLayout {
@@ -1085,6 +1091,7 @@ impl TerminalCore {
                 None => Vec::new(),
             }
         } else {
+            self.update_viewer_body(&body, true);
             match self.viewer_layout(&body) {
                 Some(layout) => {
                     self.store_viewer_metrics(&layout);
@@ -3197,6 +3204,12 @@ impl TerminalCore {
             error: None,
             loading: true,
             scroll: 0,
+            raw: false,
+            search_entry: None,
+            search_query: None,
+            search_matches: Vec::new(),
+            search_index: None,
+            rendered_body: Vec::new(),
         });
         self.bump_viewer_revision();
         vec![
@@ -3226,9 +3239,113 @@ impl TerminalCore {
     }
 
     fn on_viewer_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if let Some(mut query) = self
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.search_entry.clone())
+        {
+            match input {
+                InputEvent::InterruptKey => return self.close_viewer(),
+                InputEvent::Resize { width, height } => {
+                    let previous_width = self.width;
+                    self.width = width.max(1);
+                    self.height = height.max(1);
+                    if self.viewer_actual_body && self.width == previous_width {
+                        self.recompute_viewer_metrics_for_height();
+                    }
+                    return vec![
+                        Effect::Resize {
+                            width: self.width,
+                            height: self.height,
+                        },
+                        self.emit_viewer(),
+                    ];
+                }
+                InputEvent::Pointer(pointer) => match pointer.kind {
+                    crate::terminal::frontend::input::PointerKind::ScrollUp => {
+                        return self.scroll_viewer(-3);
+                    }
+                    crate::terminal::frontend::input::PointerKind::ScrollDown => {
+                        return self.scroll_viewer(3);
+                    }
+                    _ => return Vec::new(),
+                },
+                InputEvent::Escape => {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        viewer.search_entry = None;
+                    }
+                    return vec![self.emit_viewer()];
+                }
+                InputEvent::Enter => {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        viewer.search_entry = None;
+                        if query.is_empty() {
+                            viewer.search_query = None;
+                            viewer.search_matches.clear();
+                            viewer.search_index = None;
+                        } else {
+                            viewer.search_query = Some(query.clone());
+                            viewer.search_matches =
+                                Self::viewer_matches(&viewer.rendered_body, &query);
+                            viewer.search_index = (!viewer.search_matches.is_empty()).then_some(0);
+                            if let Some(index) = viewer.search_matches.first().copied() {
+                                viewer.scroll = index;
+                            }
+                        }
+                    }
+                    return vec![self.emit_viewer()];
+                }
+                InputEvent::Backspace => {
+                    query.pop();
+                }
+                InputEvent::Char(ch) => query.push(ch),
+                InputEvent::Paste(text) => query.push_str(&text),
+                _ => return Vec::new(),
+            }
+            if let Some(viewer) = self.viewer.as_mut() {
+                viewer.search_entry = Some(query);
+            }
+            return vec![self.emit_viewer()];
+        }
         match input {
             InputEvent::Escape | InputEvent::InterruptKey => self.close_viewer(),
             InputEvent::Char('q') => self.close_viewer(),
+            InputEvent::Char('/') => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.search_entry = Some(String::new());
+                }
+                vec![self.emit_viewer()]
+            }
+            InputEvent::Char('v') => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.raw = !viewer.raw;
+                }
+                vec![self.emit_viewer()]
+            }
+            InputEvent::Char('n') => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    let len = viewer.search_matches.len();
+                    if len > 0 {
+                        let current = viewer.search_index.unwrap_or(0);
+                        let next = (current + 1) % len;
+                        viewer.search_index = Some(next);
+                        viewer.scroll = viewer.search_matches[next];
+                    }
+                }
+                vec![self.emit_viewer()]
+            }
+            InputEvent::Char('N') => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    let len = viewer.search_matches.len();
+                    if len > 0 {
+                        let current = viewer.search_index.unwrap_or(0);
+                        let next = (current + len - 1) % len;
+                        viewer.search_index = Some(next);
+                        viewer.scroll = viewer.search_matches[next];
+                    }
+                }
+                vec![self.emit_viewer()]
+            }
             InputEvent::Char('r') => {
                 self.viewer_pending_page_down = false;
                 self.viewer_reveal_bottom = false;
@@ -3247,6 +3364,26 @@ impl TerminalCore {
                 self.bump_viewer_revision();
                 vec![Effect::Page(token), self.emit_viewer()]
             }
+            InputEvent::Home => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.scroll = 0;
+                }
+                vec![self.emit_viewer()]
+            }
+            InputEvent::End => {
+                let Some((_, max_scroll)) = self.viewer_scroll_metrics() else {
+                    return Vec::new();
+                };
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.scroll = max_scroll;
+                }
+                vec![self.emit_viewer()]
+            }
+            InputEvent::Pointer(pointer) => match pointer.kind {
+                crate::terminal::frontend::input::PointerKind::ScrollUp => self.scroll_viewer(-3),
+                crate::terminal::frontend::input::PointerKind::ScrollDown => self.scroll_viewer(3),
+                _ => Vec::new(),
+            },
             InputEvent::Char('j') | InputEvent::Down => {
                 if let Some(viewer) = self.viewer.as_mut() {
                     viewer.scroll = viewer.scroll.saturating_add(1);
@@ -3396,19 +3533,79 @@ impl TerminalCore {
         Some((layout.viewport, layout.max_scroll))
     }
 
+    fn viewer_matches(body: &[StyledLine], query: &str) -> Vec<usize> {
+        let needle = query.to_lowercase();
+        body.iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                line.plain_text()
+                    .to_lowercase()
+                    .contains(&needle)
+                    .then_some(index)
+            })
+            .collect()
+    }
+
+    fn update_viewer_body(&mut self, body: &[StyledLine], reanchor_on_change: bool) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let body_changed = viewer.rendered_body != body;
+        viewer.rendered_body = body.to_vec();
+        let Some(query) = viewer.search_query.as_ref() else {
+            return;
+        };
+        viewer.search_matches = Self::viewer_matches(body, query);
+        if viewer.search_matches.is_empty() {
+            viewer.search_index = None;
+        } else {
+            let index = viewer
+                .search_index
+                .unwrap_or(0)
+                .min(viewer.search_matches.len() - 1);
+            viewer.search_index = Some(index);
+            if body_changed && reanchor_on_change {
+                viewer.scroll = viewer.search_matches[index];
+            }
+        }
+    }
+
+    fn scroll_viewer(&mut self, delta: isize) -> Vec<Effect> {
+        let Some((_, max_scroll)) = self.viewer_scroll_metrics() else {
+            return Vec::new();
+        };
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.scroll = if delta < 0 {
+                viewer.scroll.saturating_sub(delta.unsigned_abs())
+            } else {
+                viewer.scroll.saturating_add(delta as usize).min(max_scroll)
+            };
+        }
+        vec![self.emit_viewer()]
+    }
+
     fn viewer_header(&self, viewer: &ViewerState) -> Vec<StyledLine> {
         let session = viewer
             .session
             .clone()
             .unwrap_or_else(|| "(in-memory)".to_string());
-        let header = StyledLine::new(vec![Span::new(
-            format!(
-                "[viewer #{id}] session {session} through {through} — q/Esc close, r retry, PgUp/PgDn pages",
-                id = viewer.id,
-                through = viewer.through,
-            ),
-            Token::new(tokens::TEXT_SECONDARY),
-        )]);
+        let mut text = format!(
+            "[viewer #{}] session {} through {} — q/Esc close, r retry, PgUp/PgDn pages, / page, n/N find, v {}",
+            viewer.id,
+            session,
+            viewer.through,
+            if viewer.raw { "raw" } else { "custom" }
+        );
+        if let Some(entry) = &viewer.search_entry {
+            text.push_str(&format!(" — page-local search: {entry}"));
+        } else if let Some(query) = &viewer.search_query {
+            text.push_str(&format!(
+                " — page-local /{query}/ ({}/{})",
+                viewer.search_index.map(|i| i + 1).unwrap_or(0),
+                viewer.search_matches.len()
+            ));
+        }
+        let header = StyledLine::new(vec![Span::new(text, Token::new(tokens::TEXT_SECONDARY))]);
         let max_rows = (self.height as usize).max(1);
         let mut header = styled::wrap_styled_line(&header, self.width());
         header.truncate(max_rows);
@@ -3515,6 +3712,10 @@ impl TerminalCore {
         };
         self.viewer_actual_body = true;
         self.store_viewer_metrics(&layout);
+        self.update_viewer_body(body, true);
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.scroll = viewer.scroll.min(layout.max_scroll);
+        }
         let scroll = match self.viewer.as_mut() {
             Some(viewer) => {
                 viewer.scroll = viewer.scroll.min(layout.max_scroll);
