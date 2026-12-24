@@ -190,6 +190,7 @@
 ---@field confirmed number
 
 ---@class MoteOpenedSession
+---@field legacy_jsonl? boolean
 ---@field descriptor MoteSessionDescriptor
 
 ---@class MoteForkRequest
@@ -278,6 +279,7 @@
 ---@field open? fun(id: string): MoteOpenedSession
 ---@field read? fun(id: string, first: number, last: number): MotePageData
 ---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor
+---@field latest? fun(id: string, through: number, owner: string, key: string): MoteRecordData|nil Newest extension with this top-level payload key through the given position.
 ---@field fork_metadata? fun(parent: string, through: number): MoteForkMetadata[]
 ---@field append? fun(record: MoteRecordData): number
 
@@ -1068,6 +1070,32 @@ mote.model = {}
 ---@param request MoteModelRequest
 ---@return MoteReplyData
 function mote.model.request(request) end
+
+---@class MoteSqliteDb
+local MoteSqliteDb = {}
+---@param sql string
+---@param params? any[]
+---@return integer affected_rows
+function MoteSqliteDb:execute(sql, params) end
+---@param sql string
+---@param params? any[]
+---@return table[] rows
+function MoteSqliteDb:query(sql, params) end
+---@param sql string
+---@param params? any[]
+---@return table|nil row
+function MoteSqliteDb:query_one(sql, params) end
+---@param steps {sql:string, params?:any[], expect_changes?:integer}[]
+---@return integer[] affected_rows
+function MoteSqliteDb:transaction(steps) end
+function MoteSqliteDb:close() end
+
+---@class MoteSqliteApi
+mote.sqlite = {}
+mote.sqlite.NULL = {}
+---@param relative_filename string|`absolute path`
+---@return MoteSqliteDb
+function mote.sqlite.open(relative_filename) end
 
 ---@class MoteStoreApi
 mote.store = {}

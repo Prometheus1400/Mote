@@ -237,7 +237,11 @@ impl Fixture {
         )
         .unwrap();
         let init = plugins.join("init.lua");
-        std::fs::write(&init, "return { \"./noop.lua\" }\n").unwrap();
+        std::fs::write(
+            &init,
+            "return {{name='bundled.store',opts={backend='jsonl'}}, \"./noop.lua\" }\n",
+        )
+        .unwrap();
         let mut text = String::new();
         text.push_str(
             &json!({

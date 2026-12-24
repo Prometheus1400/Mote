@@ -2,6 +2,9 @@
 //! replaceable `mote.ui.startup`, fresh-vs-resumed eligibility, dismissal and
 //! latch behavior, width/height safety, and full composer band padding.
 
+#[path = "support/jsonl.rs"]
+mod jsonl;
+
 use std::{
     collections::VecDeque,
     future::Future,
@@ -31,6 +34,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const DEADLOCK: Duration = Duration::from_secs(20);
+
 const FRESH_MARKERS: [&str; 4] = [
     "Mote ",
     "cwd ",
@@ -200,7 +204,7 @@ impl Fixture {
         init: Option<PathBuf>,
     ) -> Arc<PersistentHeadless> {
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init,
+            init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

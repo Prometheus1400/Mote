@@ -389,11 +389,10 @@ impl ProviderSettings {
             .map(|entry| entry.model.clone())
     }
 
-    pub fn save_session_model(
+    pub fn clear_legacy_session_model(
         &self,
         store_root: &Path,
         session_id: &str,
-        model: Option<&ModelKey>,
     ) -> Result<(), SettingsError> {
         if store_root.as_os_str().is_empty() {
             return Err(SettingsError::InvalidInput(
@@ -411,13 +410,6 @@ impl ProviderSettings {
         candidate
             .sessions
             .retain(|entry| !(entry.store_root == scope && entry.session_id == session_id));
-        if let Some(model) = model {
-            candidate.sessions.push(SessionPreference {
-                store_root: scope,
-                session_id: session_id.to_string(),
-                model: model.clone(),
-            });
-        }
         persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())
@@ -1330,12 +1322,6 @@ mod tests {
             .save_preferred(&[other.clone(), key.clone()])
             .unwrap();
         settings
-            .save_session_model(&root, "session-1", Some(&key))
-            .unwrap();
-        settings
-            .save_session_model(&root, "session-2", Some(&other))
-            .unwrap();
-        settings
             .save_key(OPENCODE_GO_CONNECTION_ID, "sk-secret-restart")
             .unwrap();
 
@@ -1355,11 +1341,6 @@ mod tests {
         assert_eq!(reopened.default_model(), Some(key.clone()));
         assert_eq!(reopened.models(), settings.models());
         assert_eq!(reopened.preferred(), vec![other.clone(), key.clone()]);
-        assert_eq!(
-            reopened.session_model(&root, "session-1"),
-            Some(key.clone())
-        );
-        assert_eq!(reopened.session_model(&root, "session-2"), Some(other));
         assert_eq!(
             reopened.key(OPENCODE_GO_CONNECTION_ID).unwrap().as_deref(),
             Some("sk-secret-restart")
@@ -1404,9 +1385,29 @@ mod tests {
     }
 
     #[test]
-    fn session_preferences_are_scoped_by_store_root_and_opaque_session_id() {
+    fn legacy_session_preferences_are_scoped_and_cleanup_only_removes_confirmed_match() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("store");
+        let root_a = temp.path().join("workspace-a");
+        let root_b = temp.path().join("workspace-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        let key_a = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-a");
+        let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
+        let settings_path = root.join(SETTINGS_FILE);
+        let legacy = serde_json::json!({"sessions": [
+            {"store_root": root_scope(&root_a), "session_id": "same-id", "model": key_a},
+            {"store_root": root_scope(&root_b), "session_id": "same-id", "model": key_b},
+            {"store_root": root_scope(&root_a), "session_id": "../opaque/not-a-path", "model": key_b}
+        ]});
+        let _initial = open_for_test(
+            &root,
+            Arc::new(FakeAccountSource::new(vec![])),
+            Arc::new(FakeModelDiscovery::new()),
+            FakeSignOut::new(),
+            env_map(&[]),
+        );
+        fs::write(&settings_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let settings = open_for_test(
             &root,
             Arc::new(FakeAccountSource::new(vec![])),
@@ -1414,42 +1415,34 @@ mod tests {
             FakeSignOut::new(),
             env_map(&[]),
         );
-        let root_a = temp.path().join("workspace-a");
-        let root_b = temp.path().join("workspace-b");
-        let key_a = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-a");
-        let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
 
-        settings
-            .save_session_model(&root_a, "same-id", Some(&key_a))
-            .unwrap();
-        settings
-            .save_session_model(&root_b, "same-id", Some(&key_b))
-            .unwrap();
-        settings
-            .save_session_model(&root_a, "../opaque/not-a-path", Some(&key_b))
-            .unwrap();
-
-        assert_eq!(
-            settings.session_model(&root_a, "same-id"),
-            Some(key_a.clone())
-        );
+        assert_eq!(settings.session_model(&root_a, "same-id"), Some(key_a));
         assert_eq!(
             settings.session_model(&root_b, "same-id"),
             Some(key_b.clone())
         );
         assert_eq!(
             settings.session_model(&root_a, "../opaque/not-a-path"),
-            Some(key_b.clone())
+            Some(key_b)
         );
-        assert_eq!(settings.session_model(&root_a, "other-id"), None);
-
         settings
-            .save_session_model(&root_a, "same-id", None)
+            .clear_legacy_session_model(&root_a, "same-id")
             .unwrap();
-        assert_eq!(settings.session_model(&root_a, "same-id"), None);
+        let reopened = open_for_test(
+            &root,
+            Arc::new(FakeAccountSource::new(vec![])),
+            Arc::new(FakeModelDiscovery::new()),
+            FakeSignOut::new(),
+            env_map(&[]),
+        );
+        assert_eq!(reopened.session_model(&root_a, "same-id"), None);
         assert_eq!(
-            settings.session_model(&root_b, "same-id"),
-            Some(key_b.clone())
+            reopened.session_model(&root_b, "same-id"),
+            Some(ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b"))
+        );
+        assert_eq!(
+            reopened.session_model(&root_a, "../opaque/not-a-path"),
+            Some(ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b"))
         );
         assert!(!root.join("../opaque").exists());
     }
@@ -2021,10 +2014,6 @@ mod tests {
         let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
         settings.save_default(Some(&key_a)).unwrap();
         settings.save_preferred(&[key_a.clone()]).unwrap();
-        settings
-            .save_session_model(&root, "session", Some(&key_a))
-            .unwrap();
-
         // Make the settings target unusable so each persistence fails.
         fs::remove_file(root.join(SETTINGS_FILE)).unwrap();
         fs::create_dir(root.join(SETTINGS_FILE)).unwrap();
@@ -2045,57 +2034,5 @@ mod tests {
             Err(SettingsError::Io(_))
         ));
         assert_eq!(settings.preferred(), vec![key_a.clone()]);
-
-        assert!(matches!(
-            settings.save_session_model(&root, "session", Some(&key_b)),
-            Err(SettingsError::Io(_))
-        ));
-        assert_eq!(settings.session_model(&root, "session"), Some(key_a));
-    }
-
-    #[test]
-    fn session_roots_match_for_relative_and_absolute_paths_without_changing_cwd() {
-        let cwd = std::env::current_dir().unwrap();
-        let temp = tempfile::Builder::new()
-            .prefix(".mote-root-scope-")
-            .tempdir_in(&cwd)
-            .unwrap();
-        let root = temp.path().join("store");
-        let settings = open_for_test(
-            &root,
-            Arc::new(FakeAccountSource::new(vec![])),
-            Arc::new(FakeModelDiscovery::new()),
-            FakeSignOut::new(),
-            env_map(&[]),
-        );
-        let key_a = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-a");
-        let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
-
-        let workspace = temp.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let relative = workspace.strip_prefix(&cwd).unwrap().to_path_buf();
-        assert!(relative.is_relative());
-        settings
-            .save_session_model(&relative, "session", Some(&key_a))
-            .unwrap();
-        assert_eq!(
-            settings.session_model(&workspace, "session"),
-            Some(key_a.clone())
-        );
-        settings
-            .save_session_model(&workspace, "session", Some(&key_b.clone()))
-            .unwrap();
-        assert_eq!(settings.session_model(&relative, "session"), Some(key_b));
-
-        // Missing roots still resolve to the same absolute location.
-        let relative_missing = relative.join("not-created-yet");
-        let absolute_missing = cwd.join(&relative_missing);
-        settings
-            .save_session_model(&relative_missing, "session", Some(&key_a))
-            .unwrap();
-        assert_eq!(
-            settings.session_model(&absolute_missing, "session"),
-            Some(key_a)
-        );
     }
 }

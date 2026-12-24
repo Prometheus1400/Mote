@@ -21,7 +21,7 @@ use mote::terminal::{
 };
 use tokio::sync::watch;
 
-use super::{Fixture, QueueModel, TestResolver, session_records, turn_ok, within};
+use super::{Fixture, QueueModel, TestResolver, turn_ok, within};
 
 fn key(connection: &str, account: Option<&str>, model: &str) -> ModelKey {
     ModelKey::new(connection, account.map(str::to_string), model)
@@ -136,6 +136,14 @@ impl ScriptedActions {
         self.state.lock().unwrap().persisted.clone()
     }
 
+    fn set_legacy_session(&self, id: &str, key: ModelKey) {
+        self.state
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(id.to_string(), key);
+    }
+
     fn default_model(&self) -> Option<ModelKey> {
         self.state.lock().unwrap().default.clone()
     }
@@ -225,15 +233,19 @@ impl ProviderActions for ScriptedActions {
         })
     }
 
-    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()> {
+    fn selection_committed(&self, session_id: &str, key: &ModelKey) {
         let mut state = self.state.lock().unwrap();
         state.sessions.insert(session_id.to_string(), key.clone());
         state.persisted.push((session_id.to_string(), key.clone()));
-        Ok(())
     }
 
     fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
         Ok(self.state.lock().unwrap().sessions.get(session_id).cloned())
+    }
+
+    fn clear_legacy_session_choice(&self, session_id: &str) -> ResultOf<()> {
+        self.state.lock().unwrap().sessions.remove(session_id);
+        Ok(())
     }
 
     fn login(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
@@ -274,9 +286,18 @@ fn headless_with_actions(
     launch: Arc<QueueModel>,
     actions: Arc<dyn ProviderActions>,
 ) -> Arc<PersistentHeadless> {
+    headless_with_actions_init(fx, launch, actions, None)
+}
+
+fn headless_with_actions_init(
+    fx: &Fixture,
+    launch: Arc<QueueModel>,
+    actions: Arc<dyn ProviderActions>,
+    init: Option<std::path::PathBuf>,
+) -> Arc<PersistentHeadless> {
     let observe: mote::contracts::Observe = Arc::new(|_, _| {});
     let headless = PersistentHeadless::new(PersistentConfig {
-        init: None,
+        init,
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
@@ -393,6 +414,112 @@ fn start_terminal(
 }
 
 #[tokio::test]
+async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
+    let fx = Fixture::new();
+    let a = QueueModel::new();
+    let b = QueueModel::new();
+    let default = key("api-key", None, "gpt-default");
+    let selected = key("chatgpt", Some("acct-b"), "gpt-selected");
+    let actions = ScriptedActions::new(
+        vec![
+            entry("api-key", None, None, "gpt-default", true),
+            entry("chatgpt", Some("acct-b"), None, "gpt-selected", true),
+        ],
+        vec![(default.clone(), a.clone()), (selected.clone(), b.clone())],
+        Some(default.clone()),
+    );
+    let hl = headless_with_actions(
+        &fx,
+        QueueModel::new(),
+        actions.clone() as Arc<dyn ProviderActions>,
+    );
+    a.reply("default route", vec![]);
+    within(hl.create("history-route")).await.unwrap();
+    turn_ok(&hl, "seed").await;
+    hl.provider_select(selected.clone(), false).await.unwrap();
+    assert_eq!(hl.active_model_key(), Some(selected.clone()));
+    assert_eq!(actions.default_model(), Some(default.clone()));
+
+    within(hl.reload()).await.unwrap();
+    assert_eq!(hl.active_model_key(), Some(selected.clone()));
+    let through = hl.confirmed_through();
+    within(hl.fork(through, None)).await.unwrap();
+    assert_eq!(hl.active_model_key(), Some(selected.clone()));
+
+    within(hl.shutdown()).await;
+    let base = headless_with_actions(&fx, QueueModel::new(), actions as Arc<dyn ProviderActions>);
+    let base = match Arc::try_unwrap(base) {
+        Ok(headless) => headless,
+        Err(_) => panic!("new headless should be uniquely owned"),
+    };
+    let explicit = Arc::new(base.with_explicit_launch_model(default.clone()));
+    within(explicit.resume("history-route")).await.unwrap();
+    assert_eq!(explicit.active_model_key(), Some(default));
+    within(explicit.shutdown()).await;
+}
+
+#[tokio::test]
+async fn legacy_jsonl_session_choice_migrates_once_after_confirmed_append() {
+    let fx = Fixture::new();
+    let init = fx.write(
+        "legacy-jsonl-init.lua",
+        "return {{name='bundled.store',opts={backend='jsonl'}}}\n",
+    );
+    let selected = key("api-key", None, "gpt-legacy");
+    let actions = ScriptedActions::new(
+        vec![entry("api-key", None, None, "gpt-legacy", true)],
+        vec![(selected.clone(), QueueModel::new())],
+        None,
+    );
+    actions.set_legacy_session("legacy-session", selected.clone());
+    let first = headless_with_actions_init(
+        &fx,
+        QueueModel::new(),
+        actions.clone() as Arc<dyn ProviderActions>,
+        Some(init.clone()),
+    );
+    within(first.create("legacy-session")).await.unwrap();
+    assert_eq!(
+        first.active_model_key(),
+        None,
+        "fresh JSONL create ignores legacy settings for a reused id"
+    );
+    assert_eq!(
+        actions.session_model("legacy-session").unwrap(),
+        Some(selected.clone())
+    );
+    within(first.shutdown()).await;
+
+    let resumed = headless_with_actions_init(
+        &fx,
+        QueueModel::new(),
+        actions.clone() as Arc<dyn ProviderActions>,
+        Some(init.clone()),
+    );
+    within(resumed.resume("legacy-session")).await.unwrap();
+    assert_eq!(resumed.active_model_key(), Some(selected.clone()));
+    assert_eq!(actions.session_model("legacy-session").unwrap(), None);
+    let confirmed = resumed.confirmed_through();
+    assert_eq!(confirmed, 1, "legacy preference was appended and confirmed");
+    within(resumed.shutdown()).await;
+
+    let reopened = headless_with_actions_init(
+        &fx,
+        QueueModel::new(),
+        actions.clone() as Arc<dyn ProviderActions>,
+        Some(init),
+    );
+    within(reopened.resume("legacy-session")).await.unwrap();
+    assert_eq!(reopened.active_model_key(), Some(selected));
+    assert_eq!(
+        reopened.confirmed_through(),
+        confirmed,
+        "history restored without duplicate migration"
+    );
+    within(reopened.shutdown()).await;
+}
+
+#[tokio::test]
 async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() {
     let fx = Fixture::new();
     let launch = QueueModel::new();
@@ -466,7 +593,7 @@ async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() 
     for event in prompt_events("hello") {
         input.push(event);
     }
-    wait_for(|| hl.confirmed_through() == 2 && !hl.is_busy()).await;
+    wait_for(|| hl.confirmed_through() >= 3 && !hl.is_busy()).await;
     let requests = b.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "gpt-shared");
@@ -494,8 +621,6 @@ async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() 
     assert_eq!(requests[1].model, "gpt-shared");
     assert_eq!(requests[1].connection, "chatgpt");
     assert_eq!(launch2.requests().len(), 0);
-    let records = session_records(&fx.store_root, "s1.jsonl");
-    assert!(records.len() >= 4, "resumed history persisted: {records:?}");
     assert_eq!(
         actions.saved_defaults(),
         vec![Some(shared_b)],

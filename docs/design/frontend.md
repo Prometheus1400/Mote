@@ -40,7 +40,7 @@ On submission the terminal separates the command name and arguments. In the [Lua
 
 ## Three ways to open a view
 
-- **Reopen tomorrow.** The [bundled store](../decisions/0045-bundled-jsonl-store.md) scans the chosen file once. A saved request with no outcome has an unknown result. Do not show it as running or rerun it. The old queue expired with the process.
+- **Reopen tomorrow.** The [selected store](../decisions/0074-session-storage.md) reopens the session using its own backend. The bundled default is SQLite ([Decision 0083](../decisions/0083-bundled-sqlite-session-store.md)). A saved request with no outcome has an unknown result. Do not show it as running or rerun it. The old queue expired with the process.
 - **Join a running session.** Use the handoff above. An active Code Mode call can already have a completed read and another still running. The UI can show both, then match them to the [parent’s compact records](../decisions/0038-nested-tool-visibility.md).
 - **Open the transcript viewer.** Keep the existing subscription. The viewer requests recorded entries while the frontend continues tracking inline updates. On return, emit only new stable output in order unless a [rebuild](../decisions/0081-rebuildable-terminal-output.md) is pending. In that case, include those updates once in the replacement.
 

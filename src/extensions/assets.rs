@@ -51,8 +51,8 @@ pub const ASSET_SKILL_GUIDANCE: BundledAsset = BundledAsset {
 };
 pub const ASSET_SESSION_STORE: BundledAsset = BundledAsset {
     owner: "bundled.store",
-    relative_path: "store/jsonl.lua",
-    embedded: include_str!("../../bundled/store/jsonl.lua"),
+    relative_path: "store/sqlite.lua",
+    embedded: include_str!("../../bundled/store/sqlite.lua"),
 };
 pub const ASSET_STATUS_VIEW: BundledAsset = BundledAsset {
     owner: "bundled.status",
@@ -95,7 +95,7 @@ pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
     embedded: include_str!("../../bundled/ui/presets/default/init.lua"),
 };
 
-/// Modules used internally by the default preset. These are available to
+/// Modules used internally by bundled extensions. These are available to
 /// `require` but are not extension owners or independently registered specs.
 pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
     BundledAsset {
@@ -117,6 +117,11 @@ pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
         owner: "bundled.preset.default.startup",
         relative_path: "ui/presets/default/startup.lua",
         embedded: include_str!("../../bundled/ui/presets/default/startup.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.store.jsonl",
+        relative_path: "store/jsonl.lua",
+        embedded: include_str!("../../bundled/store/jsonl.lua"),
     },
 ];
 
@@ -225,9 +230,8 @@ impl BundledSources {
     }
 
     /// [`BundledSources::specs`] restricted to `owners` (order follows
-    /// the argument, unknown owners are skipped). `context` and
-    /// `store` keep their historical per-module entry points through
-    /// this filter.
+    /// the argument, unknown owners are skipped). The default preset and
+    /// store selections include their internal `require` modules.
     pub fn specs_for(&self, owners: &[&str]) -> Vec<(String, String)> {
         let mut specs = Vec::new();
         for owner in owners {
@@ -238,8 +242,16 @@ impl BundledSources {
                 specs.push((owner.to_string(), source));
             }
         }
-        if owners.contains(&ASSET_DEFAULT_PRESET.owner) {
-            for module in BUNDLED_PRESET_MODULES {
+        if owners.contains(&ASSET_DEFAULT_PRESET.owner)
+            || owners.contains(&ASSET_SESSION_STORE.owner)
+        {
+            for module in BUNDLED_PRESET_MODULES.iter().filter(|module| {
+                if module.owner == "bundled.store.jsonl" {
+                    owners.contains(&ASSET_SESSION_STORE.owner)
+                } else {
+                    owners.contains(&ASSET_DEFAULT_PRESET.owner)
+                }
+            }) {
                 if !specs.iter().any(|(included, _)| included == module.owner) {
                     specs.push((
                         module.owner.to_string(),
@@ -328,8 +340,9 @@ mod tests {
     fn specs_for_filters_in_argument_order_and_covers_every_owner() {
         let sources = BundledSources::embedded_only();
         let store_only = sources.specs_for(&["bundled.store"]);
-        assert_eq!(store_only.len(), 1);
+        assert_eq!(store_only.len(), 2);
         assert_eq!(store_only[0].0, "bundled.store");
+        assert_eq!(store_only[1].0, "bundled.store.jsonl");
         let preset_and_module = sources.specs_for(&[
             "bundled.preset.default",
             "bundled.preset.default.tools",
@@ -352,7 +365,7 @@ mod tests {
             store_only[0].1,
             BundledAsset {
                 owner: "bundled.store",
-                relative_path: "store/jsonl.lua",
+                relative_path: "store/sqlite.lua",
                 embedded: ASSET_SESSION_STORE.embedded,
             }
             .embedded
@@ -379,6 +392,7 @@ mod tests {
                 "bundled.preset.default.summaries",
                 "bundled.preset.default.previews",
                 "bundled.preset.default.startup",
+                "bundled.store.jsonl",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());

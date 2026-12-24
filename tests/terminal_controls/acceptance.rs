@@ -596,7 +596,10 @@ end }
 
 fn custom_store_init(fx: &Fixture, fail_pos: Option<u64>) -> PathBuf {
     fx.write("plugins/store.lua", &custom_store_source(fail_pos));
-    fx.write("plugins/init.lua", r#"return { "./store.lua" }"#)
+    fx.write(
+        "plugins/init.lua",
+        r#"return { { name = "bundled.store", enabled = false }, "./store.lua" }"#,
+    )
 }
 
 #[tokio::test]
@@ -804,7 +807,7 @@ impl Model for GatedModel {
 fn gated_headless(fx: &Fixture, model: Arc<GatedModel>) -> Arc<PersistentHeadless> {
     let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
     Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: None,
+        init: Some(super::jsonl::init(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),

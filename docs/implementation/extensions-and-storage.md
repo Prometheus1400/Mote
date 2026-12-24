@@ -45,7 +45,9 @@ In tests, capture requests with a scripted provider. Verify references and summa
 
 ## 2D · Session store and recovery
 
-Own `src/store.rs`, `bundled/store/jsonl.lua` and temporary-file tests. Expose buffered reads, seeks, appends and confirmations through Rust. Implement the bundled JSONL policy in Lua 5.4 using that public interface. Only the selected backend can list and open its sessions.
+Storage defaults are set by [Decision 0083](../decisions/0083-bundled-sqlite-session-store.md): bundled SQLite, with JSONL retained as an explicit backend and no automatic conversion. See the [session-resume storage measurements](../../experiments/06-session-resume/README.md) and [interactive startup/resume measurements](../../experiments/06-session-resume/interactive/README.md) for their distinct workloads and reported timings.
+
+Own `src/store.rs`, `bundled/store/sqlite.lua` and temporary-file tests. Expose the public asynchronous store operations through Rust. Use one `sessions.sqlite3` per `--store` root and transactional history writes. Preserve the optional JSONL implementation at `bundled/store/jsonl.lua`; only the selected backend can list and open its sessions.
 
 Persist directory and lineage. Scan once on open, index record offsets in memory, then update them on ordered appends. Confirm the highest contiguous position. Copy only the confirmed prefix through a complete call group or turn when forking. Give the child its own identity and inherit the directory unless overridden. Test range reads, directory restoration and fork exclusion.
 

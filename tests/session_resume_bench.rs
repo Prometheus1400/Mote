@@ -1,13 +1,7 @@
 //! Ignored storage-only benchmark. See experiments/06-session-resume/README.md.
 #![allow(dead_code)]
 
-use std::{
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Instant,
-};
+use std::{io::Write, path::Path, process::Command, sync::Arc, time::Instant};
 
 use mote::{
     contracts::{
@@ -123,10 +117,27 @@ fn text(size: usize, seed: usize, prefix: &str) -> String {
 
 async fn open_jsonl(root: &Path) -> (mote::extensions::host::Loaded, LuaSessionBackend) {
     std::fs::create_dir_all(root).unwrap();
-    let loaded = load_host(None, bundled()).await.unwrap();
+    let init = root.join("jsonl-init.lua");
+    std::fs::write(
+        &init,
+        "return {{name='bundled.store',opts={backend='jsonl'}}}\n",
+    )
+    .unwrap();
+    let loaded = load_host(Some(&init), bundled()).await.unwrap();
     assert_eq!(loaded.selected(ROLE_SESSION_STORE), Some(BUNDLED_OWNER));
     let store = Arc::new(FileByteStore::new(root).unwrap());
     let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER).with_store_io(store);
+    (loaded, backend)
+}
+
+async fn open_bundled_sqlite(root: &Path) -> (mote::extensions::host::Loaded, LuaSessionBackend) {
+    std::fs::create_dir_all(root).unwrap();
+    let loaded = load_host(None, bundled()).await.unwrap();
+    assert_eq!(loaded.selected(ROLE_SESSION_STORE), Some(BUNDLED_OWNER));
+    let store = Arc::new(FileByteStore::new(root).unwrap());
+    let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER)
+        .with_store_io(store)
+        .with_latest(true);
     (loaded, backend)
 }
 
@@ -204,6 +215,7 @@ async fn backend_for(
 ) -> (mote::extensions::host::Loaded, LuaSessionBackend) {
     match name {
         "jsonl" => open_jsonl(root).await,
+        "bundled" => open_bundled_sqlite(root).await,
         "sqlite" => open_sqlite(root, modules, "sqlite-store").await,
         "indexed" => open_sqlite(root, modules, "indexed-sqlite-store").await,
         _ => unreachable!(),
@@ -228,13 +240,7 @@ fn write_fixture(path: &Path, target_bytes: usize) -> (u64, u64) {
     (records.len() as u64, data_bytes)
 }
 
-fn seed_sqlite(
-    db: &Path,
-    session_id: &str,
-    directory: &Path,
-    fixture: &Path,
-    indexed: bool,
-) -> u64 {
+fn seed_sqlite(db: &Path, session_id: &str, directory: &Path, fixture: &Path, mode: &str) -> u64 {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("experiments/06-session-resume/seed_sqlite.py");
     let out = Command::new("python3")
@@ -243,7 +249,26 @@ fn seed_sqlite(
         .arg(session_id)
         .arg(directory)
         .arg(fixture)
-        .arg(if indexed { "1" } else { "0" })
+        .arg(mode)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+fn seed_bundled_sqlite(db: &Path, session_id: &str, directory: &Path, fixture: &Path) -> u64 {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("experiments/06-session-resume/seed_bundled_sqlite.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .arg(db)
+        .arg(session_id)
+        .arg(directory)
+        .arg(fixture)
         .output()
         .unwrap();
     assert!(
@@ -397,18 +422,26 @@ async fn benchmark_session_resume_sizes() {
             "SIZE {mib} MiB: records={count} bytes={bytes} generation={:?}",
             gen_start.elapsed()
         );
-        for name in ["jsonl", "sqlite", "indexed"] {
+        for name in ["jsonl", "sqlite", "indexed", "bundled"] {
             let backend_root = case.join(name);
             std::fs::create_dir_all(&backend_root).unwrap();
             if name == "jsonl" {
                 std::fs::copy(&fixture, backend_root.join("bench.jsonl")).unwrap();
+            } else if name == "bundled" {
+                let seeded = seed_bundled_sqlite(
+                    &backend_root.join("sessions.sqlite3"),
+                    "bench",
+                    Path::new("/synthetic/work"),
+                    &fixture,
+                );
+                assert_eq!(seeded, count);
             } else {
                 let seeded = seed_sqlite(
                     &backend_root.join("sessions.sqlite3"),
                     "bench",
                     Path::new("/synthetic/work"),
                     &fixture,
-                    name == "indexed",
+                    name,
                 );
                 assert_eq!(seeded, count);
             }
@@ -417,6 +450,7 @@ async fn benchmark_session_resume_sizes() {
             let mut recent = Vec::new();
             let mut old = Vec::new();
             let mut absent = Vec::new();
+            let mut latest_indexed = Vec::new();
             let mut confirmed = 0;
             for _ in 0..3 {
                 let (_loaded, backend) = backend_for(name, &backend_root, &modules).await;
@@ -445,6 +479,15 @@ async fn benchmark_session_resume_sizes() {
                         .is_some()
                 );
                 old.push(start.elapsed().as_nanos());
+                if name == "bundled" {
+                    let start = Instant::now();
+                    let latest = backend
+                        .latest("bench", confirmed, "provider.management", "model")
+                        .await
+                        .unwrap();
+                    latest_indexed.push(start.elapsed().as_nanos());
+                    assert!(latest.is_some());
+                }
                 let start = Instant::now();
                 assert!(
                     scan_latest_model(&backend, "bench", confirmed, Some("absent-model"))
@@ -454,7 +497,7 @@ async fn benchmark_session_resume_sizes() {
                 absent.push(start.elapsed().as_nanos());
             }
             eprintln!(
-                "  {name}: open_ns={opens:?} page10_ns={pages:?} latest_recent_ns={recent:?} latest_old_ns={old:?} absent_ns={absent:?}"
+                "  {name}: open_ns={opens:?} page10_ns={pages:?} latest_recent_ns={recent:?} latest_old_ns={old:?} absent_ns={absent:?} latest_api_indexed_ns={latest_indexed:?}"
             );
             let (_loaded, backend) = backend_for(name, &backend_root, &modules).await;
             backend.open("bench").await.unwrap();
@@ -493,8 +536,8 @@ async fn benchmark_session_resume_sizes() {
             )
             .arg(indexed_db)
             .arg("bench")
-            .arg(count)
-            .arg(20)
+            .arg(count.to_string())
+            .arg("20")
             .output()
             .unwrap();
         assert!(

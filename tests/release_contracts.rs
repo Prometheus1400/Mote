@@ -25,6 +25,8 @@
 #[allow(dead_code)]
 #[path = "support/anthropic.rs"]
 mod anthropic_support;
+#[path = "support/jsonl.rs"]
+mod jsonl;
 #[allow(dead_code)]
 #[path = "support/transport.rs"]
 mod transport_support;
@@ -185,7 +187,7 @@ impl Fx {
             }
         });
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(self.init.clone()),
+            init: Some(jsonl::init(&self.store_root, Some(self.init.clone()))),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

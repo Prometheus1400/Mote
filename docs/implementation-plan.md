@@ -13,7 +13,7 @@
 | Phase and worker instructions | What changes | Offline integration target |
 | --- | --- | --- |
 | 1 · [First turn](implementation/first-turn.md) and [Rust interfaces](implementation/first-turn-contracts.md) | Headless session, loop, file tools, scripted requests | `readme_turn` |
-| 2 · [Extensions and storage](implementation/extensions-and-storage.md) | Lua 5.4 setup, context policies, JSONL, resume and fork | `extensions_storage` |
+| 2 · [Extensions and storage](implementation/extensions-and-storage.md) | Lua 5.4 setup, context policies, SQLite default and optional JSONL, resume and fork | `extensions_storage` |
 | 3 · [Terminal and controls](implementation/terminal-and-controls.md) | CLI, commands, cancellation, scrollback and recovery | `terminal_controls` |
 | 4 · [Providers and shell](implementation/providers-and-shell.md) | OpenAI adapter, both connection types, write and shell | `provider_tools` |
 | 5 · [Code Mode and MCP](implementation/code-mode-and-mcp.md) | JavaScript, child calls and a native MCP client | `nested_tools` |
@@ -82,7 +82,7 @@ The [composer and extension views](design/frontend.md) support Lua 5.4 editors, 
 
 ### 7. Configure providers once and start without waiting for the network
 
-**Complete.** [Provider management and model selection](implementation/provider-management.md#connecting-a-provider) supports `/login`, `/logout`, `/models` and OpenCode Go. An explicit CLI route takes precedence over the resumed session’s choice, then the saved default. With none of those, Mote labels replies as scripted.
+**Complete.** [Provider management and model selection](implementation/provider-management.md#connecting-a-provider) supports `/login`, `/logout`, `/models` and OpenCode Go. Model route precedence is explicit CLI model, saved session selection, configured default, then unconfigured. `/models` can change the model while idle; a `mote.model` selection record must be confirmed before switching routes. CLI and global-default choices do not append records. Legacy JSONL settings migrate on open only when no saved selection exists ([Decision 0084](decisions/0084-host-owned-model-selection.md)).
 
 **Regression checks** · Run `cargo test --locked --test provider_management` for route precedence, refresh, switching and logout. `cargo test --locked --bin mote` holds discovery during submission, cancellation and quit. The [startup probe](implementation/provider-management.md#exit-evidence) measures the first echoed key separately from provider readiness.
 

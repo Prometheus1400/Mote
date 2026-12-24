@@ -21,6 +21,9 @@
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test spinner_trace -- --nocapture`
 //! The `[spinner-trace]` lines are the measurement output.
 
+#[path = "support/jsonl.rs"]
+mod jsonl;
+
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -317,7 +320,7 @@ impl Fixture {
     fn headless(&self, model: Arc<HeldModel>) -> Arc<PersistentHeadless> {
         let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(self.init.clone()),
+            init: Some(jsonl::init(&self.store_root, Some(self.init.clone()))),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

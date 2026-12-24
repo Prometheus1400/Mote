@@ -177,6 +177,18 @@ impl Fixture {
         path
     }
 
+    fn jsonl_init(&self, init: Option<PathBuf>) -> PathBuf {
+        let source = init
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .unwrap_or_else(|| "return {}".to_string());
+        let source = source.replacen(
+            "return {",
+            "return {{name='bundled.store',opts={backend='jsonl'}},",
+            1,
+        );
+        self.write("plugins/jsonl-init.lua", &source)
+    }
+
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
         let events: Arc<Mutex<Vec<(TurnId, Event)>>> = Arc::new(Mutex::new(Vec::new()));
         let observe = {
@@ -186,7 +198,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init,
+            init: Some(self.jsonl_init(init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

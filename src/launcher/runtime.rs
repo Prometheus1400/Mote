@@ -318,7 +318,6 @@ struct RuntimeState {
     remembered: Mutex<Vec<ModelKey>>,
     pending_secret: Mutex<Option<String>>,
     login_inflight: AtomicBool,
-    launch_override: AtomicBool,
     shutdown: CancelToken,
 }
 
@@ -829,7 +828,6 @@ impl Runtime {
             remembered: Mutex::new(Vec::new()),
             pending_secret: Mutex::new(None),
             login_inflight: AtomicBool::new(false),
-            launch_override: AtomicBool::new(false),
             shutdown: CancelToken::new(),
         });
         Ok(Arc::new(Runtime {
@@ -843,29 +841,10 @@ impl Runtime {
 
     /// Kick off the shared account validation + discovery refresh in
     /// the background (interactive startup). Safe to call repeatedly.
-    /// Mark that startup pinned an explicit/resumed/default route so
-    /// PersistentHeadless resume restoration does not replace it.
-    pub fn set_launch_override(&self, active: bool) {
-        self.state.launch_override.store(active, Ordering::SeqCst);
-    }
-
-    /// Resolve the route used to launch a session without rewriting any
-    /// stored preference or process launch state: explicit CLI key, then a
-    /// resumed session's saved choice, then the saved default.
+    /// Resolve an explicit CLI route or the saved global default.
     #[allow(dead_code)]
-    pub fn launch_key(
-        &self,
-        explicit: Option<ModelKey>,
-        resumed_session: Option<&str>,
-    ) -> ResultOf<Option<ModelKey>> {
-        let selected = match explicit {
-            Some(key) => Some(key),
-            None => match resumed_session {
-                Some(session_id) => self.session_model(session_id)?,
-                None => None,
-            },
-        };
-        match selected {
+    pub fn launch_key(&self, explicit: Option<ModelKey>) -> ResultOf<Option<ModelKey>> {
+        match explicit {
             Some(key) => Ok(Some(key)),
             None => self.default_model(),
         }
@@ -1506,20 +1485,20 @@ impl ProviderActions for Runtime {
         })
     }
 
-    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()> {
+    fn selection_committed(&self, _session_id: &str, key: &ModelKey) {
         self.state.remember(key);
-        self.settings
-            .save_session_model(&self.state.session_root, session_id, Some(key))
-            .map_err(RuntimeState::setting_fault)
     }
 
     fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
-        if self.state.launch_override.load(Ordering::SeqCst) {
-            return Ok(None);
-        }
         Ok(self
             .settings
             .session_model(&self.state.session_root, session_id))
+    }
+
+    fn clear_legacy_session_choice(&self, session_id: &str) -> ResultOf<()> {
+        self.settings
+            .clear_legacy_session_model(&self.state.session_root, session_id)
+            .map_err(RuntimeState::setting_fault)
     }
 
     fn login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {

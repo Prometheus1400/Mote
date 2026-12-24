@@ -728,7 +728,7 @@ fn targeted_logout_surfaces_sign_out_failure_without_claiming_success() {
 }
 
 #[test]
-fn launch_key_precedence_covers_two_providers_and_logged_out_resume_fails_closed() {
+fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logged_out() {
     block_on(async {
         let auth = FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]);
         auth.set_discovery("acct-1", Ok(vec!["gpt-test".to_string()]));
@@ -753,30 +753,15 @@ fn launch_key_precedence_covers_two_providers_and_logged_out_resume_fails_closed
             )
         };
         let go_default = ModelKey::new("opencode-go", None, SUPPORTED_MODEL_IDS[0]);
-        let api_session = ModelKey::new(API_KEY, None, "gpt-session");
         let explicit = ModelKey::new(CHATGPT, Some("acct-1".to_string()), "gpt-test");
 
         let runtime = make();
         runtime.login(vec!["api-key".to_string()]).await.unwrap();
         runtime.submit_secret("sk-key".to_string()).await.unwrap();
         runtime.save_default(Some(&go_default)).unwrap();
-        runtime.persist_session_choice("s1", &api_session).unwrap();
-        runtime
-            .persist_session_choice("s-logged-out", &explicit)
-            .unwrap();
-
+        assert_eq!(runtime.launch_key(None).unwrap(), Some(go_default.clone()));
         assert_eq!(
-            runtime.launch_key(None, None).unwrap(),
-            Some(go_default.clone())
-        );
-        assert_eq!(
-            runtime.launch_key(None, Some("s1")).unwrap(),
-            Some(api_session.clone())
-        );
-        assert_eq!(
-            runtime
-                .launch_key(Some(explicit.clone()), Some("s1"))
-                .unwrap(),
+            runtime.launch_key(Some(explicit.clone())).unwrap(),
             Some(explicit.clone())
         );
         let failure = runtime
@@ -787,16 +772,7 @@ fn launch_key_precedence_covers_two_providers_and_logged_out_resume_fails_closed
         runtime.close().await;
 
         let restarted = make();
-        assert_eq!(restarted.launch_key(None, None).unwrap(), Some(go_default));
-        assert_eq!(
-            restarted.launch_key(None, Some("s1")).unwrap(),
-            Some(api_session)
-        );
-        assert_eq!(
-            restarted.launch_key(None, Some("s-logged-out")).unwrap(),
-            Some(explicit.clone()),
-            "a resumed preference is not replaced by the saved default"
-        );
+        assert_eq!(restarted.launch_key(None).unwrap(), Some(go_default));
         let error = restarted
             .prepare_route(&explicit)
             .await
@@ -1059,7 +1035,7 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
 }
 
 #[test]
-fn resumed_session_choice_precedes_saved_default_and_explicit_launch_overrides_both() {
+fn saved_default_survives_restart_and_explicit_override_does_not_rewrite_it() {
     block_on(async {
         let auth = FakeAuth::new(Vec::new());
         let transport = TestTransport::new();
@@ -1094,14 +1070,10 @@ fn resumed_session_choice_precedes_saved_default_and_explicit_launch_overrides_b
             .unwrap()
         };
         let saved_default = ModelKey::new(API_KEY, None, "gpt-default");
-        let resumed_choice = ModelKey::new(API_KEY, None, "gpt-session");
         let runtime = make();
         runtime.login(vec!["api-key".to_string()]).await.unwrap();
         runtime.submit_secret("sk-key".to_string()).await.unwrap();
         runtime.save_default(Some(&saved_default)).unwrap();
-        runtime
-            .persist_session_choice("s1", &resumed_choice)
-            .unwrap();
         runtime.close().await;
 
         let restarted = make();
@@ -1109,18 +1081,8 @@ fn resumed_session_choice_precedes_saved_default_and_explicit_launch_overrides_b
             restarted.default_model().unwrap(),
             Some(saved_default.clone())
         );
-        assert_eq!(
-            restarted.session_model("s1").unwrap(),
-            Some(resumed_choice.clone()),
-            "resumed session preference beats saved default"
-        );
+        assert_eq!(restarted.session_model("s1").unwrap(), None);
         assert_eq!(restarted.session_model("other").unwrap(), None);
-        restarted.set_launch_override(true);
-        assert_eq!(
-            restarted.session_model("s1").unwrap(),
-            None,
-            "explicit launch route suppresses resumed session preference"
-        );
         assert_eq!(
             restarted.default_model().unwrap(),
             Some(saved_default.clone()),
@@ -1130,7 +1092,7 @@ fn resumed_session_choice_precedes_saved_default_and_explicit_launch_overrides_b
 
         let reopened = make();
         assert_eq!(reopened.default_model().unwrap(), Some(saved_default));
-        assert_eq!(reopened.session_model("s1").unwrap(), Some(resumed_choice));
+        assert_eq!(reopened.session_model("s1").unwrap(), None);
         reopened.close().await;
     });
 }

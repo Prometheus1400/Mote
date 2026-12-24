@@ -77,6 +77,6 @@ If the required store or context manager is missing, [Mote refuses to open the a
 
 ## How to test the proposal
 
-[Experiment 02](../../experiments/README.md#02-replaceable-services) remains unrun. Compare a warm next step, cold resume, fork and a missing checkpoint across growing histories. Count entries and bytes read, copied and sent. Measure storage, context preparation and external calls separately. Start with memory and JSONL, then consider SQLite.
+The broader [replaceable-services experiment](../../experiments/README.md#02-replaceable-services) remains unrun. Storage measurements are available separately in the [session-resume report](../../experiments/06-session-resume/README.md) and [interactive startup/resume report](../../experiments/06-session-resume/interactive/README.md); they do not replace measurements of context preparation or external calls.
 
 The [session experiment](../../experiments/05-session-loop/README.md) checks acknowledgement ordering in memory. Verify what survives a restart when implementing the first persistent backend.

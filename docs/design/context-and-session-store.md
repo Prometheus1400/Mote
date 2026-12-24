@@ -106,7 +106,7 @@ If preparation started with a reader through 96, saving the summary at 97 leaves
 
 ## What the bundled store should do
 
-[Decision 0045](../decisions/0045-bundled-jsonl-store.md) selects one JSONL file per session. On cold resume, the bundled store scans that file once and keeps record locations in memory until close. It can then return summary 106 and entries 102–105 without sending the entire transcript to the context manager. A fork at 101 copies the prefix into a new file. [Possible improvements](../research/session-storage.md#when-to-revisit-storage) depend on measured costs. The following contract applies to every backend.
+[Decision 0083](../decisions/0083-bundled-sqlite-session-store.md) selects SQLite as the bundled default, with JSONL retained as an explicitly selected backend under [Decision 0045](../decisions/0045-bundled-jsonl-store.md). Both implement the same replaceable store contract. The following contract applies to every backend.
 
 | Operation | Caller can rely on |
 | --- | --- |

@@ -48,7 +48,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0042. Select one replacement automatically and resolve conflicts explicitly](0042-select-replacements.md) | Accepted |
 | [0043. Store bundled summaries in history and keep context strategies independent](0043-bundled-context-summaries.md) | Accepted |
 | [0044. Bundle automatic and manual compaction in Luau](0044-bundled-compaction.md) | Accepted |
-| [0045. Use plain JSONL for the bundled session store](0045-bundled-jsonl-store.md) | Accepted |
+| [0045. Use plain JSONL for the bundled session store](0045-bundled-jsonl-store.md) | Superseded as default by 0083; JSONL retained |
 | [0046. Capture session state and subscribe to updates together](0046-frontend-snapshot-and-subscription.md) | Accepted |
 | [0047. Print stable Markdown blocks as the reply streams](0047-streaming-markdown.md) | Accepted |
 | [0048. Reuse unchanged live views](0048-reuse-live-views.md) | Accepted |
@@ -86,6 +86,8 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0080. Keep unit and integration tests independent of live models](0080-offline-model-tests.md) | Accepted |
 | [0081. Rebuild native terminal output from transcript source](0081-rebuildable-terminal-output.md) | Accepted |
 | [0082. Use Lua 5.4 with native modules for extensions](0082-lua54-extension-runtime.md) | Accepted |
+| [0083. Bundle SQLite as the default session store](0083-bundled-sqlite-session-store.md) | Accepted |
+| [0084. Keep conversation model selection host-owned](0084-host-owned-model-selection.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

@@ -159,6 +159,18 @@ impl Fixture {
         path
     }
 
+    fn jsonl_init(&self, init: Option<PathBuf>) -> PathBuf {
+        let source = init
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .unwrap_or_else(|| "return {}".to_string());
+        let source = source.replacen(
+            "return {",
+            "return {{name='bundled.store',opts={backend='jsonl'}},",
+            1,
+        );
+        self.write("plugins/jsonl-init.lua", &source)
+    }
+
     fn headless(
         &self,
         model: Arc<QueueModel>,
@@ -167,7 +179,7 @@ impl Fixture {
     ) -> Arc<PersistentHeadless> {
         Arc::new(PersistentHeadless::new_with_tools(
             PersistentConfig {
-                init,
+                init: Some(self.jsonl_init(init)),
                 home: Some(self.home.clone()),
                 store_root: self.store_root.clone(),
                 directory: self.work.clone(),

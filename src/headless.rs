@@ -25,7 +25,6 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -40,9 +39,9 @@ use crate::commands::{
 use crate::context::{fn_appender, turn_appender};
 use crate::contracts::{
     ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
-    DirectModel, DirectRequest, Fault, ForkRequest, InvokeOutcome, Limits, Model, ModelAddress,
-    ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview, Request, ResultOf,
-    Services, SessionBackend, SessionDescriptor, Status, Tools,
+    DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
+    Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview,
+    Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools,
 };
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
@@ -128,11 +127,14 @@ pub trait ProviderActions: Send + Sync {
     fn preferred(&self) -> ResultOf<Vec<ModelKey>>;
     fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
-    fn persist_session_choice(&self, session_id: &str, key: &ModelKey) -> ResultOf<()>;
+    fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
     /// Choice persisted for a session, restored on resume. Default
     /// implementations keep in-process tests and unwired hosts working.
     fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
         Ok(None)
+    }
+    fn clear_legacy_session_choice(&self, _session_id: &str) -> ResultOf<()> {
+        Ok(())
     }
     fn login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>>;
     fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>>;
@@ -251,9 +253,6 @@ struct State {
     /// The one active model route: identity, model, resolver and
     /// context limits swapped together only on an idle switch.
     route: Option<ActiveRoute>,
-    /// In-process choices keyed by session id; the injected provider
-    /// actions also persist them through `persist_session_choice`.
-    session_routes: HashMap<String, ModelKey>,
     diagnostics: Vec<Diagnostic>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
@@ -316,7 +315,6 @@ impl PersistentHeadless {
                 session_epoch: 0,
                 directory,
                 route: None,
-                session_routes: HashMap::new(),
                 diagnostics: Vec::new(),
                 commands: None,
                 last_recovery: Vec::new(),
@@ -356,11 +354,10 @@ impl PersistentHeadless {
     }
 
     /// Pin the launch route to an exact catalog key (including its
-    /// account) before any session opens. An explicit CLI route uses
-    /// this so launch follows that key without rewriting the saved
-    /// default or a resumed session's preference. A new session or a
-    /// resume without a persisted choice starts from this route.
-    pub fn with_launch_model(self, key: ModelKey) -> PersistentHeadless {
+    /// account) before any session opens. An explicit CLI route takes
+    /// precedence over session history and the saved default without
+    /// rewriting either preference.
+    pub fn with_explicit_launch_model(self, key: ModelKey) -> PersistentHeadless {
         self.core.set_launch_model(key);
         self
     }
@@ -430,9 +427,8 @@ impl HeadlessCore {
         *self.provider_actions.lock().unwrap() = Some(actions);
     }
 
-    /// Pin the exact launch model key (including optional account).
-    /// Used by an explicit CLI override; it never changes stored
-    /// preferences and only seeds routes that have no session choice.
+    /// Pin the exact explicit CLI model key, including its account.
+    /// Session history and saved defaults cannot replace this route.
     pub fn set_launch_model(&self, key: ModelKey) {
         *self.launch_model.lock().unwrap() = Some(key);
     }
@@ -570,6 +566,15 @@ impl HeadlessCore {
     }
 
     // -- accessors ---------------------------------------------------
+
+    pub fn active_model_key(&self) -> Option<ModelKey> {
+        self.state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|route| route.key.clone())
+    }
 
     pub fn session_id(&self) -> Option<String> {
         self.state.lock().unwrap().session_id.clone()
@@ -722,7 +727,13 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("headless core is not initialized".to_string()))?,
         });
         let backend = Arc::new(
-            LuaSessionBackend::new(loaded.host.clone(), store_owner)
+            LuaSessionBackend::new(loaded.host.clone(), store_owner.clone())
+                .with_latest(
+                    loaded
+                        .exports_of(&store_owner)
+                        .iter()
+                        .any(|name| name == "store.latest"),
+                )
                 .with_store_io(byte_store.clone() as Arc<dyn crate::contracts::ByteStore>)
                 .with_direct_model(Arc::clone(&direct_model)),
         );
@@ -855,7 +866,12 @@ impl HeadlessCore {
     /// at its descriptor directory, and run tail recovery exactly
     /// once for this open. Bumps the session epoch so appenders built
     /// for a previous session can never write into this one.
-    async fn open_session(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
+    async fn open_session(
+        &self,
+        id: &str,
+        fresh: bool,
+        read_history: bool,
+    ) -> ResultOf<SessionDescriptor> {
         let (backend, loaded, direct_model) = {
             let state = self.state.lock().unwrap();
             (
@@ -883,6 +899,7 @@ impl HeadlessCore {
             }
         };
         let descriptor = opened.descriptor.clone();
+        let legacy_jsonl = opened.legacy_jsonl;
         let session = Arc::new(session::start_backend(
             backend as Arc<dyn SessionBackend>,
             id.to_string(),
@@ -920,14 +937,23 @@ impl HeadlessCore {
             state.session_epoch
         };
         *self.session_cell.lock().unwrap() = Some((epoch, Arc::clone(&session)));
-        let mut state = self.state.lock().unwrap();
-        state.tools = Some(tools);
-        state.session = Some(Arc::clone(&session));
-        state.session_id = Some(id.to_string());
-        state.session_fresh = fresh;
-        state.directory = descriptor.directory.clone();
-        state.last_recovery = recovery;
-        drop(state);
+        {
+            let mut state = self.state.lock().unwrap();
+            state.tools = Some(tools);
+            state.session = Some(Arc::clone(&session));
+            state.session_id = Some(id.to_string());
+            state.session_fresh = fresh;
+            state.directory = descriptor.directory.clone();
+            state.last_recovery = recovery;
+        }
+        if let Err(fault) = self
+            .restore_session_route(&session, id, legacy_jsonl, read_history)
+            .await
+        {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
         // Install this generation's fresh registry on the new
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
@@ -944,12 +970,7 @@ impl HeadlessCore {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
-        if let Err(fault) = self.restore_session_route(id).await {
-            self.begin_retirement();
-            self.finish_retirement().await;
-            return Err(fault);
-        }
-        self.open_session(id, fresh).await
+        self.open_session(id, fresh, true).await
     }
 
     // -- public lifecycle -------------------------------------------
@@ -968,7 +989,7 @@ impl HeadlessCore {
             .clone()
             .expect("backend installed by open_vm");
         let descriptor = backend.create(id, &self.cfg.directory).await?;
-        self.open_session(&descriptor.id, true).await
+        self.open_session(&descriptor.id, true, false).await
     }
 
     /// List sessions known to the selected store.
@@ -1842,6 +1863,17 @@ impl HeadlessCore {
             .await
     }
 
+    async fn append_model_selection(&self, session: &Session, key: &ModelKey) -> ResultOf<()> {
+        let pos = session
+            .append_entry(Entry::Extension(ExtensionEntry {
+                owner: crate::contracts::MODEL_OWNER.to_string(),
+                kind: "selected".to_string(),
+                payload: json!({"selection": key}),
+            }))
+            .await?;
+        session.wait_confirmed(pos).await
+    }
+
     /// Restore the model choice persisted for a resumed session.
     /// The injected action owns launch overrides: returning `None`
     /// suppresses the saved choice so the launch route stays active.
@@ -1849,28 +1881,75 @@ impl HeadlessCore {
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
     /// providers, spending credit or returning scripted answers.
-    async fn restore_session_route(&self, id: &str) -> ResultOf<()> {
-        let remembered = self.state.lock().unwrap().session_routes.get(id).cloned();
-        let key = match remembered {
+    async fn restore_session_route(
+        &self,
+        session: &Session,
+        id: &str,
+        legacy_jsonl: bool,
+        read_history: bool,
+    ) -> ResultOf<()> {
+        if self.launch_model.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let record = if !read_history {
+            None
+        } else {
+            session
+                .view(session.confirmed_through())
+                .latest(crate::contracts::MODEL_OWNER, "selection")
+                .await?
+        };
+        let key = match record {
+            Some(record) => match record.entry {
+                Entry::Extension(extension) if extension.kind == "selected" => Some(
+                    serde_json::from_value::<ModelKey>(
+                        extension.payload.get("selection").cloned().ok_or_else(|| {
+                            Fault::Invalid("model selection history payload is invalid".into())
+                        })?,
+                    )
+                    .map_err(|_| Fault::Invalid("model selection history key is invalid".into()))?,
+                ),
+                _ => {
+                    return Err(Fault::Invalid(
+                        "model selection history entry is invalid".into(),
+                    ));
+                }
+            },
+            None => None,
+        };
+        let (key, migrate) = if let Some(key) = key {
+            (Some(key), false)
+        } else if read_history && legacy_jsonl {
+            let legacy = match self.provider_actions() {
+                Some(actions) => actions.session_model(id)?,
+                None => None,
+            };
+            let migrate = legacy.is_some();
+            (legacy, migrate)
+        } else {
+            (None, false)
+        };
+        let key = match key {
             Some(key) => Some(key),
             None => match self.provider_actions() {
-                Some(actions) => actions.session_model(id)?,
+                Some(actions) => actions.default_model()?,
                 None => None,
             },
         };
         let Some(key) = key else {
             return Ok(());
         };
+        if migrate {
+            self.append_model_selection(session, &key).await?;
+            if let Some(actions) = self.provider_actions() {
+                actions.clear_legacy_session_choice(id)?;
+            }
+        }
         let actions = self
             .provider_actions()
             .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))?;
         let prepared = actions.prepare_route(&key).await?;
-        self.install_route(prepared, key.clone());
-        self.state
-            .lock()
-            .unwrap()
-            .session_routes
-            .insert(id.to_string(), key);
+        self.install_route(prepared, key);
         Ok(())
     }
 
@@ -1921,27 +2000,19 @@ impl HeadlessCore {
         if save_default {
             actions.save_default(Some(&key))?;
         }
-        let session_id = self.session_id();
-        if let Some(id) = &session_id
-            && let Err(fault) = actions.persist_session_choice(id, &key)
-        {
-            if save_default
-                && let Err(_) =
-                    actions.save_default(previous_default.as_ref().and_then(|value| value.as_ref()))
-            {
-                // Best-effort rollback; the original persistence fault
-                // is the actionable failure.
+        if let Some(session) = self.session() {
+            if let Err(fault) = self.append_model_selection(&session, &key).await {
+                if save_default {
+                    let _ = actions
+                        .save_default(previous_default.as_ref().and_then(|value| value.as_ref()));
+                }
+                return Err(fault);
             }
-            return Err(fault);
+            if let Some(id) = self.session_id() {
+                actions.selection_committed(&id, &key);
+            }
         }
         self.install_route(prepared, key.clone());
-        if let Some(id) = session_id {
-            self.state
-                .lock()
-                .unwrap()
-                .session_routes
-                .insert(id, key.clone());
-        }
         Ok(if save_default {
             format!("model {} selected and saved as default", model_label(&key))
         } else {

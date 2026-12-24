@@ -9,6 +9,7 @@ pub mod prepare;
 pub mod providers;
 pub mod runtime;
 pub mod session;
+pub mod sqlite;
 pub mod store;
 pub mod terminal;
 pub mod tools;

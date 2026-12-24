@@ -31,6 +31,7 @@
 -- rejected. Forking does not change the active session; only an
 -- explicit open does.
 
+local function build(mote)
 ---@class BundledJsonlHeader
 ---@field mote_header number?
 ---@field id string?
@@ -583,7 +584,7 @@ end
 local function open_session(id)
 	local sess = ensure_session(id)
 	current = sess
-	return { descriptor = descriptor(sess) }
+	return { descriptor = descriptor(sess), legacy_jsonl = true }
 end
 
 ---@param record BundledJsonlRecord
@@ -790,10 +791,8 @@ local function fork_session(req, boundary_checked)
 	return descriptor(child)
 end
 return {
-	---@param _opts table?
 	setup = function(_opts)
-		---@type MoteStoreSpec
-		local spec = {
+		mote.register_store({
 			list = list_sessions,
 			create = create_session,
 			open = open_session,
@@ -801,7 +800,14 @@ return {
 			fork = fork_session,
 			fork_metadata = fork_metadata,
 			append = append_record,
-		}
-		mote.register_store(spec)
+		})
+	end,
+}
+end
+
+return {
+	with_mote = build,
+	setup = function(opts)
+		return build(mote).setup(opts)
 	end,
 }

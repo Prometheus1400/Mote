@@ -242,6 +242,7 @@ pub struct LuaSessionBackend {
     owner: String,
     store_io: Option<Arc<dyn ByteStore>>,
     direct_model: Option<Arc<dyn DirectModel>>,
+    has_latest: bool,
 }
 
 impl LuaSessionBackend {
@@ -251,7 +252,13 @@ impl LuaSessionBackend {
             owner: owner.into(),
             store_io: None,
             direct_model: None,
+            has_latest: false,
         }
+    }
+
+    pub fn with_latest(mut self, supported: bool) -> Self {
+        self.has_latest = supported;
+        self
     }
 
     pub fn with_store_io(mut self, io: Arc<dyn ByteStore>) -> Self {
@@ -332,6 +339,42 @@ impl SessionBackend for LuaSessionBackend {
                 Fault::extension("store", format!("backend returned invalid page: {err}"))
             })?;
             Ok(Page::from(data))
+        })
+    }
+
+    fn latest(
+        &self,
+        id: &str,
+        through: Pos,
+        owner: &str,
+        key: &str,
+    ) -> Pending<'_, ResultOf<Option<Record>>> {
+        if !self.has_latest || through == 0 {
+            return crate::contracts::scan_latest(self, id, through, owner, key);
+        }
+        let req = self.request(
+            "store.latest",
+            CallbackKind::StoreRead,
+            vec![json!(id), json!(through), json!(owner), json!(key)],
+        );
+        let (owner, key) = (owner.to_owned(), key.to_owned());
+        Box::pin(async move {
+            let value = self.host.invoke(req).await?;
+            let Some(data) = serde_json::from_value::<Option<RecordData>>(value)
+                .map_err(|err| Fault::extension(&self.owner, format!("invalid latest: {err}")))?
+            else {
+                return Ok(None);
+            };
+            let record = Record::from(data);
+            if !(1..=through).contains(&record.pos)
+                || !matches!(&record.entry, crate::contracts::Entry::Extension(ext) if ext.owner == owner && ext.payload.get(&key).is_some())
+            {
+                return Err(Fault::extension(
+                    &self.owner,
+                    "latest returned a record outside the requested history or key",
+                ));
+            }
+            Ok(Some(record))
         })
     }
 
@@ -781,6 +824,10 @@ impl FileByteStoreInner {
 }
 
 impl ByteStore for FileByteStore {
+    fn root(&self) -> Option<&Path> {
+        Some(&self.inner.root)
+    }
+
     fn list(&self, directory: &Path) -> Pending<'_, ResultOf<Vec<crate::contracts::StoreFile>>> {
         let inner = self.inner.clone();
         let directory = directory.to_path_buf();
@@ -879,11 +926,15 @@ mod tests {
     use crate::extensions::host::{Loaded, ROLE_SESSION_STORE, load as load_host};
     use tempfile::TempDir;
 
-    /// Load the real extension host with only the bundled store spec and
-    /// drive it through [`LuaSessionBackend`], exactly as production
-    /// wiring does. No test-only Lua shim.
+    /// Exercise the JSONL file layout and byte-level recovery rules.
     async fn backend(store: Arc<FileByteStore>) -> (Loaded, LuaSessionBackend) {
-        let loaded = load_host(None, bundled()).await.unwrap();
+        let init = store.root().join("init.lua");
+        std::fs::write(
+            &init,
+            "return {{name='bundled.store',opts={backend='jsonl'}}}",
+        )
+        .unwrap();
+        let loaded = load_host(Some(&init), bundled()).await.unwrap();
         assert!(
             loaded.diagnostics.is_empty(),
             "load diagnostics: {:?}",
@@ -963,14 +1014,43 @@ mod tests {
         page.records.iter().map(|r| r.pos).collect()
     }
 
+    #[tokio::test]
+    async fn indexed_misses_and_errors_never_fall_back_to_scan() {
+        let source = r#"return { setup = function()
+            mote.register_store({
+                read = function() error('unexpected read') end,
+                latest = function(id, through, owner, key)
+                    if key == 'missing' then return nil end
+                    if key == 'error' then error('index failed') end
+                    return {pos=through+1,entry={kind='extension',owner=owner,entry_kind='state',payload={a=true}}}
+                end,
+            })
+        end }"#;
+        let loaded = load_host(None, vec![("custom".into(), source.into())])
+            .await
+            .unwrap();
+        assert!(
+            loaded
+                .exports_of("custom")
+                .iter()
+                .any(|name| name == "store.latest")
+        );
+        let backend = LuaSessionBackend::new(loaded.host.clone(), "custom").with_latest(true);
+        assert_eq!(backend.latest("s", 9, "x", "missing").await.unwrap(), None);
+        assert!(err_text(backend.latest("s", 9, "x", "error").await).contains("index failed"));
+        assert!(
+            err_text(backend.latest("s", 9, "x", "a").await)
+                .contains("outside the requested history")
+        );
+    }
+
     #[test]
     fn bundled_reads_disk_source() {
         let specs = bundled();
-        assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].0, BUNDLED_OWNER);
         assert!(specs[0].1.contains("register_store"));
         let disk = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/store/jsonl.lua"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/store/sqlite.lua"),
         )
         .unwrap();
         assert_eq!(specs[0].1, disk);

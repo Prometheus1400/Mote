@@ -1,6 +1,9 @@
 node_modules/
 dist/
-/target/
+/target
+
+# Local reviewer notes
+FEEDBACK.md/
 .mote/
 .zed/
 .DS_Store

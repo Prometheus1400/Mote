@@ -58,7 +58,7 @@ Start minimal. Add optional capabilities as their owning extensions require them
 | Markdown | [pulldown-cmark](https://docs.rs/pulldown-cmark/latest/pulldown_cmark/), ansi-to-tui; syntect + two-face for syntax highlighting (defer loading large syntax data) | Early |
 | Execution / search | tokio::process, [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/), [ignore](https://docs.rs/ignore/latest/ignore/), [nucleo](https://docs.rs/nucleo/latest/nucleo/), rg subprocess or grep crates | Early |
 | Files and diffs | similar / diffy, tempfile, globset, git CLI or [gix](https://docs.rs/gix/latest/gix/) | Early / optional |
-| Session backend | native atomic/append file I/O for JSONL; [rusqlite](https://docs.rs/rusqlite/latest/rusqlite/) or sqlx for optional SQLite backend; isolate blocking rusqlite work | Early / optional |
+| Session backend | Statically bundled [rusqlite](https://docs.rs/rusqlite/latest/rusqlite/) for the default SQLite store; asynchronous Lua-facing operations isolate blocking database work. JSONL remains explicitly selectable. | Implemented; see [storage](../../experiments/06-session-resume/README.md) and [interactive](../../experiments/06-session-resume/interactive/README.md) measurements |
 | MCP | [rmcp](https://github.com/modelcontextprotocol/rust-sdk), official Rust SDK | [Native tool source](../decisions/0033-native-mcp-client.md) · SDK under evaluation |
 | Credentials / configuration | keyring, toml, notify (watch/debounce), arboard (clipboard) | As needed |
 | Testing & measurement | insta, proptest, wiremock, tempfile, assert_cmd, criterion or divan; hyperfine for whole-process startup | Dev only |

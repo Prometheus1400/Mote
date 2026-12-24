@@ -208,6 +208,25 @@ impl Fixture {
         path
     }
 
+    fn jsonl_init(&self, init: Option<PathBuf>) -> Option<PathBuf> {
+        let source = init
+            .as_ref()
+            .map(|path| std::fs::read_to_string(path).unwrap());
+        if source
+            .as_deref()
+            .is_some_and(|text| text.contains("store.lua"))
+        {
+            return init;
+        }
+        let source = source.unwrap_or_else(|| "return {}".to_string());
+        let source = source.replacen(
+            "return {",
+            "return {{name='bundled.store',opts={backend='jsonl'}},",
+            1,
+        );
+        Some(self.write("plugins/jsonl-init.lua", &source))
+    }
+
     fn headless(
         &self,
         model: Arc<QueueModel>,
@@ -223,7 +242,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         let headless = PersistentHeadless::new(PersistentConfig {
-            init,
+            init: self.jsonl_init(init),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

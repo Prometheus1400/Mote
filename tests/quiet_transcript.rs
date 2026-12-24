@@ -3,6 +3,9 @@
 //! accepted session through the terminal frontend at narrow and wide
 //! widths. No live models, network services or ambient preferences.
 
+#[path = "support/jsonl.rs"]
+mod jsonl;
+
 use std::{
     collections::VecDeque,
     future::Future,
@@ -205,7 +208,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init,
+            init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

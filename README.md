@@ -17,7 +17,7 @@ The interactive terminal is the default. Headless mode accepts prompts from stdi
 cargo run --locked -- --headless --prompt "Hello"
 ```
 
-Without a configured provider, the launcher uses its offline scripted model and makes no network requests. Choose a provider explicitly when needed; `--help` lists the connection flags and model route:
+Without a configured provider, the launcher uses its offline scripted model and makes no network requests. Choose a model with `--model MODEL_ID` when needed; route precedence is explicit CLI model, saved session selection, configured default, then unconfigured. While idle, change the session model with `/models`; Mote records and confirms that selection before switching routes. CLI and global-default choices do not create session records. `--help` lists connection flags and model route:
 
 ```sh
 cargo run --locked -- --connection api-key --model MODEL_ID
@@ -25,7 +25,7 @@ cargo run --locked -- --login chatgpt
 cargo run --locked -- --connection chatgpt --model MODEL_ID
 ```
 
-Sessions default to `.mote/store`; `--store DIR` overrides the root. Per-user configuration resolves under `XDG_CONFIG_HOME/mote` (or `~/.config/mote`): `settings.json`, `theme.json` and `init.lua`. `--init PATH` overrides the configuration entry point. Credentials use `XDG_DATA_HOME/mote` and cached model catalogs use `XDG_CACHE_HOME/mote`, falling back under `HOME`. There is no legacy location or `.luau` filename fallback or migration.
+Sessions default to `.mote/store`; `--store DIR` overrides the root. The bundled SQLite store is the default; JSONL remains available explicitly in `init.lua` with `return {{name='bundled.store',opts={backend='jsonl'}}}`. Only the selected backend discovers sessions; switching backends does not convert history. See the [session-resume storage measurements](experiments/06-session-resume/README.md) and separately scoped [interactive startup/resume measurements](experiments/06-session-resume/interactive/README.md). Per-user configuration resolves under `XDG_CONFIG_HOME/mote` (or `~/.config/mote`): `settings.json`, `theme.json` and `init.lua`. `--init PATH` overrides the configuration entry point. Credentials use `XDG_DATA_HOME/mote` and cached model catalogs use `XDG_CACHE_HOME/mote`, falling back under `HOME`. There is no legacy location or `.luau` filename fallback or migration.
 
 ## Start here
 

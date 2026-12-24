@@ -1,0 +1,23 @@
+use std::path::{Path, PathBuf};
+
+/// Build an init file that explicitly selects the JSONL store and imports
+/// any fixture-specific init without changing its plugin registrations.
+pub fn init(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
+    let import = init
+        .map(|path| {
+            format!(
+                ", {{ import = {} }}",
+                serde_json::to_string(&path.to_string_lossy()).unwrap()
+            )
+        })
+        .unwrap_or_default();
+    let path = store_root.join("test-init.lua");
+    std::fs::write(
+        &path,
+        format!(
+            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}{import} }}"
+        ),
+    )
+    .unwrap();
+    path
+}

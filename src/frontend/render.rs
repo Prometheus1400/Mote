@@ -579,6 +579,7 @@ pub fn render_record(record: &Record, width: usize) -> Vec<String> {
             }
             lines
         }
+        Entry::Extension(ext) if ext.owner == crate::contracts::MODEL_OWNER => Vec::new(),
         Entry::Extension(ext) => wrap_line(&format!("· {}:{}", ext.owner, ext.kind), width),
     }
 }
@@ -711,6 +712,7 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
             }
             lines
         }
+        Entry::Extension(ext) if ext.owner == crate::contracts::MODEL_OWNER => Vec::new(),
         Entry::Extension(ext) => {
             let line = StyledLine::new(vec![styled_span(
                 format!("· {}:{}", ext.owner, ext.kind),

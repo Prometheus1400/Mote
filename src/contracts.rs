@@ -1679,7 +1679,12 @@ pub struct SessionDescriptor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenedSession {
     pub descriptor: SessionDescriptor,
+    /// Only the original JSONL store can claim preferences saved before store selection.
+    #[serde(default)]
+    pub legacy_jsonl: bool,
 }
+
+pub const MODEL_OWNER: &str = "mote.model";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForkRequest {
@@ -1700,9 +1705,52 @@ pub trait SessionBackend: Send + Sync {
     ) -> Pending<'_, ResultOf<SessionDescriptor>>;
     fn open(&self, id: &str) -> Pending<'_, ResultOf<OpenedSession>>;
     fn read(&self, id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>>;
+    /// Newest extension record containing this payload key at or before `through`.
+    fn latest(
+        &self,
+        id: &str,
+        through: Pos,
+        owner: &str,
+        key: &str,
+    ) -> Pending<'_, ResultOf<Option<Record>>> {
+        scan_latest(self, id, through, owner, key)
+    }
     fn fork(&self, req: ForkRequest) -> Pending<'_, ResultOf<SessionDescriptor>>;
     /// Append one record; returns its confirmed position.
     fn append(&self, record: Record) -> Pending<'_, ResultOf<Pos>>;
+}
+
+pub(crate) fn scan_latest<'a>(
+    store: &'a (impl SessionBackend + ?Sized),
+    id: &str,
+    through: Pos,
+    owner: &str,
+    key: &str,
+) -> Pending<'a, ResultOf<Option<Record>>> {
+    let (id, owner, key) = (id.to_owned(), owner.to_owned(), key.to_owned());
+    Box::pin(async move {
+        let mut end = through;
+        while end > 0 {
+            let start = end.saturating_sub(63).max(1);
+            let page = store.read(&id, start, end).await?;
+            if page.records.len() as u64 != end - start + 1
+                || page
+                    .records
+                    .iter()
+                    .zip(start..)
+                    .any(|(r, pos)| r.pos != pos)
+            {
+                return Err(Fault::Read(format!(
+                    "incomplete history range {start}..={end}"
+                )));
+            }
+            if let Some(record) = page.records.into_iter().rev().find(|r| matches!(&r.entry, Entry::Extension(ext) if ext.owner == owner && ext.payload.get(&key).is_some())) {
+                return Ok(Some(record));
+            }
+            end = start - 1;
+        }
+        Ok(None)
+    })
 }
 
 /// Opaque handle for the buffered byte store exposed to the bundled store
@@ -1719,6 +1767,9 @@ pub struct StoreFile {
 }
 
 pub trait ByteStore: Send + Sync {
+    fn root(&self) -> Option<&std::path::Path> {
+        None
+    }
     /// List files directly inside `directory` (names only, no recursion).
     /// This is the only directory enumeration the store policy may use.
     fn list(&self, directory: &std::path::Path) -> Pending<'_, ResultOf<Vec<StoreFile>>>;

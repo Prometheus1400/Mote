@@ -6,6 +6,9 @@
 //! through a real init, and every wait is bounded by a deadlock
 //! guard — no sleeps, no live models.
 
+#[path = "support/jsonl.rs"]
+mod jsonl;
+
 use std::{
     collections::VecDeque,
     future::Future,
@@ -172,7 +175,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         let headless = PersistentHeadless::new(PersistentConfig {
-            init,
+            init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

@@ -2414,6 +2414,18 @@ fn make_mote_table(
     install_home: Option<Option<PathBuf>>,
 ) -> mlua::Result<Table> {
     let mote = lua.create_table()?;
+    {
+        let shared = ctx.shared.clone();
+        crate::sqlite::install(lua, &mote, move |lua| {
+            let services = shared.services_for(lua);
+            services.and_then(|services| {
+                services
+                    .store_io
+                    .as_ref()
+                    .and_then(|store| store.root().map(Path::to_path_buf))
+            })
+        })?;
+    }
 
     // --- registration (synchronous, transactional until commit) ---
     {
@@ -2707,7 +2719,7 @@ fn make_mote_table(
                     runtime_err("mote.register_store expects {list=fn, create=fn, ...}")
                 })?;
                 let mut registered = false;
-                for field in ["list", "create", "open", "read", "fork", "append"] {
+                for field in ["list", "create", "open", "read", "fork", "append", "latest"] {
                     if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
                         c.add_export(format!("store.{field}"), Value::Function(func));
                         registered = true;
@@ -4806,6 +4818,10 @@ async fn load_inner(
 
     // --- setup phase: each enabled spec exactly once, transactional ---
     for spec in &specs {
+        if spec.owner == crate::contracts::MODEL_OWNER {
+            shared.diagnostic(Some(&spec.owner), "reserved model selection namespace");
+            continue;
+        }
         if !spec.enabled {
             continue;
         }

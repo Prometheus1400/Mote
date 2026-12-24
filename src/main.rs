@@ -35,6 +35,7 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::ReqwestTransport;
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::terminal::frontend::picker::model_label;
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
 use mote::tools::{McpServerEntry, ToolOptions};
@@ -816,17 +817,9 @@ async fn run() -> Result<(), String> {
         }
         _ => None,
     };
-    let resumed_session = match &planned {
-        PlannedSession::Resume(id) => Some(id.as_str()),
-        PlannedSession::Create(_) => None,
-    };
-    let launch_key = runtime
-        .launch_key(explicit_key, resumed_session)
-        .map_err(|fault| format!("{fault:?}"))?;
-    runtime.set_launch_override(launch_key.is_some());
-    let (model, resolver, model_alias, limits, provider_label) = match launch_key.clone() {
+    let (model, resolver, model_alias, limits, provider_label) = match explicit_key.as_ref() {
         Some(key) => {
-            let prepared = match runtime.prepare_route(&key).await {
+            let prepared = match runtime.prepare_route(key).await {
                 Ok(prepared) => prepared,
                 Err(fault) => {
                     runtime.close().await;
@@ -887,8 +880,8 @@ async fn run() -> Result<(), String> {
         options,
     )
     .with_provider_actions(runtime.clone());
-    if let Some(key) = launch_key {
-        headless = headless.with_launch_model(key);
+    if let Some(key) = explicit_key {
+        headless = headless.with_explicit_launch_model(key);
     }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();
@@ -964,9 +957,13 @@ async fn open_and_run(
     // screen and homes the cursor, which would erase anything printed
     // beforehand, so the terminal commits these lines to scrollback above
     // the live prompt right after its anchor — visible rather than lost.
+    let active_provider_label = headless
+        .active_model_key()
+        .map(|key| format!("provider {}", model_label(&key)))
+        .unwrap_or_else(|| provider_label.to_string());
     let startup_lines = startup_lines(
         cli.headless,
-        provider_label,
+        &active_provider_label,
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
         &headless.diagnostics(),

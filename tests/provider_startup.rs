@@ -436,7 +436,6 @@ async fn provider_startup_probe() {
     };
     let (model, resolver, model_alias, limits) = match launch_key.clone() {
         Some(key) => {
-            runtime.set_launch_override(true);
             let prepared = runtime
                 .prepare_route(&key)
                 .await
@@ -475,7 +474,7 @@ async fn provider_startup_probe() {
     )
     .with_provider_actions(actions);
     if let Some(key) = launch_key {
-        headless = headless.with_launch_model(key);
+        headless = headless.with_explicit_launch_model(key);
     }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();

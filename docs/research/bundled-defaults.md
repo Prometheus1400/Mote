@@ -17,7 +17,7 @@ You start Mote with no configuration. You have a working indicator, a queue prev
 
 | Responsibility | Starting point | Status |
 | --- | --- | --- |
-| Conversation and history | Replaceable Luau [context manager](../decisions/0044-bundled-compaction.md) and [JSONL store](../decisions/0045-bundled-jsonl-store.md), using public Rust operations. | Existing design |
+| Conversation and history | Replaceable Lua 5.4 [context manager](../decisions/0044-bundled-compaction.md) and [SQLite-default store](../decisions/0083-bundled-sqlite-session-store.md); JSONL remains an explicit store option. | Implemented design; see [session-resume storage measurements](../../experiments/06-session-resume/README.md) and [interactive startup/resume measurements](../../experiments/06-session-resume/interactive/README.md) for separate workloads. |
 | Terminal behavior | Luau [working and queue widgets](../decisions/0025-working-and-queue-widgets.md), [widget ordering](../decisions/0024-widget-ordering.md) and [autocomplete ranking](../decisions/0031-autocomplete-ranking.md). Rust owns the draft, ordinary editing and terminal rendering. | Existing design |
 | [Project guidance](project-guidance.md) | Separate Luau extensions contribute project instructions and the skill catalog. The skills extension also contributes autocomplete suggestions. | [Accepted](../decisions/0061-project-guidance.md) |
 | [Coding tools](coding-tools.md) | Rust supplies the default tool handlers and definitions. Luau extensions can replace them through the shared registry. | [Amended](../decisions/0070-native-tool-defaults.md) |

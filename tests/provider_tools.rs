@@ -14,6 +14,8 @@
 //! Passing this target verifies fixture behavior only; it makes no
 //! claim about current account access or service compatibility.
 
+#[path = "support/jsonl.rs"]
+mod jsonl;
 #[path = "support/transport.rs"]
 mod transport_support;
 
@@ -175,7 +177,7 @@ impl Harness {
             }
         });
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init,
+            init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

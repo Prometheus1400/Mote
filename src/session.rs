@@ -979,19 +979,9 @@ impl HistoryView for BoundView {
                 return Ok(found);
             }
             if let (Some(backend), Some(id)) = (&self.backend, &self.session_id) {
-                let mut end = self.through.min(window_first.saturating_sub(1));
-                while end >= 1 {
-                    let start = end.saturating_sub(63).max(1);
-                    let page = backend.read(id, start, end).await.map_err(|err| {
-                        Fault::Read(format!("backend read {start}..={end} failed: {err:?}"))
-                    })?;
-                    if let Some(record) = page.records.iter().rev().find(|r| matches(r)) {
-                        return Ok(Some(record.clone()));
-                    }
-                    if start == 1 {
-                        break;
-                    }
-                    end = start - 1;
+                let end = self.through.min(window_first.saturating_sub(1));
+                if end > 0 {
+                    return backend.latest(id, end, &owner, &key).await;
                 }
             }
             Ok(None)
@@ -3110,7 +3100,12 @@ mod tests {
                 .max()
                 .unwrap_or(0);
             let descriptor = self.descriptor(id, confirmed);
-            Box::pin(async move { Ok(OpenedSession { descriptor }) })
+            Box::pin(async move {
+                Ok(OpenedSession {
+                    descriptor,
+                    legacy_jsonl: false,
+                })
+            })
         }
 
         fn read(&self, _id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
