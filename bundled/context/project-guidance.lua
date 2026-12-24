@@ -1,15 +1,13 @@
 -- Bundled project-instructions contributor (owner: bundled.project-guidance).
 --
--- Independently replaceable: contributes AGENTS.md texts (home first,
--- then project root down to the working directory) built from the Rust
--- primitives mote.context.home/project_dirs/read_text; this extension
--- owns only the choice of what to contribute and in what framing. The
--- project walk stops at the nearest .git ancestor (Rust-side), and
--- file reads are bounded there.
+-- Independently replaceable: contributes the AGENTS.md texts discovered
+-- by mote.context.discover (home first, then project root down to the
+-- working directory), bounded and deduplicated by the Rust primitive;
+-- this extension owns only the choice of what to contribute and in what
+-- framing. The Rust primitives themselves are stateless.
 --
 -- The composed text is cached in this VM's Lua state, keyed by
 -- directory; a VM rebuild (reload / session switch) starts empty.
--- The Rust primitives themselves are stateless.
 
 ---@class BundledProjectGuidanceContext
 ---@field directory string?
@@ -21,7 +19,7 @@ return {
 		local cache = {}
 		---@type fun(ctx: BundledProjectGuidanceContext?): string?
 		local contribute = function(ctx)
-			if mote.context == nil then
+			if mote.context == nil or mote.context.discover == nil then
 				return nil
 			end
 			local directory = nil
@@ -35,24 +33,11 @@ return {
 			end
 			---@type string[]
 			local parts = {}
-			local function add(path)
-				local text = mote.context.read_text(path)
-				if type(text) == "string" and text ~= "" then
-					parts[#parts + 1] = text
+			local discovery = mote.context.discover(directory, "agents")
+			for _, agent in ipairs(discovery and discovery.agents or {}) do
+				if type(agent.text) == "string" and agent.text ~= "" then
+					parts[#parts + 1] = agent.text
 				end
-			end
-			if mote.context.project_dirs ~= nil and mote.context.read_text ~= nil then
-				if mote.context.home ~= nil then
-					local home = mote.context.home()
-					if home ~= nil and home ~= "" then
-						add(home .. "/AGENTS.md")
-					end
-				end
-				for _, dir in ipairs(mote.context.project_dirs(directory) or {}) do
-					add(dir .. "/AGENTS.md")
-				end
-			else
-				return nil
 			end
 			if #parts == 0 then
 				cache[key] = false

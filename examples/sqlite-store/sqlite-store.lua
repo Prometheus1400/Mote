@@ -9,8 +9,8 @@
 --                 forked_through INTEGER, confirmed INTEGER)
 --   mote_records(session_id TEXT, pos INTEGER, payload TEXT,
 --                PRIMARY KEY (session_id, pos))
--- `payload` is the encoded MoteRecordData; entry contents are opaque to the
--- store, so forks copy the exact prefix strings.
+-- `payload` is the canonically encoded MoteRecordData. Entry contents stay
+-- opaque to the store; forks copy the exact prefix rows.
 --
 -- SQLite is trusted, in-process, and synchronous here. Every call blocks the
 -- Lua host thread while SQLite runs; transactions keep append/fork atomic on
@@ -66,30 +66,6 @@ end
 ---@return boolean
 local function is_pos(value)
 	return type(value) == "number" and value >= 0 and value == math.floor(value)
-end
-
--- An assistant reply's `calls` must encode as an array even when empty.
----@param record MoteRecordData
----@param mote table
----@return MoteRecordData
-local function normalize_calls(record, mote)
-	if type(record) ~= "table" then
-		return record
-	end
-	local entry = record.entry
-	if type(entry) ~= "table" or entry.kind ~= "assistant" then
-		return record
-	end
-	---@type table
-	local shape = entry
-	local reply = shape.reply
-	if type(reply) ~= "table" then
-		reply = shape
-	end
-	if reply.calls == nil or (type(reply.calls) == "table" and #reply.calls == 0) then
-		reply.calls = mote.array()
-	end
-	return record
 end
 
 ---@param mote table
@@ -209,7 +185,7 @@ function M.create(mote, opts)
 	local function execute(sql, args)
 		local stmt = prepare(sql)
 		local ok, changes = pcall(function()
-			bind(stmt, table.unpack(args))
+			bind(stmt, table.unpack(args, 1, args.n or #args))
 			local code = stmt:step()
 			if code ~= DONE then
 				fail("sqlite statement failed: " .. tostring(db:errmsg()))
@@ -328,9 +304,8 @@ function M.create(mote, opts)
 		if type(record) ~= "table" or not is_pos(record.pos) or record.pos < 1 then
 			fail("append requires a record with a positive position")
 		end
-		normalize_calls(record, mote)
 		local pos = record.pos
-		local encoded_ok, payload = pcall(mote.json.encode, record)
+		local encoded_ok, payload = pcall(mote.store.encode_record, record)
 		if not encoded_ok then
 			fail("cannot encode record: " .. tostring(payload))
 		end
@@ -387,11 +362,10 @@ function M.create(mote, opts)
 					if row[1] ~= expected then
 						fail("missing record " .. expected .. " in session " .. id)
 					end
-					local decoded_ok, record = pcall(mote.json.decode, row[2])
+					local decoded_ok, record = pcall(mote.store.decode_record, row[2])
 					if not decoded_ok or type(record) ~= "table" or record.pos ~= expected then
 						fail("corrupt record " .. expected .. " in session " .. id)
 					end
-					normalize_calls(record, mote)
 					records[#records + 1] = record
 					expected = expected + 1
 				end
@@ -408,8 +382,9 @@ function M.create(mote, opts)
 	end
 
 	---@param req MoteForkRequest
+	---@param boundary_checked boolean?
 	---@return MoteSessionDescriptor
-	local function fork_session(req)
+	local function fork_session(req, boundary_checked)
 		if type(req) ~= "table" then
 			fail("fork requires a request table")
 		end
@@ -433,66 +408,13 @@ function M.create(mote, opts)
 			if through > confirmed then
 				fail("fork through unconfirmed position " .. through)
 			end
-
-			local pending = {}
-			local complete = false
-			local expected = 1
-			query(
-				"SELECT pos, payload FROM mote_records WHERE session_id = ? AND pos <= ? ORDER BY pos ASC",
-				{ parent_id, through },
-				function(row)
-					if row[1] ~= expected then
-						fail("missing record " .. expected .. " in session " .. parent_id)
-					end
-					local decoded_ok, record = pcall(mote.json.decode, row[2])
-					if not decoded_ok or type(record) ~= "table" then
-						fail("corrupt record " .. expected .. " in session " .. parent_id)
-					end
-					local entry = record.entry or {}
-					if entry.kind == "user" then
-						complete = false
-					elseif entry.kind == "assistant" then
-						local reply = entry.reply
-						if type(reply) ~= "table" then
-							reply = entry
-						end
-						local call_ids = {}
-						local calls = reply.calls
-						if type(calls) == "table" then
-							for i = 1, #calls do
-								local call = calls[i]
-								if type(call) == "table" and call.id ~= nil then
-									call_ids[#call_ids + 1] = call.id
-								end
-							end
-						end
-						if #call_ids == 0 then
-							complete = true
-						else
-							for _, call_id in ipairs(call_ids) do
-								pending[call_id] = true
-							end
-							complete = false
-						end
-					elseif entry.kind == "tool" then
-						local outcome = entry.outcome or {}
-						local outcome_id = outcome.id
-						if outcome_id ~= nil and pending[outcome_id] then
-							pending[outcome_id] = nil
-							complete = next(pending) == nil
-						end
-					end
-					expected = expected + 1
+			if boundary_checked ~= true then
+				local metadata = mote.array()
+				local records = read_range(parent_id, 1, through).records
+				for i = 1, #records do
+					metadata[#metadata + 1] = mote.store.record_metadata(records[i])
 				end
-			)
-			if expected ~= through + 1 then
-				fail("missing record " .. expected .. " in session " .. parent_id)
-			end
-			if next(pending) ~= nil then
-				fail("fork through " .. through .. " splits a call group")
-			end
-			if not complete then
-				fail("fork through " .. through .. " is not a complete boundary")
+				mote.store.fork_check(metadata, through)
 			end
 
 			local taken = {}

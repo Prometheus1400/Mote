@@ -150,6 +150,28 @@ return {
 				write_marker(opts.marker, { records = records })
 			end)
 
+			mote.register_command("seed-boundary", function(call)
+				local seeded = sqlite_store.create(mote, { path = opts.path })
+				seeded.create("boundary-src", call.arguments[1])
+				seeded.append({ pos = 1, entry = { kind = "user", text = "boundary question" } })
+				seeded.append({
+					pos = 2,
+					entry = {
+						kind = "assistant",
+						reply = { text = "calling", calls = { { id = "c1", name = "read", args = "{}" } } },
+					},
+				})
+				seeded.append({
+					pos = 3,
+					entry = { kind = "tool", outcome = { id = "c1", status = "succeeded", content = "ok" } },
+				})
+				seeded.append({
+					pos = 4,
+					entry = { kind = "assistant", reply = { text = "answer", calls = {} } },
+				})
+				write_marker(opts.marker, { seeded = true })
+			end)
+
 			mote.register_command("probe", function(call)
 				local probe = sqlite_store.create(mote, { path = opts.path .. ".probe" })
 				local work = call.arguments[1]
@@ -680,6 +702,74 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         env.read_marker()["records"],
         child_records_value,
         "fork did not preserve the context summary extension unchanged"
+    );
+
+    // Rust backend fork validation applies to SQLite too: incomplete turn,
+    // split call group, and unconfirmed positions fail; complete boundaries
+    // pass and empty assistant calls stay canonical arrays on read.
+    let work = env.work.to_str().unwrap();
+    let seed_out = env.run_ok(&["--invoke", "seed-boundary", "--arg", work]);
+    assert!(seed_out.contains("/seed-boundary: handled"), "{seed_out}");
+    for (through, needle) in [
+        ("1", "not a complete boundary"),
+        ("2", "splits a call group"),
+        ("99", "unconfirmed position 99"),
+    ] {
+        let output = env.run_raw(&[
+            "--session",
+            "boundary-src",
+            "--invoke",
+            "fork",
+            "--arg",
+            through,
+        ]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "fork through {through} should fail\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains(needle) || stderr.contains(needle),
+            "fork through {through} missing {needle:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    let boundary_call = env.run_ok(&[
+        "--session",
+        "boundary-src",
+        "--invoke",
+        "fork",
+        "--arg",
+        "3",
+    ]);
+    assert!(boundary_call.contains("/fork: handled"), "{boundary_call}");
+    let boundary_answer = env.run_ok(&[
+        "--session",
+        "boundary-src",
+        "--invoke",
+        "fork",
+        "--arg",
+        "4",
+    ]);
+    assert!(
+        boundary_answer.contains("/fork: handled"),
+        "{boundary_answer}"
+    );
+    env.run_ok(&[
+        "--session",
+        "boundary-src",
+        "--invoke",
+        "history",
+        "--arg",
+        "1",
+        "--arg",
+        "4",
+    ]);
+    let boundary_records = env.read_marker();
+    assert_eq!(
+        boundary_records["records"][3]["entry"]["reply"]["calls"],
+        json!([]),
+        "{boundary_records:#}"
     );
 
     // The parent remains intact after child and grandchild forks and can still

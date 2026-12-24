@@ -831,6 +831,152 @@ const UI_SURFACES: [&str; 8] = [
     "markdown",
 ];
 
+const UI_HELPER_MAX_WIDTH: usize = u16::MAX as usize;
+const UI_HELPER_MAX_TAB_WIDTH: usize = 32;
+
+fn ui_parse_spans(value: &Value) -> mlua::Result<Vec<crate::terminal::frontend::styled::Span>> {
+    let json = lua_to_json(value).map_err(runtime_err)?;
+    crate::terminal::frontend::views::parse_spans_input(&json).map_err(runtime_err)
+}
+
+fn ui_width(value: Option<f64>, default: usize) -> usize {
+    let Some(value) = value else {
+        return default.min(UI_HELPER_MAX_WIDTH);
+    };
+    if value.is_nan() {
+        return default.min(UI_HELPER_MAX_WIDTH);
+    }
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= UI_HELPER_MAX_WIDTH as f64 {
+        return UI_HELPER_MAX_WIDTH;
+    }
+    value.floor() as usize
+}
+
+fn ui_token_option(
+    tokens: &Option<Table>,
+    key: &str,
+    fallback: crate::terminal::frontend::styled::Token,
+) -> mlua::Result<crate::terminal::frontend::styled::Token> {
+    let Some(tokens) = tokens else {
+        return Ok(fallback);
+    };
+    match tokens.get::<Value>(key)? {
+        Value::Nil => Ok(fallback),
+        Value::String(token) => Ok(crate::terminal::frontend::styled::Token::new(
+            token.to_str()?.to_string(),
+        )),
+        _ => Err(runtime_err(format!(
+            "mote.ui.format_diff_rows token '{key}' must be a token string"
+        ))),
+    }
+}
+
+fn ui_optional_token_option(
+    tokens: &Option<Table>,
+    key: &str,
+    fallback: Option<crate::terminal::frontend::styled::Token>,
+) -> mlua::Result<Option<crate::terminal::frontend::styled::Token>> {
+    let Some(tokens) = tokens else {
+        return Ok(fallback);
+    };
+    match tokens.get::<Value>(key)? {
+        Value::Nil => Ok(fallback),
+        Value::Boolean(false) => Ok(None),
+        Value::String(token) => Ok(Some(crate::terminal::frontend::styled::Token::new(
+            token.to_str()?.to_string(),
+        ))),
+        _ => Err(runtime_err(format!(
+            "mote.ui.format_diff_rows token '{key}' must be a token string or false"
+        ))),
+    }
+}
+
+fn ui_diff_style_options(
+    options: &Option<Table>,
+) -> mlua::Result<(bool, usize, crate::terminal::frontend::styled::DiffRowStyle)> {
+    let mut style = crate::terminal::frontend::styled::DiffRowStyle::default();
+    let Some(options) = options else {
+        return Ok((false, 2, style));
+    };
+    let final_closes = options.get::<Option<bool>>("final")?.unwrap_or(false);
+    let tab_width =
+        ui_width(options.get::<Option<f64>>("tab_width")?, 2).min(UI_HELPER_MAX_TAB_WIDTH);
+    if let Some(open_gutter) = options.get::<Option<String>>("open_gutter")? {
+        style.open_gutter = open_gutter;
+    }
+    if let Some(close_gutter) = options.get::<Option<String>>("close_gutter")? {
+        style.close_gutter = close_gutter;
+    }
+    let number_width = ui_width(options.get::<Option<f64>>("number_width")?, 0);
+    if number_width > 0 {
+        style.number_width = Some(number_width);
+    }
+    let tokens = options.get::<Option<Table>>("tokens")?;
+    style.gutter_token = ui_token_option(&tokens, "gutter", style.gutter_token)?;
+    style.context_token = ui_token_option(&tokens, "context", style.context_token)?;
+    style.added_token = ui_token_option(&tokens, "added", style.added_token)?;
+    style.removed_token = ui_token_option(&tokens, "removed", style.removed_token)?;
+    style.added_background =
+        ui_optional_token_option(&tokens, "added_background", style.added_background)?;
+    style.removed_background =
+        ui_optional_token_option(&tokens, "removed_background", style.removed_background)?;
+    style.added_emphasis =
+        ui_optional_token_option(&tokens, "added_emphasis", style.added_emphasis)?;
+    style.removed_emphasis =
+        ui_optional_token_option(&tokens, "removed_emphasis", style.removed_emphasis)?;
+    Ok((final_closes, tab_width, style))
+}
+
+fn ui_spans_to_lua(
+    lua: &Lua,
+    spans: &[crate::terminal::frontend::styled::Span],
+) -> mlua::Result<Value> {
+    let array = lua.create_table()?;
+    for (index, span) in spans.iter().enumerate() {
+        let item = lua.create_table()?;
+        item.raw_set("text", span.text.as_str())?;
+        item.raw_set("token", span.token.as_str())?;
+        let attrs = span.attributes;
+        if attrs.bold || attrs.dim || attrs.italic || attrs.underline {
+            let attributes = lua.create_table()?;
+            if attrs.bold {
+                attributes.raw_set("bold", true)?;
+            }
+            if attrs.dim {
+                attributes.raw_set("dim", true)?;
+            }
+            if attrs.italic {
+                attributes.raw_set("italic", true)?;
+            }
+            if attrs.underline {
+                attributes.raw_set("underline", true)?;
+            }
+            item.raw_set("attributes", attributes)?;
+        }
+        if let Some(background) = &span.background {
+            item.raw_set("background", background.as_str())?;
+        }
+        array.raw_set(index + 1, item)?;
+    }
+    mark_array(lua, &array)?;
+    Ok(Value::Table(array))
+}
+
+fn ui_span_rows_to_lua(
+    lua: &Lua,
+    rows: &[Vec<crate::terminal::frontend::styled::Span>],
+) -> mlua::Result<Value> {
+    let array = lua.create_table()?;
+    for (index, row) in rows.iter().enumerate() {
+        array.raw_set(index + 1, ui_spans_to_lua(lua, row)?)?;
+    }
+    mark_array(lua, &array)?;
+    Ok(Value::Table(array))
+}
+
 /// One theme registered through `mote.register_theme`. `definition` is
 /// kept as structured data; 8B resolves values, inheritance and color
 /// parsing.
@@ -2454,7 +2600,7 @@ fn make_mote_table(
         let c = ctx.clone();
         mote.raw_set(
             "register_store",
-            lua.create_function(move |_lua, value: Value| {
+            lua.create_function(move |lua, value: Value| {
                 let table = value.as_table().ok_or_else(|| {
                     runtime_err("mote.register_store expects {list=fn, create=fn, ...}")
                 })?;
@@ -2468,6 +2614,41 @@ fn make_mote_table(
                 if !registered {
                     return Err(runtime_err("mote.register_store needs store functions"));
                 }
+                let fork_metadata =
+                    if let Some(func) = table.get::<Option<Function>>("fork_metadata")? {
+                        func
+                    } else {
+                        let read = table.get::<Option<Function>>("read")?;
+                        let helpers: Table = lua.named_registry_value("mote.store.helpers")?;
+                        let record_metadata: Function = helpers.raw_get("record_metadata")?;
+                        let array: Function = helpers.raw_get("array")?;
+                        lua.load(
+                            r#"local read, record_metadata, array = ...
+return function(parent, through)
+    if read == nil then error("store read is required for fork validation") end
+    local page = read(parent, 1, through)
+    local records = (page and page.records) or {}
+    local out = array()
+    for i = 1, #records do
+        local record = records[i]
+        if type(record) ~= "table" or record.pos ~= i then
+            error("store.read returned invalid fork record sequence at position " .. tostring(i))
+        end
+        out[i] = record_metadata(record)
+    end
+    if #records > through then
+        error("store.read returned records beyond fork boundary")
+    end
+    return out
+end"#,
+                        )
+                        .set_name("store-fork-metadata")
+                        .call((read, record_metadata, array))?
+                    };
+                c.add_export(
+                    "store.fork_metadata".to_string(),
+                    Value::Function(fork_metadata),
+                );
                 c.add_candidate(ROLE_SESSION_STORE.to_string());
                 Ok(())
             })?,
@@ -2631,6 +2812,237 @@ fn make_mote_table(
             lua.create_function(|_lua, text: String| {
                 Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
             })?,
+        )?;
+        ui.raw_set(
+            "sanitize_text",
+            lua.create_function(|_lua, text: String| {
+                Ok(crate::terminal::frontend::styled::sanitize_text(&text))
+            })?,
+        )?;
+        ui.raw_set(
+            "strip_ansi",
+            lua.create_function(|_lua, text: String| {
+                Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
+            })?,
+        )?;
+        ui.raw_set(
+            "split_span_lines",
+            lua.create_function(|lua, value: Value| {
+                let spans = ui_parse_spans(&value)?;
+                let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
+                ui_span_rows_to_lua(lua, &rows)
+            })?,
+        )?;
+        ui.raw_set(
+            "spans_width",
+            lua.create_function(|_lua, value: Value| {
+                let spans = ui_parse_spans(&value)?;
+                Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
+            })?,
+        )?;
+        ui.raw_set(
+            "truncate_text",
+            lua.create_function(
+                |_lua, (text, width, option): (String, Option<f64>, Option<Value>)| {
+                    let width = ui_width(width, 0);
+                    let ellipsis = match option {
+                        Some(Value::Boolean(ellipsis)) => ellipsis,
+                        Some(Value::Table(options)) => {
+                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
+                        }
+                        Some(Value::Nil) | None => true,
+                        Some(_) => {
+                            return Err(runtime_err(
+                                "mote.ui.truncate_text ellipsis option must be a boolean or table",
+                            ));
+                        }
+                    };
+                    Ok(crate::terminal::frontend::styled::truncate_text(
+                        &text, width, ellipsis,
+                    ))
+                },
+            )?,
+        )?;
+        ui.raw_set(
+            "truncate_spans",
+            lua.create_function(
+                |lua, (spans, width, option): (Value, Option<f64>, Option<Value>)| {
+                    let spans = ui_parse_spans(&spans)?;
+                    let width = ui_width(width, 0);
+                    let ellipsis = match option {
+                        Some(Value::Boolean(ellipsis)) => ellipsis,
+                        Some(Value::Table(options)) => {
+                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
+                        }
+                        Some(Value::Nil) | None => true,
+                        Some(_) => {
+                            return Err(runtime_err(
+                                "mote.ui.truncate_spans ellipsis option must be a boolean or table",
+                            ));
+                        }
+                    };
+                    let clipped =
+                        crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
+                    ui_spans_to_lua(lua, &clipped)
+                },
+            )?,
+        )?;
+        ui.raw_set(
+            "pad_spans",
+            lua.create_function(
+                |lua, (spans, width, options): (Value, Option<f64>, Option<Table>)| {
+                    let spans = ui_parse_spans(&spans)?;
+                    let width = ui_width(width, 0);
+                    let token = options
+                        .as_ref()
+                        .map(|table| table.get::<Option<Value>>("token"))
+                        .transpose()?
+                        .flatten();
+                    let token = match token {
+                        None | Some(Value::Nil) => {
+                            crate::terminal::frontend::styled::Token::new("text.primary")
+                        }
+                        Some(Value::String(token)) => {
+                            crate::terminal::frontend::styled::Token::new(
+                                token.to_str()?.to_string(),
+                            )
+                        }
+                        Some(_) => {
+                            return Err(runtime_err(
+                                "mote.ui.pad_spans token must be a token string",
+                            ));
+                        }
+                    };
+                    let background = options
+                        .as_ref()
+                        .map(|table| table.get::<Option<Value>>("background"))
+                        .transpose()?
+                        .flatten();
+                    let background = match background {
+                        None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
+                        Some(Value::String(token)) => {
+                            Some(crate::terminal::frontend::styled::Token::new(
+                                token.to_str()?.to_string(),
+                            ))
+                        }
+                        Some(_) => {
+                            return Err(runtime_err(
+                                "mote.ui.pad_spans background must be a token string or false",
+                            ));
+                        }
+                    };
+                    let padded = crate::terminal::frontend::styled::pad_spans(
+                        &spans,
+                        width,
+                        &token,
+                        background.as_ref(),
+                    );
+                    ui_spans_to_lua(lua, &padded)
+                },
+            )?,
+        )?;
+        ui.raw_set(
+            "fit_spans_right",
+            lua.create_function(
+                |lua,
+                 (left, right, width, options): (
+                    Value,
+                    Option<Value>,
+                    Option<f64>,
+                    Option<Table>,
+                )| {
+                    let left = ui_parse_spans(&left)?;
+                    let right = right.as_ref().map(ui_parse_spans).transpose()?;
+                    let width = ui_width(width, 0);
+                    let min_left = ui_width(
+                        options
+                            .as_ref()
+                            .map(|table| table.get::<Option<f64>>("min_left"))
+                            .transpose()?
+                            .flatten(),
+                        0,
+                    );
+                    let gap = ui_width(
+                        options
+                            .as_ref()
+                            .map(|table| table.get::<Option<f64>>("gap"))
+                            .transpose()?
+                            .flatten(),
+                        2,
+                    );
+                    let fill_token = options
+                        .as_ref()
+                        .map(|table| table.get::<Option<String>>("fill_token"))
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or_else(|| "text.muted".to_string());
+                    let gap_token = options
+                        .as_ref()
+                        .map(|table| table.get::<Option<String>>("gap_token"))
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or_else(|| "text.muted".to_string());
+                    let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
+                    let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
+                    let fitted = crate::terminal::frontend::styled::fit_spans_right(
+                        &left,
+                        right.as_deref(),
+                        width,
+                        min_left,
+                        gap,
+                        &fill_token,
+                        &gap_token,
+                    );
+                    ui_spans_to_lua(lua, &fitted)
+                },
+            )?,
+        )?;
+        ui.raw_set(
+            "row",
+            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
+                let json = lua_to_json(&value).map_err(runtime_err)?;
+                let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
+                let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
+                let output = lua.create_table()?;
+                output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
+                Ok(output)
+            })?,
+        )?;
+        ui.raw_set(
+            "preview",
+            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
+                let json = lua_to_json(&value).map_err(runtime_err)?;
+                let lines =
+                    crate::terminal::frontend::ui_helpers::preview(&json, ui_width(width, 0));
+                let array = lua.create_table()?;
+                for (index, spans) in lines.iter().enumerate() {
+                    let line = lua.create_table()?;
+                    line.raw_set("spans", ui_spans_to_lua(lua, spans)?)?;
+                    array.raw_set(index + 1, line)?;
+                }
+                mark_array(lua, &array)?;
+                Ok(array)
+            })?,
+        )?;
+        ui.raw_set(
+            "format_diff_rows",
+            lua.create_function(
+                |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
+                    let json = lua_to_json(&value).map_err(runtime_err)?;
+                    let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
+                        .map_err(runtime_err)?;
+                    let width = ui_width(width, 0);
+                    let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
+                    let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
+                        &rows,
+                        width,
+                        final_closes,
+                        tab_width,
+                        &style,
+                    );
+                    ui_span_rows_to_lua(lua, &formatted)
+                },
+            )?,
         )?;
         mote.raw_set("ui", ui)?;
     }
@@ -2905,6 +3317,22 @@ fn make_mote_table(
                 Ok(estimator.text(&text))
             })?,
         )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "estimate_message",
+            lua.create_function(move |lua, message: Value| {
+                let json = lua_to_json(&message).map_err(runtime_err)?;
+                let data: MessageData = serde_json::from_value(json)
+                    .map_err(|error| runtime_err(format!("invalid message: {error}")))?;
+                let message: crate::contracts::Message = data.into();
+                let estimator: Arc<dyn TokenEstimator> = c
+                    .shared
+                    .services_for(lua)
+                    .map(|services| services.estimator.clone())
+                    .unwrap_or_else(|| Arc::new(CharEstimator));
+                Ok(estimator.message(&message))
+            })?,
+        )?;
         let history = lua.create_table()?;
         {
             let c = ctx.clone();
@@ -2919,6 +3347,21 @@ fn make_mote_table(
                 })?,
             )?;
         }
+        history.raw_set(
+            "boundaries",
+            lua.create_function(move |lua, records: Value| {
+                let json = lua_to_json(&records).map_err(runtime_err)?;
+                let data: Vec<RecordData> = serde_json::from_value(json)
+                    .map_err(|error| runtime_err(format!("invalid history records: {error}")))?;
+                let records: Vec<crate::contracts::Record> =
+                    data.into_iter().map(Into::into).collect();
+                let bounds = crate::store::history_boundaries(&records);
+                json_to_lua(
+                    &lua,
+                    &serde_json::to_value(bounds).unwrap_or(JsonValue::Array(vec![])),
+                )
+            })?,
+        )?;
         {
             let c = ctx.clone();
             history.raw_set(
@@ -3154,6 +3597,11 @@ fn make_mote_table(
     }
 
     // --- byte store IO ---
+    let array_fn = lua.create_function(move |lua, ()| {
+        let table = lua.create_table()?;
+        mark_array(lua, &table)?;
+        Ok(Value::Table(table))
+    })?;
     {
         let io_table = lua.create_table()?;
         // list(path) -> [{name, len}]
@@ -3290,8 +3738,44 @@ fn make_mote_table(
                 })?,
             )?;
         }
+        let record_metadata_fn = lua.create_function(move |lua, value: Value| {
+            let json = lua_to_json(&value).map_err(runtime_err)?;
+            let entry = crate::store::ForkEntry::from_record_json(&json).map_err(runtime_err)?;
+            let serialized =
+                serde_json::to_value(entry).map_err(|err| runtime_err(err.to_string()))?;
+            json_to_lua(lua, &serialized)
+        })?;
+        let encode_record_fn = lua.create_function(move |_lua, value: Value| {
+            let mut json = lua_to_json(&value).map_err(runtime_err)?;
+            crate::store::canonicalize_record_json(&mut json);
+            serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
+        })?;
+        let decode_record_fn = lua.create_function(move |lua, text: String| {
+            let mut json: JsonValue = serde_json::from_str(&text)
+                .map_err(|err| runtime_err(format!("store.decode_record: {err}")))?;
+            crate::store::canonicalize_record_json(&mut json);
+            json_to_lua(lua, &json)
+        })?;
+        let fork_check_fn =
+            lua.create_function(move |_lua, (entries, through): (Value, u64)| {
+                let json = lua_to_json(&entries).map_err(runtime_err)?;
+                let entries: Vec<crate::store::ForkEntry> =
+                    serde_json::from_value(json_as_array(json)).map_err(|err| {
+                        runtime_err(format!("store.fork_check invalid metadata: {err}"))
+                    })?;
+                crate::store::validate_fork_entries(&entries, through).map_err(runtime_err)?;
+                Ok(true)
+            })?;
         let store_table = lua.create_table()?;
         store_table.raw_set("io", io_table)?;
+        store_table.raw_set("encode_record", encode_record_fn)?;
+        store_table.raw_set("decode_record", decode_record_fn.clone())?;
+        store_table.raw_set("record_metadata", record_metadata_fn.clone())?;
+        store_table.raw_set("fork_check", fork_check_fn)?;
+        let helpers = lua.create_table()?;
+        helpers.raw_set("record_metadata", record_metadata_fn)?;
+        helpers.raw_set("array", array_fn.clone())?;
+        lua.set_named_registry_value("mote.store.helpers", helpers)?;
         mote.raw_set("store", store_table)?;
     }
 
@@ -3314,14 +3798,7 @@ fn make_mote_table(
             })?,
         )?;
         mote.raw_set("json", json_table)?;
-        mote.raw_set(
-            "array",
-            lua.create_function(move |lua, ()| {
-                let table = lua.create_table()?;
-                mark_array(lua, &table)?;
-                Ok(Value::Table(table))
-            })?,
-        )?;
+        mote.raw_set("array", array_fn)?;
     }
 
     mote.raw_set("null", null_sentinel(lua)?)?;
@@ -4020,6 +4497,12 @@ pub async fn load_with_home(
     load_inner(init, bundled, Some(home)).await
 }
 
+fn is_bundled_preset_module(owner: &str) -> bool {
+    crate::extensions::assets::BUNDLED_PRESET_MODULES
+        .iter()
+        .any(|module| module.owner == owner)
+}
+
 async fn load_inner(
     init: Option<&Path>,
     bundled: Vec<(String, String)>,
@@ -4043,7 +4526,11 @@ async fn load_inner(
         .insert(main_key, load_services.clone());
 
     let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
-    let bundled_names: BTreeSet<String> = bundled_map.keys().cloned().collect();
+    let bundled_names: BTreeSet<String> = bundled
+        .iter()
+        .filter(|(owner, _)| !is_bundled_preset_module(owner))
+        .map(|(owner, _)| owner.clone())
+        .collect();
 
     install_mote_searcher(&lua, bundled_map.clone()).map_err(|err| {
         Fault::extension(
@@ -4054,6 +4541,9 @@ async fn load_inner(
 
     let mut specs: Vec<Spec> = Vec::new();
     for (owner, source) in &bundled {
+        if is_bundled_preset_module(owner) {
+            continue;
+        }
         if spec_index(&specs, owner).is_none() {
             specs.push(Spec {
                 owner: owner.clone(),
@@ -4908,6 +5398,47 @@ return {{
         assert_eq!(probe["loadlib"], json!("function"));
         assert!(probe["searchers"].as_u64().unwrap() >= 5);
         assert_eq!(probe["debug_type"], json!("nil"));
+    }
+
+    #[tokio::test]
+    async fn bundled_preset_modules_are_requireable_without_becoming_specs() {
+        let mut sources = bundled(&[(
+            "bundled.preset.default",
+            r#"return { setup = function()
+                local tools = require("bundled.preset.default.tools")
+                mote.provide("preset-module-probe", {
+                    read = function() return tools.value end,
+                })
+            end }"#,
+        )]);
+        sources.extend([
+            (
+                "bundled.preset.default.tools".into(),
+                r#"return { value = "tools" }"#.into(),
+            ),
+            (
+                "bundled.preset.default.summaries".into(),
+                r#"return {}"#.into(),
+            ),
+            (
+                "bundled.preset.default.previews".into(),
+                r#"return {}"#.into(),
+            ),
+            (
+                "bundled.preset.default.startup".into(),
+                r#"return {}"#.into(),
+            ),
+        ]);
+        let loaded = load(None, sources).await.unwrap();
+        let probe = call_ok(
+            &loaded,
+            "bundled.preset.default",
+            "preset-module-probe.read",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(probe, json!("tools"));
     }
 
     #[tokio::test]
@@ -6561,8 +7092,10 @@ return {
             run = function()
                 local latest = mote.history.latest("x", "covered_through")
                 local records = mote.history.read(1, 2)
+                local bounds = mote.history.boundaries(records)
                 local pos = mote.record_extension("note", { covered_through = 2 })
                 local est = mote.estimate("abcd")
+                local est_message = mote.estimate_message({ kind = "conversation", entry = records[2].entry })
                 local rep = mote.model.request({ input = { { kind = "instruction", text = "hi" } } })
                 local dec = mote.json.decode('{\"c\":[]}');
                 return {
@@ -6570,8 +7103,12 @@ return {
                     latest_v = latest.entry.payload.v,
                     count = #records,
                     second = records[2].entry.text,
+                    bounds_count = #bounds,
+                    bounds_first = bounds[1],
+                    bounds_second = bounds[2],
                     pos = pos,
                     est = est,
+                    est_message = est_message,
                     model = rep.text,
                     enc_empty_list = mote.json.encode({ a = mote.array() }),
                     enc_decoded = mote.json.encode(dec.c),
@@ -6608,8 +7145,12 @@ return {
         assert_eq!(result["latest_v"], json!(1));
         assert_eq!(result["count"], json!(2));
         assert_eq!(result["second"], json!("hello"));
+        assert_eq!(result["bounds_count"], json!(2));
+        assert_eq!(result["bounds_first"], json!(true));
+        assert_eq!(result["bounds_second"], json!(true));
         assert_eq!(result["pos"], json!(1));
         assert_eq!(result["est"], json!(1));
+        assert_eq!(result["est_message"], json!(2));
         assert_eq!(result["model"], json!("model:default:1"));
         assert_eq!(result["enc_empty_list"], json!("{\"a\":[]}"));
         assert_eq!(result["enc_decoded"], json!("[]"));
@@ -7660,6 +8201,29 @@ return {
                 .unwrap(),
             json!("bundled group")
         );
+    }
+
+    #[tokio::test]
+    async fn ui_layout_helpers_clip_and_align_styled_spans() {
+        let _loaded = load(
+            None,
+            bundled(&[(
+                "ui.helpers",
+                r#"return { setup = function()
+                    local clipped = mote.ui.truncate_spans({
+                        { text = "e", token = "accent" },
+                        { text = "́界x", token = "error" },
+                    }, 2, false)
+                    local aligned = mote.ui.fit_spans_right("left", "R", 10, { min_left = 4, gap = 2 })
+                    local empty = mote.ui.format_diff_rows({}, 10)
+                    assert(#clip == 1 and clip[1].text == "é")
+                    assert(aligned[1].text == "left     R")
+                    assert(#empty == 0)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -610,6 +610,9 @@ async fn load_appearance_host() -> Arc<Loaded> {
             owner == "bundled.status"
                 || owner == "bundled.preset.default"
                 || owner.starts_with("bundled.theme.")
+                || mote::extensions::assets::BUNDLED_PRESET_MODULES
+                    .iter()
+                    .any(|module| owner == module.owner)
         })
         .collect();
     host::load_with_home(None, specs, None)

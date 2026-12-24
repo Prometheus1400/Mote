@@ -14,7 +14,7 @@
 //! `PageData`, `SessionDescriptor`, confirmed `Pos`). Only the selected
 //! backend is ever invoked for list/create/open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
 #[cfg(unix)]
@@ -31,6 +31,211 @@ use crate::contracts::{
     PageData, Pending, Pos, Record, RecordData, ResultOf, SessionBackend, SessionDescriptor, Store,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
+
+/// One record's call-tracking shape, independent of entry payloads.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ForkEntry {
+    User,
+    Assistant {
+        #[serde(default)]
+        calls: Vec<String>,
+    },
+    Tool {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome_id: Option<String>,
+    },
+    Extension,
+}
+
+impl ForkEntry {
+    /// Extracts the compact shape from a raw record (`{pos, entry}`) without
+    /// requiring the full payload to deserialize.
+    pub(crate) fn from_record_json(value: &JsonValue) -> Result<ForkEntry, String> {
+        let entry = value
+            .get("entry")
+            .and_then(JsonValue::as_object)
+            .ok_or_else(|| "record has no entry object".to_string())?;
+        match entry.get("kind").and_then(JsonValue::as_str) {
+            Some("user") => Ok(ForkEntry::User),
+            Some("assistant") => {
+                let target = entry
+                    .get("reply")
+                    .and_then(JsonValue::as_object)
+                    .unwrap_or(entry);
+                let mut calls = Vec::new();
+                if let Some(JsonValue::Array(items)) = target.get("calls") {
+                    for item in items {
+                        let id = match item {
+                            JsonValue::String(id) => Some(id.as_str()),
+                            JsonValue::Object(call) => call.get("id").and_then(JsonValue::as_str),
+                            _ => None,
+                        };
+                        if let Some(id) = id {
+                            calls.push(id.to_string());
+                        }
+                    }
+                }
+                Ok(ForkEntry::Assistant { calls })
+            }
+            Some("tool") => {
+                let outcome_id = entry
+                    .get("outcome")
+                    .and_then(JsonValue::as_object)
+                    .and_then(|outcome| outcome.get("id"))
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                Ok(ForkEntry::Tool { outcome_id })
+            }
+            Some("extension") => Ok(ForkEntry::Extension),
+            Some(other) => Err(format!("unknown entry kind '{other}'")),
+            None => Err("record entry has no kind".to_string()),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ForkState {
+    Ok,
+    Splits,
+    Incomplete,
+}
+
+#[derive(Default)]
+struct CallTracker {
+    pending: HashSet<String>,
+    complete: bool,
+}
+
+impl CallTracker {
+    fn observe_entry(&mut self, entry: &crate::contracts::Entry) {
+        match entry {
+            crate::contracts::Entry::User(_) => self.observe_user(),
+            crate::contracts::Entry::Assistant(reply) => {
+                self.observe_assistant(reply.calls.iter().map(|call| call.id.as_str()));
+            }
+            crate::contracts::Entry::Tool(outcome) => self.observe_tool(Some(&outcome.id)),
+            crate::contracts::Entry::Extension(_) => {}
+        }
+    }
+
+    fn observe_meta(&mut self, entry: &ForkEntry) {
+        match entry {
+            ForkEntry::User => self.observe_user(),
+            ForkEntry::Assistant { calls } => {
+                self.observe_assistant(calls.iter().map(String::as_str));
+            }
+            ForkEntry::Tool { outcome_id } => self.observe_tool(outcome_id.as_deref()),
+            ForkEntry::Extension => {}
+        }
+    }
+
+    fn observe_user(&mut self) {
+        self.complete = false;
+    }
+
+    fn observe_assistant<'a>(&mut self, calls: impl IntoIterator<Item = &'a str>) {
+        let mut any_calls = false;
+        for call in calls {
+            any_calls = true;
+            self.pending.insert(call.to_string());
+        }
+        self.complete = !any_calls;
+    }
+
+    fn observe_tool(&mut self, id: Option<&str>) {
+        if let Some(id) = id {
+            if self.pending.remove(id) {
+                self.complete = self.pending.is_empty();
+            }
+        }
+    }
+
+    fn has_open_calls(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn fork_state(&self) -> ForkState {
+        if self.has_open_calls() {
+            ForkState::Splits
+        } else if !self.complete {
+            ForkState::Incomplete
+        } else {
+            ForkState::Ok
+        }
+    }
+}
+
+/// One boolean per record: true when no tool call opened at or before that
+/// record remains open after it. Bare user prompts and extension entries do
+/// not themselves open calls, so they inherit the current open-call state.
+pub(crate) fn history_boundaries(records: &[crate::contracts::Record]) -> Vec<bool> {
+    let mut tracker = CallTracker::default();
+    let mut out = Vec::with_capacity(records.len());
+    for record in records {
+        tracker.observe_entry(&record.entry);
+        out.push(!tracker.has_open_calls());
+    }
+    out
+}
+
+/// Canonical record shape across stores: assistant `calls` is always a JSON
+/// array, including when absent/null or supplied as an empty object.
+pub(crate) fn canonicalize_record_json(record: &mut JsonValue) {
+    let Some(object) = record.as_object_mut() else {
+        return;
+    };
+    let Some(entry) = object.get_mut("entry").and_then(JsonValue::as_object_mut) else {
+        return;
+    };
+    if entry.get("kind").and_then(JsonValue::as_str) != Some("assistant") {
+        return;
+    }
+    let reply_is_object = matches!(entry.get("reply"), Some(JsonValue::Object(_)));
+    let target = if reply_is_object {
+        entry
+            .get_mut("reply")
+            .and_then(JsonValue::as_object_mut)
+            .expect("checked reply object")
+    } else {
+        entry
+    };
+    let canonical_empty_array = match target.get("calls") {
+        None | Some(JsonValue::Null) => true,
+        Some(JsonValue::Object(map)) => map.is_empty(),
+        _ => false,
+    };
+    if canonical_empty_array {
+        target.insert("calls".to_string(), JsonValue::Array(Vec::new()));
+    }
+}
+
+fn fork_state_error(through: Pos, state: ForkState) -> String {
+    match state {
+        ForkState::Splits => format!("fork through {through} splits a call group"),
+        ForkState::Incomplete => format!(
+            "fork through {through} is not a complete boundary (bare user prompt or incomplete turn)"
+        ),
+        ForkState::Ok => String::new(),
+    }
+}
+
+pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> Result<(), String> {
+    let through_usize = usize::try_from(through).unwrap_or(usize::MAX);
+    if through_usize == 0 || entries.len() < through_usize {
+        return Err(format!(
+            "fork through {through} unconfirmed position {through}"
+        ));
+    }
+    let mut tracker = CallTracker::default();
+    for entry in &entries[..through_usize] {
+        tracker.observe_meta(entry);
+    }
+    match tracker.fork_state() {
+        ForkState::Ok => Ok(()),
+        state => Err(fork_state_error(through, state)),
+    }
+}
 
 pub struct LuaSessionBackend {
     host: HostHandle,
@@ -134,13 +339,30 @@ impl SessionBackend for LuaSessionBackend {
         let host = self.host.clone();
         let parent = req.parent.clone();
         let through = req.through;
+        let metadata_req = self.request(
+            "store.fork_metadata",
+            CallbackKind::StoreFork,
+            vec![json!(parent), json!(through)],
+        );
         let mut arg = json!({ "parent": parent, "through": through });
         if let Some(dir) = &req.directory_override {
             arg["directory_override"] = json!(dir);
         }
-        let invoke = self.request("store.fork", CallbackKind::StoreFork, vec![arg]);
+        let fork_req = self.request(
+            "store.fork",
+            CallbackKind::StoreFork,
+            vec![arg, json!(true)],
+        );
         Box::pin(async move {
-            let value = host.invoke(invoke).await?;
+            let value = host.invoke(metadata_req).await?;
+            let entries: Vec<ForkEntry> = serde_json::from_value(value).map_err(|err| {
+                Fault::extension(
+                    "store",
+                    format!("backend returned invalid fork metadata: {err}"),
+                )
+            })?;
+            validate_fork_entries(&entries, through).map_err(Fault::Invalid)?;
+            let value = host.invoke(fork_req).await?;
             serde_json::from_value(value).map_err(|err| {
                 Fault::extension("store", format!("backend returned invalid fork: {err}"))
             })
@@ -1038,6 +1260,405 @@ mod tests {
             Entry::Tool(outcome) => assert_eq!(outcome.content, "receive"),
             other => panic!("expected parent tool record, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn history_boundaries_track_open_calls_for_context() {
+        let records = vec![
+            user(1, "question"),
+            assistant(2, "calling", &[("a", "read"), ("b", "search")]),
+            ext(3, "ctx", "summary", json!({})),
+            tool(4, "a", "one"),
+            tool(5, "b", "two"),
+            assistant(6, "answer", &[]),
+            assistant(7, "more", &[]),
+            user(8, "next"),
+        ];
+        assert_eq!(
+            history_boundaries(&records),
+            vec![true, false, false, false, true, true, true, true]
+        );
+    }
+
+    #[test]
+    fn canonicalize_record_json_normalizes_empty_assistant_calls() {
+        for mut record in [
+            json!({"pos": 1, "entry": {"kind": "assistant", "reply": {"text": "a"}}}),
+            json!({"pos": 1, "entry": {"kind": "assistant", "reply": {"text": "a", "calls": null}}}),
+            json!({"pos": 1, "entry": {"kind": "assistant", "reply": {"text": "a", "calls": {}}}}),
+            json!({"pos": 1, "entry": {"kind": "assistant", "text": "a", "calls": {}}}),
+        ] {
+            canonicalize_record_json(&mut record);
+            let target = record["entry"].get("reply").unwrap_or(&record["entry"]);
+            assert_eq!(target["calls"], json!([]));
+        }
+        let mut nonempty = json!({
+            "pos": 1,
+            "entry": {"kind": "assistant", "reply": {"calls": [{"id": "a"}]}}
+        });
+        canonicalize_record_json(&mut nonempty);
+        assert_eq!(nonempty["entry"]["reply"]["calls"][0]["id"], json!("a"));
+        let mut user_record = json!({"pos": 1, "entry": {"kind": "user", "text": "hi"}});
+        canonicalize_record_json(&mut user_record);
+        assert_eq!(user_record["entry"], json!({"kind": "user", "text": "hi"}));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cold_listing_is_bounded_isolates_corruption_and_measures_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let store = Arc::new(FileByteStore::new(&root).unwrap());
+        {
+            let (_loaded, backend) = backend(store.clone()).await;
+            for id in ["s1", "s2", "s3"] {
+                backend.create(id, Path::new("/work")).await.unwrap();
+                for step in 0..6 {
+                    let user_pos = step * 2 + 1;
+                    let answer_pos = user_pos + 1;
+                    backend
+                        .append(user(
+                            user_pos,
+                            &format!("{id} question {step} {}", "u".repeat(180)),
+                        ))
+                        .await
+                        .unwrap();
+                    backend
+                        .append(assistant(
+                            answer_pos,
+                            &format!("{id} answer {step} {}", "a".repeat(240)),
+                            &[],
+                        ))
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        std::fs::write(root.join("broken.jsonl"), "not a header\n").unwrap();
+        std::fs::write(
+            root.join("corrupt-record.jsonl"),
+            "{\"mote_header\":1,\"id\":\"corrupt-record\",\"directory\":\"/work\"}\nnot json\n",
+        )
+        .unwrap();
+        let file_len = std::fs::metadata(root.join("s1.jsonl")).unwrap().len();
+        let total_good_len: u64 = ["s1", "s2", "s3"]
+            .iter()
+            .map(|id| {
+                std::fs::metadata(root.join(format!("{id}.jsonl")))
+                    .unwrap()
+                    .len()
+            })
+            .sum();
+
+        // Cold list: one directory listing, descriptors from header + tail
+        // probes only, corrupt unrelated file omitted, nothing cached.
+        let list_store = Arc::new(FileByteStore::new(&root).unwrap());
+        let (_loaded, list_backend) = backend(list_store.clone()).await;
+        let before = list_store.counters();
+        let listed = list_backend.list().await.unwrap();
+        let list_counters = {
+            let now = list_store.counters();
+            ByteStoreCounters {
+                list_calls: now.list_calls - before.list_calls,
+                files_created: now.files_created - before.files_created,
+                files_opened: now.files_opened - before.files_opened,
+                read_calls: now.read_calls - before.read_calls,
+                bytes_read: now.bytes_read - before.bytes_read,
+                append_calls: now.append_calls - before.append_calls,
+                bytes_written: now.bytes_written - before.bytes_written,
+                sync_calls: now.sync_calls - before.sync_calls,
+            }
+        };
+        assert_eq!(list_counters.list_calls, 1);
+        assert_eq!(
+            listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            vec!["s1", "s2", "s3"]
+        );
+        for desc in &listed {
+            assert_eq!(desc.directory, Path::new("/work"));
+            assert_eq!(desc.confirmed, 12);
+        }
+        assert!(
+            list_counters.bytes_read > 0 && list_counters.bytes_read < total_good_len,
+            "cold list read {} of {total_good_len} bytes: {list_counters:?}",
+            list_counters.bytes_read
+        );
+
+        // The cold list retained no index: opening s1 in that VM still scans
+        // the whole file once.
+        let before = list_store.counters();
+        let opened = list_backend.open("s1").await.unwrap();
+        let open_counters = {
+            let now = list_store.counters();
+            ByteStoreCounters {
+                list_calls: now.list_calls - before.list_calls,
+                files_created: now.files_created - before.files_created,
+                files_opened: now.files_opened - before.files_opened,
+                read_calls: now.read_calls - before.read_calls,
+                bytes_read: now.bytes_read - before.bytes_read,
+                append_calls: now.append_calls - before.append_calls,
+                bytes_written: now.bytes_written - before.bytes_written,
+                sync_calls: now.sync_calls - before.sync_calls,
+            }
+        };
+        assert_eq!(opened.descriptor.confirmed, 12);
+        assert_eq!(open_counters.list_calls, 0);
+        assert_eq!(open_counters.bytes_read, file_len);
+
+        // Warm fork after open uses the cached index: it copies only the
+        // indexed prefix bytes and never rescans the parent payload.
+        let before = list_store.counters();
+        let child = list_backend.fork(fork_req("s1", 8)).await.unwrap();
+        let warm_fork_counters = {
+            let now = list_store.counters();
+            ByteStoreCounters {
+                list_calls: now.list_calls - before.list_calls,
+                files_created: now.files_created - before.files_created,
+                files_opened: now.files_opened - before.files_opened,
+                read_calls: now.read_calls - before.read_calls,
+                bytes_read: now.bytes_read - before.bytes_read,
+                append_calls: now.append_calls - before.append_calls,
+                bytes_written: now.bytes_written - before.bytes_written,
+                sync_calls: now.sync_calls - before.sync_calls,
+            }
+        };
+        assert_eq!(child.id, "s1-f8");
+        assert!(
+            warm_fork_counters.bytes_read > 0 && warm_fork_counters.bytes_read < file_len,
+            "warm fork read {} of {file_len} bytes: {warm_fork_counters:?}",
+            warm_fork_counters.bytes_read
+        );
+
+        // Cold fork in a fresh VM scans the parent once for its index, then
+        // copies the prefix from that index.
+        let cold_fork_store = Arc::new(FileByteStore::new(&root).unwrap());
+        let (_loaded, cold_fork_backend) = backend(cold_fork_store.clone()).await;
+        let before = cold_fork_store.counters();
+        let cold_child = cold_fork_backend.fork(fork_req("s2", 8)).await.unwrap();
+        let cold_fork_counters = {
+            let now = cold_fork_store.counters();
+            ByteStoreCounters {
+                list_calls: now.list_calls - before.list_calls,
+                files_created: now.files_created - before.files_created,
+                files_opened: now.files_opened - before.files_opened,
+                read_calls: now.read_calls - before.read_calls,
+                bytes_read: now.bytes_read - before.bytes_read,
+                append_calls: now.append_calls - before.append_calls,
+                bytes_written: now.bytes_written - before.bytes_written,
+                sync_calls: now.sync_calls - before.sync_calls,
+            }
+        };
+        assert_eq!(cold_child.id, "s2-f8");
+        assert!(
+            cold_fork_counters.bytes_read > file_len
+                && cold_fork_counters.bytes_read < file_len + total_good_len,
+            "cold fork read {} for {file_len}-byte parent: {cold_fork_counters:?}",
+            cold_fork_counters.bytes_read
+        );
+
+        println!(
+            "storage audit counters (workload: 3 sessions x 12 records, {file_len} bytes per session):"
+        );
+        println!("  cold list:  {list_counters:?}");
+        println!("  cold open:  {open_counters:?}");
+        println!("  warm fork:  {warm_fork_counters:?}");
+        println!("  cold fork:  {cold_fork_counters:?}");
+
+        // Cold descriptors of forked files keep lineage and confirmed position.
+        let final_store = Arc::new(FileByteStore::new(&root).unwrap());
+        let (_loaded, final_backend) = backend(final_store).await;
+        let final_listed = final_backend.list().await.unwrap();
+        let forked = final_listed
+            .iter()
+            .find(|desc| desc.id == "s1-f8")
+            .expect("forked descriptor listed");
+        assert_eq!(forked.directory, Path::new("/work"));
+        assert_eq!(forked.confirmed, 8);
+        assert_eq!(forked.lineage.parent.as_deref(), Some("s1"));
+        assert_eq!(forked.lineage.forked_through, Some(8));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cold_listing_probe_matches_scan_and_handles_long_malformed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        let header = |id: &str, directory: &str| {
+            json!({"mote_header": 1, "id": id, "directory": directory}).to_string()
+        };
+        let user_line = |pos: u64, text: &str| {
+            json!({"pos": pos, "entry": {"kind": "user", "text": text}}).to_string()
+        };
+        let h = header("unterminated", "/work");
+        std::fs::write(
+            root.join("unterminated.jsonl"),
+            format!("{h}\n{}\n{}", user_line(1, "one"), user_line(2, "two")),
+        )
+        .unwrap();
+        let h = header("torn", "/work");
+        std::fs::write(
+            root.join("torn.jsonl"),
+            format!("{h}\n{}\n{{\"pos\":2,", user_line(1, "one")),
+        )
+        .unwrap();
+        let h = header("only-torn", "/work");
+        std::fs::write(root.join("only-torn.jsonl"), format!("{h}\n{{\"pos\":1,")).unwrap();
+        for (id, value) in [
+            (
+                "bad-dir",
+                json!({"mote_header": 1, "id": "bad-dir", "directory": ["/work"]}),
+            ),
+            (
+                "bad-parent",
+                json!({"mote_header": 1, "id": "bad-parent", "directory": "/work", "parent": 7}),
+            ),
+            (
+                "bad-through",
+                json!({
+                    "mote_header": 1,
+                    "id": "bad-through",
+                    "directory": "/work",
+                    "forked_through": "3"
+                }),
+            ),
+        ] {
+            std::fs::write(root.join(format!("{id}.jsonl")), format!("{value}\n")).unwrap();
+        }
+
+        let list_store = Arc::new(FileByteStore::new(&root).unwrap());
+        let (_loaded, list_backend) = backend(list_store).await;
+        let listed = list_backend.list().await.unwrap();
+        assert_eq!(
+            listed.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            vec!["only-torn", "torn", "unterminated"]
+        );
+        assert_eq!(listed[0].confirmed, 0);
+        assert_eq!(listed[1].confirmed, 1);
+        assert_eq!(listed[2].confirmed, 2);
+        for desc in &listed {
+            assert_eq!(desc.directory, Path::new("/work"));
+        }
+
+        let open_store = Arc::new(FileByteStore::new(&root).unwrap());
+        let (_loaded, open_backend) = backend(open_store).await;
+        for (id, confirmed) in [("only-torn", 0), ("torn", 1), ("unterminated", 2)] {
+            let opened = open_backend.open(id).await.unwrap();
+            assert_eq!(opened.descriptor.confirmed, confirmed, "{id}");
+        }
+        let page = open_backend.read("unterminated", 1, 2).await.unwrap();
+        assert_eq!(positions(&page), vec![1, 2]);
+        for id in ["bad-dir", "bad-parent", "bad-through"] {
+            let err = err_text(open_backend.open(id).await);
+            assert!(err.contains("corrupt session header"), "{id}: {err}");
+        }
+
+        let long_root = dir.path().join("long-store");
+        std::fs::create_dir_all(&long_root).unwrap();
+        let long_dir = format!("/work/{}", "d".repeat(20_000));
+        let long_text = "x".repeat(20_000);
+        let long_h = header("long", &long_dir);
+        let long_line = user_line(1, &long_text);
+        let long_file = long_root.join("long.jsonl");
+        std::fs::write(&long_file, format!("{long_h}\n{long_line}\n")).unwrap();
+        let long_len = std::fs::metadata(&long_file).unwrap().len();
+        let long_store = Arc::new(FileByteStore::new(&long_root).unwrap());
+        let (_loaded, long_backend) = backend(long_store.clone()).await;
+        let before = long_store.counters();
+        let long_listed = long_backend.list().await.unwrap();
+        let now = long_store.counters();
+        let read_calls = now.read_calls - before.read_calls;
+        let bytes_read = now.bytes_read - before.bytes_read;
+        assert_eq!(long_listed.len(), 1);
+        assert_eq!(long_listed[0].id, "long");
+        assert_eq!(long_listed[0].directory, Path::new(&long_dir));
+        assert_eq!(long_listed[0].confirmed, 1);
+        assert!(
+            read_calls <= 16,
+            "long-line probe used {read_calls} read calls ({bytes_read} bytes) for {long_len} bytes"
+        );
+        println!(
+            "long-line cold list counters: file_len={long_len}, read_calls={read_calls}, bytes_read={bytes_read}"
+        );
+        let (_loaded, long_open_backend) = backend(long_store).await;
+        let opened = long_open_backend.open("long").await.unwrap();
+        assert_eq!(opened.descriptor.confirmed, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn legacy_custom_store_without_fork_metadata_validates_boundaries() {
+        let source = r#"
+local function record(pos, entry)
+    return { pos = pos, entry = entry }
+end
+local function records_for(id)
+    if id == "badseq" then
+        return {
+            record(1, { kind = "user", text = "question" }),
+            record(3, { kind = "user", text = "gap" }),
+        }
+    elseif id == "beyond" then
+        return {
+            record(1, { kind = "user", text = "question" }),
+            record(2, { kind = "user", text = "extra" }),
+            record(3, { kind = "user", text = "more" }),
+        }
+    end
+    local calls = mote.array()
+    calls[1] = { id = "c1", name = "read", args = "{}" }
+    return {
+        record(1, { kind = "user", text = "question" }),
+        record(2, {
+            kind = "assistant",
+            reply = { text = "", calls = calls },
+        }),
+        record(3, {
+            kind = "tool",
+            outcome = { id = "c1", status = "succeeded", content = "ok" },
+        }),
+        record(4, { kind = "assistant", reply = { text = "done", calls = mote.array() } }),
+    }
+end
+mote.register_store({
+    read = function(id, first, last)
+        local all = records_for(id)
+        local records = mote.array()
+        local limit = math.min(last, #all)
+        if id == "beyond" then
+            limit = #all
+        end
+        for i = first, limit do
+            records[#records + 1] = all[i]
+        end
+        return { records = records }
+    end,
+    fork = function(req)
+        return {
+            id = req.parent .. "-f" .. tostring(req.through),
+            directory = req.directory_override or "/work",
+            lineage = { parent = req.parent, forked_through = req.through },
+            confirmed = req.through,
+        }
+    end,
+})
+"#;
+        let loaded = load_host(None, vec![("legacy.store".to_string(), source.to_string())])
+            .await
+            .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        let backend = LuaSessionBackend::new(loaded.host.clone(), "legacy.store");
+
+        let child = backend.fork(fork_req("good", 4)).await.unwrap();
+        assert_eq!(child.id, "good-f4");
+        assert_eq!(child.confirmed, 4);
+
+        let err = err_text(backend.fork(fork_req("good", 2)).await);
+        assert!(err.contains("splits a call group"), "{err}");
+        let err = err_text(backend.fork(fork_req("good", 1)).await);
+        assert!(err.contains("not a complete boundary"), "{err}");
+
+        let err = err_text(backend.fork(fork_req("badseq", 2)).await);
+        assert!(err.contains("invalid fork record sequence"), "{err}");
+        let err = err_text(backend.fork(fork_req("beyond", 2)).await);
+        assert!(err.contains("beyond fork boundary"), "{err}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

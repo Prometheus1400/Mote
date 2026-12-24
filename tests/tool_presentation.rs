@@ -476,6 +476,8 @@ fn shell_records_existing_truncation_bytes_and_bounds_output() {
     let output = output.as_ref().unwrap();
     assert!(matches!(output, BoundedText { text, truncated: true, .. } if text == "first lin"));
     assert_eq!(output.omitted_bytes, output.total_bytes - 9);
+    assert_eq!(output.line_count, 4);
+    assert_eq!(output.nonempty_line_count, 4);
     assert_eq!(*recorded_omitted_bytes, Some(125));
 }
 
@@ -827,7 +829,9 @@ fn code_mode_bounds_code_and_preserves_children_identity_and_statuses() {
             text: "cm-r".into(),
             total_bytes: 9,
             omitted_bytes: 5,
-            truncated: true
+            truncated: true,
+            line_count: 1,
+            nonempty_line_count: 1,
         })
     );
 }
@@ -1250,7 +1254,7 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
     feed_tracked_call(&mut tracker, 3, &shell, Some(&shell_outcome));
 
     let rows = tracker.drain_live_rows_styled(&loaded).await;
-    assert_eq!(rows.len(), 12, "{rows:?}");
+    assert_eq!(rows.len(), 13, "{rows:?}");
     let edit_header = &rows[0];
     assert!(
         edit_header
@@ -1351,7 +1355,7 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
         .find(|line| line.plain_text().contains("xxxx"))
         .expect("bounded shell output row");
     assert!(
-        output.plain_text().starts_with("╰ "),
+        output.plain_text().starts_with("│ "),
         "{:?}",
         output.plain_text()
     );
@@ -1367,6 +1371,11 @@ async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncatio
         1,
         "bounded shell output appears once"
     );
+    let output_marker = rows
+        .iter()
+        .find(|line| line.plain_text() == "╰ … +88 more bytes")
+        .expect("final shell output row reports exact omitted byte count");
+    assert_eq!(output_marker.spans[0].token.as_str(), tokens::TEXT_MUTED);
     assert!(shell_header.background.is_none());
     assert!(output.background.is_none());
 }

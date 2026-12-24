@@ -671,6 +671,8 @@ pub struct BoundedText {
     pub total_bytes: usize,
     pub omitted_bytes: usize,
     pub truncated: bool,
+    pub line_count: usize,
+    pub nonempty_line_count: usize,
 }
 
 /// Display-only fields passed to a `tools` UI callback.
@@ -1104,12 +1106,16 @@ fn line_count(text: &str) -> usize {
 
 fn bound_text(text: &str, max_bytes: usize) -> BoundedText {
     let total_bytes = text.len();
+    let line_count = text.lines().count();
+    let nonempty_line_count = text.lines().filter(|line| !line.trim().is_empty()).count();
     if total_bytes <= max_bytes {
         return BoundedText {
             text: text.to_string(),
             total_bytes,
             omitted_bytes: 0,
             truncated: false,
+            line_count,
+            nonempty_line_count,
         };
     }
     let mut end = max_bytes;
@@ -1121,6 +1127,8 @@ fn bound_text(text: &str, max_bytes: usize) -> BoundedText {
         total_bytes,
         omitted_bytes: total_bytes - end,
         truncated: true,
+        line_count,
+        nonempty_line_count,
     }
 }
 

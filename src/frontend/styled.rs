@@ -1215,6 +1215,286 @@ pub fn layout_styled_lines(
         .collect()
 }
 
+/// Display width of styled spans, segmented into graphemes across span
+/// boundaries after terminal controls are sanitized.
+pub fn spans_width(spans: &[Span]) -> usize {
+    flattened_glyphs(&StyledLine::new(spans.to_vec()))
+        .iter()
+        .map(|glyph| glyph.width)
+        .sum()
+}
+
+/// Sanitize and truncate plain text to at most `max_width` terminal cells.
+/// Wide graphemes and combining clusters are never split. With `ellipsis`,
+/// an overflowing value reserves one cell for `…`.
+pub fn truncate_text(text: &str, max_width: usize, ellipsis: bool) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    let spans = truncate_spans(&[Span::plain(text)], max_width, ellipsis);
+    spans.into_iter().map(|span| span.text).collect()
+}
+
+/// Sanitize and clip styled spans to `max_width` cells using grapheme
+/// boundaries. The ellipsis inherits the last kept style, or `text.muted`
+/// when no glyph fit.
+pub fn truncate_spans(spans: &[Span], max_width: usize, ellipsis: bool) -> Vec<Span> {
+    if max_width == 0 {
+        return Vec::new();
+    }
+    let glyphs = flattened_glyphs(&StyledLine::new(spans.to_vec()));
+    let total: usize = glyphs.iter().map(|glyph| glyph.width).sum();
+    if total <= max_width {
+        return glyphs_to_spans(&glyphs);
+    }
+    let (budget, marker) = if ellipsis {
+        (max_width - 1, true)
+    } else {
+        (max_width, false)
+    };
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for glyph in glyphs {
+        if used + glyph.width > budget {
+            break;
+        }
+        used += glyph.width;
+        kept.push(glyph);
+    }
+    if marker {
+        let style = kept
+            .last()
+            .map(|glyph| glyph.style.clone())
+            .unwrap_or(GlyphStyle {
+                token: Token::new(tokens::TEXT_MUTED),
+                attributes: Attributes::NONE,
+                background: None,
+            });
+        kept.push(StyledGlyph {
+            text: "…".to_string(),
+            width: 1,
+            style,
+        });
+    }
+    glyphs_to_spans(&kept)
+}
+
+/// Pad styled spans with spaces to `width` cells. Already-wide values are
+/// returned unchanged.
+pub fn pad_spans(
+    spans: &[Span],
+    width: usize,
+    token: &Token,
+    background: Option<&Token>,
+) -> Vec<Span> {
+    let mut out = spans.to_vec();
+    let used = spans_width(spans);
+    if used < width {
+        let mut fill = Span::new(" ".repeat(width - used), token.clone());
+        fill.background = background.cloned();
+        out.push(fill);
+    }
+    out
+}
+
+/// Lay out `left` and an optional right-aligned `right` within `width`.
+/// When the right side fits with at least `min_left` cells remaining, the
+/// left is clipped to make room, padded, and separated by `gap`; otherwise
+/// the right is omitted and the left is clipped to the full width.
+pub fn fit_spans_right(
+    left: &[Span],
+    right: Option<&[Span]>,
+    width: usize,
+    min_left: usize,
+    gap: usize,
+    fill_token: &Token,
+    gap_token: &Token,
+) -> Vec<Span> {
+    if let Some(right) = right.filter(|spans| !spans.is_empty()) {
+        let right_width = spans_width(right);
+        if width >= right_width.saturating_add(gap) {
+            let room = width - right_width - gap;
+            if room >= min_left {
+                let mut out = truncate_spans(left, room, true);
+                out = pad_spans(&out, room, fill_token, None);
+                out.push(Span::new(" ".repeat(gap), gap_token.clone()));
+                out.extend(right.iter().cloned());
+                return truncate_spans(&out, width, true);
+            }
+        }
+    }
+    truncate_spans(left, width, true)
+}
+
+/// Visual choices for [`format_diff_rows_styled`]. Defaults match Mote's
+/// theme tokens and gutter glyphs; callers can override each from Lua.
+#[derive(Clone, Debug)]
+pub struct DiffRowStyle {
+    pub open_gutter: String,
+    pub close_gutter: String,
+    pub gutter_token: Token,
+    pub context_token: Token,
+    pub added_token: Token,
+    pub removed_token: Token,
+    pub added_background: Option<Token>,
+    pub removed_background: Option<Token>,
+    pub added_emphasis: Option<Token>,
+    pub removed_emphasis: Option<Token>,
+    pub number_width: Option<usize>,
+}
+
+impl Default for DiffRowStyle {
+    fn default() -> Self {
+        Self {
+            open_gutter: "│ ".to_string(),
+            close_gutter: "╰ ".to_string(),
+            gutter_token: Token::new(tokens::TEXT_MUTED),
+            context_token: Token::new(tokens::TEXT_MUTED),
+            added_token: Token::new(tokens::DIFF_ADDED),
+            removed_token: Token::new(tokens::DIFF_REMOVED),
+            added_background: Some(Token::new(tokens::DIFF_ADDED_BACKGROUND)),
+            removed_background: Some(Token::new(tokens::DIFF_REMOVED_BACKGROUND)),
+            added_emphasis: Some(Token::new(tokens::DIFF_ADDED_EMPHASIS)),
+            removed_emphasis: Some(Token::new(tokens::DIFF_REMOVED_EMPHASIS)),
+            number_width: None,
+        }
+    }
+}
+
+/// Input row for the public styled diff-row formatter.
+#[derive(Clone, Debug)]
+pub struct DiffRowFormat {
+    pub number: usize,
+    pub sign: char,
+    pub spans: Vec<Span>,
+    pub changed: Vec<bool>,
+}
+
+/// Format diff rows with aligned line numbers, gutters, add/remove
+/// backgrounds, and changed-span emphasis. `final_closes` puts the closing
+/// gutter on the last row. Tabs expand to `tab_width` spaces before layout.
+pub fn format_diff_rows(
+    rows: &[DiffRowFormat],
+    width: usize,
+    final_closes: bool,
+    tab_width: usize,
+) -> Vec<Vec<Span>> {
+    format_diff_rows_styled(
+        rows,
+        width,
+        final_closes,
+        tab_width,
+        &DiffRowStyle::default(),
+    )
+}
+
+/// Format diff rows using caller-supplied gutter strings, tokens, backgrounds,
+/// emphasis tokens, and minimum line-number width.
+pub fn format_diff_rows_styled(
+    rows: &[DiffRowFormat],
+    width: usize,
+    final_closes: bool,
+    tab_width: usize,
+    style: &DiffRowStyle,
+) -> Vec<Vec<Span>> {
+    if rows.is_empty() || width == 0 {
+        return Vec::new();
+    }
+    let number_width = style
+        .number_width
+        .unwrap_or(0)
+        .max(
+            rows.iter()
+                .map(|row| row.number.to_string().len())
+                .max()
+                .unwrap_or(1),
+        )
+        .max(1);
+    let tabs = " ".repeat(tab_width.min(32));
+    let expanded = |span: &Span| Span {
+        text: span.text.replace('\t', &tabs),
+        ..span.clone()
+    };
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let sign = if matches!(row.sign, '+' | '-' | ' ') {
+                row.sign
+            } else {
+                ' '
+            };
+            let closed = final_closes && index + 1 == rows.len();
+            let gutter = Span::new(
+                if closed {
+                    style.close_gutter.as_str()
+                } else {
+                    style.open_gutter.as_str()
+                },
+                style.gutter_token.clone(),
+            );
+            let pad_number = format!("{:>number_width$}", row.number);
+            if sign == ' ' {
+                let mut out = vec![
+                    gutter,
+                    Span::new(pad_number, style.context_token.clone())
+                        .with_attributes(Attributes::dim()),
+                    Span::new("   ", style.context_token.clone()),
+                ];
+                out.extend(row.spans.iter().map(&expanded));
+                return truncate_spans(&out, width, true);
+            }
+            let added = sign == '+';
+            let fg = if added {
+                style.added_token.clone()
+            } else {
+                style.removed_token.clone()
+            };
+            let background = if added {
+                style.added_background.clone()
+            } else {
+                style.removed_background.clone()
+            };
+            let emphasis = if added {
+                style.added_emphasis.clone()
+            } else {
+                style.removed_emphasis.clone()
+            };
+            let mut out = vec![gutter];
+            let mut number = Span::new(pad_number, fg.clone()).with_attributes(Attributes::bold());
+            if let Some(background) = &background {
+                number.background = Some(background.clone());
+            }
+            out.push(number);
+            let sign_text = sign.to_string();
+            for (text, attributes) in [
+                (" ", Attributes::NONE),
+                (sign_text.as_str(), Attributes::bold()),
+                (" ", Attributes::NONE),
+            ] {
+                let mut cell = Span::new(text, fg.clone()).with_attributes(attributes);
+                if let Some(background) = &background {
+                    cell.background = Some(background.clone());
+                }
+                out.push(cell);
+            }
+            for (span_index, span) in row.spans.iter().enumerate() {
+                let mut span = expanded(span);
+                if row.changed.get(span_index).copied().unwrap_or(false) {
+                    if let Some(emphasis) = &emphasis {
+                        span.background = Some(emphasis.clone());
+                    } else {
+                        span.background = background.clone();
+                    }
+                } else {
+                    span.background = background.clone();
+                }
+                out.push(span);
+            }
+            truncate_spans(&out, width, true)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,6 +1506,46 @@ mod tests {
         assert!(clean.contains('\u{0301}'));
         assert!(clean.contains('\u{200d}'));
         assert!(clean.contains("red"));
+    }
+
+    #[test]
+    fn clips_graphemes_across_span_boundaries_and_preserves_first_style() {
+        let spans = vec![
+            Span::new("e", Token::new(tokens::ACCENT)),
+            Span::new("\u{0301}界x", Token::new(tokens::ERROR)),
+        ];
+        assert_eq!(spans_width(&spans), 4);
+        let clipped = truncate_spans(&spans, 2, false);
+        assert_eq!(
+            clipped
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>(),
+            "e\u{0301}"
+        );
+        assert_eq!(clipped[0].token.as_str(), tokens::ACCENT);
+    }
+
+    #[test]
+    fn empty_diff_rows_and_right_alignment_are_bounded() {
+        assert!(format_diff_rows(&[], 20, false, 2).is_empty());
+        let fitted = fit_spans_right(
+            &[Span::plain("left")],
+            Some(&[Span::plain("R")]),
+            10,
+            4,
+            2,
+            &Token::new(tokens::TEXT_MUTED),
+            &Token::new(tokens::ACCENT),
+        );
+        assert_eq!(spans_width(&fitted), 10);
+        assert_eq!(
+            fitted
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>(),
+            "left     R"
+        );
     }
 
     #[test]

@@ -61,18 +61,56 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
     let command_spans = highlight_code(&command, "bash");
     let code_spans = highlight_code(&code, "javascript");
 
-    let output = match &summary.detail {
-        ToolSummaryDetail::Shell { output, .. } => output,
+    let (bounded_output, recorded_omitted_bytes) = match &summary.detail {
+        ToolSummaryDetail::Shell {
+            output,
+            recorded_omitted_bytes,
+            ..
+        } => (output, *recorded_omitted_bytes),
         ToolSummaryDetail::Read { result, .. }
         | ToolSummaryDetail::Edit { result, .. }
         | ToolSummaryDetail::Write { result, .. }
         | ToolSummaryDetail::CodeMode { result, .. }
         | ToolSummaryDetail::Mcp { result, .. }
-        | ToolSummaryDetail::Generic { result } => result,
-    }
-    .as_ref()
-    .map(|bounded| bounded.text.clone())
-    .unwrap_or_default();
+        | ToolSummaryDetail::Generic { result } => (result, None),
+    };
+    let output = bounded_output
+        .as_ref()
+        .map(|bounded| bounded.text.clone())
+        .unwrap_or_default();
+    let exact_output_counts = recorded_omitted_bytes.is_none();
+    let output_line_count = if exact_output_counts {
+        Some(
+            bounded_output
+                .as_ref()
+                .map(|bounded| bounded.line_count)
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
+    let output_nonempty_line_count = if exact_output_counts {
+        Some(
+            bounded_output
+                .as_ref()
+                .map(|bounded| bounded.nonempty_line_count)
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
+    let output_total_bytes = bounded_output
+        .as_ref()
+        .map(|bounded| bounded.total_bytes)
+        .unwrap_or(0);
+    let output_omitted_bytes = bounded_output
+        .as_ref()
+        .map(|bounded| bounded.omitted_bytes)
+        .unwrap_or(0);
+    let output_truncated = bounded_output
+        .as_ref()
+        .is_some_and(|bounded| bounded.truncated)
+        || recorded_omitted_bytes.is_some();
 
     let (added, removed, more, diff) = match &summary.detail {
         ToolSummaryDetail::Edit {
@@ -128,6 +166,12 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
         "command": command,
         "code": code,
         "output": output,
+        "output_line_count": output_line_count,
+        "output_nonempty_line_count": output_nonempty_line_count,
+        "output_total_bytes": output_total_bytes,
+        "output_omitted_bytes": output_omitted_bytes,
+        "output_recorded_omitted_bytes": recorded_omitted_bytes.unwrap_or(0),
+        "output_truncated": output_truncated,
         "children_count": children_count,
         "children_failed": children_failed,
         "added": added,

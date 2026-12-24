@@ -1121,7 +1121,7 @@ async fn automatic_compaction_summarizes_older_history() {
     // Leave room for bundled guidance, five tool schemas and one
     // large turn; the second turn should trigger compaction.
     let limits = Limits {
-        window: 2800,
+        window: 2400,
         reserve: 100,
         framing: 10,
     };

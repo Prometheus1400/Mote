@@ -95,6 +95,31 @@ pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
     embedded: include_str!("../../bundled/ui/presets/default/init.lua"),
 };
 
+/// Modules used internally by the default preset. These are available to
+/// `require` but are not extension owners or independently registered specs.
+pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
+    BundledAsset {
+        owner: "bundled.preset.default.tools",
+        relative_path: "ui/presets/default/tools.lua",
+        embedded: include_str!("../../bundled/ui/presets/default/tools.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.preset.default.summaries",
+        relative_path: "ui/presets/default/summaries.lua",
+        embedded: include_str!("../../bundled/ui/presets/default/summaries.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.preset.default.previews",
+        relative_path: "ui/presets/default/previews.lua",
+        embedded: include_str!("../../bundled/ui/presets/default/previews.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.preset.default.startup",
+        relative_path: "ui/presets/default/startup.lua",
+        embedded: include_str!("../../bundled/ui/presets/default/startup.lua"),
+    },
+];
+
 /// Every bundled asset. Context first, then the store, then UI defaults whose
 /// ordinary registration calls must run before user configuration selects a
 /// UI hook or theme.
@@ -166,9 +191,12 @@ impl BundledSources {
         matches!(self.mode, AssetMode::EmbeddedOnly)
     }
 
-    /// Source for one bundled owner under this mode.
+    /// Source for one bundled asset key under this mode.
     pub fn source_for(&self, owner: &str) -> Option<String> {
-        let asset = BUNDLED_ASSETS.iter().find(|asset| asset.owner == owner)?;
+        let asset = BUNDLED_ASSETS
+            .iter()
+            .chain(BUNDLED_PRESET_MODULES.iter())
+            .find(|asset| asset.owner == owner)?;
         Some(match &self.mode {
             AssetMode::EmbeddedOnly => asset.embedded.to_string(),
             AssetMode::DiskOnReload { root } => {
@@ -178,13 +206,14 @@ impl BundledSources {
         })
     }
 
-    /// All bundled assets as `(owner, source)` pairs for
-    /// `extensions::host::load`, in [`BUNDLED_ASSETS`] order. Calling
+    /// All bundled assets as `(key, source)` pairs for
+    /// `extensions::host::load`, in asset-table order. Calling
     /// this again after an edit (disk mode) is how an idle reload
     /// picks the edit up; embedded mode returns the baked copy.
     pub fn specs(&self) -> Vec<(String, String)> {
         BUNDLED_ASSETS
             .iter()
+            .chain(BUNDLED_PRESET_MODULES.iter())
             .map(|asset| {
                 (
                     asset.owner.to_string(),
@@ -200,13 +229,26 @@ impl BundledSources {
     /// `store` keep their historical per-module entry points through
     /// this filter.
     pub fn specs_for(&self, owners: &[&str]) -> Vec<(String, String)> {
-        owners
-            .iter()
-            .filter_map(|owner| {
-                self.source_for(owner)
-                    .map(|source| (owner.to_string(), source))
-            })
-            .collect()
+        let mut specs = Vec::new();
+        for owner in owners {
+            if specs.iter().any(|(included, _)| included == owner) {
+                continue;
+            }
+            if let Some(source) = self.source_for(owner) {
+                specs.push((owner.to_string(), source));
+            }
+        }
+        if owners.contains(&ASSET_DEFAULT_PRESET.owner) {
+            for module in BUNDLED_PRESET_MODULES {
+                if !specs.iter().any(|(included, _)| included == module.owner) {
+                    specs.push((
+                        module.owner.to_string(),
+                        self.source_for(module.owner).unwrap(),
+                    ));
+                }
+            }
+        }
+        specs
     }
 }
 
@@ -253,7 +295,33 @@ mod tests {
         write_asset(dir.path(), "context/manager.lua", "edited-twice");
         let specs = sources.specs();
         assert_eq!(specs[0], ("bundled.context".into(), "edited-twice".into()));
-        assert_eq!(specs.len(), BUNDLED_ASSETS.len());
+        assert_eq!(
+            specs.len(),
+            BUNDLED_ASSETS.len() + BUNDLED_PRESET_MODULES.len()
+        );
+    }
+
+    #[test]
+    fn preset_modules_follow_embedded_and_disk_source_modes() {
+        let embedded = BundledSources::embedded_only();
+        for module in BUNDLED_PRESET_MODULES {
+            assert_eq!(embedded.source_for(module.owner).unwrap(), module.embedded);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let sources = BundledSources::with_disk_root(dir.path());
+        let module = &BUNDLED_PRESET_MODULES[0];
+        assert_eq!(sources.source_for(module.owner).unwrap(), module.embedded);
+        write_asset(dir.path(), module.relative_path, "disk-tools");
+        assert_eq!(sources.source_for(module.owner).unwrap(), "disk-tools");
+        let selected = sources.specs_for(&[ASSET_DEFAULT_PRESET.owner]);
+        assert_eq!(
+            selected
+                .iter()
+                .find(|(owner, _)| owner == module.owner)
+                .map(|(_, source)| source.as_str()),
+            Some("disk-tools")
+        );
     }
 
     #[test]
@@ -262,6 +330,24 @@ mod tests {
         let store_only = sources.specs_for(&["bundled.store"]);
         assert_eq!(store_only.len(), 1);
         assert_eq!(store_only[0].0, "bundled.store");
+        let preset_and_module = sources.specs_for(&[
+            "bundled.preset.default",
+            "bundled.preset.default.tools",
+            "bundled.preset.default",
+        ]);
+        assert_eq!(
+            preset_and_module
+                .iter()
+                .map(|(owner, _)| owner.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "bundled.preset.default",
+                "bundled.preset.default.tools",
+                "bundled.preset.default.summaries",
+                "bundled.preset.default.previews",
+                "bundled.preset.default.startup",
+            ]
+        );
         assert_eq!(
             store_only[0].1,
             BundledAsset {
@@ -289,6 +375,10 @@ mod tests {
                 "bundled.theme.tokyo-night",
                 "bundled.theme.rose-pine",
                 "bundled.preset.default",
+                "bundled.preset.default.tools",
+                "bundled.preset.default.summaries",
+                "bundled.preset.default.previews",
+                "bundled.preset.default.startup",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());

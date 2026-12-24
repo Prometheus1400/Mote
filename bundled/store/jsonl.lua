@@ -11,9 +11,10 @@
 --   rest:   one JSON RecordData per line, newline terminated, positions
 --           contiguous from 1.
 --
--- Entry payloads (including extension entries) are opaque to the store:
--- it never inspects them, so a fork copies exactly the prefix lines
--- through `through` and later entries are excluded by position alone.
+-- Entry payload contents (including extension entries) are opaque to the
+-- store; it extracts only each record's kind and call/outcome ids for its
+-- index. A fork copies exactly the prefix lines through `through` and later
+-- entries are excluded by position alone.
 --
 -- Cold open scans a file once in buffered chunks, building a pos ->
 -- byte-range index, and fails on any interior corruption: undecodable
@@ -134,29 +135,26 @@ local function is_pos(value)
 	return type(value) == "number" and value >= 0 and value == math.floor(value)
 end
 
--- An assistant reply's `calls` must encode as an array even when empty;
--- an absent/empty table would become `{}` or vanish across the boundary.
----@param record BundledJsonlRecord
----@return BundledJsonlRecord
-local function normalize_calls(record)
-	if type(record) ~= "table" then
-		return record
+---@param header any
+---@param id string
+---@return boolean
+local function header_is_valid(header, id)
+	if type(header) ~= "table" or header.mote_header ~= 1 then
+		return false
 	end
-	local entry = record.entry
-	if type(entry) ~= "table" then
-		return record
+	if header.id ~= nil and header.id ~= id then
+		return false
 	end
-	if entry.kind ~= "assistant" then
-		return record
+	if type(header.directory) ~= "string" or header.directory == "" then
+		return false
 	end
-	local target = entry.reply
-	if type(target) ~= "table" then
-		target = entry
+	if header.parent ~= nil and (type(header.parent) ~= "string" or header.parent == "") then
+		return false
 	end
-	if target.calls == nil or (type(target.calls) == "table" and #target.calls == 0) then
-		target.calls = mote.array()
+	if header.forked_through ~= nil and not (is_pos(header.forked_through) and header.forked_through >= 1) then
+		return false
 	end
-	return record
+	return true
 end
 
 -- Index metadata for one record: where its line lives, plus only the
@@ -166,31 +164,24 @@ end
 ---@param byte_len number
 ---@return BundledJsonlMeta
 local function meta_from_record(record, offset, byte_len)
-	local entry = record.entry or {}
-	local meta = {
-		pos = record.pos,
-		offset = offset,
-		byte_len = byte_len,
-		kind = entry.kind,
-		calls = {},
-		outcome_id = nil,
-	}
-	if entry.kind == "assistant" then
-		local reply = entry.reply or entry
-		local calls = reply.calls
-		if type(calls) == "table" then
-			for i = 1, #calls do
-				local call = calls[i]
-				if type(call) == "table" and call.id ~= nil then
-					meta.calls[#meta.calls + 1] = call.id
-				end
-			end
-		end
-	elseif entry.kind == "tool" then
-		local outcome = entry.outcome or {}
-		meta.outcome_id = outcome.id
-	end
+	---@type BundledJsonlMeta
+	local meta = mote.store.record_metadata(record)
+	meta.pos = record.pos
+	meta.offset = offset
+	meta.byte_len = byte_len
 	return meta
+end
+
+---@param meta BundledJsonlMeta
+---@return table
+local function compact_meta(meta)
+	local out = { kind = meta.kind }
+	if meta.kind == "assistant" then
+		out.calls = meta.calls
+	elseif meta.kind == "tool" and meta.outcome_id ~= nil then
+		out.outcome_id = meta.outcome_id
+	end
+	return out
 end
 
 ---@param sess BundledJsonlSession
@@ -236,11 +227,8 @@ local function scan_into(sess, handle)
 		end
 		if not sess.header_seen then
 			local ok, header = pcall(mote.json.decode, line)
-			if not ok or type(header) ~= "table" or header.mote_header ~= 1 then
+			if not ok or not header_is_valid(header, sess.id) then
 				fail("corrupt session header in " .. tostring(sess.id))
-			end
-			if header.id ~= nil and header.id ~= sess.id then
-				fail("corrupt session header id in " .. tostring(sess.id))
 			end
 			sess.header_seen = true
 			sess.directory = header.directory
@@ -248,7 +236,7 @@ local function scan_into(sess, handle)
 			sess.forked_through = header.forked_through
 			return
 		end
-		local ok, record = pcall(mote.json.decode, line)
+		local ok, record = pcall(mote.store.decode_record, line)
 		if not ok or type(record) ~= "table" or not is_pos(record.pos) or record.pos < 1 then
 			if not terminated then
 				return -- Torn final fragment: ignored, retried on append.
@@ -357,11 +345,182 @@ local function write_all(sess, bytes)
 	return expected
 end
 
+---@param chunk string
+---@param base number
+---@return number[]
+local function newline_offsets(chunk, base)
+	local out = {}
+	local at = 1
+	while true do
+		local nl = string.find(chunk, "\n", at, true)
+		if nl == nil then
+			break
+		end
+		out[#out + 1] = base + nl - 1
+		at = nl + 1
+	end
+	return out
+end
+
+---@param line string
+---@return number?
+local function record_line_pos(line)
+	if line == "" then
+		return nil
+	end
+	local ok, record = pcall(mote.store.decode_record, line)
+	if not ok or type(record) ~= "table" or not is_pos(record.pos) or record.pos < 1 then
+		return nil
+	end
+	return record.pos
+end
+
+-- Descriptor without retaining an index for cold files: read the header
+-- and probe the tail. Reads grow geometrically up to the byte IO chunk
+-- limit and chunks are joined once. Handles are always closed; corrupt
+-- files are omitted from the listing without blocking other ids.
+---@param id string
+---@return BundledJsonlDescriptor?
+local function probe_descriptor(id)
+	local open_ok, handle = pcall(mote.store.io.open, filename_for(id))
+	if not open_ok then
+		return nil
+	end
+	local ok, result = pcall(function()
+		local file_len = mote.store.io.len(handle)
+		if file_len <= 0 then
+			return nil
+		end
+		local max_chunk = 8192
+		local chunk_size = 512
+		local offset = 0
+		local header_parts = {}
+		local header = nil
+		local header_end = nil
+		while offset < file_len do
+			local take = math.min(chunk_size, file_len - offset)
+			local chunk = mote.store.io.read_at(handle, offset, take)
+			if chunk == nil or #chunk ~= take then
+				return nil
+			end
+			local nl = string.find(chunk, "\n", 1, true)
+			if nl ~= nil then
+				if nl > 1 then
+					header_parts[#header_parts + 1] = string.sub(chunk, 1, nl - 1)
+				end
+				local decoded_ok, value = pcall(mote.json.decode, table.concat(header_parts))
+				if not decoded_ok or not header_is_valid(value, id) then
+					return nil
+				end
+				header = value
+				header_end = offset + nl
+				break
+			end
+			header_parts[#header_parts + 1] = chunk
+			offset = offset + #chunk
+			chunk_size = math.min(chunk_size * 2, max_chunk)
+		end
+		if header == nil or header_end == nil then
+			return nil
+		end
+		local confirmed = 0
+		if file_len > header_end then
+			local record_start = header_end
+			local end_offset = file_len
+			local chunk_size = 512
+			local reverse_parts = {}
+			local tail_start = file_len
+			local latest_nl = nil
+			local previous_nl = nil
+			while end_offset > record_start and previous_nl == nil do
+				local take = math.min(chunk_size, end_offset - record_start)
+				local chunk_start = end_offset - take
+				local chunk = mote.store.io.read_at(handle, chunk_start, take)
+				if chunk == nil or #chunk ~= take then
+					return nil
+				end
+				reverse_parts[#reverse_parts + 1] = chunk
+				tail_start = chunk_start
+				end_offset = chunk_start
+				local found = newline_offsets(chunk, chunk_start)
+				for i = #found, 1, -1 do
+					if latest_nl == nil then
+						latest_nl = found[i]
+					else
+						previous_nl = found[i]
+						break
+					end
+				end
+				chunk_size = math.min(chunk_size * 2, max_chunk)
+			end
+			local parts = {}
+			for i = #reverse_parts, 1, -1 do
+				parts[#parts + 1] = reverse_parts[i]
+			end
+			local tail = table.concat(parts)
+			---@param line_start number
+			---@param line_end number
+			---@return number?
+			local function pos_between(line_start, line_end)
+				local from = line_start - tail_start + 1
+				local to = line_end - tail_start
+				if to < from then
+					return nil
+				end
+				return record_line_pos(string.sub(tail, from, to))
+			end
+			local fragment_start = record_start
+			if latest_nl ~= nil then
+				fragment_start = latest_nl + 1
+			end
+			if fragment_start < file_len then
+				local pos = pos_between(fragment_start, file_len)
+				if pos ~= nil then
+					return {
+						id = id,
+						directory = header.directory,
+						lineage = {
+							parent = header.parent,
+							forked_through = header.forked_through,
+						},
+						confirmed = pos,
+					}
+				end
+			end
+			if latest_nl ~= nil then
+				local line_start = record_start
+				if previous_nl ~= nil then
+					line_start = previous_nl + 1
+				end
+				local pos = pos_between(line_start, latest_nl)
+				if pos == nil then
+					return nil
+				end
+				confirmed = pos
+			end
+		end
+		return {
+			id = id,
+			directory = header.directory,
+			lineage = {
+				parent = header.parent,
+				forked_through = header.forked_through,
+			},
+			confirmed = confirmed,
+		}
+	end)
+	pcall(mote.store.io.close, handle)
+	if not ok or result == nil then
+		return nil
+	end
+	return result
+end
+
 ---@return BundledJsonlDescriptor[]
 local function list_sessions()
 	---@type BundledJsonlListEntry[]
 	local files = mote.store.io.list("")
-	---@type table<string, boolean>
+	---@type string[]
 	local found = {}
 	for i = 1, #files do
 		local id = id_from_filename(files[i].name)
@@ -373,7 +532,15 @@ local function list_sessions()
 	---@type BundledJsonlDescriptor[]
 	local out = mote.array()
 	for _, id in ipairs(found) do
-		out[#out + 1] = descriptor(ensure_session(id))
+		local sess = sessions[id]
+		if sess ~= nil then
+			out[#out + 1] = descriptor(sess)
+		else
+			local desc = probe_descriptor(id)
+			if desc ~= nil then
+				out[#out + 1] = desc
+			end
+		end
 	end
 	return out
 end
@@ -433,7 +600,6 @@ local function append_record(record)
 	if type(record) ~= "table" or not is_pos(record.pos) or record.pos < 1 then
 		fail("append requires a record with a positive position")
 	end
-	normalize_calls(record)
 	local pos = record.pos
 	if pos <= sess.confirmed then
 		fail("append out of order: position " .. pos .. " already stored")
@@ -445,7 +611,11 @@ local function append_record(record)
 	if sess.needs_separator then
 		prefix = "\n"
 	end
-	local line = mote.json.encode(record) .. "\n"
+	local encoded_ok, encoded = pcall(mote.store.encode_record, record)
+	if not encoded_ok then
+		fail("cannot encode record: " .. tostring(encoded))
+	end
+	local line = encoded .. "\n"
 	local record_offset = sess.file_len + #prefix
 	write_all(sess, prefix .. line)
 	sess.needs_separator = false
@@ -477,12 +647,11 @@ local function read_range(id, first, last)
 			if #bytes ~= meta.byte_len then
 				fail("short read for record " .. pos .. " in session " .. tostring(sess.id))
 			end
-			local ok, record = pcall(mote.json.decode, bytes)
+			local ok, record = pcall(mote.store.decode_record, bytes)
 			if not ok or type(record) ~= "table" or record.pos ~= pos then
 				fail("corrupt record " .. pos .. " in session " .. tostring(sess.id))
 			end
 			---@cast record BundledJsonlRecord
-			normalize_calls(record)
 			records[#records + 1] = record
 		end
 	end
@@ -494,9 +663,27 @@ local function read_range(id, first, last)
 	return { records = records, next = next_pos }
 end
 
+---@param parent_id string
+---@param through number
+---@return table[]
+local function fork_metadata(parent_id, through)
+	local parent = ensure_session(parent_id)
+	local out = mote.array()
+	local last = math.min(through, parent.confirmed)
+	for pos = 1, last do
+		local meta = parent.index[pos]
+		if meta == nil then
+			fail("missing record " .. pos .. " in session " .. tostring(parent_id))
+		end
+		out[#out + 1] = compact_meta(meta)
+	end
+	return out
+end
+
 ---@param req BundledJsonlForkRequest
+---@param boundary_checked boolean?
 ---@return BundledJsonlDescriptor
-local function fork_session(req)
+local function fork_session(req, boundary_checked)
 	if type(req) ~= "table" then
 		fail("fork requires a request table")
 	end
@@ -507,46 +694,11 @@ local function fork_session(req)
 		fail("fork through must be a position")
 	end
 	local parent = ensure_session(parent_id)
+	if boundary_checked ~= true then
+		mote.store.fork_check(fork_metadata(parent_id, through), through)
+	end
 	if through > parent.confirmed then
-		fail("fork through unconfirmed position " .. through)
-	end
-
-	-- The boundary must be finished: a completed call group or an
-	-- assistant answer, optionally followed by trailing extension
-	-- entries (which neither open nor close a group). A bare user
-	-- prompt, or any unmatched call, is not a valid boundary.
-	---@type table<string, boolean>
-	local pending = {}
-	local complete = false
-	for pos = 1, through do
-		local meta = parent.index[pos]
-		if meta == nil then
-			fail("missing record " .. pos .. " in session " .. tostring(parent_id))
-		end
-		---@cast meta -nil
-		if meta.kind == "user" then
-			complete = false
-		elseif meta.kind == "assistant" then
-			if #meta.calls == 0 then
-				complete = true
-			else
-				for _, call_id in ipairs(meta.calls) do
-					pending[call_id] = true
-				end
-				complete = false
-			end
-		elseif meta.kind == "tool" and meta.outcome_id ~= nil and pending[meta.outcome_id] then
-			pending[meta.outcome_id] = nil
-			complete = next(pending) == nil
-		end
-		-- Extension and other entries leave `complete` unchanged.
-	end
-	for _ in pairs(pending) do
-		fail("fork through " .. through .. " splits a call group")
-	end
-	if not complete then
-		fail("fork through " .. through
-			.. " is not a complete boundary (bare user prompt or incomplete turn)")
+		fail("fork through " .. through .. " unconfirmed position " .. through)
 	end
 
 	-- Child identity: deterministic, collision-free against the listing
@@ -572,15 +724,16 @@ local function fork_session(req)
 		n = n + 1
 	end
 
-	-- Copy exactly the confirmed prefix lines. Entry payloads are
-	-- opaque, so nothing is dropped or rewritten based on content;
-	-- entries past `through` are excluded by position alone.
+	-- Copy exactly the confirmed prefix lines and build the child index
+	-- directly from the parent's indexed byte ranges.
 	local directory = req.directory_override or parent.directory
 	local handle = mote.store.io.create_exclusive(filename_for(child_id))
 	---@type BundledJsonlSession
 	local child = {
 		id = child_id,
 		directory = directory,
+		parent = parent_id,
+		forked_through = through,
 		handle = handle,
 		file_len = 0,
 		index = {},
@@ -596,17 +749,30 @@ local function fork_session(req)
 		parent = parent_id,
 		forked_through = through,
 	}
-	write_all(child, mote.json.encode(header) .. "\n")
+	local header_bytes = write_all(child, mote.json.encode(header) .. "\n")
 
 	---@type string[]
 	local chunks = {}
 	local chunk_bytes = 0
+	local record_offset = header_bytes
 	for pos = 1, through do
 		local meta = parent.index[pos]
+		if meta == nil then
+			fail("missing record " .. pos .. " in session " .. tostring(parent_id))
+		end
 		local bytes = mote.store.io.read_at(parent.handle, meta.offset, meta.byte_len)
 		if #bytes ~= meta.byte_len then
 			fail("short read forking record " .. pos .. " from " .. tostring(parent_id))
 		end
+		child.index[pos] = {
+			pos = pos,
+			offset = record_offset,
+			byte_len = meta.byte_len,
+			kind = meta.kind,
+			calls = meta.calls,
+			outcome_id = meta.outcome_id,
+		}
+		record_offset = record_offset + meta.byte_len
 		chunks[#chunks + 1] = bytes
 		chunk_bytes = chunk_bytes + #bytes
 		if chunk_bytes >= 8192 then
@@ -618,13 +784,11 @@ local function fork_session(req)
 	if #chunks > 0 then
 		write_all(child, table.concat(chunks))
 	end
-
-	scan_into(child, handle)
+	child.confirmed = through
 	sessions[child_id] = child
 	-- Forking does not switch the active session; only open does.
 	return descriptor(child)
 end
-
 return {
 	---@param _opts table?
 	setup = function(_opts)
@@ -635,6 +799,7 @@ return {
 			open = open_session,
 			read = read_range,
 			fork = fork_session,
+			fork_metadata = fork_metadata,
 			append = append_record,
 		}
 		mote.register_store(spec)

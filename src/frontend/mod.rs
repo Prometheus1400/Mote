@@ -18,6 +18,7 @@ pub mod styled;
 pub mod theme;
 pub mod tool_presentation;
 pub mod ui;
+pub mod ui_helpers;
 pub mod views;
 pub mod writer;
 

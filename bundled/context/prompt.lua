@@ -11,13 +11,9 @@
 ---@class BundledPromptContribution
 ---@field text string?
 
----@class BundledPromptTool
----@field name string?
----@field schema string?
-
 ---@class BundledPromptContext
 ---@field contributions BundledPromptContribution[]?
----@field tools BundledPromptTool[]?
+---@field tools table[]?
 
 ---@param ctx BundledPromptContext
 ---@return string
@@ -34,20 +30,9 @@ local function build_prompt(ctx)
 		end
 	end
 
-	---@type BundledPromptTool[]
 	local tools = ctx.tools or {}
 	if #tools > 0 then
-		---@type string[]
-		local lines = { "Tool guidance: use the available tools for file and shell work; their definitions follow." }
-		for _, tool in ipairs(tools) do
-			local schema = tool.schema or ""
-			if schema ~= "" then
-				lines[#lines + 1] = string.format("- %s: %s", tool.name or "", schema)
-			else
-				lines[#lines + 1] = string.format("- %s", tool.name or "")
-			end
-		end
-		parts[#parts + 1] = table.concat(lines, "\n")
+		parts[#parts + 1] = "Tool guidance: use the available tools for file and shell work."
 	end
 
 	return table.concat(parts, "\n\n")

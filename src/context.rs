@@ -6,9 +6,10 @@
 //! `context.manager`, exports `context.select`/`context.compact`),
 //! `mote.register_prompt(fn)` (role `prompt.builder`, export
 //! `prompt.build`), `mote.contribute(fn)` (export `prompt.contribute`),
-//! host services `mote.history.read/latest`,
+//! host services `mote.history.bound/read/latest/boundaries`,
 //! `mote.record_extension(kind, payload)` (owner-stamped by host),
-//! `mote.estimate(text)`, `mote.model.request({model?, input})`,
+//! `mote.estimate(text)` / `mote.estimate_message(message)`,
+//! `mote.model.request({model?, input})`,
 //! `mote.json.encode/decode`, `mote.array()`, plus `mote.context.*`
 //! discovery installed by [`install_api`] (stateless primitives;
 //! caching lives in the Lua contributors, per VM).
@@ -129,11 +130,24 @@ pub fn install_api_with_home(
     let discover_home = home.clone();
     context.set(
         "discover",
-        lua.create_function(move |lua, root: Option<String>| {
-            let root = guidance_root(root.as_deref());
-            let value = discover_guidance_with_home(&root, discover_home.as_deref());
-            lua.to_value(&value)
-        })?,
+        lua.create_function(
+            move |lua, (root, section): (Option<String>, Option<String>)| {
+                if let Some(section) = section.as_deref() {
+                    if section != "agents" && section != "skills" {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "unknown context discovery section: {section}"
+                        )));
+                    }
+                }
+                let root = guidance_root(root.as_deref());
+                let value = discover_guidance_with_home_section(
+                    &root,
+                    discover_home.as_deref(),
+                    section.as_deref(),
+                );
+                lua.to_value(&value)
+            },
+        )?,
     )?;
 
     context.set(
@@ -278,6 +292,19 @@ pub fn discover_guidance(root: &Path) -> JsonValue {
 /// the walk stops at the project root. Returns
 /// `{root, agents:[{path,text}], skills:[{name,description,path}]}`.
 fn discover_guidance_with_home(root: &Path, home: Option<&Path>) -> JsonValue {
+    discover_guidance_with_home_section(root, home, None)
+}
+
+/// [`discover_guidance_with_home`] optionally restricted to one section
+/// (`"agents"` or `"skills"`) so a contributor reads only its own
+/// category. The unspecified category is empty in the result.
+fn discover_guidance_with_home_section(
+    root: &Path,
+    home: Option<&Path>,
+    section: Option<&str>,
+) -> JsonValue {
+    let include_agents = section.is_none() || section == Some("agents");
+    let include_skills = section.is_none() || section == Some("skills");
     let mut agents: Vec<JsonValue> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     fn push_agents_file(path: PathBuf, agents: &mut Vec<JsonValue>, seen: &mut Vec<PathBuf>) {
@@ -290,26 +317,30 @@ fn discover_guidance_with_home(root: &Path, home: Option<&Path>) -> JsonValue {
         }
     }
 
-    if let Some(home) = home {
-        push_agents_file(home.join("AGENTS.md"), &mut agents, &mut seen);
-    }
     let ancestors = project_dirs_list(root);
-    for dir in &ancestors {
-        push_agents_file(dir.join("AGENTS.md"), &mut agents, &mut seen);
+    if include_agents {
+        if let Some(home) = home {
+            push_agents_file(home.join("AGENTS.md"), &mut agents, &mut seen);
+        }
+        for dir in &ancestors {
+            push_agents_file(dir.join("AGENTS.md"), &mut agents, &mut seen);
+        }
     }
 
-    let mut skill_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(home) = home {
-        skill_dirs.push(home.join(".agents/skills"));
-    }
-    for dir in &ancestors {
-        skill_dirs.push(dir.join(".agents/skills"));
-    }
     let mut by_name: HashMap<String, JsonValue> = HashMap::new();
-    for dir in &skill_dirs {
-        for skill in list_skills_in(dir) {
-            let name = skill["name"].as_str().unwrap_or("").to_string();
-            by_name.insert(name, skill);
+    if include_skills {
+        let mut skill_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(home) = home {
+            skill_dirs.push(home.join(".agents/skills"));
+        }
+        for dir in &ancestors {
+            skill_dirs.push(dir.join(".agents/skills"));
+        }
+        for dir in &skill_dirs {
+            for skill in list_skills_in(dir) {
+                let name = skill["name"].as_str().unwrap_or("").to_string();
+                by_name.insert(name, skill);
+            }
         }
     }
     let mut skills: Vec<JsonValue> = by_name.into_values().collect();
@@ -593,8 +624,8 @@ impl ContextManager for LuaContextManager {
 mod tests {
     use super::*;
     use crate::contracts::{
-        Call, CancelToken, CharEstimator, DirectModel, DirectRequest, HistoryView, Outcome, Record,
-        Reply, Status,
+        Call, CancelToken, CharEstimator, DirectModel, DirectRequest, HistoryView, MessageData,
+        Outcome, Record, Reply, Status, TokenEstimator,
     };
     use crate::runtime::{VmOwner, spawn_owner};
     use std::collections::VecDeque;
@@ -818,6 +849,16 @@ mod tests {
         assert_eq!(skills[0]["description"], "Format Rust code");
         assert!(skills[0]["path"].as_str().unwrap().ends_with("SKILL.md"));
 
+        let f: mlua::Function = context.get("discover").unwrap();
+        let agents_only: mlua::Value = f.call((root.clone(), "agents")).unwrap();
+        let agents_only: JsonValue = lua.from_value(agents_only).unwrap();
+        assert_eq!(agents_only["agents"].as_array().unwrap().len(), 1);
+        assert!(agents_only["skills"].as_array().unwrap().is_empty());
+        let skills_only: mlua::Value = f.call((root.clone(), "skills")).unwrap();
+        let skills_only: JsonValue = lua.from_value(skills_only).unwrap();
+        assert!(skills_only["agents"].as_array().unwrap().is_empty());
+        assert_eq!(skills_only["skills"].as_array().unwrap().len(), 1);
+
         // No Rust-side cache: the primitives recompute on every call
         // (caching is the Lua contributors' job, per VM).
         std::fs::write(dir.path().join("AGENTS.md"), "two").unwrap();
@@ -832,6 +873,7 @@ mod tests {
         _home: tempfile::TempDir,
         records: Arc<Mutex<Vec<Record>>>,
         reads: Arc<Mutex<Vec<(Pos, Pos)>>>,
+        boundary_calls: Arc<Mutex<Vec<Vec<Pos>>>>,
         recorded: Arc<Mutex<Vec<(String, JsonValue)>>>,
         model_calls: Arc<Mutex<Vec<JsonValue>>>,
         latest_error: Arc<AtomicBool>,
@@ -845,6 +887,7 @@ mod tests {
         install_api_with_home(&lua, &mote, Some(home.path().to_path_buf())).unwrap();
 
         let reads = Arc::new(Mutex::new(Vec::new()));
+        let boundary_calls = Arc::new(Mutex::new(Vec::new()));
         let shared_records = Arc::new(Mutex::new(records));
         let latest_error = Arc::new(AtomicBool::new(false));
         let record_error = Arc::new(AtomicBool::new(false));
@@ -897,6 +940,25 @@ mod tests {
                 )
                 .unwrap();
         }
+        {
+            let boundary_calls = Arc::clone(&boundary_calls);
+            history
+                .set(
+                    "boundaries",
+                    lua.create_function(move |lua, value: mlua::Value| {
+                        let data: Vec<crate::contracts::RecordData> = lua.from_value(value)?;
+                        let records: Vec<Record> = data.into_iter().map(Into::into).collect();
+                        boundary_calls
+                            .lock()
+                            .unwrap()
+                            .push(records.iter().map(|r| r.pos).collect());
+                        let bounds = crate::store::history_boundaries(&records);
+                        lua.to_value(&bounds)
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
         mote.set("history", history).unwrap();
 
         let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -925,6 +987,16 @@ mod tests {
             "estimate",
             lua.create_function(move |_lua, text: String| Ok(text.len().div_ceil(4)))
                 .unwrap(),
+        )
+        .unwrap();
+        mote.set(
+            "estimate_message",
+            lua.create_function(move |lua, value: mlua::Value| {
+                let data: MessageData = lua.from_value(value)?;
+                let message: crate::contracts::Message = data.into();
+                Ok(CharEstimator.message(&message))
+            })
+            .unwrap(),
         )
         .unwrap();
 
@@ -1028,6 +1100,7 @@ mod tests {
             _home: home,
             records: shared_records,
             reads,
+            boundary_calls,
             recorded,
             model_calls,
             latest_error,
@@ -1036,15 +1109,23 @@ mod tests {
     }
 
     fn load_bundled(h: &Harness, owner: &str) {
+        load_bundled_with_opts(h, owner, json!({})).unwrap();
+    }
+
+    fn load_bundled_with_opts(
+        h: &Harness,
+        owner: &str,
+        opts: JsonValue,
+    ) -> Result<(), mlua::Error> {
         let source = bundled()
             .into_iter()
             .find(|(o, _)| o == owner)
             .map(|(_, source)| source)
             .unwrap();
-        let table: mlua::Table = h.lua.load(source).call(()).unwrap();
-        let setup: mlua::Function = table.get("setup").unwrap();
-        let opts = h.lua.create_table().unwrap();
-        setup.call::<()>(opts).unwrap();
+        let table: mlua::Table = h.lua.load(source).call(())?;
+        let setup: mlua::Function = table.get("setup")?;
+        let opts = h.lua.to_value(&opts)?;
+        setup.call::<()>(opts).map(|_| ())
     }
 
     fn call_registered(h: &Harness, name: &str, ctx: JsonValue) -> JsonValue {
@@ -1077,6 +1158,29 @@ mod tests {
 
     fn user(pos: Pos, text: &str) -> Record {
         record(pos, Entry::User(text.to_string()))
+    }
+
+    fn summary_record(pos: Pos, owner: &str, payload: JsonValue) -> Record {
+        record(
+            pos,
+            Entry::Extension(ExtensionEntry {
+                owner: owner.into(),
+                kind: SUMMARY_KIND.into(),
+                payload,
+            }),
+        )
+    }
+
+    fn select_ctx_with_owner(through: Pos, remaining: usize, owner: &str) -> JsonValue {
+        let mut ctx = select_ctx(through, remaining);
+        ctx["owner"] = json!(owner);
+        ctx
+    }
+
+    fn select_ctx_without_guidance(through: Pos, remaining: usize) -> JsonValue {
+        let mut ctx = select_ctx(through, remaining);
+        ctx["guidance"] = json!("");
+        ctx
     }
 
     #[test]
@@ -1139,17 +1243,20 @@ mod tests {
     #[test]
     fn lua_select_cold_start_uses_latest_summary() {
         let summary = record(
-            1,
+            2,
             Entry::Extension(ExtensionEntry {
                 owner: BUNDLED_CONTEXT_OWNER.into(),
                 kind: SUMMARY_KIND.into(),
                 payload: json!({"covered_through": 1, "summary": "earlier work"}),
             }),
         );
-        let h = harness(vec![summary, user(2, "next"), user(3, "more")], vec![]);
+        let h = harness(
+            vec![user(1, "old"), summary, user(3, "next"), user(4, "more")],
+            vec![],
+        );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(3, 1000));
-        assert_eq!(*h.reads.lock().unwrap(), vec![(2, 3)]);
+        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        assert_eq!(*h.reads.lock().unwrap(), vec![(2, 4)]);
         assert_eq!(items[1]["kind"], "new");
         assert!(
             items[1]["message"]["text"]
@@ -1160,6 +1267,7 @@ mod tests {
         assert_eq!(items[2]["message"]["entry"]["text"], "next");
         assert_eq!(items[3]["message"]["entry"]["text"], "more");
         assert!(h.model_calls.lock().unwrap().is_empty());
+        assert!(h.boundary_calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1222,7 +1330,7 @@ mod tests {
         ];
         let h = harness(records, vec!["scripted summary"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(7, 30));
+        let items = call_registered(&h, "bundled_select", select_ctx(7, 37));
 
         // Tiny budget: the recent window (50% net of guidance) keeps
         // only the e1 call group (positions 6..=7); the r1 group and
@@ -1271,6 +1379,12 @@ mod tests {
         );
         assert_eq!(items[3]["message"]["entry"]["kind"], "tool");
         assert!(items.as_array().unwrap().iter().all(|i| i["kind"] == "new"));
+        // Safe cutoffs come from the host boundary service, once per
+        // compaction over the cached records.
+        assert_eq!(
+            *h.boundary_calls.lock().unwrap(),
+            vec![vec![1, 2, 3, 4, 5, 6, 7]]
+        );
     }
 
     #[test]
@@ -1370,6 +1484,317 @@ mod tests {
     }
 
     #[test]
+    fn lua_ignores_malformed_summaries_without_dropping_history() {
+        let wrong_kind = record(
+            6,
+            Entry::Extension(ExtensionEntry {
+                owner: BUNDLED_CONTEXT_OWNER.into(),
+                kind: "note".into(),
+                payload: json!({"covered_through": 1, "summary": "wrong kind"}),
+            }),
+        );
+        let h = harness(
+            vec![
+                summary_record(
+                    1,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": "one", "summary": "non-integer"}),
+                ),
+                summary_record(
+                    2,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 2, "summary": "not before itself"}),
+                ),
+                summary_record(
+                    3,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 1, "summary": "  \n\t"}),
+                ),
+                summary_record(
+                    4,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 9, "summary": "beyond bound"}),
+                ),
+                summary_record(
+                    5,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 1, "summary": 5}),
+                ),
+                wrong_kind,
+                user(7, "kept one"),
+                user(8, "kept two"),
+            ],
+            vec![],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        let items = call_registered(&h, "bundled_select", select_ctx(8, 1000));
+        assert_eq!(*h.reads.lock().unwrap(), vec![(1, 8)]);
+        assert_eq!(items[0]["message"]["text"], "guide");
+        assert_eq!(items[1]["message"]["entry"]["text"], "kept one");
+        assert_eq!(items[2]["message"]["entry"]["text"], "kept two");
+        assert_eq!(items.as_array().unwrap().len(), 3);
+        assert!(h.recorded.lock().unwrap().is_empty());
+        assert!(h.model_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lua_warm_malformed_summary_does_not_prune_history() {
+        let h = harness(vec![user(1, "first"), user(2, "second")], vec![]);
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        call_registered(&h, "bundled_select", select_ctx(2, 1000));
+        {
+            let mut records = h.records.lock().unwrap();
+            records.push(summary_record(
+                3,
+                BUNDLED_CONTEXT_OWNER,
+                json!({"covered_through": 2, "summary": ""}),
+            ));
+            records.push(user(4, "fourth"));
+        }
+        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        assert_eq!(*h.reads.lock().unwrap(), vec![(1, 2), (3, 4)]);
+        assert_eq!(items[1]["message"]["entry"]["text"], "first");
+        assert_eq!(items[2]["message"]["entry"]["text"], "second");
+        assert_eq!(items[3]["message"]["entry"]["text"], "fourth");
+        assert_eq!(items.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn lua_summary_adoption_uses_actual_ctx_owner() {
+        let h = harness(
+            vec![
+                user(1, "old"),
+                summary_record(
+                    2,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 1, "summary": "bundled only"}),
+                ),
+                user(3, "three"),
+                user(4, "four"),
+            ],
+            vec![],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        let custom = "custom.manager";
+        let items = call_registered(&h, "bundled_select", select_ctx_with_owner(4, 1000, custom));
+        assert_eq!(*h.reads.lock().unwrap(), vec![(1, 4)]);
+        assert_eq!(items[1]["message"]["entry"]["text"], "old");
+        assert_eq!(items[2]["message"]["entry"]["text"], "three");
+        assert_eq!(items[3]["message"]["entry"]["text"], "four");
+
+        {
+            let mut records = h.records.lock().unwrap();
+            records.push(summary_record(
+                5,
+                custom,
+                json!({"covered_through": 3, "summary": "custom summary"}),
+            ));
+            records.push(user(6, "six"));
+        }
+        let items = call_registered(&h, "bundled_select", select_ctx_with_owner(6, 1000, custom));
+        assert_eq!(*h.reads.lock().unwrap(), vec![(1, 4), (5, 6)]);
+        assert!(
+            items[1]["message"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("custom summary")
+        );
+        assert_eq!(items[2]["message"]["entry"]["text"], "four");
+        assert_eq!(items[3]["message"]["entry"]["text"], "six");
+    }
+
+    #[test]
+    fn lua_setup_validates_options() {
+        let h = harness(vec![], vec![]);
+        for opts in [
+            json!("not a table"),
+            json!({"unknown": true}),
+            json!({"compact_at": 0}),
+            json!({"compact_at": 1.5}),
+            json!({"keep_recent": "half"}),
+            json!({"manual_keep_recent": -0.1}),
+        ] {
+            assert!(
+                load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, opts.clone()).is_err(),
+                "options should be rejected: {opts}"
+            );
+        }
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+    }
+
+    #[test]
+    fn lua_compact_at_option_controls_trigger() {
+        let records = vec![
+            user(1, &"a".repeat(40)),
+            user(2, &"b".repeat(40)),
+            user(3, &"c".repeat(40)),
+        ];
+        let h = harness(records.clone(), vec!["sum"]);
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        call_registered(&h, "bundled_select", select_ctx(3, 35));
+        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+        assert_eq!(h.recorded.lock().unwrap().len(), 1);
+
+        let h = harness(records, vec!["sum"]);
+        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, json!({"compact_at": 0.99})).unwrap();
+        let items = call_registered(&h, "bundled_select", select_ctx(3, 35));
+        assert_eq!(items.as_array().unwrap().len(), 4);
+        assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(40));
+        assert_eq!(items[2]["message"]["entry"]["text"], "b".repeat(40));
+        assert_eq!(items[3]["message"]["entry"]["text"], "c".repeat(40));
+        assert!(h.model_calls.lock().unwrap().is_empty());
+        assert!(h.recorded.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lua_keep_recent_options_control_automatic_cutoff() {
+        let records = vec![
+            user(1, &"a".repeat(80)),
+            user(2, &"b".repeat(80)),
+            user(3, &"c".repeat(80)),
+        ];
+        let h = harness(records.clone(), vec!["sum"]);
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        call_registered(&h, "bundled_select", select_ctx(3, 65));
+        assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 1);
+
+        let h = harness(records, vec!["sum"]);
+        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, json!({"keep_recent": 0.1})).unwrap();
+        call_registered(&h, "bundled_select", select_ctx(3, 65));
+        assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 2);
+    }
+
+    #[test]
+    fn lua_manual_keep_recent_option_controls_cutoff() {
+        let records = vec![
+            user(1, &"a".repeat(80)),
+            user(2, &"b".repeat(80)),
+            user(3, &"c".repeat(80)),
+        ];
+        let h = harness(records.clone(), vec!["sum"]);
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        let draft = call_registered(&h, "bundled_compact", select_ctx(3, 100));
+        assert_eq!(draft["covered_through"], 1);
+
+        let h = harness(records, vec!["sum"]);
+        load_bundled_with_opts(
+            &h,
+            BUNDLED_CONTEXT_OWNER,
+            json!({"manual_keep_recent": 0.1}),
+        )
+        .unwrap();
+        let draft = call_registered(&h, "bundled_compact", select_ctx(3, 100));
+        assert_eq!(draft["covered_through"], 2);
+    }
+
+    #[test]
+    fn lua_select_counts_emitted_feedback_prefix() {
+        let feedback = record(
+            1,
+            Entry::Extension(ExtensionEntry {
+                owner: "reviewer".into(),
+                kind: crate::contracts::FEEDBACK_KIND.into(),
+                payload: json!({"text": "f".repeat(80)}),
+            }),
+        );
+        let h = harness(
+            vec![
+                feedback,
+                user(2, &"a".repeat(80)),
+                user(3, &"b".repeat(80)),
+                user(4, &"c".repeat(80)),
+            ],
+            vec!["structured summary"],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        // Structured cost: feedback instruction (19-byte prefix + 80)
+        // is ceil(99/4)=25, plus three 20-token users = 85 >
+        // floor(99 * 0.85)=84, so compaction triggers. The old
+        // heuristic (21 + 3*21 = 84) would not have triggered.
+        let items = call_registered(&h, "bundled_select", select_ctx_without_guidance(4, 99));
+        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+        let calls = h.model_calls.lock().unwrap();
+        let input = calls[0]["input"].as_array().unwrap();
+        assert_eq!(input.len(), 2);
+        assert_eq!(input[1]["kind"], "instruction");
+        assert!(
+            input[1]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Workflow feedback: ")
+        );
+        drop(calls);
+        assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 1);
+        assert_eq!(items.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn lua_select_counts_emitted_summary_prefix() {
+        let h = harness(
+            vec![
+                user(1, "old"),
+                summary_record(
+                    2,
+                    BUNDLED_CONTEXT_OWNER,
+                    json!({"covered_through": 1, "summary": "s".repeat(40)}),
+                ),
+                user(3, "tiny"),
+                user(4, &"c".repeat(80)),
+            ],
+            vec!["new summary"],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        // Emitted summary costs the exact message (prefix + 40 bytes) =
+        // 22 tokens; old/new records cost 1+20. Total 43 exceeds
+        // floor(40 * 0.85)=34, so compaction triggers. Ignoring the
+        // prefix (10 + 1 + 20 = 31) would leave it uncompacted.
+        let items = call_registered(&h, "bundled_select", select_ctx_without_guidance(4, 40));
+        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+        assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 3);
+        assert_eq!(items.as_array().unwrap().len(), 2);
+        assert_eq!(items[1]["message"]["entry"]["text"], "c".repeat(80));
+    }
+
+    #[test]
+    fn lua_automatic_compaction_rejects_whitespace_summary() {
+        let h = harness(
+            vec![
+                user(1, &"a".repeat(80)),
+                user(2, &"b".repeat(80)),
+                user(3, &"c".repeat(80)),
+            ],
+            vec!["  \n\t  "],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
+        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+        assert!(h.recorded.lock().unwrap().is_empty());
+        assert_eq!(items.as_array().unwrap().len(), 4);
+        assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(80));
+    }
+
+    #[test]
+    fn lua_automatic_compaction_rejects_oversized_summary_before_persisting() {
+        let h = harness(
+            vec![
+                user(1, &"a".repeat(80)),
+                user(2, &"b".repeat(80)),
+                user(3, &"c".repeat(80)),
+            ],
+            vec![&"z".repeat(1000)],
+        );
+        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+        let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
+        assert_eq!(h.boundary_calls.lock().unwrap().len(), 1);
+        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+        assert!(h.recorded.lock().unwrap().is_empty());
+        assert_eq!(items.as_array().unwrap().len(), 4);
+        assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(80));
+        assert_eq!(items[2]["message"]["entry"]["text"], "b".repeat(80));
+        assert_eq!(items[3]["message"]["entry"]["text"], "c".repeat(80));
+    }
+
+    #[test]
     fn lua_latest_error_propagates() {
         let h = harness(vec![user(1, "a")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
@@ -1388,7 +1813,7 @@ mod tests {
         let h = harness(records, vec!["sum"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         h.record_error.store(true, Ordering::SeqCst);
-        let result = call_registered_result(&h, "bundled_select", select_ctx(3, 30));
+        let result = call_registered_result(&h, "bundled_select", select_ctx(3, 35));
         assert!(result.is_err(), "record_extension failure must propagate");
         assert!(h.recorded.lock().unwrap().is_empty());
     }
@@ -1434,7 +1859,9 @@ mod tests {
         let text = guidance.as_str().unwrap();
         assert!(text.contains("Always run cargo fmt."), "{text}");
         assert!(text.contains("fmt: Format Rust code"), "{text}");
-        assert!(text.contains("- read:"), "{text}");
+        assert!(text.contains("Tool guidance:"), "{text}");
+        assert!(!text.contains("- read:"), "{text}");
+        assert!(!text.contains("\"path\":\"string\""), "{text}");
     }
 
     #[tokio::test]

@@ -1116,6 +1116,98 @@ pub fn parse_ui_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
     Ok(lines)
 }
 
+/// Parse a public helper's span list input: a span object, styled line
+/// wrapper, plain string, or array of spans.
+pub(crate) fn parse_spans_input(value: &JsonValue) -> Result<Vec<Span>, String> {
+    match value {
+        JsonValue::Null => Ok(Vec::new()),
+        JsonValue::String(text) => Ok(vec![Span::plain(text.clone())]),
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                parse_span(item)
+                    .ok_or_else(|| format!("styled span {index} needs text or a string"))
+            })
+            .collect(),
+        JsonValue::Object(object) => {
+            if let Some(spans) = object.get("spans") {
+                parse_spans_input(spans)
+            } else if object.is_empty() {
+                Ok(Vec::new())
+            } else {
+                parse_span(value)
+                    .map(|span| vec![span])
+                    .ok_or_else(|| "styled span needs text or a string".to_string())
+            }
+        }
+        _ => Err("styled spans must be a span, string, or array of spans".to_string()),
+    }
+}
+
+/// Parse diff rows for `mote.ui.format_diff_rows`.
+pub(crate) fn parse_diff_row_formats(
+    value: &JsonValue,
+) -> Result<Vec<super::styled::DiffRowFormat>, String> {
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "diff rows must be an array".to_string())?;
+    let mut parsed = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        let object = row
+            .as_object()
+            .ok_or_else(|| format!("diff row {row_index} must be an object"))?;
+        let number = match object.get("number") {
+            Some(JsonValue::Number(number)) => number
+                .as_i64()
+                .or_else(|| number.as_u64().map(|value| value as i64))
+                .or_else(|| number.as_f64().map(|value| value.floor() as i64))
+                .unwrap_or(1),
+            _ => 1,
+        }
+        .max(0) as usize;
+        let sign = object
+            .get("sign")
+            .and_then(JsonValue::as_str)
+            .and_then(|text| text.chars().next())
+            .unwrap_or(' ');
+        let mut spans = Vec::new();
+        let mut changed = Vec::new();
+        match object.get("spans") {
+            Some(JsonValue::Array(items)) => {
+                for (span_index, item) in items.iter().enumerate() {
+                    let span = parse_span(item).ok_or_else(|| {
+                        format!("diff row {row_index} span {span_index} needs text or a string")
+                    })?;
+                    changed.push(
+                        item.get("changed")
+                            .and_then(JsonValue::as_bool)
+                            .unwrap_or(false),
+                    );
+                    spans.push(span);
+                }
+            }
+            Some(other) if !other.is_null() => {
+                spans = parse_spans_input(other)?;
+                changed.resize(spans.len(), false);
+            }
+            _ => {
+                if let Some(text) = object_str(object, &["text", "code"]) {
+                    spans.push(Span::plain(text.to_string()));
+                    changed.push(false);
+                }
+            }
+        }
+        parsed.push(super::styled::DiffRowFormat {
+            number,
+            sign,
+            spans,
+            changed,
+        });
+    }
+    Ok(parsed)
+}
+
 fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(), String> {
     match value {
         JsonValue::Null => Err("ui component returned nil".to_string()),

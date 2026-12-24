@@ -59,6 +59,15 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
     load_ui_files("", "", plugins).await
 }
 
+async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
+    load_ui_files(
+        "",
+        &format!("{{ name = \"bundled.preset.default\", opts = {{{opts}}} }},"),
+        &[],
+    )
+    .await
+}
+
 fn active_core() -> TerminalCore {
     let mut core = TerminalCore::new(80, 24);
     core.on_attached(Snapshot {
@@ -170,6 +179,123 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         }
         other => panic!("default composer should be structured: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn bundled_preset_options_change_composer_startup_and_tool_rendering() {
+    let loaded = load_default_ui_opts(
+        r#"
+            composer = { max_rows = 3 },
+            startup = { enabled = false },
+            tools = {
+                diff_rows = 1,
+                command_rows = 1,
+                code_rows = 2,
+                show_duration = false,
+                hide_successful_todos = false,
+            }
+        "#,
+    )
+    .await;
+
+    assert!(loaded.ui_component("startup").is_none());
+    let composer = surface_value(&loaded, "composer", json!({})).await;
+    let ComposerStyle::Structured(composer) = parse_composer_style(&composer).unwrap() else {
+        panic!("bundled composer remains structured");
+    };
+    assert_eq!(composer.max_rows, 3);
+    assert_eq!(composer.cursor, "▏");
+    assert!(composer.cursor_blink);
+    assert_eq!(composer.padding, Padding::new(1, 1, 1, 1));
+
+    let tool_lines = parse_ui_lines(
+        &surface_value(
+            &loaded,
+            "tool_group",
+            json!({
+                "width": 100,
+                "calls": [
+                    { "kind": "edit", "name": "edit", "status": "success", "path": "a.rs",
+                      "diff": [
+                        { "number": 1, "sign": "+", "text": "first" },
+                        { "number": 2, "sign": "+", "text": "second" }
+                      ], "more": 0 },
+                    { "kind": "shell", "name": "shell", "status": "success",
+                      "command": "echo first\necho second", "elapsed_ms": 1234 },
+                    { "kind": "codemode", "name": "codemode", "status": "success",
+                      "code": "const first = 1;\nconst second = 2;\nconst third = 3;" },
+                    { "kind": "todo", "name": "todo", "status": "success", "summary": "done" }
+                ]
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let rendered = tool_lines
+        .iter()
+        .map(StyledLine::plain_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("first"), "{rendered}");
+    assert!(
+        rendered.contains("… +1 more lines"),
+        "diff_rows=1: {rendered}"
+    );
+    assert!(
+        rendered.contains("echo first …"),
+        "command_rows=1: {rendered}"
+    );
+    assert!(!rendered.contains("echo second"), "{rendered}");
+    assert!(rendered.contains("const first"), "{rendered}");
+    assert!(rendered.contains("const second"), "code_rows=2: {rendered}");
+    assert!(!rendered.contains("const third"), "{rendered}");
+    assert!(rendered.contains("+1 more lines"), "{rendered}");
+    assert!(
+        rendered.contains("todo"),
+        "hide_successful_todos=false keeps successful todo visible: {rendered}"
+    );
+    assert!(
+        !rendered.contains("1.2s"),
+        "show_duration=false: {rendered}"
+    );
+}
+
+#[tokio::test]
+async fn bundled_preset_tool_layout_overrides_are_per_tool() {
+    let loaded = load_default_ui_opts(
+        r#"tools = {
+            shell = { layout = "individual", icon = ">" },
+            read = { layout = "summary" },
+        }"#,
+    )
+    .await;
+    let lines = parse_ui_lines(
+        &surface_value(
+            &loaded,
+            "tool_group",
+            json!({
+                "width": 100,
+                "calls": [
+                    { "kind": "shell", "name": "shell", "status": "success", "command": "echo one" },
+                    { "kind": "shell", "name": "shell", "status": "success", "command": "echo two" },
+                    { "kind": "read", "name": "read", "status": "success", "path": "a.txt" }
+                ]
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let rendered = lines
+        .iter()
+        .map(StyledLine::plain_text)
+        .collect::<Vec<_>>()
+        .join("\\n");
+    assert!(
+        rendered.contains("> shell"),
+        "per-tool icon override: {rendered}"
+    );
+    assert!(rendered.contains("echo one"), "{rendered}");
+    assert!(rendered.contains("echo two"), "{rendered}");
 }
 
 #[tokio::test]

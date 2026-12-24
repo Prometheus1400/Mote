@@ -1,12 +1,12 @@
 -- Bundled skill-catalog contributor (owner: bundled.skill-guidance).
 --
 -- Independently replaceable: contributes the skill catalog (name,
--- description, path) for each SKILL.md under the home and project
--- .agents/skills directories, built from the Rust primitives
--- mote.context.home/project_dirs/list_skills (nearest wins per name);
--- this extension owns the merge and framing. Skill bodies are never
--- included here -- the model reads a SKILL.md through the ordinary read
--- tool when a skill applies, so normal tool checks apply.
+-- description, path) discovered by mote.context.discover for the home
+-- and project .agents/skills directories (nearest wins per name, sorted
+-- by name, bounded file reads), built from the Rust primitive; this
+-- extension owns only the framing. Skill bodies are never included here
+-- -- the model reads a SKILL.md through the ordinary read tool when a
+-- skill applies, so normal tool checks apply.
 --
 -- The composed catalog is cached in this VM's Lua state, keyed by
 -- directory; a VM rebuild (reload / session switch) starts empty.
@@ -27,7 +27,7 @@ return {
 		local cache = {}
 		---@type fun(ctx: BundledSkillGuidanceContext?): string?
 		local contribute = function(ctx)
-			if mote.context == nil then
+			if mote.context == nil or mote.context.discover == nil then
 				return nil
 			end
 			local directory = nil
@@ -39,42 +39,9 @@ return {
 			if hit ~= nil then
 				return hit or nil
 			end
+			local discovery = mote.context.discover(directory, "skills")
 			---@type BundledSkillInfo[]
-			local skills = {}
-			if mote.context.list_skills ~= nil and mote.context.project_dirs ~= nil then
-				---@type table<string, BundledSkillInfo>
-				local by_name = {}
-				---@param dir string
-				local function add_from(dir)
-					---@type BundledSkillInfo[]
-					local listed = mote.context.list_skills(dir) or {}
-					for _, skill in ipairs(listed) do
-						if type(skill.name) == "string" then
-							by_name[skill.name] = skill
-						end
-					end
-				end
-				if mote.context.home ~= nil then
-					local home = mote.context.home()
-					if home ~= nil and home ~= "" then
-						add_from(home)
-					end
-				end
-				for _, dir in ipairs(mote.context.project_dirs(directory) or {}) do
-					add_from(dir)
-				end
-				---@type string[]
-				local names = {}
-				for name in pairs(by_name) do
-					names[#names + 1] = name
-				end
-				table.sort(names)
-				for _, name in ipairs(names) do
-					skills[#skills + 1] = by_name[name]
-				end
-			else
-				return nil
-			end
+			local skills = discovery and discovery.skills or {}
 			if #skills == 0 then
 				cache[key] = false
 				return nil

@@ -201,6 +201,22 @@
 ---@field name string
 ---@field len number
 
+---@class MoteForkUserMetadata
+---@field kind "user"
+
+---@class MoteForkAssistantMetadata
+---@field kind "assistant"
+---@field calls string[]
+
+---@class MoteForkToolMetadata
+---@field kind "tool"
+---@field outcome_id? string
+
+---@class MoteForkExtensionMetadata
+---@field kind "extension"
+
+---@alias MoteForkMetadata MoteForkUserMetadata|MoteForkAssistantMetadata|MoteForkToolMetadata|MoteForkExtensionMetadata
+
 ---@class MoteModelLimits
 ---@field window number
 ---@field reserve number
@@ -261,7 +277,8 @@
 ---@field create? fun(id: string, directory: string): MoteSessionDescriptor
 ---@field open? fun(id: string): MoteOpenedSession
 ---@field read? fun(id: string, first: number, last: number): MotePageData
----@field fork? fun(request: MoteForkRequest): MoteSessionDescriptor
+---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor
+---@field fork_metadata? fun(parent: string, through: number): MoteForkMetadata[]
 ---@field append? fun(record: MoteRecordData): number
 
 ---@class MotePromptContext
@@ -744,15 +761,10 @@
 ---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn
 ---@alias MoteToolsRegistration MoteToolsHandler|MoteUiValue
 
----@class MoteGroupSpan
+---@class MoteGroupSpan: MoteStyledSpan
 ---@field text string
 ---@field token string
 ---@field changed? boolean
-
----@class MoteGroupDiffRow
----@field number number
----@field sign string
----@field spans MoteGroupSpan[]
 
 ---@class MoteToolGroupCall
 ---@field name string
@@ -765,12 +777,18 @@
 ---@field command string
 ---@field code string
 ---@field output string
+---@field output_line_count? number
+---@field output_nonempty_line_count? number
+---@field output_total_bytes? number
+---@field output_omitted_bytes? number
+---@field output_recorded_omitted_bytes? number
+---@field output_truncated? boolean
 ---@field children_count number
 ---@field children_failed number
 ---@field added number
 ---@field removed number
 ---@field more number
----@field diff MoteGroupDiffRow[]
+---@field diff MoteDiffRow[]
 ---@field command_spans MoteGroupSpan[]
 ---@field code_spans MoteGroupSpan[]
 ---@field exit? string
@@ -842,6 +860,7 @@
 
 ---@class MotePickerContext
 ---@field surface "picker"
+---@field title? string
 
 ---@class MotePickerMarkers
 ---@field selected? string
@@ -949,8 +968,9 @@ function mote.json.decode(text) end
 mote.context = {}
 
 ---@param root? string
+---@param section? "agents"|"skills"
 ---@return MoteContextDiscovery
-function mote.context.discover(root) end
+function mote.context.discover(root, section) end
 
 ---@param root? string
 ---@return string[]
@@ -975,6 +995,10 @@ mote.history = {}
 
 ---@return number
 function mote.history.bound() end
+
+---@param records MoteRecordData[]
+---@return boolean[]
+function mote.history.boundaries(records) end
 
 ---@param first number
 ---@param last number
@@ -1006,6 +1030,23 @@ function mote.model.request(request) end
 
 ---@class MoteStoreApi
 mote.store = {}
+
+---@param record MoteRecordData
+---@return string
+function mote.store.encode_record(record) end
+
+---@param encoded string
+---@return MoteRecordData
+function mote.store.decode_record(encoded) end
+
+---@param record MoteRecordData
+---@return MoteForkMetadata
+function mote.store.record_metadata(record) end
+
+---@param entries MoteForkMetadata[]
+---@param through number
+---@return true
+function mote.store.fork_check(entries, through) end
 
 ---@class MoteStoreIoApi
 mote.store.io = {}
@@ -1045,8 +1086,154 @@ function mote.store.io.len(handle) end
 ---@return true
 function mote.store.io.close(handle) end
 
+---@class MoteDiffSpan: MoteStyledSpan
+---@field changed? boolean
+
+---@class MoteDiffRow
+---@field number number
+---@field sign? "+"|"-"|" "
+---@field spans? (MoteDiffSpan|string)[]
+---@field text? string
+---@field code? string
+
+---@class MoteUiTruncateOptions
+---@field ellipsis? boolean
+
+---@class MoteUiPadOptions
+---@field token? MoteSemanticToken
+---@field background? MoteSemanticToken|false
+
+---@class MoteUiFitRightOptions
+---@field min_left? number
+---@field gap? number
+---@field fill_token? MoteSemanticToken
+---@field gap_token? MoteSemanticToken
+
+---@class MoteUiDiffTokens
+---@field gutter? MoteSemanticToken
+---@field context? MoteSemanticToken
+---@field added? MoteSemanticToken
+---@field removed? MoteSemanticToken
+---@field added_background? MoteSemanticToken|false
+---@field removed_background? MoteSemanticToken|false
+---@field added_emphasis? MoteSemanticToken|false
+---@field removed_emphasis? MoteSemanticToken|false
+
+---@class MoteUiDiffOptions
+---@field final? boolean
+---@field tab_width? number
+---@field open_gutter? string
+---@field close_gutter? string
+---@field number_width? number
+---@field tokens? MoteUiDiffTokens
+
+---@class MoteUiLine
+---@field spans MoteStyledSpan[]
+---@field padding? MotePadding
+---@field tag? string
+
+---@class MoteUiRowSpec
+---@field prefix? MoteStyledSpan[]
+---@field content? MoteStyledSpan[]|{type:'path', path:string, overflow?:'start'}
+---@field suffix? MoteStyledSpan[]
+---@field right? MoteStyledSpan[]|MoteStyledSpan
+---@field min_left? number
+---@field gap? number
+---@field content_gap? number
+
+---@class MoteUiPreviewText
+---@field type "text"
+---@field text string
+---@field token? string
+---@field max_rows? number
+---@field overflow? "head"|"tail"
+---@field truncated? boolean
+---@field total_lines? number
+---@field omitted_bytes? number
+---@field recorded_omitted_bytes? number
+
+---@class MoteUiPreviewCode
+---@field type "code"
+---@field spans MoteStyledSpan[]
+---@field max_rows? number
+---@field first_line? "inline"
+
+---@class MoteUiPreviewDiff
+---@field type "diff"
+---@field rows MoteDiffRow[]
+---@field max_rows? number
+---@field omitted_rows? number
+
+---@alias MoteUiPreviewBody MoteUiPreviewText|MoteUiPreviewCode|MoteUiPreviewDiff
+
+---@class MoteUiPreviewSpec
+---@field header? MoteUiRowSpec
+---@field body? MoteUiPreviewBody[]
+---@field gutter? string
+---@field final_gutter? string
+---@field gutter_token? string
+---@field tab_width? number
+---@field show_omitted? boolean
+
 ---@class MoteUiApi
 mote.ui = {}
+
+---@param text string
+---@return string
+function mote.ui.sanitize_text(text) end
+
+---@param spans MoteStyledSpan[]|MoteStyledSpan|string
+---@return number
+function mote.ui.spans_width(spans) end
+
+---@param text string
+---@param width number
+---@param options? boolean|MoteUiTruncateOptions
+---@return string
+function mote.ui.truncate_text(text, width, options) end
+
+---@param spans MoteStyledSpan[]|MoteStyledSpan|string
+---@param width number
+---@param options? boolean|MoteUiTruncateOptions
+---@return MoteStyledSpan[]
+function mote.ui.truncate_spans(spans, width, options) end
+
+---@param spans MoteStyledSpan[]|MoteStyledSpan|string
+---@param width number
+---@param options? MoteUiPadOptions
+---@return MoteStyledSpan[]
+function mote.ui.pad_spans(spans, width, options) end
+
+---@param left MoteStyledSpan[]|MoteStyledSpan|string
+---@param right? MoteStyledSpan[]|MoteStyledSpan|string
+---@param width number
+---@param options? MoteUiFitRightOptions
+---@return MoteStyledSpan[]
+function mote.ui.fit_spans_right(left, right, width, options) end
+
+---@param rows MoteDiffRow[]
+---@param width number
+---@param options? MoteUiDiffOptions
+---@return MoteStyledSpan[][]
+function mote.ui.format_diff_rows(rows, width, options) end
+
+---@param spec MoteUiRowSpec
+---@param width number
+---@return MoteUiLine
+function mote.ui.row(spec, width) end
+
+---@param spec MoteUiPreviewSpec
+---@param width number
+---@return MoteUiLine[]
+function mote.ui.preview(spec, width) end
+
+---@param text string
+---@return string
+function mote.ui.strip_ansi(text) end
+
+---@param spans MoteStyledSpan[]
+---@return MoteStyledSpan[][]
+function mote.ui.split_span_lines(spans) end
 
 -- ---------------------------------------------------------------------------
 -- Root API and event/callback registration
@@ -1233,6 +1420,10 @@ function mote.use(role, owner) end
 ---@param text string
 ---@return number
 function mote.estimate(text) end
+
+---@param message MoteMessageData
+---@return number
+function mote.estimate_message(message) end
 
 ---@param kind string
 ---@param payload MoteJsonValue|nil
