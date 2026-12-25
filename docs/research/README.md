@@ -1,6 +1,6 @@
 # Research queue
 
-**Active research · Updated 2026-12-20**
+**Active research · Updated 2026-12-24**
 
 The [gap checklist](specification-gap-checklist.md) covers all 33 findings from the [DeepSeek review](specification-gap-review.md). The [readiness review](implementation-readiness.md) identifies what to prove in the [first implementation milestone](../implementation/first-turn.md).
 
@@ -47,6 +47,7 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 | Draft | [System architecture](system-architecture.md) | Components, state ownership, and coordination | Check cancellation during retry when integrating a provider | [Explicit contracts accepted](../decisions/0007-session-turn-ownership.md) |
 | Validate | [Project instructions and skills](project-guidance.md) | Discovery and prompt size | [Compare discovery cost and prompt size](project-guidance.md#what-to-check-later) | [Luau ownership](../decisions/0061-project-guidance.md) and [bundled defaults](../decisions/0062-guidance-defaults.md) accepted |
 | Validate | [Model instructions](instructions.md) | How project and tool guidance reaches a replacement context manager | [Switch the editor and context manager independently](../design/context-and-session-store.md#checks-for-implementation) | [Independent builder](../decisions/0059-independent-prompt-builder.md) and [extension contributions](../decisions/0060-prompt-contributions.md) accepted |
+| Proposed | [Reversible working memory](references/context-reuse.md#bili--restore-details-from-a-summarized-range) | Can a Lua manager recall folded evidence after resume and fork? | [Phase 10 offline scenario](../implementation/reversible-memory.md#the-first-acceptance-scenario) | Public API fit and search cost unverified |
 | Validate | [Session and context](session-and-context.md) | History, model input, and persistence responsibilities | Validate transactional writes and optimized retrieval fallback, including pending writes | [Separate contracts](../decisions/0002-separate-context-and-storage.md), [SQLite default](../decisions/0083-bundled-sqlite-session-store.md), and [host-owned model selection](../decisions/0084-host-owned-model-selection.md) accepted; [JSONL](../decisions/0045-bundled-jsonl-store.md) remains an explicit option |
 | Validate | [Tool approvals](tool-approvals.md) | Full access and optional extension checks | [Check direct and nested calls with and without a blocking plugin](../design/tool-system.md#checks-for-implementation) | [Full access by default accepted](../decisions/0063-full-tool-access.md) |
 | Draft | [Tool system](tool-system.md) | Tool definition, execution, progress and outcomes | Verify the [tool contract](../design/tool-system.md#checks-for-implementation) during implementation | [Sequential direct calls and Code Mode](../decisions/0009-code-mode-and-sequential-calls.md) and [nested calls](../decisions/0010-nested-tool-calls.md) accepted |
