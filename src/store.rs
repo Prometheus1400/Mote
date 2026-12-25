@@ -1682,7 +1682,7 @@ local function records_for(id)
             record(3, { kind = "user", text = "more" }),
         }
     end
-    local calls = mote.array()
+    local calls = mote.json.array()
     calls[1] = { id = "c1", name = "read", args = "{}" }
     return {
         record(1, { kind = "user", text = "question" }),
@@ -1694,13 +1694,13 @@ local function records_for(id)
             kind = "tool",
             outcome = { id = "c1", status = "succeeded", content = "ok" },
         }),
-        record(4, { kind = "assistant", reply = { text = "done", calls = mote.array() } }),
+        record(4, { kind = "assistant", reply = { text = "done", calls = mote.json.array() } }),
     }
 end
 mote.register_store({
     read = function(id, first, last)
         local all = records_for(id)
-        local records = mote.array()
+        local records = mote.json.array()
         local limit = math.min(last, #all)
         if id == "beyond" then
             limit = #all

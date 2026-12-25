@@ -999,6 +999,12 @@ mote = {}
 ---@class MoteJsonApi
 mote.json = {}
 
+---@class MoteTokensApi
+mote.tokens = {}
+
+---@class MoteExtensionsApi
+mote.extensions = {}
+
 ---@param value MoteJsonValue|nil
 ---@return string
 function mote.json.encode(value) end
@@ -1007,31 +1013,37 @@ function mote.json.encode(value) end
 ---@return MoteJsonValue
 function mote.json.decode(text) end
 
----@class MoteContextApi
-mote.context = {}
+---@class MoteDiscoveryApi
+mote.discovery = {}
 
 ---@param root? string
 ---@param section? "agents"|"skills"
 ---@return MoteContextDiscovery
-function mote.context.discover(root, section) end
+function mote.discovery.discover(root, section) end
 
 ---@param root? string
 ---@return string[]
-function mote.context.project_dirs(root) end
+function mote.discovery.project_dirs(root) end
 
 ---@param dir string
 ---@return MoteContextSkill[]
-function mote.context.list_skills(dir) end
+function mote.discovery.list_skills(dir) end
+
+---@class MoteEnvApi
+mote.env = {}
 
 ---@return string|nil
-function mote.context.home() end
+function mote.env.home() end
+
+---@return string
+function mote.env.cwd() end
+
+---@class MoteFsApi
+mote.fs = {}
 
 ---@param path string
 ---@return string|nil
-function mote.context.read_text(path) end
-
----@return string
-function mote.context.cwd() end
+function mote.fs.read_text(path) end
 
 ---@class MoteHistoryApi
 mote.history = {}
@@ -1322,64 +1334,39 @@ function mote.ui.split_span_lines(spans) end
 function mote.on(event, listener) end
 
 ---@param event string
----@param listener fun(payload: MoteJsonValue): nil
----@return nil
-function mote.subscribe(event, listener) end
-
----@param event string
 ---@param payload? MoteJsonValue
 ---@return nil
 function mote.emit(event, payload) end
 
----@param event string
----@param payload? MoteJsonValue
----@return nil
-function mote.publish(event, payload) end
-
 ---@param name string
 ---@param value table|function
 ---@return nil
-function mote.provide(name, value) end
+function mote.register_export(name, value) end
 
 ---@param owner string
 ---@param name string
 ---@return any # Arbitrary committed Lua value, not JSON-converted.
-function mote.get(owner, name) end
+function mote.extensions.get(owner, name) end
 
 ---@return table<string, table<string, any>> # Values are arbitrary Lua values, not JSON-converted.
-function mote.exports() end
+function mote.extensions.exports() end
 
 ---@return string[]
-function mote.owners() end
-
----@param source string
----@param callback MoteCheckCallback
----@return nil
-function mote.check(source, callback) end
+function mote.extensions.owners() end
 
 ---@param source string
 ---@param callback MoteCheckCallback
 ---@return nil
 function mote.register_check(source, callback) end
 
----@param source string
----@param callback MoteCheckCallback
----@return nil
-function mote.completion_check(source, callback) end
-
 ---@param tool string
 ---@param callback MoteToolCheckCallback
 ---@return nil
-function mote.check_tool(tool, callback) end
-
----@param tool string
----@param callback MoteToolCheckCallback
----@return nil
-function mote.tool_check(tool, callback) end
+function mote.register_tool_check(tool, callback) end
 
 ---@param callback MoteToolFilterCallback
 ---@return nil
-function mote.tool_filter(callback) end
+function mote.register_tool_filter(callback) end
 
 ---@param name string
 ---@param execute MoteToolHandler
@@ -1402,13 +1389,6 @@ function mote.register_tool_detail(name, callback) end
 ---@overload fun(spec: MoteCommandSpec): nil
 function mote.register_command(name, handler) end
 
----@param name string
----@param handler MoteCommandHandler
----@return nil
----@overload fun(name: string, handler: MoteCommandHandler, options: MoteCommandOptions): nil
----@overload fun(spec: MoteCommandSpec): nil
-function mote.registerCommand(name, handler) end
-
 ---@param spec MoteContextSpec
 ---@return nil
 function mote.register_context(spec) end
@@ -1419,11 +1399,11 @@ function mote.register_store(spec) end
 
 ---@param callback MotePromptBuildCallback
 ---@return nil
-function mote.register_prompt(callback) end
+function mote.register_prompt_builder(callback) end
 
 ---@param callback MotePromptCallback
 ---@return nil
-function mote.contribute(callback) end
+function mote.register_prompt_contributor(callback) end
 
 ---@param id string
 ---@param render MoteViewRenderer
@@ -1440,7 +1420,7 @@ function mote.register_theme(name, definition) end
 
 ---@param name string
 ---@return nil
-function mote.theme(name) end
+function mote.ui.set_theme(name) end
 
 ---@param name string
 ---@param handler MoteActionHandler
@@ -1453,24 +1433,10 @@ function mote.register_action(name, handler) end
 ---@return nil
 function mote.register_editor(editor) end
 
----@param editor MoteEditorHandler|MoteEditorSpec
----@return nil
-function mote.register_composer_editor(editor) end
-
 ---@param source string
 ---@param callback MoteAutocompleteContributor
 ---@return nil
 function mote.register_autocomplete_contributor(source, callback) end
-
----@param source string
----@param callback MoteAutocompleteContributor
----@return nil
-function mote.autocomplete_contributor(source, callback) end
-
----@param source string
----@param callback MoteAutocompleteContributor
----@return nil
-function mote.contribute_autocomplete(source, callback) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil
@@ -1478,44 +1444,32 @@ function mote.register_autocomplete_filter(callback) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil
-function mote.autocomplete_filter(callback) end
-
----@param callback MoteAutocompleteFilter
----@return nil
 function mote.register_autocomplete_ranker(callback) end
-
----@param callback MoteAutocompleteFilter
----@return nil
-function mote.set_autocomplete_ranker(callback) end
-
----@param callback MoteAutocompleteFilter
----@return nil
-function mote.autocomplete_ranker(callback) end
 
 ---@param view_id string
 ---@return nil
-function mote.request_refresh(view_id) end
+function mote.ui.request_refresh(view_id) end
 
 ---@param role string
 ---@param owner string
 ---@return nil
-function mote.use(role, owner) end
+function mote.extensions.use(role, owner) end
 
 ---@param text string
 ---@return number
-function mote.estimate(text) end
+function mote.tokens.estimate(text) end
 
 ---@param message MoteMessageData
 ---@return number
-function mote.estimate_message(message) end
+function mote.tokens.estimate_message(message) end
 
 ---@param kind string
 ---@param payload MoteJsonValue|nil
 ---@return number
-function mote.record_extension(kind, payload) end
+function mote.history.record_extension(kind, payload) end
 
 ---@return MoteJsonArray
-function mote.array() end
+function mote.json.array() end
 
 ---@param text string
 ---@return number
@@ -1523,42 +1477,42 @@ function mote.ui.display_width(text) end
 
 ---@param registration MoteComposerRegistration
 ---@return nil
-function mote.ui.composer(registration) end
+function mote.register_ui_composer(registration) end
 
 ---@param registration MoteMessagesRegistration
 ---@return nil
-function mote.ui.messages(registration) end
+function mote.register_ui_messages(registration) end
 
 ---@param registration MoteToolsRegistration
 ---@return nil
-function mote.ui.tools(registration) end
+function mote.register_ui_tools(registration) end
 
 ---Register an explicit detailed-rendering override for one tool name.
 ---Returning nil defers to the tool-owned renderer or generic fallback.
 ---@param name string
 ---@param callback MoteToolDetailRenderer
 ---@return nil
-function mote.ui.tool_detail(name, callback) end
+function mote.register_ui_tool_detail(name, callback) end
 
 ---@param registration MoteToolGroupRegistration
 ---@return nil
-function mote.ui.tool_group(registration) end
+function mote.register_ui_tool_group(registration) end
 
 ---@param registration MoteStartupRegistration
 ---@return nil
-function mote.ui.startup(registration) end
+function mote.register_ui_startup(registration) end
 
 ---@param registration MoteStatusRegistration
 ---@return nil
-function mote.ui.status(registration) end
+function mote.register_ui_status(registration) end
 
 ---@param registration MotePickerRegistration
 ---@return nil
-function mote.ui.picker(registration) end
+function mote.register_ui_picker(registration) end
 
 ---@param registration MoteMarkdownRegistration
 ---@return nil
-function mote.ui.markdown(registration) end
+function mote.register_ui_markdown(registration) end
 
 -- ---------------------------------------------------------------------------
 -- Plugin environment globals

@@ -63,7 +63,7 @@ return {
         local tool_renderer, helper_exports = make_tools(mote, opts)
         local startup_renderer = make_startup(mote, helper_exports)
         if startup_options.enabled ~= false then
-            mote.ui.startup(
+            mote.register_ui_startup(
                 ---@param ctx MoteStartupContext?
                 ---@return MoteUiLine[]
                 function(ctx)
@@ -71,8 +71,8 @@ return {
                 end
             )
         end
-        mote.ui.composer(composer_config)
-        mote.ui.messages(
+        mote.register_ui_composer(composer_config)
+        mote.register_ui_messages(
             ---@param ctx MoteMessagesContext
             ---@return MoteUiReturn
             function(ctx)
@@ -92,7 +92,7 @@ return {
             }
             end
         )
-        mote.ui.tools(
+        mote.register_ui_tools(
             ---@param ctx MoteToolsContext
             ---@return MoteUiReturn
             function(ctx)
@@ -143,15 +143,15 @@ return {
             }
             end
         )
-        mote.ui.tool_group(
+        mote.register_ui_tool_group(
             ---@param ctx MoteToolGroupContext?
             ---@return MoteUiReturn
             function(ctx)
                 return tool_renderer(ctx or {})
             end
         )
-        mote.ui.status(status_config)
-        mote.ui.picker(
+        mote.register_ui_status(status_config)
+        mote.register_ui_picker(
             ---@param ctx MotePickerContext?
             ---@return MotePickerStyle
             function(ctx)
@@ -162,6 +162,6 @@ return {
                 return config
             end
         )
-        mote.ui.markdown(type(opts.markdown) == "table" and opts.markdown or {})
+        mote.register_ui_markdown(type(opts.markdown) == "table" and opts.markdown or {})
     end,
 }

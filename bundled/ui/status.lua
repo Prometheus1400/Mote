@@ -9,7 +9,7 @@
 -- Live contract: Rust calls each render once per frame with ONE
 -- table argument { width, height, theme, focused, owner, view,
 -- data } and reuses the returned rows until a host input changes
--- or the view asks for a refresh (mote.request_refresh). All live
+-- or the view asks for a refresh (mote.ui.request_refresh). All live
 -- values arrive in `data`; nothing here reads user configuration:
 --
 --   spinner data: { active = boolean, label = string?,

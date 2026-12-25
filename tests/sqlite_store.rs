@@ -141,7 +141,7 @@ return {
 			sqlite_store.install(mote, opts)
 
 			mote.register_command("note", function(call)
-				local pos = mote.record_extension(call.arguments[1], { text = call.arguments[2] })
+				local pos = mote.history.record_extension(call.arguments[1], { text = call.arguments[2] })
 				write_marker(opts.marker, { pos = pos })
 			end)
 

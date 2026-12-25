@@ -815,7 +815,11 @@ async fn actual_loop_plugin_command_replacement_applies_draft_when_builtin_not_s
 async fn actual_loop_explicit_builtin_command_does_not_invoke_plugin_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let init = dir.path().join("init.lua");
-    std::fs::write(&init, r#"mote.use("command.help", "builtin") return {}"#).unwrap();
+    std::fs::write(
+        &init,
+        r#"mote.extensions.use("command.help", "builtin") return {}"#,
+    )
+    .unwrap();
     let loaded = host::load_with_home(
         Some(&init),
         vec![(

@@ -491,7 +491,7 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
     for surface in SURFACES {
         let source = format!(
             "return {{ setup = function()\n\
-             mote.ui.{surface}(function(_ctx) return \"override-{surface}\" end)\n\
+             mote.register_ui_{surface}(function(_ctx) return \"override-{surface}\" end)\n\
              end }}"
         );
         let loaded = load_ui(&[("single.lua", &source)]).await;
@@ -525,19 +525,19 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
         (
             "first.lua",
             r##"return { setup = function()
-                mote.ui.status(function(_ctx) return "first footer" end)
-                mote.ui.tools(function(_ctx) return "first tools" end)
-                mote.ui.messages(function(_ctx) return "first messages" end)
+                mote.register_ui_status(function(_ctx) return "first footer" end)
+                mote.register_ui_tools(function(_ctx) return "first tools" end)
+                mote.register_ui_messages(function(_ctx) return "first messages" end)
             end }"##,
         ),
         (
             "last.lua",
             r##"return { setup = function()
-                mote.ui.tools(function(_ctx) return "stale tools" end)
-                mote.ui.status(function(_ctx) return { spans = {
+                mote.register_ui_tools(function(_ctx) return "stale tools" end)
+                mote.register_ui_status(function(_ctx) return { spans = {
                     { text = "last footer theme=" .. tostring(_ctx.theme), token = "accent" },
                 } } end)
-                mote.ui.tools(function(_ctx) return "last tools" end)
+                mote.register_ui_tools(function(_ctx) return "last tools" end)
             end }"##,
         ),
     ])
@@ -590,29 +590,29 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
 async fn inline_init_hooks_keep_priority_over_later_plugins() {
     let loaded = load_ui_files(
         r#"
-mote.theme("terminal")
-mote.ui.picker(function(_ctx) return { text = "init picker", token = "accent" } end)
-mote.ui.status(function(ctx)
+mote.ui.set_theme("terminal")
+mote.register_ui_picker(function(_ctx) return { text = "init picker", token = "accent" } end)
+mote.register_ui_status(function(ctx)
     return { spans = { { text = "init footer " .. tostring(ctx.theme), token = "accent" } } }
 end)
 "#,
         r#"
         {
             setup = function()
-                mote.ui.picker({ title = "inline setup picker" })
-                mote.ui.status(function(_ctx)
+                mote.register_ui_picker({ title = "inline setup picker" })
+                mote.register_ui_status(function(_ctx)
                     return { spans = { { text = "inline setup footer", token = "accent" } } }
                 end)
-                mote.ui.tools(function(_ctx) return "inline setup tools" end)
+                mote.register_ui_tools(function(_ctx) return "inline setup tools" end)
             end,
         },
 "#,
         &[(
             "late.lua",
             r#"return { setup = function()
-                mote.ui.picker({ title = "late picker" })
-                mote.ui.status(function(_ctx) return { text = "late footer", token = "accent" } end)
-                mote.ui.tools(function(_ctx) return "late tools" end)
+                mote.register_ui_picker({ title = "late picker" })
+                mote.register_ui_status(function(_ctx) return { text = "late footer", token = "accent" } end)
+                mote.register_ui_tools(function(_ctx) return "late tools" end)
             end }"#,
         )],
     )
@@ -696,13 +696,13 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
             "good.lua",
             r##"return { setup = function()
                 mote.register_theme("good-theme", { colors = { accent = "#123456" } })
-                mote.ui.status(function(_ctx) return { text = "good footer" } end)
+                mote.register_ui_status(function(_ctx) return { text = "good footer" } end)
             end }"##,
         ),
         (
             "rollback.lua",
             r##"return { setup = function()
-                mote.ui.status(function(_ctx) return { text = "transient footer" } end)
+                mote.register_ui_status(function(_ctx) return { text = "transient footer" } end)
                 mote.register_theme("transient-theme", { colors = { accent = "#abcdef" } })
                 error("boom")
             end }"##,
@@ -735,7 +735,7 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
         "footer.lua",
         r##"return { setup = function()
             local calls = 0
-            mote.ui.status(function(ctx)
+            mote.register_ui_status(function(ctx)
                 if ctx.pending_input ~= nil or ctx.partial_reply ~= nil then
                     error("sensitive prompt data reached status hook")
                 end
@@ -846,7 +846,7 @@ async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
     let broken = load_ui(&[(
         "broken.lua",
         r##"return { setup = function()
-            mote.ui.status(function(_ctx) return { spans = "not an array" } end)
+            mote.register_ui_status(function(_ctx) return { spans = "not an array" } end)
             mote.register_editor(function(_input)
                 return { handled = true, ops = {} }
             end)
@@ -903,7 +903,7 @@ async fn invalid_hook_output_falls_back_with_diagnostic_and_reload_recovers() {
     let recovered = load_ui(&[(
         "recovered.lua",
         r##"return { setup = function()
-            mote.ui.status(function(_ctx) return { text = "recovered footer", token = "success" } end)
+            mote.register_ui_status(function(_ctx) return { text = "recovered footer", token = "success" } end)
             mote.register_view({
                 id = "independent-widget",
                 area = "above-composer",
@@ -994,10 +994,10 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
         r#"return { setup = function()
             assert(type(mote.ui) == "table", "mote.ui table")
             for _, name in ipairs({"composer", "messages", "tools", "status", "picker", "markdown"}) do
-                assert(type(mote.ui[name]) == "function", "mote.ui." .. name)
+                assert(type(mote["register_ui_" .. name]) == "function", "mote.register_ui_" .. name)
             end
-            mote.ui.markdown(function(_ctx) return "markdown from callback" end)
-            mote.ui.composer({ prompt = "custom-prompt" })
+            mote.register_ui_markdown(function(_ctx) return "markdown from callback" end)
+            mote.register_ui_composer({ prompt = "custom-prompt" })
         end }"#,
     )])
     .await;

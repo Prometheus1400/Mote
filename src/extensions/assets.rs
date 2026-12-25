@@ -94,6 +94,11 @@ pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
     relative_path: "ui/presets/default/init.lua",
     embedded: include_str!("../../bundled/ui/presets/default/init.lua"),
 };
+pub const ASSET_MEMORY: BundledAsset = BundledAsset {
+    owner: "bundled.memory",
+    relative_path: "memory/init.lua",
+    embedded: include_str!("../../bundled/memory/init.lua"),
+};
 
 /// Modules used internally by bundled extensions. These are available to
 /// `require` but are not extension owners or independently registered specs.
@@ -123,6 +128,36 @@ pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
         relative_path: "store/jsonl.lua",
         embedded: include_str!("../../bundled/store/jsonl.lua"),
     },
+    BundledAsset {
+        owner: "bundled.memory.blocks",
+        relative_path: "memory/blocks.lua",
+        embedded: include_str!("../../bundled/memory/blocks.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.manager",
+        relative_path: "memory/manager.lua",
+        embedded: include_str!("../../bundled/memory/manager.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.tools",
+        relative_path: "memory/tools.lua",
+        embedded: include_str!("../../bundled/memory/tools.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.search",
+        relative_path: "memory/search.lua",
+        embedded: include_str!("../../bundled/memory/search.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.presentation",
+        relative_path: "memory/presentation.lua",
+        embedded: include_str!("../../bundled/memory/presentation.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.guidance",
+        relative_path: "memory/guidance.lua",
+        embedded: include_str!("../../bundled/memory/guidance.lua"),
+    },
 ];
 
 /// Every bundled asset. Context first, then the store, then UI defaults whose
@@ -142,6 +177,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_THEME_TOKYO_NIGHT,
     ASSET_THEME_ROSE_PINE,
     ASSET_DEFAULT_PRESET,
+    ASSET_MEMORY,
 ];
 
 /// Where bundled source comes from. The mode is fixed per
@@ -244,10 +280,13 @@ impl BundledSources {
         }
         if owners.contains(&ASSET_DEFAULT_PRESET.owner)
             || owners.contains(&ASSET_SESSION_STORE.owner)
+            || owners.contains(&ASSET_MEMORY.owner)
         {
             for module in BUNDLED_PRESET_MODULES.iter().filter(|module| {
                 if module.owner == "bundled.store.jsonl" {
                     owners.contains(&ASSET_SESSION_STORE.owner)
+                } else if module.owner.starts_with("bundled.memory.") {
+                    owners.contains(&ASSET_MEMORY.owner)
                 } else {
                     owners.contains(&ASSET_DEFAULT_PRESET.owner)
                 }
@@ -319,6 +358,16 @@ mod tests {
         for module in BUNDLED_PRESET_MODULES {
             assert_eq!(embedded.source_for(module.owner).unwrap(), module.embedded);
         }
+        assert_eq!(
+            embedded.source_for(ASSET_MEMORY.owner).unwrap(),
+            ASSET_MEMORY.embedded
+        );
+        for module in BUNDLED_PRESET_MODULES
+            .iter()
+            .filter(|module| module.owner.starts_with("bundled.memory."))
+        {
+            assert_eq!(embedded.source_for(module.owner).unwrap(), module.embedded);
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let sources = BundledSources::with_disk_root(dir.path());
@@ -333,6 +382,32 @@ mod tests {
                 .find(|(owner, _)| owner == module.owner)
                 .map(|(_, source)| source.as_str()),
             Some("disk-tools")
+        );
+        let memory_module = BUNDLED_PRESET_MODULES
+            .iter()
+            .find(|module| module.owner == "bundled.memory.manager")
+            .unwrap();
+        write_asset(
+            dir.path(),
+            memory_module.relative_path,
+            "disk-memory-manager",
+        );
+        let memory_specs = sources.specs_for(&[ASSET_MEMORY.owner]);
+        assert_eq!(
+            memory_specs.first().map(|(owner, _)| owner.as_str()),
+            Some(ASSET_MEMORY.owner)
+        );
+        assert_eq!(
+            memory_specs
+                .iter()
+                .find(|(owner, _)| owner == memory_module.owner)
+                .map(|(_, source)| source.as_str()),
+            Some("disk-memory-manager")
+        );
+        assert!(
+            memory_specs
+                .iter()
+                .any(|(owner, _)| owner == "bundled.memory.blocks")
         );
     }
 
@@ -388,11 +463,18 @@ mod tests {
                 "bundled.theme.tokyo-night",
                 "bundled.theme.rose-pine",
                 "bundled.preset.default",
+                "bundled.memory",
                 "bundled.preset.default.tools",
                 "bundled.preset.default.summaries",
                 "bundled.preset.default.previews",
                 "bundled.preset.default.startup",
                 "bundled.store.jsonl",
+                "bundled.memory.blocks",
+                "bundled.memory.manager",
+                "bundled.memory.tools",
+                "bundled.memory.search",
+                "bundled.memory.presentation",
+                "bundled.memory.guidance",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());

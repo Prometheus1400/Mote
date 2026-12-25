@@ -1,7 +1,7 @@
 -- Bundled project-instructions contributor (owner: bundled.project-guidance).
 --
 -- Independently replaceable: contributes the AGENTS.md texts discovered
--- by mote.context.discover (home first, then project root down to the
+-- by mote.discovery.discover (home first, then project root down to the
 -- working directory), bounded and deduplicated by the Rust primitive;
 -- this extension owns only the choice of what to contribute and in what
 -- framing. The Rust primitives themselves are stateless.
@@ -19,7 +19,7 @@ return {
 		local cache = {}
 		---@type fun(ctx: BundledProjectGuidanceContext?): string?
 		local contribute = function(ctx)
-			if mote.context == nil or mote.context.discover == nil then
+			if mote.discovery == nil or mote.discovery.discover == nil then
 				return nil
 			end
 			local directory = nil
@@ -33,7 +33,7 @@ return {
 			end
 			---@type string[]
 			local parts = {}
-			local discovery = mote.context.discover(directory, "agents")
+			local discovery = mote.discovery.discover(directory, "agents")
 			for _, agent in ipairs(discovery and discovery.agents or {}) do
 				if type(agent.text) == "string" and agent.text ~= "" then
 					parts[#parts + 1] = agent.text
@@ -47,6 +47,6 @@ return {
 			cache[key] = composed
 			return composed
 		end
-		mote.contribute(contribute)
+		mote.register_prompt_contributor(contribute)
 	end,
 }

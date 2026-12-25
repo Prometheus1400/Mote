@@ -24,7 +24,7 @@
 //!   loading native modules grants in-process native access (no sandbox),
 //!   while the debug library stays excluded. The public `mote` API is installed from
 //!   `req.services` for each invoke: read-only `mote.history` over
-//!   `services.history`, `mote.record_extension(kind,payload)` over
+//!   `services.history`, `mote.history.record_extension(kind,payload)` over
 //!   `services.appender` stamped with the invoking owner,
 //!   `mote.tools.call(name,args)` routing through `services.tools.invoke_child`
 //!   with a context derived from `services.tool_context` (preserving the
@@ -71,7 +71,7 @@ use crate::contracts::{
 use crate::extensions::{RoleChoice, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 
-/// Exclusive-role names a registration can fill. `mote.use(role, owner)`
+/// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
 /// names one of these (or `tool.<name>`) in configuration.
 pub const ROLE_CONTEXT_MANAGER: &str = "context.manager";
 pub const ROLE_SESSION_STORE: &str = "session.store";
@@ -286,7 +286,7 @@ impl Loaded {
         self.shared.commands.lock().unwrap().clone()
     }
 
-    /// Explicit `mote.use("command.<name>", owner)` choices from
+    /// Explicit `mote.extensions.use("command.<name>", owner)` choices from
     /// configuration, keyed by command name (no leading `/`, no role
     /// prefix).
     pub fn command_explicit_choices(&self) -> BTreeMap<String, String> {
@@ -1286,7 +1286,7 @@ impl Shared {
             // Handler/completer keys are separate internal namespaces
             // (see `commands::command_handler_export`): a command named
             // `foo.complete` must not overwrite `foo`'s completer, and
-            // explicit `mote.provide("command.foo", ...)` exports must
+            // explicit `mote.register_export("command.foo", ...)` exports must
             // not collide with either.
             let export = command_handler_export(&pending_command.name);
             self.insert_function(owner, &export, pending_command.handler);
@@ -1996,7 +1996,7 @@ fn services_or_err(shared: &Shared, lua: &Lua) -> mlua::Result<Arc<HostServices>
 
 // ---------------------------------------------------------------------------
 // JSON <-> Lua conversion. Arrays produced from JSON (or marked with
-// `mote.array()`) keep their array identity through empty tables, so
+// `mote.json.array()`) keep their array identity through empty tables, so
 // `[]` and `{}` stay distinguishable in both directions.
 // ---------------------------------------------------------------------------
 
@@ -2414,6 +2414,16 @@ fn make_mote_table(
     install_home: Option<Option<PathBuf>>,
 ) -> mlua::Result<Table> {
     let mote = lua.create_table()?;
+    let ui = lua.create_table()?;
+    let history = lua.create_table()?;
+    let tokens = lua.create_table()?;
+    let extensions = lua.create_table()?;
+    let json_table = lua.create_table()?;
+    mote.raw_set("ui", ui.clone())?;
+    mote.raw_set("history", history.clone())?;
+    mote.raw_set("tokens", tokens.clone())?;
+    mote.raw_set("extensions", extensions.clone())?;
+    mote.raw_set("json", json_table.clone())?;
     {
         let shared = ctx.shared.clone();
         crate::sqlite::install(lua, &mote, move |lua| {
@@ -2432,14 +2442,6 @@ fn make_mote_table(
         let c = ctx.clone();
         mote.raw_set(
             "on",
-            lua.create_function(move |_lua, (event, func): (String, Function)| {
-                c.add_listener(event, Value::Function(func));
-                Ok(())
-            })?,
-        )?;
-        let c = ctx.clone();
-        mote.raw_set(
-            "subscribe",
             lua.create_function(move |_lua, (event, func): (String, Function)| {
                 c.add_listener(event, Value::Function(func));
                 Ok(())
@@ -2483,47 +2485,11 @@ fn make_mote_table(
                 Ok(())
             })?,
         )?;
-        let c = ctx.clone();
-        mote.raw_set(
-            "publish",
-            lua.create_function(move |lua, (event, payload): (String, Value)| {
-                let json = lua_to_json(&payload).map_err(runtime_err)?;
-                let services = c.shared.services_for(lua);
-                let targets: Vec<(String, String)> = c
-                    .shared
-                    .listeners
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|listener| listener.event == event)
-                    .map(|listener| (listener.owner.clone(), listener.export.clone()))
-                    .collect();
-                if !targets.is_empty() {
-                    let (generation, cancel) = c.shared.event_stamp(&services);
-                    c.shared
-                        .events
-                        .lock()
-                        .unwrap()
-                        .queue
-                        .push_back(QueuedEvent {
-                            targets,
-                            payload: json,
-                            services,
-                            generation,
-                            cancel,
-                            gate: Some(c.clone()),
-                        });
-                    let shared = c.shared.clone();
-                    maybe_spawn_drain(&shared);
-                }
-                Ok(())
-            })?,
-        )?;
     }
     {
         let c = ctx.clone();
         mote.raw_set(
-            "provide",
+            "register_export",
             lua.create_function(move |_lua, (name, value): (String, Value)| {
                 match &value {
                     Value::Table(table) => {
@@ -2533,7 +2499,11 @@ fn make_mote_table(
                         }
                     }
                     Value::Function(_) => c.add_export(name.clone(), value.clone()),
-                    _ => return Err(runtime_err("mote.provide expects a table or function")),
+                    _ => {
+                        return Err(runtime_err(
+                            "mote.register_export expects a table or function",
+                        ));
+                    }
                 }
                 c.add_export(name, value);
                 Ok(())
@@ -2548,12 +2518,10 @@ fn make_mote_table(
                 Ok(())
             }
         };
-        mote.raw_set("check", lua.create_function(make_check(c.clone()))?)?;
         mote.raw_set(
             "register_check",
             lua.create_function(make_check(c.clone()))?,
         )?;
-        mote.raw_set("completion_check", lua.create_function(make_check(c))?)?;
     }
     {
         let c = ctx.clone();
@@ -2564,15 +2532,14 @@ fn make_mote_table(
             }
         };
         mote.raw_set(
-            "check_tool",
-            lua.create_function(make_tool_check(c.clone()))?,
+            "register_tool_check",
+            lua.create_function(make_tool_check(c))?,
         )?;
-        mote.raw_set("tool_check", lua.create_function(make_tool_check(c))?)?;
     }
     {
         let c = ctx.clone();
         mote.raw_set(
-            "tool_filter",
+            "register_tool_filter",
             lua.create_function(move |_lua, func: Function| {
                 c.add_tool_filter(Value::Function(func));
                 Ok(())
@@ -2681,7 +2648,6 @@ fn make_mote_table(
             "register_command",
             lua.create_function(make_command(c.clone()))?,
         )?;
-        mote.raw_set("registerCommand", lua.create_function(make_command(c))?)?;
     }
     {
         let c = ctx.clone();
@@ -2771,7 +2737,7 @@ end"#,
     {
         let c = ctx.clone();
         mote.raw_set(
-            "register_prompt",
+            "register_prompt_builder",
             lua.create_function(move |_lua, func: Function| {
                 c.add_export("prompt.build".to_string(), Value::Function(func));
                 c.add_candidate(ROLE_PROMPT_BUILDER.to_string());
@@ -2782,7 +2748,7 @@ end"#,
     {
         let c = ctx.clone();
         mote.raw_set(
-            "contribute",
+            "register_prompt_contributor",
             lua.create_function(move |_lua, func: Function| {
                 c.add_contribution(Value::Function(func));
                 Ok(())
@@ -2897,8 +2863,8 @@ end"#,
     }
     {
         let c = ctx.clone();
-        mote.raw_set(
-            "theme",
+        ui.raw_set(
+            "set_theme",
             lua.create_function(move |_lua, name: String| {
                 if name.is_empty() {
                     return Err(runtime_err("theme: theme name must not be empty"));
@@ -2909,12 +2875,11 @@ end"#,
         )?;
     }
     {
-        let ui = lua.create_table()?;
         for surface in UI_SURFACES {
             let c = ctx.clone();
             let name = surface.to_string();
-            ui.raw_set(
-                surface,
+            mote.raw_set(
+                format!("register_ui_{surface}"),
                 lua.create_function(move |_lua, value: Value| {
                     c.add_ui(name.clone(), value)?;
                     Ok(())
@@ -2923,15 +2888,17 @@ end"#,
         }
         {
             let c = ctx.clone();
-            ui.raw_set(
-                "tool_detail",
+            mote.raw_set(
+                "register_ui_tool_detail",
                 lua.create_function(move |_lua, (name, callback): (String, Value)| {
                     if name.trim().is_empty() {
-                        return Err(runtime_err("mote.ui.tool_detail: name must not be empty"));
+                        return Err(runtime_err(
+                            "mote.register_ui_tool_detail: name must not be empty",
+                        ));
                     }
                     let Value::Function(_) = callback else {
                         return Err(runtime_err(
-                            "mote.ui.tool_detail: callback must be a function",
+                            "mote.register_ui_tool_detail: callback must be a function",
                         ));
                     };
                     c.add_ui(tool_detail_ui_key(&name), callback)?;
@@ -3246,7 +3213,6 @@ end"#,
                 },
             )?,
         )?;
-        mote.raw_set("ui", ui)?;
     }
     {
         let c = ctx.clone();
@@ -3350,10 +3316,6 @@ end"#,
             "register_editor",
             lua.create_function(make_editor(c.clone()))?,
         )?;
-        mote.raw_set(
-            "register_composer_editor",
-            lua.create_function(make_editor(c))?,
-        )?;
     }
     {
         let c = ctx.clone();
@@ -3366,14 +3328,6 @@ end"#,
         mote.raw_set(
             "register_autocomplete_contributor",
             lua.create_function(make_contributor(c.clone()))?,
-        )?;
-        mote.raw_set(
-            "autocomplete_contributor",
-            lua.create_function(make_contributor(c.clone()))?,
-        )?;
-        mote.raw_set(
-            "contribute_autocomplete",
-            lua.create_function(make_contributor(c))?,
         )?;
     }
     {
@@ -3388,7 +3342,6 @@ end"#,
             "register_autocomplete_filter",
             lua.create_function(make_filter(c.clone()))?,
         )?;
-        mote.raw_set("autocomplete_filter", lua.create_function(make_filter(c))?)?;
     }
     {
         let c = ctx.clone();
@@ -3403,15 +3356,10 @@ end"#,
             "register_autocomplete_ranker",
             lua.create_function(make_ranker(c.clone()))?,
         )?;
-        mote.raw_set(
-            "set_autocomplete_ranker",
-            lua.create_function(make_ranker(c.clone()))?,
-        )?;
-        mote.raw_set("autocomplete_ranker", lua.create_function(make_ranker(c))?)?;
     }
     {
         let c = ctx.clone();
-        mote.raw_set(
+        ui.raw_set(
             "request_refresh",
             lua.create_async_function(move |lua: Lua, view_id: String| {
                 let c = c.clone();
@@ -3438,7 +3386,7 @@ end"#,
     }
     {
         let c = ctx.clone();
-        mote.raw_set(
+        extensions.raw_set(
             "use",
             lua.create_function(move |_lua, (role, owner): (String, String)| {
                 c.add_use(role, owner)
@@ -3449,7 +3397,7 @@ end"#,
     // --- discovery (committed exports only) ---
     {
         let c = ctx.clone();
-        mote.raw_set(
+        extensions.raw_set(
             "get",
             lua.create_function(move |_lua, (owner, name): (String, String)| {
                 Ok(c.shared
@@ -3462,7 +3410,7 @@ end"#,
             })?,
         )?;
         let c = ctx.clone();
-        mote.raw_set(
+        extensions.raw_set(
             "exports",
             lua.create_function(move |lua: &Lua, ()| {
                 let snapshot: Vec<((String, String), Value)> = c
@@ -3489,7 +3437,7 @@ end"#,
             })?,
         )?;
         let c = ctx.clone();
-        mote.raw_set(
+        extensions.raw_set(
             "owners",
             lua.create_function(move |lua: &Lua, ()| {
                 let owners: Vec<String> = c
@@ -3508,7 +3456,7 @@ end"#,
     // --- synchronous services ---
     {
         let c = ctx.clone();
-        mote.raw_set(
+        tokens.raw_set(
             "estimate",
             lua.create_function(move |lua, text: String| {
                 let estimator: Arc<dyn TokenEstimator> = c
@@ -3520,7 +3468,7 @@ end"#,
             })?,
         )?;
         let c = ctx.clone();
-        mote.raw_set(
+        tokens.raw_set(
             "estimate_message",
             lua.create_function(move |lua, message: Value| {
                 let json = lua_to_json(&message).map_err(runtime_err)?;
@@ -3535,7 +3483,6 @@ end"#,
                 Ok(estimator.message(&message))
             })?,
         )?;
-        let history = lua.create_table()?;
         {
             let c = ctx.clone();
             history.raw_set(
@@ -3619,11 +3566,10 @@ end"#,
                 })?,
             )?;
         }
-        mote.raw_set("history", history)?;
     }
     {
         let c = ctx.clone();
-        mote.raw_set(
+        history.raw_set(
             "record_extension",
             lua.create_async_function(move |lua: Lua, (kind, payload): (String, Value)| {
                 let c = c.clone();
@@ -3983,7 +3929,6 @@ end"#,
 
     // --- JSON ---
     {
-        let json_table = lua.create_table()?;
         json_table.raw_set(
             "encode",
             lua.create_function(move |_lua, value: Value| {
@@ -3999,11 +3944,11 @@ end"#,
                 json_to_lua(lua, &json)
             })?,
         )?;
-        mote.raw_set("json", json_table)?;
-        mote.raw_set("array", array_fn)?;
+        json_table.raw_set("array", array_fn)?;
     }
 
     mote.raw_set("null", null_sentinel(lua)?)?;
+
     match &install_home {
         // `load`: real home via context::install_api ($HOME resolution).
         None => crate::context::install_api(lua, &mote)?,
@@ -4623,7 +4568,7 @@ impl VmOwner for LuaHostOwner {
                 lua_to_json(&value).map_err(|err| Fault::extension(owner.clone(), err))?;
             // An empty table returned where a list is expected is an
             // empty list (Lua cannot distinguish the two empty forms
-            // unless the plugin marks it with `mote.array()`).
+            // unless the plugin marks it with `mote.json.array()`).
             if matches!(kind, CallbackKind::ContextSelect | CallbackKind::StoreList) {
                 json = json_as_array(json);
             }
@@ -4686,7 +4631,7 @@ pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> Result
 }
 
 /// [`load`] with an explicit home directory for context discovery
-/// (`mote.context.discover`): the home is passed to
+/// (`mote.discovery.discover`): the home is passed to
 /// `context::install_api_with_home` for every owner. Offline tests and
 /// embedding hosts inject fixture homes so nothing reads the real
 /// `$HOME`. `home: None` means no home directory (project-only
@@ -4703,6 +4648,10 @@ fn is_bundled_preset_module(owner: &str) -> bool {
     crate::extensions::assets::BUNDLED_PRESET_MODULES
         .iter()
         .any(|module| module.owner == owner)
+}
+
+fn is_opt_in_bundled_owner(owner: &str) -> bool {
+    owner == crate::extensions::assets::ASSET_MEMORY.owner
 }
 
 async fn load_inner(
@@ -4730,7 +4679,7 @@ async fn load_inner(
     let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
     let bundled_names: BTreeSet<String> = bundled
         .iter()
-        .filter(|(owner, _)| !is_bundled_preset_module(owner))
+        .filter(|(owner, _)| !is_bundled_preset_module(owner) && !is_opt_in_bundled_owner(owner))
         .map(|(owner, _)| owner.clone())
         .collect();
 
@@ -4752,7 +4701,7 @@ async fn load_inner(
                 path: None,
                 source: Some(source.clone()),
                 inline: None,
-                enabled: true,
+                enabled: !is_opt_in_bundled_owner(owner),
                 opts: json!({}),
             });
         }
@@ -5059,6 +5008,79 @@ mod tests {
 
     // ---- deterministic offline fakes (scripted services only) ----
 
+    #[tokio::test]
+    async fn lua_api_uses_canonical_locations_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+mote.register_export("api_probe", {
+    check = function()
+        local function has(value) return type(value) == "function" end
+        assert(has(mote.on) and has(mote.emit))
+        local removed_root = {
+            "record_extension", "request_refresh", "array", "estimate", "estimate_message",
+            "get", "exports", "owners", "use", "provide", "subscribe", "publish", "theme",
+            "check", "completion_check", "check_tool", "tool_check", "tool_filter", "contribute",
+            "register_prompt", "registerCommand", "register_composer_editor",
+            "autocomplete_contributor", "contribute_autocomplete", "autocomplete_filter",
+            "autocomplete_ranker", "set_autocomplete_ranker",
+        }
+        for _, name in ipairs(removed_root) do assert(mote[name] == nil, name) end
+        local removed_ui = { "composer", "messages", "tools", "tool_detail", "tool_group", "startup", "status", "picker", "markdown" }
+        for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
+        return has(mote.history.record_extension)
+           and has(mote.ui.request_refresh) and has(mote.ui.set_theme)
+           and has(mote.json.array)
+           and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
+           and has(mote.discovery.discover) and has(mote.discovery.project_dirs)
+           and has(mote.discovery.list_skills)
+           and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
+           and has(mote.register_export)
+           and has(mote.extensions.get) and has(mote.extensions.exports)
+           and has(mote.extensions.owners) and has(mote.extensions.use)
+           and has(mote.register_ui_composer) and has(mote.register_ui_messages)
+           and has(mote.register_ui_tools) and has(mote.register_ui_tool_detail)
+           and has(mote.register_tool_detail)
+           and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
+           and has(mote.register_ui_status) and has(mote.register_ui_picker)
+           and has(mote.register_ui_markdown)
+           and has(mote.register_check) and has(mote.register_tool_check)
+           and has(mote.register_command) and has(mote.register_editor)
+           and has(mote.register_autocomplete_contributor)
+           and has(mote.register_autocomplete_filter)
+           and has(mote.register_autocomplete_ranker)
+           and has(mote.register_tool_filter) and has(mote.register_prompt_contributor)
+           and has(mote.register_prompt_builder)
+           and mote.record_extension == nil and mote.request_refresh == nil
+           and mote.array == nil and mote.estimate == nil
+           and mote.get == nil and mote.exports == nil and mote.owners == nil
+           and mote.use == nil and mote.provide == nil and mote.subscribe == nil
+           and mote.publish == nil and mote.ui.composer == nil
+           and mote.ui.tool_detail == nil and mote.check == nil
+           and mote.check_tool == nil and mote.tool_check == nil
+           and mote.tool_filter == nil and mote.contribute == nil
+           and mote.register_prompt == nil and mote.registerCommand == nil
+           and mote.register_composer_editor == nil
+           and mote.autocomplete_filter == nil and mote.autocomplete_ranker == nil
+           and mote.set_autocomplete_ranker == nil and mote.context == nil
+    end,
+})
+"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        let result = call_ok(
+            &loaded,
+            "init",
+            "api_probe.check",
+            CallbackKind::Export,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(result, json!(true));
+    }
+
     struct FakeView {
         records: Vec<crate::contracts::Record>,
         barrier: Option<Arc<Barrier>>,
@@ -5340,7 +5362,7 @@ return {
     setup = function(opts)
         count = count + 1
         local current = opts.start or 0
-        mote.provide("counter", {
+        mote.register_export("counter", {
             setup_count = function() return count end,
             bump = function()
                 current = current + 1
@@ -5358,7 +5380,7 @@ return {
         write_file(
             dir.path(),
             "unlisted.lua",
-            r#"return { setup = function() mote.provide("x", { v = function() return 1 end }) end }"#,
+            r#"return { setup = function() mote.register_export("x", { v = function() return 1 end }) end }"#,
         );
         let init = write_file(
             dir.path(),
@@ -5374,7 +5396,7 @@ return {
                 ("counter", COUNTER),
                 (
                     "off-plugin",
-                    r#"return { setup = function() mote.provide("x", { v = function() return 2 end }) end }"#,
+                    r#"return { setup = function() mote.register_export("x", { v = function() return 2 end }) end }"#,
                 ),
             ]),
         )
@@ -5450,7 +5472,7 @@ return {
 local fmt = require("./fmt.lua")
 return {
     setup = function(opts)
-        mote.provide("helper", {
+        mote.register_export("helper", {
             get = function() return fmt.shout(opts.msg) end,
         })
     end,
@@ -5466,13 +5488,13 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.provide("inline-top", { v = function() return "top" end })
+mote.register_export("inline-top", { v = function() return "top" end })
 return {
     { import = "specs.lua" },
     {
         name = "inline-entry-owner",
         setup = function(_opts)
-            mote.provide("inline-entry", { v = function() return "entry" end })
+            mote.register_export("inline-entry", { v = function() return "entry" end })
         end,
     },
 }
@@ -5553,7 +5575,7 @@ return {{
         local _, missing_native = pcall(require, "mote_missing_native_module")
         local _, missing_path = pcall(require, "./missing.lua")
         local _, missing_source = pcall(require, "./legacy.lua")
-        mote.provide("probe", {{
+        mote.register_export("probe", {{
             check = function()
                 return {{
                     plain = plain.value,
@@ -5612,7 +5634,7 @@ return {{
             "bundled.preset.default",
             r#"return { setup = function()
                 local tools = require("bundled.preset.default.tools")
-                mote.provide("preset-module-probe", {
+                mote.register_export("preset-module-probe", {
                     read = function() return tools.value end,
                 })
             end }"#,
@@ -5661,7 +5683,7 @@ local shared = require("../shared.lua")
 return {
     setup = function()
         local escaped_ok, escaped_err = pcall(require, "../../escape.lua")
-        mote.provide("bundle", {
+        mote.register_export("bundle", {
             read = function()
                 return {
                     fmt = fmt.value,
@@ -5733,7 +5755,7 @@ return {
     {
         name = "cache-probe",
         setup = function()
-            mote.provide("cache", {
+            mote.register_export("cache", {
                 check = function()
                     return {
                         same = first == second,
@@ -5797,7 +5819,7 @@ return {
     {
         name = "preload-probe",
         setup = function()
-            mote.provide("preload", {
+            mote.register_export("preload", {
                 check = function()
                     return {
                         exact = exact.value,
@@ -5850,7 +5872,7 @@ return {{
     {{
         name = "shadow-probe",
         setup = function()
-            mote.provide("shadow", {{
+            mote.register_export("shadow", {{
                 check = function() return shadow.value end,
             }})
         end,
@@ -5891,7 +5913,7 @@ return {{
     {{
         name = "malformed-probe",
         setup = function()
-            mote.provide("malformed", {{
+            mote.register_export("malformed", {{
                 check = function()
                     return {{
                         embedded_ok = embedded_ok,
@@ -5949,7 +5971,7 @@ return {{
                     r#"
 return {
     setup = function()
-        mote.provide("x", { v = function() return "partial" end })
+        mote.register_export("x", { v = function() return "partial" end })
         mote.on("evt", function() end)
         error("boom")
     end,
@@ -5958,7 +5980,7 @@ return {
                 ),
                 (
                     "good",
-                    r#"return { setup = function() mote.provide("y", { v = function() return "ok" end }) end }"#,
+                    r#"return { setup = function() mote.register_export("y", { v = function() return "ok" end }) end }"#,
                 ),
             ]),
         )
@@ -6006,7 +6028,7 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.use("context.manager", "b-plugin")
+mote.extensions.use("context.manager", "b-plugin")
 return {}
 "#,
         );
@@ -6097,7 +6119,7 @@ return {}
         let init_ghost = write_file(
             dir.path(),
             "init-ghost.lua",
-            r#"mote.use("context.manager", "ghost") return {}"#,
+            r#"mote.extensions.use("context.manager", "ghost") return {}"#,
         );
         let loaded = load(Some(&init_ghost), bundled(&[])).await.unwrap();
         assert_eq!(loaded.selected("context.manager"), None);
@@ -6118,7 +6140,7 @@ return {}
         let init_ghost_tool = write_file(
             dir.path(),
             "init-ghost-tool.lua",
-            r#"mote.use("tool.read", "ghost-tool") return {}"#,
+            r#"mote.extensions.use("tool.read", "ghost-tool") return {}"#,
         );
         let loaded = load(Some(&init_ghost_tool), bundled(&[])).await.unwrap();
         assert!(
@@ -6238,8 +6260,8 @@ return {}
                 (
                     "filter-a",
                     r#"return { setup = function()
-                        mote.tool_filter(function(info) return info.name ~= "read" end)
-                        mote.tool_filter(function(info)
+                        mote.register_tool_filter(function(info) return info.name ~= "read" end)
+                        mote.register_tool_filter(function(info)
                             return info.server == "github" and info.original_name == "edit"
                         end)
                     end }"#,
@@ -6247,7 +6269,7 @@ return {}
                 (
                     "filter-b",
                     r#"return { setup = function()
-                        mote.tool_filter(function(info)
+                        mote.register_tool_filter(function(info)
                             return info.source == "mcp" and info.scope == "outside_code_mode"
                         end)
                     end }"#,
@@ -6358,7 +6380,7 @@ return {}
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.ui.tool_detail("read", function() return "explicit" end)"#,
+            r#"mote.register_ui_tool_detail("read", function() return "explicit" end)"#,
         );
         let with_override = load(Some(&init), bundled(&[("bundled.native", bundled_default)]))
             .await
@@ -6378,7 +6400,7 @@ return {}
                     "bad-detail",
                     r#"return { setup = function()
                         mote.register_tool_detail("mcp__failed_setup", function() return "leak" end)
-                        mote.ui.tool_detail("ui_failed_setup", function() return "leak" end)
+                        mote.register_ui_tool_detail("ui_failed_setup", function() return "leak" end)
                         error("setup failed")
                     end }"#,
                 ),
@@ -6428,14 +6450,14 @@ return {}
             dir.path(),
             "plugin.lua",
             r#"return { setup = function()
-                mote.ui.tool_detail("mcp__rank", function() return "plugin" end)
+                mote.register_ui_tool_detail("mcp__rank", function() return "plugin" end)
             end }"#,
         );
         let init = write_file(
             dir.path(),
             "init.lua",
             r#"
-                mote.ui.tool_detail("mcp__rank", function() return "inline" end)
+                mote.register_ui_tool_detail("mcp__rank", function() return "inline" end)
                 return { { "./plugin.lua" } }
             "#,
         );
@@ -6444,7 +6466,7 @@ return {}
             bundled(&[(
                 "bundled.rank",
                 r#"return { setup = function()
-                    mote.ui.tool_detail("mcp__rank", function() return "bundled" end)
+                    mote.register_ui_tool_detail("mcp__rank", function() return "bundled" end)
                 end }"#,
             )]),
         )
@@ -6462,7 +6484,7 @@ return {}
             bundled(&[(
                 "runtime-detail",
                 r#"return { setup = function()
-                    mote.provide("detail_probe", {
+                    mote.register_export("detail_probe", {
                         register = function()
                             mote.register_tool_detail("mcp__runtime", function() return "runtime" end)
                         end,
@@ -6497,8 +6519,8 @@ return {}
                 r#"return { setup = function()
                     pcall(mote.register_tool_detail, " ", function() end)
                     pcall(mote.register_tool_detail, "mcp__bad", "not a function")
-                    pcall(mote.ui.tool_detail, "", function() end)
-                    pcall(mote.ui.tool_detail, "mcp__bad", false)
+                    pcall(mote.register_ui_tool_detail, "", function() end)
+                    pcall(mote.register_ui_tool_detail, "mcp__bad", false)
                 end }"#,
             )]),
         )
@@ -6539,7 +6561,7 @@ return {}
             bundled(&[(
                 "bad-avail",
                 r#"return { setup = function()
-                    mote.tool_filter(function(info) return true end)
+                    mote.register_tool_filter(function(info) return true end)
                     mote.register_tool({ name = "helper", execute = function() return "x" end })
                     mote.register_tool({ name = "broken", availability = "sideways", execute = function() return "x" end })
                 end }"#,
@@ -6644,7 +6666,7 @@ return {
     setup = function()
         mote.register_tool("read", function(_call) return "bytes" end, { type = "object" })
         mote.register_tool({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
-        mote.check_tool("read", function(call)
+        mote.register_tool_check("read", function(call)
             if call.args.path == "secret.txt" then
                 return "blocked: secret.txt"
             end
@@ -6706,7 +6728,7 @@ return {
             end
             return result.name
         end)
-        mote.provide("state", { accepted = function() return accepted end })
+        mote.register_export("state", { accepted = function() return accepted end })
     end,
 }
 "#,
@@ -6784,9 +6806,9 @@ return {
     setup = function()
         mote.on("ping", function(_payload)
             seen = seen + 1
-            mote.record_extension("pinged", {})
+            mote.history.record_extension("pinged", {})
         end)
-        mote.provide("state", { seen = function() return seen end })
+        mote.register_export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -6796,10 +6818,10 @@ return {
                     r#"
 return {
     setup = function()
-        mote.provide("pub", {
+        mote.register_export("pub", {
             fire_and_peek = function()
                 mote.emit("ping", {})
-                local state = mote.get("listener", "state.seen")
+                local state = mote.extensions.get("listener", "state.seen")
                 return state()
             end,
         })
@@ -6859,7 +6881,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.provide("state", { seen = function() return seen end })
+        mote.register_export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -6927,7 +6949,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.provide("state", {
+        mote.register_export("state", {
             bump = function()
                 globals_counter = (globals_counter or 0) + 1
                 return globals_counter
@@ -6940,7 +6962,7 @@ return {
         let other = r#"
 return {
     setup = function()
-        mote.provide("state", {
+        mote.register_export("state", {
             peek = function() return globals_counter end,
         })
     end,
@@ -6978,16 +7000,16 @@ return {
             bundled(&[
                 (
                     "stats",
-                    r#"return { setup = function() mote.provide("stats", { current = function() return 7 end }) end }"#,
+                    r#"return { setup = function() mote.register_export("stats", { current = function() return 7 end }) end }"#,
                 ),
                 (
                     "consumer",
                     r#"
 return {
     setup = function()
-        mote.provide("consumer", {
+        mote.register_export("consumer", {
             read = function()
-                local stats = mote.get("stats", "stats.current")
+                local stats = mote.extensions.get("stats", "stats.current")
                 return stats()
             end,
         })
@@ -7030,7 +7052,7 @@ return {
 return {
     setup = function()
         mote.on("ping", function(payload)
-            mote.record_extension("pinged", payload)
+            mote.history.record_extension("pinged", payload)
         end)
     end,
 }
@@ -7041,7 +7063,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.provide("pub", {
+        mote.register_export("pub", {
             fire = function()
                 mote.emit("ping", { n = 5 })
                 return "fired"
@@ -7108,7 +7130,7 @@ return {
 return {
     setup = function()
         mote.on("ping", function(payload)
-            mote.record_extension("pinged", payload)
+            mote.history.record_extension("pinged", payload)
         end)
     end,
 }
@@ -7119,7 +7141,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.provide("pub", {
+        mote.register_export("pub", {
             fire_then_wait = function()
                 mote.emit("ping", { n = 9 })
                 local records = mote.history.read(1, 1)
@@ -7178,7 +7200,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             read = function()
                 local records = mote.history.read(1, 1)
                 return records[1].entry.text
@@ -7247,7 +7269,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.check("cite", function(_proposal)
+        mote.register_check("cite", function(_proposal)
             local out = mote.tools.call("read", { path = "README.md" })
             return out.content
         end)
@@ -7304,15 +7326,15 @@ return {
             bundled(&[
                 (
                     "checker-a",
-                    r#"return { setup = function() mote.check("tests", function() return "add tests" end) end }"#,
+                    r#"return { setup = function() mote.register_check("tests", function() return "add tests" end) end }"#,
                 ),
                 (
                     "checker-b",
-                    r#"return { setup = function() mote.check("lint", function() error("linter down") end) end }"#,
+                    r#"return { setup = function() mote.register_check("lint", function() error("linter down") end) end }"#,
                 ),
                 (
                     "checker-c",
-                    r#"return { setup = function() mote.check("silent", function() return nil end) end }"#,
+                    r#"return { setup = function() mote.register_check("silent", function() return nil end) end }"#,
                 ),
             ]),
         )
@@ -7366,14 +7388,14 @@ return {
 local counter = 0
 return {
     setup = function()
-        mote.provide("worker", {
+        mote.register_export("worker", {
             bump = function()
                 counter = counter + 1
                 return counter
             end,
             block = function()
                 local _records = mote.history.read(1, 1)
-                mote.record_extension("after", {})
+                mote.history.record_extension("after", {})
                 return "done"
             end,
         })
@@ -7485,14 +7507,14 @@ return {
                 r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             run = function()
                 local latest = mote.history.latest("x", "covered_through")
                 local records = mote.history.read(1, 2)
                 local bounds = mote.history.boundaries(records)
-                local pos = mote.record_extension("note", { covered_through = 2 })
-                local est = mote.estimate("abcd")
-                local est_message = mote.estimate_message({ kind = "conversation", entry = records[2].entry })
+                local pos = mote.history.record_extension("note", { covered_through = 2 })
+                local est = mote.tokens.estimate("abcd")
+                local est_message = mote.tokens.estimate_message({ kind = "conversation", entry = records[2].entry })
                 local rep = mote.model.request({ input = { { kind = "instruction", text = "hi" } } })
                 local dec = mote.json.decode('{\"c\":[]}');
                 return {
@@ -7507,7 +7529,7 @@ return {
                     est = est,
                     est_message = est_message,
                     model = rep.text,
-                    enc_empty_list = mote.json.encode({ a = mote.array() }),
+                    enc_empty_list = mote.json.encode({ a = mote.json.array() }),
                     enc_decoded = mote.json.encode(dec.c),
                     enc_object = mote.json.encode({}),
                 }
@@ -7578,7 +7600,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             run = function(dir)
                 local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
                 mote.store.io.append(handle, "a\0b\n")
@@ -7640,19 +7662,19 @@ return {
 return {
     setup = function()
         mote.register_context({
-            select = function() return mote.array() end,
+            select = function() return mote.json.array() end,
             compact = function() return nil end,
         })
         mote.register_store({
-            list = function() return mote.array() end,
+            list = function() return mote.json.array() end,
             create = function() return nil end,
             open = function() return nil end,
             read = function() return nil end,
             fork = function() return nil end,
             append = function() return nil end,
         })
-        mote.register_prompt(function(_ctx) return "built" end)
-        mote.contribute(function(_ctx) return "extra guidance" end)
+        mote.register_prompt_builder(function(_ctx) return "built" end)
+        mote.register_prompt_contributor(function(_ctx) return "extra guidance" end)
     end,
 }
 "#,
@@ -7734,8 +7756,8 @@ return {
                     r#"
 return {
     setup = function()
-        mote.use("context.manager", "bad-use")
-        mote.provide("x", { v = function() return 1 end })
+        mote.extensions.use("context.manager", "bad-use")
+        mote.register_export("x", { v = function() return 1 end })
     end,
 }
 "#,
@@ -7763,7 +7785,7 @@ return {
         let init_bad = write_file(
             dir.path(),
             "init-bad.lua",
-            r#"mote.use("context.manager", "ghost") error("init boom")"#,
+            r#"mote.extensions.use("context.manager", "ghost") error("init boom")"#,
         );
         let loaded = load(Some(&init_bad), bundled(&[("bundled.ctx", &bundled_ctx)]))
             .await
@@ -7791,7 +7813,7 @@ return {
     {
         name = "inline-bad",
         setup = function()
-            mote.use("context.manager", "inline-bad")
+            mote.extensions.use("context.manager", "inline-bad")
             error("inline boom")
         end,
     },
@@ -7822,7 +7844,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.provide("state", { seen = function() return seen end })
+        mote.register_export("state", { seen = function() return seen end })
     end,
 }
 "#;
@@ -7833,7 +7855,7 @@ return {
 return {
     setup = function()
         mote.on("evt", function(_payload) end)
-        mote.provide("pub", { fire = function() return "x" end })
+        mote.register_export("pub", { fire = function() return "x" end })
         mote.emit("evt", {})
         error("emitter boom")
     end,
@@ -7918,13 +7940,13 @@ return {
                 r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             run = function()
                 local dec = mote.json.decode('{"a":null,"arr":[1,null,3],"o":{"b":null}}')
-                mote.record_extension("maybe", dec)
-                mote.record_extension("nothing", mote.null)
-                mote.record_extension("nothing2", lua.null)
-                mote.record_extension("nothing3", lua.null())
+                mote.history.record_extension("maybe", dec)
+                mote.history.record_extension("nothing", mote.null)
+                mote.history.record_extension("nothing2", lua.null)
+                mote.history.record_extension("nothing3", lua.null())
                 return {
                     a_is_null = dec.a == mote.null,
                     arr_is_null = dec.arr[2] == lua.null,
@@ -8044,9 +8066,9 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             discover = function(dir)
-                local found = mote.context.discover(dir)
+                local found = mote.discovery.discover(dir)
                 if #found.agents == 0 then
                     return "none"
                 end
@@ -8122,7 +8144,7 @@ return {
         let side_effect = write_file(
             dir.path(),
             "init-side.lua",
-            r#"mote.provide("top", { v = function() return "top" end })"#,
+            r#"mote.register_export("top", { v = function() return "top" end })"#,
         );
         let loaded = load(Some(&side_effect), bundled(&[("counter", COUNTER)]))
             .await
@@ -8176,37 +8198,37 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.provide("top", {
-    go = function() return mote.record_extension("top-kind", {}) end,
+mote.register_export("top", {
+    go = function() return mote.history.record_extension("top-kind", {}) end,
 })
 return {
     {
         name = "inline-one",
         setup = function()
-            mote.provide("rec", {
-                go = function() return mote.record_extension("one-kind", {}) end,
+            mote.register_export("rec", {
+                go = function() return mote.history.record_extension("one-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.provide("rec", {
-                go = function() return mote.record_extension("two-kind", {}) end,
+            mote.register_export("rec", {
+                go = function() return mote.history.record_extension("two-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.provide("rec", {
-                go = function() return mote.record_extension("three-kind", {}) end,
+            mote.register_export("rec", {
+                go = function() return mote.history.record_extension("three-kind", {}) end,
             })
         end,
     },
     {
         name = "inline-bad",
         setup = function()
-            mote.provide("rec", {
-                go = function() return mote.record_extension("bad-kind", {}) end,
+            mote.register_export("rec", {
+                go = function() return mote.history.record_extension("bad-kind", {}) end,
             })
             error("inline bad boom")
         end,
@@ -8316,7 +8338,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.provide("probe", {
+        mote.register_export("probe", {
             run = function()
                 local records = mote.history.read(1, 100)
                 local entry = records[1].entry
@@ -8382,13 +8404,13 @@ return {
     async fn ui_tool_group_precedence_prefers_custom_registrations() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.ui.tool_group(function(_ctx) return "bundled group" end)
+            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.ui.tools(function(_ctx) return "custom tools" end)
+            mote.register_ui_tools(function(_ctx) return "custom tools" end)
         end }"#;
         let custom_group = r#"return { setup = function()
-            mote.ui.tool_group(function(_ctx) return "custom group" end)
+            mote.register_ui_tool_group(function(_ctx) return "custom group" end)
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         write_file(dir.path(), "custom-group.lua", custom_group);
@@ -8438,10 +8460,10 @@ return {
     async fn ui_tool_group_respects_registration_order_and_owner() {
         let dir = tempfile::tempdir().unwrap();
         let group = r#"return { setup = function()
-            mote.ui.tool_group(function(_ctx) return "group" end)
+            mote.register_ui_tool_group(function(_ctx) return "group" end)
         end }"#;
         let tools = r#"return { setup = function()
-            mote.ui.tools(function(_ctx) return "tools" end)
+            mote.register_ui_tools(function(_ctx) return "tools" end)
         end }"#;
 
         let loaded = load(
@@ -8473,8 +8495,8 @@ return {
             dir.path(),
             "own.lua",
             r#"return { setup = function()
-                mote.ui.tool_group(function(_ctx) return "own group" end)
-                mote.ui.tools(function(_ctx) return "own tools" end)
+                mote.register_ui_tool_group(function(_ctx) return "own group" end)
+                mote.register_ui_tools(function(_ctx) return "own tools" end)
             end }"#,
         );
         let init = write_file(dir.path(), "own-init.lua", r#"return { { "./own.lua" } }"#);
@@ -8508,14 +8530,14 @@ return {
             dir.path(),
             "plugin-group.lua",
             r#"return { setup = function()
-                mote.ui.tool_group(function(_ctx) return "plugin group" end)
+                mote.register_ui_tool_group(function(_ctx) return "plugin group" end)
             end }"#,
         );
         write_file(
             dir.path(),
             "plugin-tools.lua",
             r#"return { setup = function()
-                mote.ui.tools(function(_ctx) return "plugin tools" end)
+                mote.register_ui_tools(function(_ctx) return "plugin tools" end)
             end }"#,
         );
 
@@ -8523,7 +8545,7 @@ return {
             dir.path(),
             "inline-tools.lua",
             r#"
-            mote.ui.tools(function(_ctx) return "inline tools" end)
+            mote.register_ui_tools(function(_ctx) return "inline tools" end)
             return { { "./plugin-group.lua" } }
             "#,
         );
@@ -8537,7 +8559,7 @@ return {
             dir.path(),
             "inline-group.lua",
             r#"
-            mote.ui.tool_group(function(_ctx) return "inline group" end)
+            mote.register_ui_tool_group(function(_ctx) return "inline group" end)
             return { { "./plugin-tools.lua" } }
             "#,
         );
@@ -8555,10 +8577,10 @@ return {
     async fn ui_tool_group_selection_resets_on_reload() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.ui.tool_group(function(_ctx) return "bundled group" end)
+            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.ui.tools({ title = "custom tools" })
+            mote.register_ui_tools({ title = "custom tools" })
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         let init = write_file(
@@ -8630,7 +8652,7 @@ return {
             bundled(&[(
                 "ui.detail-diff",
                 r#"return { setup = function()
-                    mote.provide("detail_diff", { probe = function()
+                    mote.register_export("detail_diff", { probe = function()
                         local rows = {
                             { number = 1, sign = "+", text = "abcdefghijk" },
                             { number = 2, sign = "-", text = "lmnopqrst" },
@@ -8702,7 +8724,7 @@ return {
                     assert(mote.ui.display_width("") == 0)
                     assert(mote.ui.display_width("asdf") == 4)
                     assert(mote.ui.display_width("界") == 2)
-                    mote.provide("width", { probe = function()
+                    mote.register_export("width", { probe = function()
                         return mote.ui.display_width("ab界")
                     end })
                 end }"#,
@@ -8734,7 +8756,7 @@ return {
                     mote.register_command("goal", function(call)
                         assert(call.name == "goal")
                         assert(call.arguments[1] == "fix")
-                        local back = mote.record_extension("goal-started", { args = call.arguments })
+                        local back = mote.history.record_extension("goal-started", { args = call.arguments })
                         return back
                     end, { description = "Set a goal", required_args = 1, completions = { "fix", "test" } })
                 end }"#,
@@ -8788,7 +8810,7 @@ return {
                 "forker",
                 r#"return { setup = function()
                     mote.register_command({ name = "fork", handler = function(call)
-                        mote.record_extension("forked", { at = call.arguments[1] })
+                        mote.history.record_extension("forked", { at = call.arguments[1] })
                     end })
                     mote.register_command({ name = "stash", target = "frontend",
                         handler = function(_call) end,
@@ -8840,7 +8862,7 @@ return {
             format!(
                 r#"return {{ setup = function()
                     mote.register_command("fork", function(_call)
-                        mote.record_extension("{tag}", {{}})
+                        mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
             )
@@ -8901,14 +8923,14 @@ return {
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.use("command.fork", "zeta") return {}"#,
+            r#"mote.extensions.use("command.fork", "zeta") return {}"#,
         );
         let (appender, entries) = FakeAppender::new();
         let fork_source = |tag: &str| {
             format!(
                 r#"return {{ setup = function()
                     mote.register_command("fork", function(_call)
-                        mote.record_extension("{tag}", {{}})
+                        mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
             )
@@ -8975,16 +8997,16 @@ return {
                 r#"return { setup = function()
                     mote.register_command({ name = "stash", target = "frontend",
                         handler = function(call)
-                            mote.record_extension("stash-ran", { draft = call.draft })
+                            mote.history.record_extension("stash-ran", { draft = call.draft })
                             return call.draft .. " + popped"
                         end,
                         complete = function(_request) return { "pop", "push" } end })
                     mote.register_command({ name = "stash.complete", target = "frontend",
                         handler = function(_call)
-                            mote.record_extension("stash-complete-ran", {})
+                            mote.history.record_extension("stash-complete-ran", {})
                             return "replacement"
                         end })
-                    mote.provide("command.stash", {
+                    mote.register_export("command.stash", {
                         complete = function(_request) return { "explicit" } end })
                 end }"#,
             )]),
@@ -9060,8 +9082,8 @@ return {
                             render = function(who) return { lines = { "hi " .. (who or "?") } } end })
                         mote.register_action("refresh-now", function() return "refreshed" end,
                             { view = "status", scope = "global", shortcut = "ctrl-r", priority = 3 })
-                        mote.request_refresh("status")
-                        mote.request_refresh("status")
+                        mote.ui.request_refresh("status")
+                        mote.ui.request_refresh("status")
                     end }"#,
                 ),
                 (
@@ -9137,8 +9159,8 @@ return {
                 r#"return { setup = function()
                     mote.register_editor(function(key) return { handled = true, key = key } end)
                     mote.register_autocomplete_contributor("words", function() return { "alpha" } end)
-                    mote.autocomplete_filter(function(items) return items end)
-                    mote.set_autocomplete_ranker(function(items) return items end)
+                    mote.register_autocomplete_filter(function(items) return items end)
+                    mote.register_autocomplete_ranker(function(items) return items end)
                 end }"#,
             )]),
         )
@@ -9191,7 +9213,7 @@ return {
                 ("ed-a", r#"return { setup = function() mote.register_editor(function() return "a" end) end }"#),
                 ("ed-b", r#"return { setup = function() mote.register_editor(function() return "b" end) end }"#),
                 ("rk-a", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
-                ("rk-b", r#"return { setup = function() mote.set_autocomplete_ranker(function(x) return x end) end }"#),
+                ("rk-b", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
             ]),
         )
         .await
@@ -9245,8 +9267,8 @@ return {
                             local records = mote.history.read(1, 1)
                             return { lines = { records[1].entry } }
                         end)
-                        mote.provide("panel", {
-                            kick = function() mote.request_refresh("status"); return "kicked" end,
+                        mote.register_export("panel", {
+                            kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                         })
                     end }"#,
                 )]),
@@ -9303,15 +9325,15 @@ return {
                         "panel",
                         r#"return { setup = function()
                             mote.register_view("status", function() return { lines = {} } end)
-                            mote.provide("panel", {
-                                kick = function() mote.request_refresh("status"); return "kicked" end,
+                            mote.register_export("panel", {
+                                kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                             })
                         end }"#,
                     ),
                     (
                         "doomed",
                         r#"return { setup = function()
-                            mote.request_refresh("status")
+                            mote.ui.request_refresh("status")
                             error("boom")
                         end }"#,
                     ),

@@ -426,7 +426,7 @@ impl ContextAdapter {
 
     /// Home directory injected into contributor contexts (tests and
     /// embedding hosts set fixture homes here; guidance discovery
-    /// itself is configured where `mote.context` is installed).
+    /// itself is configured where the discovery APIs are installed).
     pub fn with_home(mut self, home: PathBuf) -> ContextAdapter {
         self.home = Some(home);
         self
@@ -1485,11 +1485,11 @@ mod tests {
         let source = r#"
 return {
     setup = function()
-        mote.contribute(function(_ctx)
+        mote.register_prompt_contributor(function(_ctx)
             local reply = mote.model.request({
                 input = { { kind = "instruction", text = "draft guidance" } },
             })
-            mote.record_extension("prompt-note", { answer = reply.text })
+            mote.history.record_extension("prompt-note", { answer = reply.text })
             return reply.text
         end)
     end,

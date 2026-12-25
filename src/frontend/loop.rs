@@ -2658,7 +2658,7 @@ mod tests {
             end })
         mote.register_action("inspect", function(arg)
             last = tostring(arg and arg.target_id)
-            mote.request_refresh("dock")
+            mote.ui.request_refresh("dock")
             return last
         end, { view = "dock" })
     end }"#;

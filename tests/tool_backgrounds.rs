@@ -352,7 +352,7 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
 
 const COUNTING_DECORATED_TOOLS: &str = r##"return { setup = function()
     local calls = 0
-    mote.ui.tools(function(ctx)
+    mote.register_ui_tools(function(ctx)
         calls = calls + 1
         return {
             spans = {
@@ -400,7 +400,7 @@ async fn decoration_uses_one_header_callback_regardless_of_hook_source() {
 }
 
 const PLAIN_TOOLS: &str = r#"return { setup = function()
-    mote.ui.tools(function(_ctx)
+    mote.register_ui_tools(function(_ctx)
         return { spans = { { text = "PLAIN", token = "tool.name" } } }
     end)
 end }"#;
@@ -430,7 +430,7 @@ async fn undecorated_header_leaves_full_detail_rows_unchanged() {
 }
 
 const DECORATED_SHORT_HEADER: &str = r##"return { setup = function()
-    mote.ui.tools(function(_ctx)
+    mote.register_ui_tools(function(_ctx)
         return {
             spans = { { text = "H", token = "tool.name" } },
             background = "tool.pendingBackground",
@@ -475,7 +475,7 @@ async fn inset_reserves_width_and_stays_safe_when_narrow_or_colorless() {
 }
 
 const HIGH_PADDING_TOOLS: &str = r##"return { setup = function()
-    mote.ui.tools(function(_ctx)
+    mote.register_ui_tools(function(_ctx)
         return {
             spans = { { text = "HEAD", token = "tool.name" } },
             background = "tool.pendingBackground",

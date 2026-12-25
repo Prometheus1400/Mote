@@ -245,7 +245,7 @@ function M.create(mote, opts)
 
 	---@return MoteSessionDescriptor[]
 	local function list_sessions()
-		local out = mote.array()
+		local out = mote.json.array()
 		query(
 			"SELECT id, directory, parent, forked_through, confirmed FROM mote_sessions ORDER BY id",
 			{},
@@ -351,7 +351,7 @@ function M.create(mote, opts)
 		end
 		---@cast session_row -nil
 		local confirmed = session_row[1]
-		local records = mote.array()
+		local records = mote.json.array()
 		if first <= confirmed then
 			local effective_last = math.min(last, confirmed)
 			local expected = first
@@ -409,7 +409,7 @@ function M.create(mote, opts)
 				fail("fork through unconfirmed position " .. through)
 			end
 			if boundary_checked ~= true then
-				local metadata = mote.array()
+				local metadata = mote.json.array()
 				local records = read_range(parent_id, 1, through).records
 				for i = 1, #records do
 					metadata[#metadata + 1] = mote.store.record_metadata(records[i])

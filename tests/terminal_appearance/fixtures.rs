@@ -51,7 +51,7 @@ impl SceneFixture {
                  end }})\n\
              mote.register_action(\"inspect\", function(arg)\n\
                  seen[#seen + 1] = tostring(arg and arg.target_id or \"none\")\n\
-                 mote.request_refresh({view_id})\n\
+                 mote.ui.request_refresh({view_id})\n\
                  return seen[#seen]\n\
              end, {{ view = {view_id} }})\n\
              mote.register_action({count_action}, function() return renders end, {{ scope = \"global\" }})\n\

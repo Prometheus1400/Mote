@@ -6,7 +6,7 @@
 
 The extension owns the count. Rust connects its callbacks to the right session, tracks which registrations belong together and retires them on reload. The replacement editor needs no knowledge of the counter. The footer can disappear without affecting either one.
 
-The [user configuration entry point](../decisions/0040-luau-configuration.md) and [extension specification](../decisions/0071-plugin-specs.md) are settled. The exact names and paths below are illustrative.
+The [user configuration entry point](../decisions/0040-luau-configuration.md) and [extension specification](../decisions/0071-plugin-specs.md) are settled. Public API names use lowercase snake_case: root `mote.register_*` functions register extension behavior, while related services are grouped under namespaces such as `mote.ui`, `mote.history` and `mote.extensions`. The exact names and paths below are illustrative.
 
 ## What the author writes
 
@@ -25,7 +25,7 @@ return {
             end
         end)
 
-        mote.provide("edit-stats", {
+        mote.register_export("edit-stats", {
             current = function()
                 return count
             end,
@@ -98,7 +98,7 @@ The host resolves all declarations and options before calling each enabled plugi
 
 ```lua
 -- init.lua
-mote.registerAction({
+mote.register_action({
     name = "show-session-id",
     scope = "global",
     shortcut = "ctrl+g",
@@ -114,7 +114,7 @@ To share it, move that registration into the setup function in `extensions/sessi
 -- extensions/session-id.lua
 return {
     setup = function(opts)
-        mote.registerAction({
+        mote.register_action({
             name = "show-session-id",
             scope = "global",
             shortcut = "ctrl+g",
@@ -175,7 +175,7 @@ The [two bundled discovery extensions](../decisions/0061-project-guidance.md) us
 
 ```lua
 -- Illustrative syntax. This line also works before a second editor is installed.
-mote.use("tool.edit", "rust-editor")
+mote.extensions.use("tool.edit", "rust-editor")
 ```
 
 This one choice leaves the other eighteen extensions alone. Checks from either editor plugin still apply if registered independently. [Shortcut ties](../decisions/0023-shortcut-precedence.md) follow their own rule. A resumed session still needs its [required backend](../decisions/0016-extension-load-failures.md).

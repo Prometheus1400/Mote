@@ -1398,7 +1398,7 @@ mod tests {
     }
 
     /// Load a real Lua extension (through the host loader) whose
-    /// `mote.check_tool` rejects one tool by name, and build the
+    /// `mote.register_tool_check` rejects one tool by name, and build the
     /// checked router over the native tools with its live checks.
     async fn checked_with_lua_check(
         dir: &tempfile::TempDir,
@@ -1406,7 +1406,7 @@ mod tests {
         reason: &str,
     ) -> (CheckedTools, crate::extensions::host::Loaded) {
         let source = format!(
-            "return {{ setup = function() mote.check_tool(\"{tool}\", function(_call) return \"{reason}\" end) end }}"
+            "return {{ setup = function() mote.register_tool_check(\"{tool}\", function(_call) return \"{reason}\" end) end }}"
         );
         let loaded = crate::extensions::host::load(None, vec![("guard".to_string(), source)])
             .await

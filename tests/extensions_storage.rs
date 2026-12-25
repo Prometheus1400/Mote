@@ -566,7 +566,7 @@ async fn plugin_read_tool_swap_via_real_init() {
         &format!(
             r#"return {{ setup = function()
     mote.register_tool("read", function(_call)
-        local text = mote.context.read_text("{}")
+        local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})
 end }}"#,
@@ -704,14 +704,14 @@ end }}"#
         model.check_exhausted();
         within(hl.shutdown()).await;
     }
-    // An explicit mote.use selection picks the winner outright.
+    // An explicit mote.extensions.use selection picks the winner outright.
     let fx = Fixture::new();
     fx.write("work/README.md", ALPHA);
     fx.write("plugins/editor-a.lua", &editor_source("EDITORA"));
     fx.write("plugins/editor-b.lua", &editor_source("EDITORB"));
     let init = fx.write(
         "plugins/init.lua",
-        "mote.use(\"tool.edit\", \"./editor-b.lua\")\nreturn { { \"./editor-b.lua\" }, { \"./editor-a.lua\" } }",
+        "mote.extensions.use(\"tool.edit\", \"./editor-b.lua\")\nreturn { { \"./editor-b.lua\" }, { \"./editor-a.lua\" } }",
     );
     let model = QueueModel::new();
     model.reply(
@@ -825,7 +825,7 @@ local function normalize(rec)
     if type(rec) == "table" and type(rec.entry) == "table" and rec.entry.kind == "assistant" then
         local reply = rec.entry.reply
         if reply ~= nil and (reply.calls == nil or (type(reply.calls) == "table" and #reply.calls == 0)) then
-            reply.calls = mote.array()
+            reply.calls = mote.json.array()
         end
     end
     return rec
@@ -860,7 +860,7 @@ local function list_sessions()
         if id ~= nil then ids[#ids + 1] = id end
     end
     table.sort(ids)
-    local out = mote.array()
+    local out = mote.json.array()
     for _, id in ipairs(ids) do out[#out + 1] = descriptor(load(id)) end
     return out
 end
@@ -878,7 +878,7 @@ local function open_session(id)
 end
 local function read_range(id, first, last)
     local sess = load(id)
-    local out = mote.array()
+    local out = mote.json.array()
     for _, rec in ipairs(sess.records) do
         if rec.pos >= first and rec.pos <= last then out[#out + 1] = rec end
     end
@@ -1523,12 +1523,12 @@ async fn checks_listeners_nested_tools_and_completion_feedback() {
         r#"local review_done = false
 local edited = false
 return { setup = function()
-    mote.check_tool("read", function(call)
+    mote.register_tool_check("read", function(call)
         local args = (call.tool and call.tool.args) or {}
         if args.path == "secret.txt" then return "blocked: secret.txt" end
         return nil
     end)
-    mote.check("review", function(_proposal)
+    mote.register_check("review", function(_proposal)
         if review_done then return nil end
         review_done = true
         local out = mote.tools.call("read", { path = "README.md" })
@@ -1537,7 +1537,7 @@ return { setup = function()
         end
         return "needs-more-work"
     end)
-    mote.check("lint", function() error("linter down") end)
+    mote.register_check("lint", function() error("linter down") end)
     mote.on("tool_result_accepted", function(payload)
         if edited then return nil end
         local outcome = payload.outcome or {}
@@ -1661,9 +1661,9 @@ async fn transient_retry_reuses_prepared_request() {
         r#"local calls = 0
 local edited = false
 return { setup = function()
-    mote.contribute(function(ctx)
+    mote.register_prompt_contributor(function(ctx)
         calls = calls + 1
-        local text = mote.context.read_text((ctx.directory or "") .. "/guidance.txt")
+        local text = mote.fs.read_text((ctx.directory or "") .. "/guidance.txt")
         return (text or "guidance-missing") .. "contrib-call-" .. calls
     end)
     mote.on("tool_result_accepted", function(_payload)
@@ -1830,15 +1830,15 @@ async fn reload_cancels_pending_idle_callback() {
         "plugins/blocker.lua",
         r#"local calls = 0
 return { setup = function()
-    mote.provide("blocker", {
+    mote.register_export("blocker", {
         bump = function()
             calls = calls + 1
             return calls
         end,
         block = function()
-            mote.record_extension("before-model", {})
+            mote.history.record_extension("before-model", {})
             local rep = mote.model.request({ input = { { kind = "instruction", text = "idle-block" } } })
-            mote.record_extension("after-model", {})
+            mote.history.record_extension("after-model", {})
             return rep.text
         end,
     })

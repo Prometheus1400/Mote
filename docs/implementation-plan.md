@@ -1,6 +1,6 @@
 # Mote implementation plan
 
-**2026-12-24 · Phases 1–9 complete · Phase 10 proposed · Live provider compatibility unverified**
+**2026-12-24 · Phases 1–9 complete · Phase 10 implemented, coverage pending · Live provider compatibility unverified**
 
 **Lua 5.4 migration:** [runtime work order](implementation/lua-runtime.md) is complete: standard module loading, LuaLS types and native SQLite store acceptance checks passed.
 
@@ -21,7 +21,7 @@
 | 7 · [Provider management](implementation/provider-management.md) | Persistent connections, model picker, OpenCode Go and nonblocking startup | `provider_management` |
 | 8 · [Terminal appearance](implementation/terminal-appearance.md) | Styled rendering, bundled Lua 5.4 preset, themes and terminal interaction | `terminal_appearance` |
 | 9 · [Terminal reflow](implementation/terminal-reflow.md) | Rebuild retained scrollback on resize, reload and theme confirmation | `terminal_reflow` |
-| 10 · [Reversible working memory](implementation/reversible-memory.md) | Opt-in Lua manager for selective summaries, search and recall | `reversible_memory` (planned) |
+| 10 · [Reversible working memory](implementation/reversible-memory.md) | Opt-in Lua manager for selective summaries, search and recall | Coverage pending; see [offline probe](../experiments/06-session-resume/memory.md) |
 
 Phases 1–9 contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
 
@@ -101,7 +101,7 @@ The [composer and extension views](design/frontend.md) support Lua 5.4 editors, 
 
 ### 10. Recall evidence from a summarized investigation
 
-**Proposed.** First prove that a bundled Lua manager can fold selected ranges and recover exact evidence after resume and fork using public APIs. Then measure long-session costs before adding indexes or new host services. The [phase plan](implementation/reversible-memory.md) separates the first offline scenario from hierarchical summaries and inspection tools.
+**Implemented; coverage in progress.** The opt-in `bundled.memory` plugin supports compression, search, recall, status, and `/memory` inspection. Offline checks cover protected boundaries, nested tiers, malformed/interrupted checkpoint writes, paging and oversize recall; provider-wire checks preserve summary placement for OpenAI, OpenCode Go, and Anthropic. Integration checks cover opt-in selection, manual compact, SQLite/JSONL fold and reload, and pre-/post-fold forks. The scripted emergency-summary failure acceptance regression passes, preserving older evidence and surfacing the budget fault. The [offline probe](../experiments/06-session-resume/memory.md) measures early-hit search, not a full-index benchmark; no full-text/content index exists. See [coverage and remaining targets](implementation/reversible-memory.md#coverage-and-remaining-work).
 
 ## How the orchestrator runs a batch
 

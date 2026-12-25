@@ -237,7 +237,7 @@ async fn lua_command_invokes_without_turn_and_selection_is_exposed() {
         "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(call)
-        mote.record_extension("goal-started", { args = call.arguments })
+        mote.history.record_extension("goal-started", { args = call.arguments })
         return "back"
     end, { description = "set a goal", required_args = 1,
            completions = { "fix", "test" } })
@@ -443,7 +443,7 @@ async fn sole_plugin_replaces_builtin_fork() {
         "plugins/forker.lua",
         r#"return { setup = function()
     mote.register_command({ name = "fork", handler = function(call)
-        mote.record_extension("forked", { at = call.arguments[1] })
+        mote.history.record_extension("forked", { at = call.arguments[1] })
     end })
 end }"#,
     );
@@ -542,7 +542,7 @@ async fn shutdown_clears_registry_and_switch_installs_fresh_one() {
         "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(_call)
-        mote.record_extension("goal-started", {})
+        mote.history.record_extension("goal-started", {})
     end)
 end }"#,
     );
@@ -907,7 +907,7 @@ local function normalize(rec)
     if type(rec) == "table" and type(rec.entry) == "table" and rec.entry.kind == "assistant" then
         local reply = rec.entry.reply
         if reply ~= nil and (reply.calls == nil or (type(reply.calls) == "table" and #reply.calls == 0)) then
-            reply.calls = mote.array()
+            reply.calls = mote.json.array()
         end
     end
     return rec
@@ -927,13 +927,13 @@ local function open_session(id)
     return { descriptor = descriptor(current) }
 end
 local function list_sessions()
-    local out = mote.array()
+    local out = mote.json.array()
     for _, s in pairs(sessions) do out[#out + 1] = descriptor(s) end
     return out
 end
 local function read_range(id, first, last)
     local sess = sessions[id]
-    local out = mote.array()
+    local out = mote.json.array()
     for _, rec in ipairs(sess.records) do
         if rec.pos >= first and rec.pos <= last then out[#out + 1] = normalize(rec) end
     end
@@ -971,7 +971,7 @@ async fn command_with_failing_idle_save_reports_save_fault() {
         "plugins/goaler.lua",
         r#"return { setup = function()
     mote.register_command("goal", function(call)
-        mote.record_extension("goal-started", { args = call.arguments })
+        mote.history.record_extension("goal-started", { args = call.arguments })
         return "back"
     end)
 end }"#,
@@ -1012,11 +1012,11 @@ async fn concurrent_command_invocations_each_settle_their_own_append() {
         "plugins/pair.lua",
         r#"return { setup = function()
     mote.register_command("ga", function(call)
-        mote.record_extension("ga-done", {})
+        mote.history.record_extension("ga-done", {})
         return "a"
     end)
     mote.register_command("gb", function(call)
-        mote.record_extension("gb-done", {})
+        mote.history.record_extension("gb-done", {})
         return "b"
     end)
 end }"#,

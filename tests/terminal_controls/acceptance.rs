@@ -380,7 +380,7 @@ async fn terminal_runs_phase2_reader_swap_in_parity_with_headless() {
             &format!(
                 r#"return {{ setup = function()
     mote.register_tool("read", function(_call)
-        local text = mote.context.read_text("{}")
+        local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})
 end }}"#,
@@ -489,7 +489,7 @@ local function normalize(rec)
     if type(rec) == "table" and type(rec.entry) == "table" and rec.entry.kind == "assistant" then
         local reply = rec.entry.reply
         if reply ~= nil and (reply.calls == nil or (type(reply.calls) == "table" and #reply.calls == 0)) then
-            reply.calls = mote.array()
+            reply.calls = mote.json.array()
         end
     end
     return rec
@@ -524,7 +524,7 @@ local function list_sessions()
         if id ~= nil then ids[#ids + 1] = id end
     end
     table.sort(ids)
-    local out = mote.array()
+    local out = mote.json.array()
     for _, id in ipairs(ids) do out[#out + 1] = descriptor(load(id)) end
     return out
 end
@@ -542,7 +542,7 @@ local function open_session(id)
 end
 local function read_range(id, first, last)
     local sess = load(id)
-    local out = mote.array()
+    local out = mote.json.array()
     for _, rec in ipairs(sess.records) do
         if rec.pos >= first and rec.pos <= last then out[#out + 1] = rec end
     end

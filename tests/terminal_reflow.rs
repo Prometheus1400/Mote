@@ -414,13 +414,13 @@ const INIT_FILE: &str = "plugins/init.lua";
 fn plugin_source(user: &str, assistant: &str, tool: &str) -> String {
     format!(
         r#"return {{ setup = function()
-    mote.ui.messages(function(ctx)
+    mote.register_ui_messages(function(ctx)
         if ctx.role == "assistant" then
             return {{ spans = {{ {{ text = "{assistant}", token = "accent" }} }} }}
         end
         return {{ spans = {{ {{ text = "{user}", token = "message.user" }} }} }}
     end)
-    mote.ui.tools(function(ctx)
+    mote.register_ui_tools(function(ctx)
         return {{ spans = {{
             {{ text = "{tool}", token = "tool.name" }},
             {{ text = tostring(ctx.name or ""), token = "tool.name" }},
@@ -442,7 +442,7 @@ fn write_setup_probe_plugin(fx: &Fixture, version: &str) {
 return {{ setup = function()
     setups = setups + 1
     local tag = "{version}S" .. tostring(setups) .. "> "
-    mote.ui.messages(function(ctx)
+    mote.register_ui_messages(function(ctx)
         if ctx.role == "assistant" then
             return {{ spans = {{ {{ text = tag .. "assistant", token = "accent" }} }} }}
         end
@@ -596,13 +596,13 @@ async fn broken_hook_falls_back_only_that_surface_and_reports_its_owner() {
     fx.write(
         PLUGIN_FILE,
         r#"return { setup = function()
-    mote.ui.messages(function(ctx)
+    mote.register_ui_messages(function(ctx)
         if ctx.role == "assistant" then
             return { spans = { { text = "M2> ", token = "accent" } } }
         end
         return { spans = { { text = "USER2> ", token = "message.user" } } }
     end)
-    mote.ui.tools(function(_ctx)
+    mote.register_ui_tools(function(_ctx)
         return { spans = "not an array" }
     end)
 end }"#,

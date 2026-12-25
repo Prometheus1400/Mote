@@ -50,7 +50,7 @@ end
 
 local function list_sessions()
 	init()
-	local out = mote.array()
+	local out = mote.json.array()
 	for _, row in ipairs(database():query('SELECT id,directory,parent,forked_through,confirmed FROM sessions ORDER BY id')) do
 		out[#out + 1] = descriptor(row)
 	end
@@ -92,7 +92,7 @@ local function read(id, first, last)
 	if through >= first then
 		rows = d:query('SELECT pos,encoded FROM records WHERE session_id=? AND pos BETWEEN ? AND ? ORDER BY pos', {id, first, through})
 	end
-	local records = mote.array()
+	local records = mote.json.array()
 	local expected = first
 	for _, row in ipairs(rows) do
 		if row.pos ~= expected then
@@ -109,7 +109,7 @@ end
 
 local function metadata(id, through)
 	init()
-	local out = mote.array()
+	local out = mote.json.array()
 	for _, row in ipairs(database():query('SELECT metadata FROM records WHERE session_id=? AND pos<=? ORDER BY pos', {id, through})) do
 		out[#out + 1] = mote.json.decode(row.metadata)
 	end

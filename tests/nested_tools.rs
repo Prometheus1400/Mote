@@ -321,7 +321,7 @@ fn settled_children(events: &[LiveEvent]) -> Vec<(String, String, String)> {
 
 const GUARD_PLUGIN: &str = r#"local secret = "secret.txt"
 return { setup = function()
-    mote.check_tool("read", function(call)
+    mote.register_tool_check("read", function(call)
         local args = (call.tool and call.tool.args) or {}
         if args.path == secret then return "blocked: secret.txt" end
         return nil
@@ -826,7 +826,7 @@ async fn mcp_filtered_direct_and_js_make_zero_server_calls() {
     fx.write(
         "plugins/filter.lua",
         r#"return { setup = function()
-    mote.tool_filter(function(info)
+    mote.register_tool_filter(function(info)
         return info.source ~= "mcp"
     end)
 end }"#,

@@ -1,7 +1,7 @@
 -- Bundled skill-catalog contributor (owner: bundled.skill-guidance).
 --
 -- Independently replaceable: contributes the skill catalog (name,
--- description, path) discovered by mote.context.discover for the home
+-- description, path) discovered by mote.discovery.discover for the home
 -- and project .agents/skills directories (nearest wins per name, sorted
 -- by name, bounded file reads), built from the Rust primitive; this
 -- extension owns only the framing. Skill bodies are never included here
@@ -27,7 +27,7 @@ return {
 		local cache = {}
 		---@type fun(ctx: BundledSkillGuidanceContext?): string?
 		local contribute = function(ctx)
-			if mote.context == nil or mote.context.discover == nil then
+			if mote.discovery == nil or mote.discovery.discover == nil then
 				return nil
 			end
 			local directory = nil
@@ -39,7 +39,7 @@ return {
 			if hit ~= nil then
 				return hit or nil
 			end
-			local discovery = mote.context.discover(directory, "skills")
+			local discovery = mote.discovery.discover(directory, "skills")
 			---@type BundledSkillInfo[]
 			local skills = discovery and discovery.skills or {}
 			if #skills == 0 then
@@ -63,6 +63,6 @@ return {
 			cache[key] = composed
 			return composed
 		end
-		mote.contribute(contribute)
+		mote.register_prompt_contributor(contribute)
 	end,
 }

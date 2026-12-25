@@ -230,7 +230,7 @@ pub const DROP_BETA_FILTER_OWNER: &str = "drop-beta-fixture";
 pub const DROP_BETA_FILTER_SOURCE: &str = r##"
 return {
     setup = function()
-        mote.autocomplete_filter(function(t)
+        mote.register_autocomplete_filter(function(t)
             local out = {}
             for _, item in ipairs(t.suggestions or {}) do
                 local label = item.label or item.text or item
@@ -251,7 +251,7 @@ pub const REVERSE_RANKER_OWNER: &str = "reverse-ranker-fixture";
 pub const REVERSE_RANKER_SOURCE: &str = r##"
 return {
     setup = function()
-        mote.set_autocomplete_ranker(function(t)
+        mote.register_autocomplete_ranker(function(t)
             local items = t.suggestions or {}
             local out = {}
             for i = #items, 1, -1 do

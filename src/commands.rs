@@ -7,7 +7,7 @@
 //!
 //! Resolution follows decisions 0068/0069/0042 via the shared pure
 //! helper in `crate::extensions`: every command name is an exclusive
-//! role (`command.<name>`). An explicit `mote.use("command.<name>", owner)`
+//! role (`command.<name>`). An explicit `mote.extensions.use("command.<name>", owner)`
 //! choice wins; a sole plugin registration replaces even a built-in
 //! automatically; several competing registrations keep the built-in when
 //! one exists and otherwise activate none — both cases are reported as a
@@ -59,7 +59,7 @@ pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
-/// choices are configured with `mote.use("command.fork", "<owner>")`.
+/// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
 pub fn command_role(name: &str) -> String {
     format!("command.{}", normalize_command_name(name))
 }
@@ -68,7 +68,7 @@ pub fn command_role(name: &str) -> String {
 /// keys live in separate NUL-tagged namespaces — never derived from the
 /// public `command.<name>` naming — so a command literally named
 /// `foo.complete` cannot overwrite `foo`'s completer, and neither key
-/// collides with explicit plugin exports (`mote.provide("command.foo",
+/// collides with explicit plugin exports (`mote.register_export("command.foo",
 /// ...)`). Command names cannot contain NUL (a control character), so
 /// the tags are unambiguous.
 pub fn command_handler_export(name: &str) -> String {
@@ -776,7 +776,7 @@ pub struct CommandRegistry {
 impl CommandRegistry {
     /// Resolve `plugins` against the built-ins. `explicit` maps a
     /// command name (with or without `/`) to the explicitly chosen
-    /// owner (`mote.use("command.<name>", owner)`); the owner
+    /// owner (`mote.extensions.use("command.<name>", owner)`); the owner
     /// [`BUILTIN_OWNER`] explicitly keeps the built-in.
     pub fn new(
         builtins: BuiltinHandlers,

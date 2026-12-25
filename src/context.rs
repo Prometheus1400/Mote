@@ -4,14 +4,13 @@
 //!
 //! Lua contract: `mote.register_context({select, compact})` (role
 //! `context.manager`, exports `context.select`/`context.compact`),
-//! `mote.register_prompt(fn)` (role `prompt.builder`, export
-//! `prompt.build`), `mote.contribute(fn)` (export `prompt.contribute`),
-//! host services `mote.history.bound/read/latest/boundaries`,
-//! `mote.record_extension(kind, payload)` (owner-stamped by host),
-//! `mote.estimate(text)` / `mote.estimate_message(message)`,
-//! `mote.model.request({model?, input})`,
-//! `mote.json.encode/decode`, `mote.array()`, plus `mote.context.*`
-//! discovery installed by [`install_api`] (stateless primitives;
+//! `mote.register_prompt_builder(fn)` (role `prompt.builder`, export
+//! `prompt.build`), `mote.register_prompt_contributor(fn)` (export
+//! `prompt.contribute`), host services
+//! `mote.history.bound/read/latest/boundaries/record_extension`,
+//! `mote.tokens.estimate/estimate_message`, `mote.model.request({model?, input})`,
+//! `mote.json.encode/decode/array`, and `mote.discovery`/`mote.env`/`mote.fs`
+//! APIs installed by [`install_api`] (stateless primitives;
 //! caching lives in the Lua contributors, per VM).
 //!
 //! Rust owns the summary owner: drafts from Lua always get the selected
@@ -36,6 +35,7 @@ pub const BUNDLED_CONTEXT_OWNER: &str = "bundled.context";
 pub const BUNDLED_PROMPT_OWNER: &str = "bundled.prompt";
 pub const BUNDLED_PROJECT_GUIDANCE_OWNER: &str = "bundled.project-guidance";
 pub const BUNDLED_SKILL_GUIDANCE_OWNER: &str = "bundled.skill-guidance";
+pub const BUNDLED_MEMORY_OWNER: &str = "bundled.memory";
 
 pub fn bundled_contributor_owners() -> Vec<String> {
     vec![
@@ -60,6 +60,7 @@ pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(
         BUNDLED_PROMPT_OWNER,
         BUNDLED_PROJECT_GUIDANCE_OWNER,
         BUNDLED_SKILL_GUIDANCE_OWNER,
+        BUNDLED_MEMORY_OWNER,
     ])
 }
 
@@ -108,7 +109,7 @@ const MAX_GUIDANCE_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SKILL_FILE_BYTES: u64 = 128 * 1024;
 const MAX_GUIDANCE_FILES: usize = 32;
 
-/// Install bounded `mote.context` discovery on the host `mote` table,
+/// Install bounded `mote.discovery`, `mote.env`, and `mote.fs` helpers on the host `mote` table,
 /// resolving the user home from `$HOME`. Called once per owner
 /// (re)build. The primitives are stateless — every call recomputes —
 /// so a rebuilt VM never inherits stale results; caching, where a
@@ -125,10 +126,12 @@ pub fn install_api_with_home(
     mote: &mlua::Table,
     home: Option<PathBuf>,
 ) -> mlua::Result<()> {
-    let context = lua.create_table()?;
+    let discovery = lua.create_table()?;
+    let env = lua.create_table()?;
+    let fs = lua.create_table()?;
 
     let discover_home = home.clone();
-    context.set(
+    discovery.set(
         "discover",
         lua.create_function(
             move |lua, (root, section): (Option<String>, Option<String>)| {
@@ -150,7 +153,7 @@ pub fn install_api_with_home(
         )?,
     )?;
 
-    context.set(
+    discovery.set(
         "project_dirs",
         lua.create_function(move |lua, root: Option<String>| {
             let root = guidance_root(root.as_deref());
@@ -164,7 +167,7 @@ pub fn install_api_with_home(
         })?,
     )?;
 
-    context.set(
+    discovery.set(
         "list_skills",
         lua.create_function(move |lua, dir: String| {
             let base = PathBuf::from(&dir).join(".agents/skills");
@@ -174,21 +177,21 @@ pub fn install_api_with_home(
     )?;
 
     let home_value = home.clone();
-    context.set(
+    env.set(
         "home",
         lua.create_function(move |_lua, (): ()| {
             Ok(home_value.clone().map(|h| h.display().to_string()))
         })?,
     )?;
 
-    context.set(
+    fs.set(
         "read_text",
         lua.create_function(move |_lua, path: String| {
             Ok(read_bounded(&PathBuf::from(path), MAX_SKILL_FILE_BYTES))
         })?,
     )?;
 
-    context.set(
+    env.set(
         "cwd",
         lua.create_function(move |_lua, (): ()| {
             Ok(std::env::current_dir()
@@ -197,7 +200,9 @@ pub fn install_api_with_home(
         })?,
     )?;
 
-    mote.set("context", context)?;
+    mote.set("discovery", discovery)?;
+    mote.set("env", env)?;
+    mote.set("fs", fs)?;
     Ok(())
 }
 
@@ -777,6 +782,13 @@ mod tests {
                 BUNDLED_PROMPT_OWNER,
                 BUNDLED_PROJECT_GUIDANCE_OWNER,
                 BUNDLED_SKILL_GUIDANCE_OWNER,
+                BUNDLED_MEMORY_OWNER,
+                "bundled.memory.blocks",
+                "bundled.memory.manager",
+                "bundled.memory.tools",
+                "bundled.memory.search",
+                "bundled.memory.presentation",
+                "bundled.memory.guidance",
             ]
         );
         let by_owner = |owner: &str| {
@@ -787,9 +799,13 @@ mod tests {
                 .unwrap()
         };
         assert!(by_owner(BUNDLED_CONTEXT_OWNER).contains("register_context"));
-        assert!(by_owner(BUNDLED_PROMPT_OWNER).contains("register_prompt"));
-        assert!(by_owner(BUNDLED_PROJECT_GUIDANCE_OWNER).contains("mote.contribute"));
-        assert!(by_owner(BUNDLED_SKILL_GUIDANCE_OWNER).contains("mote.contribute"));
+        assert!(by_owner(BUNDLED_PROMPT_OWNER).contains("register_prompt_builder"));
+        assert!(
+            by_owner(BUNDLED_PROJECT_GUIDANCE_OWNER).contains("mote.register_prompt_contributor")
+        );
+        assert!(
+            by_owner(BUNDLED_SKILL_GUIDANCE_OWNER).contains("mote.register_prompt_contributor")
+        );
         // Debug builds read the working-tree files.
         let on_disk = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/context/manager.lua"),
@@ -819,7 +835,7 @@ mod tests {
             .globals()
             .get::<mlua::Table>("mote")
             .unwrap()
-            .get("context")
+            .get("discovery")
             .unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let discover = |lua: &mlua::Lua, context: &mlua::Table| -> JsonValue {
@@ -959,46 +975,51 @@ mod tests {
                 )
                 .unwrap();
         }
-        mote.set("history", history).unwrap();
+        mote.set("history", history.clone()).unwrap();
 
         let recorded = Arc::new(Mutex::new(Vec::new()));
         {
             let recorded = Arc::clone(&recorded);
             let record_error_flag = Arc::clone(&record_error);
-            mote.set(
-                "record_extension",
-                lua.create_function(move |lua, (kind, payload): (String, mlua::Value)| {
-                    if record_error_flag.load(Ordering::SeqCst) {
-                        return Err(mlua::Error::RuntimeError(
-                            "record_extension boom".to_string(),
-                        ));
-                    }
-                    let json: JsonValue = lua.from_value(payload)?;
-                    let mut guard = recorded.lock().unwrap();
-                    guard.push((kind, json));
-                    Ok(100 + guard.len() as u64)
+            history
+                .set(
+                    "record_extension",
+                    lua.create_function(move |lua, (kind, payload): (String, mlua::Value)| {
+                        if record_error_flag.load(Ordering::SeqCst) {
+                            return Err(mlua::Error::RuntimeError(
+                                "record_extension boom".to_string(),
+                            ));
+                        }
+                        let json: JsonValue = lua.from_value(payload)?;
+                        let mut guard = recorded.lock().unwrap();
+                        guard.push((kind, json));
+                        Ok(100 + guard.len() as u64)
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+
+        let tokens = lua.create_table().unwrap();
+        tokens
+            .set(
+                "estimate",
+                lua.create_function(move |_lua, text: String| Ok(text.len().div_ceil(4)))
+                    .unwrap(),
+            )
+            .unwrap();
+        tokens
+            .set(
+                "estimate_message",
+                lua.create_function(move |lua, value: mlua::Value| {
+                    let data: MessageData = lua.from_value(value)?;
+                    let message: crate::contracts::Message = data.into();
+                    Ok(CharEstimator.message(&message))
                 })
                 .unwrap(),
             )
             .unwrap();
-        }
-
-        mote.set(
-            "estimate",
-            lua.create_function(move |_lua, text: String| Ok(text.len().div_ceil(4)))
-                .unwrap(),
-        )
-        .unwrap();
-        mote.set(
-            "estimate_message",
-            lua.create_function(move |lua, value: mlua::Value| {
-                let data: MessageData = lua.from_value(value)?;
-                let message: crate::contracts::Message = data.into();
-                Ok(CharEstimator.message(&message))
-            })
-            .unwrap(),
-        )
-        .unwrap();
+        mote.set("tokens", tokens).unwrap();
 
         let model_calls = Arc::new(Mutex::new(Vec::new()));
         {
@@ -1024,13 +1045,11 @@ mod tests {
             mote.set("model", model).unwrap();
         }
 
-        mote.set(
-            "array",
-            lua.create_function(move |lua, (): ()| lua.create_table())
-                .unwrap(),
-        )
-        .unwrap();
+        let array_fn = lua
+            .create_function(move |lua, (): ()| lua.create_table())
+            .unwrap();
         let json_table = lua.create_table().unwrap();
+        json_table.set("array", array_fn).unwrap();
         json_table
             .set(
                 "encode",
@@ -1068,7 +1087,7 @@ mod tests {
         )
         .unwrap();
         mote.set(
-            "register_prompt",
+            "register_prompt_builder",
             lua.create_function(move |lua, f: mlua::Function| {
                 lua.set_named_registry_value("bundled_prompt_fn", f)
             })
@@ -1076,7 +1095,7 @@ mod tests {
         )
         .unwrap();
         mote.set(
-            "contribute",
+            "register_prompt_contributor",
             lua.create_function(move |lua, f: mlua::Function| {
                 let table: mlua::Result<mlua::Table> = lua.named_registry_value("bundled_contribs");
                 let table = match table {

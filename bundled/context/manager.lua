@@ -153,7 +153,7 @@ end
 ---@param message MoteMessageData
 ---@return number
 local function message_cost(message)
-	return mote.estimate_message(message)
+	return mote.tokens.estimate_message(message)
 end
 
 ---@param record BundledContextRecord
@@ -534,7 +534,7 @@ local function select_items(ctx)
 	-- propagate; adoption happens only after a successful append. The
 	-- returned position is beyond ctx.through, so this step's selection
 	-- (built from the cache) never resolves to the summary itself.
-	mote.record_extension(SUMMARY_KIND, { covered_through = cutoff, summary = text })
+	mote.history.record_extension(SUMMARY_KIND, { covered_through = cutoff, summary = text })
 	state.covered = cutoff
 	state.summary_text = text
 	---@type BundledContextRecord[]

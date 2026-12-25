@@ -51,7 +51,7 @@ async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
 
 const COUNTING_TOOLS_PRESET: &str = r#"return { setup = function()
     local calls = 0
-    mote.ui.tools(function(ctx)
+    mote.register_ui_tools(function(ctx)
         calls = calls + 1
         return { spans = {
             { text = "MARKER:" .. tostring(calls), token = "text.muted" },
@@ -1449,7 +1449,7 @@ async fn invalid_tools_hook_falls_back_once_until_the_call_context_changes() {
     let loaded = load_tools_ui(Some((
         "test.broken-tools",
         r#"return { setup = function()
-            mote.ui.tools(function(_ctx) return { spans = "not an array" } end)
+            mote.register_ui_tools(function(_ctx) return { spans = "not an array" } end)
         end }"#,
     )))
     .await;

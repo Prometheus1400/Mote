@@ -1,0 +1,40 @@
+# Bundled memory probe (phase 10B)
+
+**Status: offline probe run · 2026-12-24**
+
+`tests/memory_bench.rs` seeds a temporary database from the production `bundled/store/sqlite.lua` schema using `seed_bundled_sqlite.py`, selects the real opt-in manager, and uses a scripted model only. The init file selects:
+
+```lua
+return {{name='bundled.memory',opts={preserve_recent_tokens=0}},{name='bundled.store',opts={backend='sqlite'}}}
+```
+
+Fixtures contain a checkpoint `{version=1,blocks={{id='b1',first=...,last=...,topic=...,summary=...,children={}}}}` persisted as owner `bundled.memory`, kind `checkpoint`. The first archived user record is approximately 1 KiB and contains `UNIQUE_REFRESH_TOKEN_NEEDLE`; the summary omits it. The test asserts that the actual first request contains the summary as an assistant conversation item and excludes folded archive text. It also checks successful `search-1` and `recall-1` tool outcomes in later model requests, including the unique needle in each result. Seeding is checked to have created the production `extension_keys_lookup` SQLite index and two checkpoint key rows.
+
+## Reproduction
+
+Run one size per invocation to bound disk use:
+
+```sh
+for size in 10 100 1000; do
+  MOTE_MEMORY_BENCH_MIB=$size cargo test --locked --offline --test memory_bench \
+    benchmark_memory_resume_sizes -- --ignored --exact --nocapture
+done
+```
+
+Requires Python 3 for seeding. No live model, provider credentials, or network access are used. Measurements below are single samples from the debug test binary on macOS 27.2 arm64 (rustc 1.97.0-nightly; Python 3.15.3). `resume_open` measures `PersistentHeadless::resume`; cold/warm latency is from immediately before `turn` to the scripted `Model::attempt` entry. Search/recall latency is turn start through the next scripted attempt, including tool execution and request preparation after the tool, not an isolated handler duration. Prompt readiness is not measurable through this headless harness. Bytes read are not instrumented; encoded fixture bytes and SQLite file size are reported. Checkpoint growth is not measured because each fixture contains one seeded checkpoint and no compression occurs during the run.
+
+## Results
+
+Times are milliseconds; sizes are bytes. Each is one run, not a statistical sample.
+
+| History target | Fixture bytes | SQLite bytes | Confirmed records | Resume open | Cold turn to attempt | Warm turn to attempt | Search turn to next attempt | Recall turn to next attempt |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 MiB | 10,495,655 | 10,813,440 | 640 | 21.32 | 2.18 | 1.98 | 34.61 | 7.90 |
+| 100 MiB | 104,858,715 | 107,687,936 | 6,367 | 17.80 | 2.03 | 1.93 | 31.30 | 7.38 |
+| 1,000 MiB | 1,048,587,301 | 1,076,502,528 | 63,636 | 18.19 | 2.10 | 1.94 | 31.69 | 7.53 |
+
+All three runs passed request, tool outcome, and SQLite index assertions.
+
+## Search interpretation and limitations
+
+The measured search is an **early hit**, not a full-history search: `limit=1` finds the unique needle in the first archived record (about 1 KiB) and stops. It exercises Lua search plus a point history read. SQLite's `(session_id,pos)` primary key serves that point read, and the separately verified `extension_keys_lookup` index indexes checkpoint payload keys; the seed script does not build a full-text or content-search index. Thus these timings do not measure a full indexed search, absent-query scan, or the phase target for 1,000 MiB indexed search. A full scan could read up to the plugin's configured search cap and would be a distinct probe. Cold OS-cache performance and frontend prompt-readiness latency are also not established here.

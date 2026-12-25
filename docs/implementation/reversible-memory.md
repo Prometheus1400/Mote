@@ -1,64 +1,48 @@
 # Phase 10 · Reversible working memory
 
-**Proposed · 2026-12-24 · Not implemented or benchmarked** · [Implementation plan](../implementation-plan.md) · [Billion Context reference](../research/references/context-reuse.md#bili--restore-details-from-a-summarized-range)
+**Implemented · coverage in progress · 2026-12-24** · [Implementation plan](../implementation-plan.md) · [Bili restore reference](../research/references/context-reuse.md#bili--restore-details-from-a-summarized-range) · [Probe and measured results](../../experiments/06-session-resume/memory.md)
 
-Can a Lua plugin let the model summarize a finished investigation, keep unrelated work verbatim and recover the exact evidence later? Prove it with an opt-in `bundled.memory` context manager. Keep [the default manager](../decisions/0044-bundled-compaction.md) for users who want automatic prefix summaries without memory tools.
+`bundled.memory` is an opt-in Lua 5.4 context manager. It compresses completed history ranges into reversible summaries, searches retained/folded history, and recalls evidence. Original session records remain intact. The default context manager is unchanged unless this plugin is selected.
 
-## The first acceptance scenario
+The initial acceptance scenario is a scripted investigation in positions 2–80 followed by unrelated active work. The plugin folds only the finished investigation, keeps the active request and recent work verbatim, and later finds an exact `refresh_token` string omitted from the summary. After restart, recall returns the original evidence as a tool result without rewriting the earlier request prefix. A fork before the fold sees original records; a fork after it sees the summary and can recall within its inherited history.
 
-A scripted model investigates an authentication failure in positions 2–80, then moves on to a separate task. The exact error mentions `refresh_token`, but the summary omits it.
-
-```text
-Before:  1 user request | 2–80 investigation | 81 onward, active work
-After:   1 user request | b1 summary         | 81 onward, active work
-```
-
-1. `acp_status` reports the available budget and eligible ranges. `compress` accepts the model's summary of 2–80 and returns a short receipt for `b1`. The next request contains the summary once. The terminal still shows the original investigation.
-2. Restart Mote. `search_context("refresh_token")` finds the folded tool result and returns its position, block ID and a bounded excerpt.
-3. `decompress("b1")` returns the original evidence **as a tool result**. Leave `b1` in place so recall doesn't rewrite the earlier request prefix. If the block won't fit, offer narrower ranges rather than silently cutting the result.
-4. Fork at a valid boundary before the fold was recorded. The child sees the original records through that boundary, not `b1`. A fork after the fold can recall `b1` without reading later parent records.
-
-Tool names and call shapes are illustrative. The model writes the summary in the ordinary tool call. No separate model request is needed for that path.
-
-## 10A · Prove the public extension contracts
+The contract keeps Rust responsible for storage, call-boundary tracking, token estimates, and final request-budget enforcement. Lua selects retained messages, records validated checkpoints through public APIs, and provides memory tools. Provider adapters must preserve historical summaries as assistant conversation items in place, not elevate them to instructions. A malformed or interrupted checkpoint must not authorize skipping original history.
 
 ```mermaid
 flowchart LR
-    H[Bounded session history] --> L[Lua context selection]
+    H[Bounded session history] --> L[Lua memory context manager]
     L --> R[Rust budget check and provider encoding]
     R --> M[Model]
     M --> T[Lua memory tools]
-    T -->|Append checkpoint| H
-    H -->|Read originals| T
+    T -->|Append validated checkpoint| H
+    H -->|Read originals for search and recall| T
 ```
 
-Use the same [public APIs](../../types/mote.lua) as a user extension. No transport proxy, second transcript, private store access or memory-specific agent-loop branch. Rust owns storage, call-boundary tracking, token estimates and the final request budget. Lua decides what to retain, summarize and recall.
+Enable it in `init.lua` (the preserve window defaults to 2048 tokens):
 
-| File owner | Work and handoff |
-| --- | --- |
-| Plugin setup and guidance · `bundled/memory/init.lua`, `guidance.lua`, `presentation.lua` | Register one replacement manager, its tools and prompt contribution only when selected. Explain references, protect active requests and recent work, and show compact receipts. Wire disk and embedded assets through `src/extensions/assets.rs`. |
-| Selection and persistence · `bundled/memory/manager.lua`, `blocks.lua` | Define the checkpoint and range validator first. Use session positions as stable references. Project summaries and uncovered records in order. Preserve workflow feedback and exclude private extension data. |
-| Tool handlers · `bundled/memory/tools.lua`, `search.lua` | Use the same validator for status and compression. Accept multiple disjoint ranges in one batch. Search summaries and folded originals with paged `mote.history.read` calls. Bound results and indicate incomplete searches. |
-| Integration · `tests/reversible_memory.rs` | Drive the scenario through real plugin selection and scripted requests. Inspect stored records, selected input and provider payloads separately. |
+```lua
+return {{name='bundled.memory',opts={preserve_recent_tokens=2048}}}
+```
 
-**Checkpoint contract.** Append one versioned, owner-stamped record with `mote.record_extension` per accepted batch. Include a stable top-level lookup key and active blocks with IDs, inclusive bounds, topics and summaries. Never copy original ranges into the checkpoint. On resume, use `mote.history.latest` within the selected view, validate the checkpoint and load only uncovered ranges. On warm steps, fetch new records only. A malformed checkpoint must never authorize skipping history.
+`preserve_recent_tokens` must be a non-negative integer. It protects recent work from compression. The manager registers four model tools:
 
-**Reject the entire batch** if a range is stale, overlaps another block, touches protected work or splits an assistant call group. Check both edges with `mote.history.boundaries` starting from a known complete boundary. Reject empty or oversized summaries and verify net savings with `mote.estimate_message`. Keep successful compression arguments from duplicating the summary in later requests, without dropping sibling calls or orphaning results.
+- `compress({ranges={{first,last,topic,summary,block_id?},...}})` folds completed, eligible ranges into reversible memory blocks. Ranges must be valid, disjoint, and not split protected work or a call group. Topics are limited to 256 bytes and summaries to 32 KiB.
+- `decompress({block_id,full?,first?,last?,offset?,page_size?})` recalls evidence in bounded pages. The default returns the requested block plus immediate child summaries; `full=true` returns original parent evidence once. Narrow `first`/`last` ranges avoid oversized output; continue pages with the returned offset.
+- `search_context({query,limit?,first?})` searches summaries and folded originals, returning bounded excerpts. `limit` is clamped to 1–20 (default 5); reads are capped at 2,000 records, in pages of 50, and at 1,000,000 text bytes. If capped, continue with the returned `first` position; continuation scans folded originals only and skips summaries. Results can be incomplete when a cap is reached.
+- `acp_status({})` reports blocks, eligible ranges, estimated budget, and provider usage when available.
 
-**Check placement on the wire.** [OpenAI](../../src/providers/openai.rs), [OpenCode Go](../../src/providers/opencode_go.rs) and the [shared adapter](../../src/providers/shared_crate.rs) collect instructions at the front of the request. A historical summary there would change the cache prefix and give model-written text instruction authority. Test a labelled conversation item in place. If the public message types can't preserve position and authorship, bring back a failing fixture and propose a general message type before changing Rust.
+The `/memory` command displays status; `/memory recall <id> [first] [last] [offset]` recalls a block. A search hit is not evidence of complete indexing: there is no full-text/content index. The early-hit benchmark stops at a match in the first archived record. Its timings do not establish full-history or absent-query search performance. See the [probe’s methodology, results, and limitations](../../experiments/06-session-resume/memory.md).
 
-**When space runs out**, support `/compact` and a bounded emergency summary via `mote.model.request`. If summarization fails, retain the originals and surface a budget error rather than losing protected work. Disabling the plugin restores ordinary context selection without a migration.
+## Coverage and remaining work
 
-**Exit check:** once the target exists, run `cargo test --locked --offline --test reversible_memory`. Cover invalid batches, interrupted saves, reload, forks, oversized recall and fallback failure. Repeat against SQLite and explicit JSONL. Verify the default manager exposes no memory tools. Use [offline fixtures only](../decisions/0080-offline-model-tests.md).
+Offline coverage currently includes:
 
-## 10B · Keep long sessions usable
+- `memory_invariants`: 6 passing tests for protected/boundary ranges, nested tiers and revisions, malformed checkpoints, failed checkpoint writes, paging, continuation, and oversized recall.
+- `memory_wire`: 1 passing test verifying historical assistant-summary placement for all three adapters: OpenAI, OpenCode Go, and the shared Anthropic adapter.
+- `reversible_memory`: 4 passing tests for opt-in registration, manual `/compact`, and fold/search/recall/reload/fork behavior with both SQLite and JSONL.
 
-After 10A, let the model combine summaries into higher tiers, recall one level or all originals, and revise a recalled block. Test that every original remains reachable. Suggest eligible ranges as context grows, batch folds to limit cache misses and reserve stronger prompts for imminent overflow.
+The scripted emergency-summary failure acceptance regression passes: older evidence is preserved and the budget fault is surfaced. Broader fallback and failure-path validation remains a follow-up.
 
-Extend the [storage](../../experiments/06-session-resume/README.md) and [interactive](../../experiments/06-session-resume/interactive/README.md) probes. Hold the visible working set fixed at 10, 100 and 1,000 MiB of total history. Measure prompt readiness separately from preparation of the first model request. Record bytes read, checkpoint growth and warm versus cold timings.
+The [probe](../../experiments/06-session-resume/memory.md) separately verifies resume, context projection, tool outcomes, and SQLite checkpoint-key indexing. Its search is an early hit in the first archived record, not a full-history or absent-query search. There is no full-text/content index. The measured 10/100/1,000 MiB results do not establish cold-cache performance, prompt-readiness latency, or the phase target for indexed search.
 
-**Targets, not results:** no measurable startup regression when disabled, no scan of folded history on indexed resume, under 50 ms to recall a small block and under 250 ms for indexed search at 1,000 MiB. Measure Lua search first. If scans dominate, evaluate an optional public history search operation with a portable fallback. If checkpoint writes dominate, compare periodic checkpoints plus incremental records.
-
-## 10C · Make memory decisions inspectable
-
-Add `/memory` for inspecting blocks, recalling evidence and seeing protected versus foldable token counts. Report estimated savings separately from provider-reported cache usage. Don't attribute a cache miss to a particular fold without request-level evidence.
+Remaining targets: test more interrupted-save and reload failure cases; validate emergency summarization and its failure paths; measure full scans/absent queries and cold-cache behavior before proposing a content index; record prompt readiness separately from first-request preparation; measure checkpoint growth and warm/cold costs; and extend the interactive probe. Hierarchical summary revision and the `/memory` UI also need explicit acceptance coverage.

@@ -41,6 +41,6 @@ end
 return {
 	---@param _opts table?
 	setup = function(_opts)
-		mote.register_prompt(build_prompt)
+		mote.register_prompt_builder(build_prompt)
 	end,
 }

@@ -91,7 +91,7 @@ The Rust implementation adapts parts of [Codex’s TUI](https://github.com/opena
 
 ## Detailed tool rendering
 
-**Implemented · 2026-12-24.** Tools and UI extensions can render the body of a recorded tool in the transcript viewer without replacing its execution handler. The compact transcript still uses `mote.ui.tool_group`; `mote.ui.tools` supplies individual tool headers.
+**Implemented · 2026-12-24.** Tools and UI extensions can render the body of a recorded tool in the transcript viewer without replacing its execution handler. The compact transcript uses the `mote.register_ui_tool_group` registration; `mote.register_ui_tools` supplies individual tool headers.
 
 A tool plugin registers its default body alongside its execution handler:
 
@@ -104,7 +104,7 @@ end)
 A preset or user configuration can override one tool's detailed body:
 
 ```lua
-mote.ui.tool_detail("inspect", function(ctx)
+mote.register_ui_tool_detail("inspect", function(ctx)
     return { { spans = { { text = ctx.result and ctx.result.content or "", token = "text.primary" } } } }
 end)
 ```
@@ -141,7 +141,7 @@ Set a palette in `init.lua`. A choice saved through `/theme` takes precedence ov
 
 ```lua
 -- init.lua
-mote.theme("catppuccin-mocha")
+mote.ui.set_theme("catppuccin-mocha")
 ```
 
 `/theme` starts on `default-dark` unless the user selects another palette. The other built-in choices are `default-light`, `terminal` (the terminal’s own ANSI palette) and these families:
@@ -166,7 +166,7 @@ mote.register_theme("personal", {
         ["markdown.heading"] = "#cba6f7",
     },
 })
-mote.theme("personal")
+mote.ui.set_theme("personal")
 ```
 
 ### Initial semantic tokens
@@ -195,7 +195,7 @@ The renderer supports terminal-default colors, truecolor, 256 colors, basic ANSI
 
 ## Startup dashboard
 
-`mote.ui.startup` supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The bundled version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
+The `mote.register_ui_startup` registration supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The bundled version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
 
 The dashboard is display-only, not a saved message. First submission or active work dismisses it for that session. Resize, reload and overflow reattachment do not restore it. Resumed and forked sessions omit it; a newly created session is eligible. Small panes clip dashboard rows before sacrificing the composer.
 
@@ -203,10 +203,10 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each `mote.ui` hook accepts a table or a callback that returns one. The default plugin supplies `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown`. To show just the model in the footer, override `status` in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The default plugin registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown` through the root `mote.register_ui_*` functions. To show just the model in the footer, override `status` in `init.lua`:
 
 ```lua
-mote.ui.status(function(ctx)
+mote.register_ui_status(function(ctx)
     return { spans = { { text = ctx.model or "", token = "text.muted" } } }
 end)
 ```
@@ -225,6 +225,6 @@ Mote resolves each hook independently. Direct calls in `init.lua` take priority 
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 
-For a compact transcript, `mote.ui.tool_group` receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering your own `tools` hook disables the bundled group layout; registering your own `tool_group` lets you control the entire summary instead.
+For a compact transcript, the `mote.register_ui_tool_group` callback receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering with `mote.register_ui_tools` disables the bundled group layout; registering with `mote.register_ui_tool_group` lets you control the entire summary instead.
 
 The `messages` callback receives only `role` (`user` or `assistant`) and returns prefix lines. The last user prefix supplies the background and padding for the wrapped message. Rust renders the body once, including streamed Markdown. The `tools` callback receives a bounded header description, not the original call or result. Tool details inherit the header background unless a row or span has its own highlight. Compact summaries skip vertical padding. The footer sees display facts such as the model and queued count, not the draft or queued messages. The [UI hook fixtures](../../tests/ui_hooks.rs) cover plugin composition, a footer-only override alongside independent views, and recovery after a broken callback.

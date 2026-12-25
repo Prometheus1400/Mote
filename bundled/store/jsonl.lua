@@ -531,7 +531,7 @@ local function list_sessions()
 	end
 	table.sort(found)
 	---@type BundledJsonlDescriptor[]
-	local out = mote.array()
+	local out = mote.json.array()
 	for _, id in ipairs(found) do
 		local sess = sessions[id]
 		if sess ~= nil then
@@ -635,7 +635,7 @@ local function read_range(id, first, last)
 	end
 	local sess = ensure_session(id)
 	---@type BundledJsonlRecord[]
-	local records = mote.array()
+	local records = mote.json.array()
 	if first <= sess.confirmed then
 		local effective_last = math.min(last, sess.confirmed)
 		for pos = first, effective_last do
@@ -669,7 +669,7 @@ end
 ---@return table[]
 local function fork_metadata(parent_id, through)
 	local parent = ensure_session(parent_id)
-	local out = mote.array()
+	local out = mote.json.array()
 	local last = math.min(through, parent.confirmed)
 	for pos = 1, last do
 		local meta = parent.index[pos]

@@ -21,7 +21,7 @@
 //! Refresh rules (decision 0048): a view renders on first display,
 //! when a host input changes (width, row cap, theme, focus, or its
 //! `data`), or when it requests a refresh itself
-//! (`mote.request_refresh`, drained via `Loaded` each frame).
+//! (`mote.ui.request_refresh`, drained via `Loaded` each frame).
 //! Otherwise the cached rows are reused and the Lua callback is not
 //! called — a spinner tick re-renders only the spinner. Retiring a
 //! registration or a generation bump releases the cache.
@@ -2273,7 +2273,7 @@ mod tests {
                 return { lines = { "spin#" .. spin_renders .. " frame=" .. tostring(d.frame) } }
             end })
         mote.register_action("tick", function()
-            mote.request_refresh("spinner")
+            mote.ui.request_refresh("spinner")
             return "ticked"
         end, { scope = "global" })
     end }"#;
@@ -2839,7 +2839,7 @@ mod tests {
     #[tokio::test]
     async fn live_group_uses_tool_group_hook_and_falls_back_when_missing() {
         const LIVE_TOOL_GROUP: &str = r#"return { setup = function()
-            mote.ui.tool_group(function(ctx)
+            mote.register_ui_tool_group(function(ctx)
                 local names = {}
                 for _, call in ipairs(ctx.calls or {}) do
                     names[#names + 1] = call.kind .. ":" .. call.name
@@ -3076,7 +3076,7 @@ mod tests {
 
         const TIMED_TOOL_GROUP: &str = r#"return { setup = function()
             local renders = 0
-            mote.ui.tool_group(function(ctx)
+            mote.register_ui_tool_group(function(ctx)
                 renders = renders + 1
                 local parts = { "render#" .. tostring(renders) }
                 for _, call in ipairs(ctx.calls or {}) do
