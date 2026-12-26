@@ -2114,6 +2114,20 @@ fn live_text(trace: &[mote::terminal::TraceEntry]) -> String {
         .unwrap_or_default()
 }
 
+/// Post NOTE_PLUGIN's saved notice. The loop draws it on its first frame.
+async fn post_note(headless: &Arc<PersistentHeadless>) {
+    let host = headless.ui_host().expect("a loaded host");
+    let owner = host
+        .action_registrations()
+        .into_iter()
+        .find(|action| action.action_name == "note")
+        .expect("the note action")
+        .owner;
+    within(host.invoke_action(&owner, "note", Vec::new(), None))
+        .await
+        .unwrap();
+}
+
 /// Run the real terminal loop on `headless` until `needle` is committed to
 /// the transcript, press Ctrl+C, and return every committed row.
 async fn loop_until_committed(
@@ -2121,15 +2135,6 @@ async fn loop_until_committed(
     keys: Vec<mote::terminal::InputEvent>,
     needle: &str,
 ) -> Vec<String> {
-    // Posting from the host's own action queues the notice; the loop drains
-    // it on its first frame.
-    if let Some(host) = headless.ui_host() {
-        for action in host.action_registrations() {
-            if action.action_name == "note" {
-                let _ = within(host.invoke_action(&action.owner, "note", Vec::new(), None)).await;
-            }
-        }
-    }
     use mote::terminal::{
         CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
         run_terminal_with_theme,
@@ -2188,6 +2193,8 @@ async fn loop_until_committed(
             .collect();
         panic!("notice never committed: {dump:#?}");
     }
+    // A repeated row would come with a later frame, so let some pass.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // Ctrl+C repeats until the loop exits, as in the other loop tests.
     within(async {
         while !handle.is_finished() {
@@ -2233,6 +2240,8 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
             events_log(),
         );
         within(first.create("s1")).await.unwrap();
+        // Posted once here; the resumed and forked sessions only replay it.
+        post_note(&first).await;
         let shown = loop_until_committed(&first, Vec::new(), "saved note").await;
         assert_eq!(
             shown
@@ -2243,15 +2252,19 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
             "{backend}: shown once when posted"
         );
         if backend == "jsonl" {
-            // The save lands in the session file once the loop has run.
-            let records = session_records(&fx.store_root, "s1.jsonl");
-            assert!(
-                records
+            // The writer flushes in the background, so wait for the file.
+            within(async {
+                while !session_records(&fx.store_root, "s1.jsonl")
                     .iter()
-                    .any(|record| record["entry"]["owner"] == "mote.notice"
-                        && record.to_string().contains("saved note")),
-                "{backend}: saved notice record present: {records:?}"
-            );
+                    .any(|record| {
+                        record["entry"]["owner"] == "mote.notice"
+                            && record.to_string().contains("saved note")
+                    })
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await;
         }
 
         turn_ok(&first, "after the note").await;
@@ -2261,6 +2274,9 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
                 "{backend}: the model never sees a saved notice"
             );
         }
+
+        // Close the session first: only then is every record on disk.
+        within(first.shutdown()).await;
 
         // Resume in a new process-equivalent headless: shown once, in place.
         let (resumed, _r) = fx.headless(
@@ -2279,6 +2295,8 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
             1,
             "{backend}: shown once on resume"
         );
+
+        within(resumed.shutdown()).await;
 
         // Fork keeps the notice in the child session.
         let (forking, _r) = fx.headless(
