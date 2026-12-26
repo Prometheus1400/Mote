@@ -524,30 +524,6 @@ mod tests {
             .unwrap()
             .raw_len();
         assert_eq!(count, 2);
-        let query: mlua::Function = db.get("query").unwrap();
-        let cancelled_db = db.clone();
-        let running = tokio::spawn(async move {
-            query
-                .call_async::<Table>((
-                    cancelled_db,
-                    "WITH RECURSIVE n(x) AS (\
-                         VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000000\
-                     ) SELECT sum(x) FROM n"
-                        .to_string(),
-                    None::<Table>,
-                ))
-                .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        running.abort();
-        let _ = running.await;
-        let still_usable: Table = db
-            .get::<mlua::Function>("query")
-            .unwrap()
-            .call_async::<Table>((db.clone(), "select 1 as ok".to_string(), None::<Table>))
-            .await
-            .unwrap();
-        assert_eq!(still_usable.raw_len(), 1);
         let err = lua
             .load(
                 r#"

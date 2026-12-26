@@ -1,5 +1,5 @@
-local make_summaries = require('bundled.preset.default.summaries')
-local make_previews = require('bundled.preset.default.previews')
+local make_summaries = require('mote.ui.quiet.summaries')
+local make_previews = require('mote.ui.quiet.previews')
 
 return function(mote, options)
     options = type(options) == "table" and options or {}
@@ -296,6 +296,7 @@ return function(mote, options)
     local function tool_label(call, kind)
         if kind == "ask_user_question" then return "ask" end
         if kind == "skill" then return skill_name(call) or "skill" end
+        if (kind == "mcp" or kind == "generic") and call.label ~= nil and call.label ~= "" then return call.label end
         local name = call.name
         if name ~= nil and name ~= "" then return name end
         if kind == "shell" then return "shell" end
@@ -450,7 +451,6 @@ return function(mote, options)
         end
         flush()
         local out = {}
-        if ctx.preceded_by_prose == true then out[#out + 1] = { type = "blank" } end
         for _, unit in ipairs(units) do
             for _, line in ipairs(unit) do out[#out + 1] = line end
         end

@@ -864,60 +864,47 @@ async fn malformed_second_item_rejects_whole_completion() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn truncation_is_specific_and_dispatches_nothing() {
-    let fx = Harness::new();
-    fx.transport.expect(expect_sse(
-        API_KEY_CONNECTION_ID,
-        incomplete_sse("resp_trunc"),
-    ));
-
-    let hl = fx.headless(KEY_ALIAS, None);
-    within(hl.create("s1")).await.unwrap();
-    let result = within(hl.turn("Create greeting.txt.".to_string())).await;
-    let error = model_fault(&result);
-    assert_eq!(error.stop, Stop::Truncated);
-    assert_eq!(error.code.as_deref(), Some("max_output_tokens"));
-
-    assert!(!fx.work.join(GREETING_PATH).exists());
-    let records = fx.records("s1");
-    assert!(tool_outcomes(&records, "call_write_1").is_empty());
-    assert_eq!(fx.transport.seen_count(API_KEY_CONNECTION_ID), 1);
-
-    fx.transport.assert_complete();
-    within(hl.shutdown()).await;
-}
-
-#[tokio::test]
-async fn context_overflow_is_specific_and_dispatches_nothing() {
-    let fx = Harness::new();
-    fx.transport.expect(expect_sse(
-        API_KEY_CONNECTION_ID,
-        failed_sse(
-            "resp_over",
-            "context_length_exceeded",
-            "input too large sk-overflow-secret-must-not-leak",
+async fn truncation_and_context_overflow_are_specific_and_dispatch_nothing() {
+    for (stream, stop, code) in [
+        (
+            incomplete_sse("resp_trunc"),
+            Stop::Truncated,
+            "max_output_tokens",
         ),
-    ));
+        (
+            failed_sse(
+                "resp_over",
+                "context_length_exceeded",
+                "input too large sk-overflow-secret-must-not-leak",
+            ),
+            Stop::ContextOverflow,
+            "context_length_exceeded",
+        ),
+    ] {
+        let fx = Harness::new();
+        fx.transport
+            .expect(expect_sse(API_KEY_CONNECTION_ID, stream));
 
-    let hl = fx.headless(KEY_ALIAS, None);
-    within(hl.create("s1")).await.unwrap();
-    let result = within(hl.turn("Create greeting.txt.".to_string())).await;
-    let error = model_fault(&result);
-    assert_eq!(error.stop, Stop::ContextOverflow);
-    assert_eq!(error.code.as_deref(), Some("context_length_exceeded"));
-    assert!(
-        !format!("{error:?}").contains("sk-overflow-secret"),
-        "provider message must not leak: {error:?}"
-    );
+        let hl = fx.headless(KEY_ALIAS, None);
+        within(hl.create("s1")).await.unwrap();
+        let result = within(hl.turn("Create greeting.txt.".to_string())).await;
+        let error = model_fault(&result);
+        assert_eq!(error.stop, stop);
+        assert_eq!(error.code.as_deref(), Some(code));
+        assert!(
+            !format!("{error:?}").contains("sk-overflow-secret"),
+            "provider message must not leak: {error:?}"
+        );
 
-    assert!(!fx.work.join(GREETING_PATH).exists());
-    let records = fx.records("s1");
-    assert!(tool_outcomes(&records, "call_write_1").is_empty());
-    assert_eq!(fx.transport.seen_count(API_KEY_CONNECTION_ID), 1);
-    assert_eq!(fx.transport.seen_count(CHATGPT_CONNECTION_ID), 0);
+        assert!(!fx.work.join(GREETING_PATH).exists());
+        let records = fx.records("s1");
+        assert!(tool_outcomes(&records, "call_write_1").is_empty());
+        assert_eq!(fx.transport.seen_count(API_KEY_CONNECTION_ID), 1);
+        assert_eq!(fx.transport.seen_count(CHATGPT_CONNECTION_ID), 0);
 
-    fx.transport.assert_complete();
-    within(hl.shutdown()).await;
+        fx.transport.assert_complete();
+        within(hl.shutdown()).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -17,12 +17,11 @@ use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 const SURFACES: [&str; 6] = [
@@ -62,7 +61,7 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
 async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
     load_ui_files(
         "",
-        &format!("{{ name = \"bundled.preset.default\", opts = {{{opts}}} }},"),
+        &format!("{{ name = \"mote.ui.quiet\", opts = {{{opts}}} }},"),
         &[],
     )
     .await
@@ -137,10 +136,10 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
     let sources = BundledSources::embedded_only();
     assert!(sources.is_embedded_only());
     for owner in [
-        "bundled.theme.default-dark",
-        "bundled.theme.default-light",
-        "bundled.theme.terminal",
-        "bundled.preset.default",
+        "mote.theme.default-dark",
+        "mote.theme.default-light",
+        "mote.theme.terminal",
+        "mote.ui.quiet",
     ] {
         let source = sources.source_for(owner).expect("embedded UI asset");
         assert!(!source.trim().is_empty(), "{owner}");
@@ -169,7 +168,7 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         let component = loaded
             .ui_component(surface)
             .unwrap_or_else(|| panic!("bundled {surface} hook"));
-        assert_eq!(component.owner(), Some("bundled.preset.default"));
+        assert_eq!(component.owner(), Some("mote.ui.quiet"));
     }
     let composer = surface_value(&loaded, "composer", json!({ "marker": "›" })).await;
     let composer = parse_composer_style(&composer).unwrap();
@@ -286,17 +285,24 @@ async fn bundled_preset_tool_layout_overrides_are_per_tool() {
         .await,
     )
     .unwrap();
-    let rendered = lines
-        .iter()
-        .map(StyledLine::plain_text)
-        .collect::<Vec<_>>()
-        .join("\\n");
+    let rows: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
+    let rendered = rows.join("\n");
     assert!(
         rendered.contains("> shell"),
         "per-tool icon override: {rendered}"
     );
-    assert!(rendered.contains("echo one"), "{rendered}");
-    assert!(rendered.contains("echo two"), "{rendered}");
+    // `individual` puts each shell command on its own row; a summary layout
+    // would put both on one row.
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("echo one") && !row.contains("echo two")),
+        "shell echo one has its own row: {rendered}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("echo two") && !row.contains("echo one")),
+        "shell echo two has its own row: {rendered}"
+    );
 }
 
 #[tokio::test]
@@ -314,10 +320,13 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         Some(Token::new("message.userBackground"))
     );
     assert_eq!(user[0].padding, Padding::new(1, 1, 1, 1));
-    assert_eq!(assistant.len(), 2);
-    assert_eq!(assistant[0].plain_text(), "");
-    assert_eq!(assistant[1].plain_text(), " ");
-    assert_eq!(assistant[1].spans[0].token, Token::new("message.assistant"));
+    // The separator before the assistant block is Rust's, not the hook's.
+    assert_eq!(assistant.len(), 1);
+    assert_eq!(assistant[0].plain_text(), " ");
+    assert_eq!(assistant[0].spans[0].token, Token::new("message.assistant"));
+    assert_eq!(user[0].spans[0].token, Token::new("message.user"));
+    assert_eq!(assistant[0].background, None);
+    assert_eq!(assistant[0].padding, Padding::default());
 
     let tools = parse_ui_lines(
         &surface_value(
@@ -334,21 +343,15 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         .await,
     )
     .unwrap();
-    assert_eq!(
-        tools.len(),
-        2,
-        "one leading group row and one compact tool line"
-    );
-    assert_eq!(tools[0].plain_text(), "");
-    assert_eq!(tools[0].background, None);
-    assert_eq!(tools[0].padding, Padding::default());
+    // One compact tool line; the separator before it is Rust's.
+    assert_eq!(tools.len(), 1, "{tools:?}");
     assert!(
-        tools[1].plain_text().starts_with("▸ shell"),
+        tools[0].plain_text().starts_with("▸ shell"),
         "{:?}",
-        tools[1].plain_text()
+        tools[0].plain_text()
     );
-    assert_eq!(tools[1].background, None);
-    assert_eq!(tools[1].padding, Padding::new(0, 0, 0, 1));
+    assert_eq!(tools[0].background, None);
+    assert_eq!(tools[0].padding, Padding::new(0, 0, 0, 1));
 
     let mut core = TerminalCore::new(40, 12);
     assert!(core.set_message_prefixes(MessagePrefixes { user, assistant }));
@@ -513,7 +516,7 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
             }
             assert_eq!(
                 loaded.ui_component(other).unwrap().owner(),
-                Some("bundled.preset.default"),
+                Some("mote.ui.quiet"),
                 "{surface} override must leave {other} bundled"
             );
         }
@@ -577,7 +580,7 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
     );
     assert_eq!(
         loaded.ui_component("markdown").unwrap().owner(),
-        Some("bundled.preset.default")
+        Some("mote.ui.quiet")
     );
 
     let mut core = active_core();
@@ -661,7 +664,7 @@ async fn ordinary_plugin_spec_can_disable_bundled_ui_hooks() {
         &init,
         r#"
 return {
-    { name = "bundled.preset.default", enabled = false },
+    { name = "mote.ui.quiet", enabled = false },
 }
 "#,
     )

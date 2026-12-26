@@ -59,9 +59,9 @@ Pi's generated catalog JSON is absent from the inspected checkout. Do not invent
 
 ## D. Controls, extension contract and live feedback
 
-**Proposed ownership after B interfaces settle:** `src/main.rs`, `src/commands.rs`, `src/frontend/session_port.rs`, `src/frontend/core.rs`, `src/frontend/loop.rs`, `src/frontend/ui.rs`, necessary `src/extensions/host.rs` bindings, `bundled/ui/`, and LuaLS annotations by handoff from A.
+**Proposed ownership after B interfaces settle:** `src/main.rs`, `src/commands.rs`, `src/frontend/session_port.rs`, `src/frontend/core.rs`, `src/frontend/loop.rs`, `src/frontend/ui.rs`, necessary `src/extensions/host.rs` bindings, `plugins/effort/` and `plugins/ui/` (formerly `bundled/effort/` and `bundled/ui/`, see [0086](../decisions/0086-required-components-and-plugins.md)), and LuaLS annotations by handoff from A.
 
-Implement the proposed `--effort`, `/effort`, headless and `mote.effort` surfaces using B's operations. Register the bundled Shift+Tab action through the same public path available to a user plugin. Reuse current `BackTab` decoding. The action must not depend on installing the default visual preset. Extend status fields and context so another preset can display requested/effective/active/next effort. Update `/help` from actual registrations.
+Implement the proposed `--effort`, `/effort`, headless and `mote.effort` surfaces using B's operations. Register the first-party Shift+Tab action through the same public path available to a user plugin. Reuse current `BackTab` decoding. The action must not depend on installing the default visual preset. Extend status fields and context so another preset can display requested/effective/active/next effort. Update `/help` from actual registrations.
 
 **Gate:** BackTab with/without Shift cycles exactly once; local editor/menu consumption and action conflicts preserve existing precedence. Test wrap, fixed/unsupported/unknown/unconfigured routes, provider-default entry, no-op history and direct override isolation. A replacement preset/action and a headless client observe the same confirmed state. Cycling preserves the draft/undo, invokes no model by itself and writes no committed transcript rows. Pending saves remain nonblocking to input.
 
@@ -103,7 +103,7 @@ Work orders A–E are implemented with offline tests. Nothing here contacts a li
 | A · Contracts | Landed | `tests/effort_contract.rs` (4 tests), typed resolution in `src/effort.rs` |
 | B · Session and preferences | Landed | `tests/reasoning_effort.rs`: held save, loop boundary, cycling, idle switch, resume/fork on SQLite and JSONL, launch, preferences, direct-call isolation |
 | C · Provider encoding and continuation | Landed offline | `tests/effort_routes.rs` encodes every advertised (route, model, level); per-provider fixtures in `src/providers/openai.rs`, `src/providers/opencode_go.rs`, `src/providers/shared_crate.rs` |
-| D · Controls | Landed | Bundled Shift+Tab (`bundled/effort/cycle.lua`), `/effort`, `mote.effort`, `mote.model.request({effort=...})`; composer priority tests in `src/frontend/composer.rs`; view test in `src/frontend/views.rs` |
+| D · Controls | Landed | Bundled Shift+Tab (`plugins/effort/init.lua`), `/effort`, `mote.effort`, `mote.model.request({effort=...})`; composer priority tests in `src/frontend/composer.rs`; view test in `src/frontend/views.rs` |
 | E · Integration | Landed offline | `tests/reasoning_effort.rs` (15 tests) and `tests/effort_routes.rs` (2 tests) |
 
 ### Changes in this pass
@@ -140,4 +140,3 @@ The binary was run against the OpenCode Go DeepSeek route with a fake key, a dea
 - OpenCode Go: an empty `reasoning_content` is sent for assistant turns without valid replay when thinking is on, following Pi's DeepSeek handling (Pi commit `f2b1a589b`; cited from the work order, not re-inspected here). This departs from "do not manufacture missing material" and is unverified against the live gateway.
 - OpenAI carries no reasoning continuation at provider default: without an explicit effort, the Responses request does not ask for `reasoning.encrypted_content`, so no replayable reasoning item is captured or sent back.
 - Thinking viewers, new providers, cache-preserving configuration updates and live probes remain out of scope.
-

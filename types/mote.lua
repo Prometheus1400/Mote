@@ -365,8 +365,21 @@
 
 ---@alias MoteToolDetailRenderer fun(ctx: MoteToolDetailContext): MoteUiReturn
 
+---@alias MoteToolDisplayKind "read"|"edit"|"write"|"shell"|"codemode"
+
+---Presentation hints for one tool. Each field is optional and must be a
+---non-empty string. `kind` must be one of the listed kinds; it applies only
+---when the recorded arguments fit that kind, and otherwise the call stays
+---`generic`. The label and argument hints still apply. Unknown fields are
+---an error.
+---@class MoteToolDisplay
+---@field label? string Shown instead of the tool name.
+---@field kind? MoteToolDisplayKind
+---@field argument? string Argument name that identifies a call.
+
 ---@class MoteToolSpec
 ---@field name string
+---@field display? MoteToolDisplay
 ---@field execute? MoteToolHandler
 ---@field run? MoteToolHandler
 ---@field handler? MoteToolHandler
@@ -776,7 +789,7 @@
 ---@field border_glyph? string
 ---@field max_rows? number
 ---@field menu_rows? number
----@field gap_above? number
+---@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.register_ui_transcript`.
 ---@field menu_selected? string
 ---@field menu_unselected? string
 ---@field markers? MoteComposerMarkers
@@ -810,18 +823,28 @@
 ---@field token string
 ---@field changed? boolean
 
----@class MoteToolGroupCall
----@field name string
+---@class MoteToolGroupChild
+---@field name string Child tool name, bounded to 512 bytes.
 ---@field status MoteToolStatus
----@field argument string
+
+---@class MoteToolGroupCall
+---@field name string Registered tool name (the raw name, e.g. an MCP `mcp__server__tool`).
+---@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
+---@field server string MCP server name; empty for every other tool.
+---@field status MoteToolStatus
+---@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
+---@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise.
 ---@field summary string
 ---@field nested boolean
 ---@field kind MoteToolKind
+---@field body "diff"|"code"|"text"|"none" Which body the call has: `diff` rows, `code` (shell/codemode), `text` output, or `none`.
 ---@field path string
 ---@field command string
 ---@field code string
 ---@field output string
 ---@field output_line_count? number
+---@field output_lines integer Exact row count of the whole recorded output, trailing blank rows excluded. `output` may carry only its head, so count cut rows from this, never from `output`.
+---@field output_tail string[] The last rows of the whole output (up to 16), so a preset can show a tail when `output` is cut. Equals the end of the output when it is short.
 ---@field output_nonempty_line_count? number
 ---@field output_total_bytes? number
 ---@field output_omitted_bytes? number
@@ -829,18 +852,22 @@
 ---@field output_truncated? boolean
 ---@field children_count number
 ---@field children_failed number
+---@field children MoteToolGroupChild[] Up to 20 child records; `children_count` stays exact beyond that.
 ---@field added number
 ---@field removed number
 ---@field more number
+---@field diff_rows integer Exact row count of the whole diff (`diff` carries a window of it; `more` is the rest).
 ---@field diff MoteDiffRow[]
+---@field code_lines integer Exact line count of the whole written or executed code; `code` may be cut.
 ---@field command_spans MoteGroupSpan[]
 ---@field code_spans MoteGroupSpan[]
 ---@field exit? string
 ---@field elapsed_ms? number
+---@field detail? MoteUiValue Expanded-only rows from a registered `tool_detail` renderer; absent when collapsed.
 
 ---@class MoteToolGroupContext
 ---@field width number
----@field preceded_by_prose boolean
+---@field expanded boolean True when the group is shown in full; every call then carries its whole output, diff and `detail`.
 ---@field calls MoteToolGroupCall[]
 
 ---@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn
@@ -888,7 +915,6 @@
 ---@field phase string
 ---@field step number
 ---@field attempt number
----@field viewer boolean
 ---@field status_widgets boolean
 ---@field cwd? string
 ---@field branch? string
@@ -1416,6 +1442,14 @@ function mote.register_tool_filter(callback) end
 ---@overload fun(spec: MoteToolSpec): nil
 function mote.register_tool(name, execute) end
 
+---Declare presentation hints for a tool by name. An explicit call here wins
+---over the `display` given to `mote.register_tool`. Throws on an unknown
+---field or an invalid value, naming the field.
+---@param name string
+---@param display MoteToolDisplay
+---@return nil
+function mote.register_tool_display(name, display) end
+
 ---Register a default detailed renderer for this tool. The frontend invokes
 ---it with recorded call/result data; returning nil defers to the next renderer.
 ---@param name string
@@ -1463,6 +1497,13 @@ function mote.register_theme(name, definition) end
 ---@return nil
 function mote.ui.set_theme(name) end
 
+---Register a named action. Three global action names also run a built-in step
+---after the handler succeeds: `interrupt` cancels the active turn,
+---`external-editor` opens the draft in `$VISUAL` or `$EDITOR`, and
+---`toggle-expanded` switches the transcript between collapsed and expanded
+---(redrawn in place). Registering `external-editor` replaces its default
+---`ctrl+g` binding; registering `toggle-expanded` replaces its defaults
+---`ctrl+o`, `ctrl+t` and `f2`.
 ---@param name string
 ---@param handler MoteActionHandler
 ---@return nil
@@ -1554,6 +1595,22 @@ function mote.register_ui_picker(registration) end
 ---@param registration MoteMarkdownRegistration
 ---@return nil
 function mote.register_ui_markdown(registration) end
+
+--- Spacing between transcript blocks. Rust owns it: `gap` unpainted blank
+--- rows separate two blocks (user message, a run of assistant prose, a tool
+--- group, a notice, an extension row); adjacent notices form one block.
+--- Blank rows a hook returns at the start or end of a block are trimmed;
+--- tinted rows are content. `gutter` empty columns indent Rust-drawn prose
+--- and notice rows. Prose is not indented again when the `messages` hook
+--- already supplies an assistant prefix. Integers only: gap 0-3, gutter 0-8.
+--- Defaults are `gap = 1`, `gutter = 1`.
+---@class MoteTranscriptRegistration
+---@field gap? integer
+---@field gutter? integer
+
+---@param registration MoteTranscriptRegistration|fun(ctx: table): MoteTranscriptRegistration
+---@return nil
+function mote.register_ui_transcript(registration) end
 
 -- ---------------------------------------------------------------------------
 -- Plugin environment globals

@@ -25,19 +25,12 @@
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test group_trace -- --nocapture`
 
 use std::{
-    collections::VecDeque,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
-    Request, ResultOf,
-};
+use mote::contracts::{Call, Limits, Model, ModelAddress, ModelResolver, Reply, ResultOf};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
@@ -45,9 +38,6 @@ use mote::terminal::{
 };
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::sync::Notify;
-
-const DEADLOCK: Duration = Duration::from_secs(30);
 
 const ALPHA_MARKER: &str = "alpha-marker-content";
 const READ_PATH: &str = "alpha.txt";
@@ -59,93 +49,13 @@ const FINAL_TEXT: &str = "group-final-text";
 // outcomes (2) + assistant final text (1).
 const EXPECTED_THROUGH: u64 = 7;
 
-async fn within<F: std::future::Future>(future: F) -> F::Output {
-    tokio::time::timeout(DEADLOCK, future)
-        .await
-        .expect("deadlock guard expired")
-}
+#[path = "support/wait.rs"]
+mod wait;
+use wait::{wait_for, within};
 
-/// Poll an observable barrier without sleeping.
-async fn wait_for<F: Fn() -> bool>(condition: F) {
-    within(async move {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
-
-struct Gate {
-    started: AtomicBool,
-    released: AtomicBool,
-    notify: Notify,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            started: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            notify: Notify::new(),
-        })
-    }
-
-    async fn wait(&self) {
-        self.started.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        while !self.released.load(Ordering::SeqCst) {
-            self.notify.notified().await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-}
-
-struct ScriptedModel {
-    gate: Arc<Gate>,
-    replies: Mutex<VecDeque<Reply>>,
-    attempts: AtomicUsize,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl ScriptedModel {
-    fn new(gate: Arc<Gate>, replies: Vec<Reply>) -> Arc<ScriptedModel> {
-        Arc::new(ScriptedModel {
-            gate,
-            replies: Mutex::new(VecDeque::from(replies)),
-            attempts: AtomicUsize::new(0),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-}
-
-impl Model for ScriptedModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let reply = self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        let held = self.attempts.fetch_add(1, Ordering::SeqCst) == 1;
-        let gate = Arc::clone(&self.gate);
-        Box::pin(async move {
-            if held {
-                gate.wait().await;
-            }
-            Ok(reply)
-        })
-    }
-}
+#[path = "support/scripted.rs"]
+mod scripted;
+use scripted::{Gate, QueueModel};
 
 struct TestResolver;
 
@@ -239,7 +149,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return {{name='bundled.store',opts={backend='jsonl'}}, \"./noop.lua\" }\n",
+            "return {{name='bundled.store',opts={backend='jsonl'}}, {name='mote.ui.quiet'}, \"./noop.lua\" }\n",
         )
         .unwrap();
         let mut text = String::new();
@@ -272,7 +182,7 @@ impl Fixture {
         }
     }
 
-    fn headless(&self, model: Arc<ScriptedModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
         let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
         Arc::new(PersistentHeadless::new(PersistentConfig {
             init: Some(self.init.clone()),
@@ -327,7 +237,9 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         text: FINAL_TEXT.to_string(),
         calls: Vec::new(),
     };
-    let model = ScriptedModel::new(Arc::clone(&gate), vec![calls_reply, final_reply]);
+    let model = QueueModel::gated(Arc::clone(&gate), 1);
+    model.push(calls_reply);
+    model.push(final_reply);
     let hl = fx.headless(model.clone());
     within(hl.resume("s1")).await.unwrap();
     assert!(

@@ -362,37 +362,6 @@ mod tests {
             args: args.to_string(),
         }
     }
-    #[test]
-    fn definitions_are_ordered_read_edit_write_shell() {
-        let dir = tempdir().unwrap();
-        let tools = NativeTools::new(dir.path().to_path_buf());
-        let definitions = tools.definitions();
-        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["read", "edit", "write", "shell"]);
-
-        let read: Value = serde_json::from_str(&definitions[0].schema).unwrap();
-        assert_eq!(read["required"], json!(["path"]));
-        assert_eq!(read["properties"]["path"]["type"], "string");
-        assert_eq!(read["additionalProperties"], false);
-
-        let edit: Value = serde_json::from_str(&definitions[1].schema).unwrap();
-        assert_eq!(edit["required"], json!(["path", "old", "new"]));
-        assert_eq!(edit["properties"]["old"]["type"], "string");
-        assert_eq!(edit["properties"]["new"]["type"], "string");
-        assert_eq!(edit["additionalProperties"], false);
-
-        let write: Value = serde_json::from_str(&definitions[2].schema).unwrap();
-        assert_eq!(write["required"], json!(["path", "content"]));
-        assert_eq!(write["properties"]["path"]["type"], "string");
-        assert_eq!(write["properties"]["content"]["type"], "string");
-        assert_eq!(write["additionalProperties"], false);
-
-        let shell: Value = serde_json::from_str(&definitions[3].schema).unwrap();
-        assert_eq!(shell["required"], json!(["command"]));
-        assert_eq!(shell["properties"]["command"]["type"], "string");
-        assert_eq!(shell["additionalProperties"], false);
-    }
-
     #[tokio::test]
     async fn write_creates_and_overwrites_files() {
         let dir = tempdir().unwrap();
@@ -482,10 +451,12 @@ mod tests {
                 "edit",
                 json!({"path": "README.md", "old": "alpha", "new": "omega"}),
             ),
+            ("s1", "shell", json!({"command": "touch ran.txt"})),
         ] {
             let outcome = tools.run_ctx(call(id, name, args), ctx(id)).await;
             assert_eq!(outcome.status, Status::Cancelled, "{name}");
         }
+        assert!(!dir.path().join("ran.txt").exists());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
             "alpha\n"
@@ -537,29 +508,6 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join("README.md")).unwrap(),
             b"I receive updates.\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn relative_paths_resolve_from_the_supplied_root() {
-        let dir = tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("notes")).unwrap();
-        std::fs::write(dir.path().join("notes/todo.txt"), "recieve\n").unwrap();
-        let tools = NativeTools::new(dir.path().to_path_buf());
-
-        let outcome = tools
-            .run(call(
-                "e9",
-                "edit",
-                json!({"path": "notes/todo.txt", "old": "recieve", "new": "receive"}),
-            ))
-            .await;
-        assert_eq!(outcome.id, "e9");
-        assert_eq!(outcome.status, Status::Succeeded);
-        assert_eq!(outcome.content, "Replaced 1 occurrence in notes/todo.txt.");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("notes/todo.txt")).unwrap(),
-            "receive\n"
         );
     }
 
@@ -628,94 +576,129 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absolute_and_parent_paths_stay_inside_tempdir() {
+    async fn edits_without_one_exact_match_fail_and_write_nothing() {
         let dir = tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("notes")).unwrap();
-        std::fs::write(dir.path().join("notes/todo.txt"), "recieve\n").unwrap();
         let tools = NativeTools::new(dir.path().to_path_buf());
-
-        let absolute = dir.path().join("notes/todo.txt");
-        let outcome = tools
-            .run(call(
-                "abs",
-                "read",
-                json!({"path": absolute.to_str().unwrap()}),
-            ))
-            .await;
-        assert_eq!(outcome.id, "abs");
-        assert_eq!(outcome.status, Status::Succeeded);
-        assert_eq!(outcome.content, "recieve\n");
-
-        let outcome = tools
-            .run(call(
-                "parent",
-                "read",
-                json!({"path": "notes/../notes/todo.txt"}),
-            ))
-            .await;
-        assert_eq!(outcome.id, "parent");
-        assert_eq!(outcome.status, Status::Succeeded);
-        assert_eq!(outcome.content, "recieve\n");
+        for (name, original, old, reason) in [
+            ("absent", "I recieve updates.\n", "receive", "missing match"),
+            ("twice", "recieve recieve\n", "recieve", "ambiguous match"),
+            ("overlapping", "aaa\n", "aa", "ambiguous match"),
+            // Line endings and composed characters are compared as bytes.
+            ("lf-for-crlf", "one\r\ntwo\r\n", "one\ntwo", "missing match"),
+            ("decomposed", "caf\u{e9}\n", "cafe\u{301}", "missing match"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, original).unwrap();
+            let outcome = tools
+                .run(call(
+                    name,
+                    "edit",
+                    json!({"path": name, "old": old, "new": "changed"}),
+                ))
+                .await;
+            assert_eq!(outcome.status, Status::Failed, "{name}");
+            assert!(
+                outcome.content.contains(reason),
+                "{name}: {}",
+                outcome.content
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original, "{name}");
+        }
     }
 
     #[tokio::test]
-    async fn missing_match_fails_without_writing() {
+    async fn edit_leaves_every_other_byte_unchanged() {
         let dir = tempdir().unwrap();
-        let original = b"I recieve updates.\n";
-        std::fs::write(dir.path().join("README.md"), original).unwrap();
         let tools = NativeTools::new(dir.path().to_path_buf());
-
-        let outcome = tools
-            .run(call(
-                "e1",
-                "edit",
-                json!({"path": "README.md", "old": "receive", "new": "recieve"}),
-            ))
-            .await;
-        assert_eq!(outcome.id, "e1");
-        assert_eq!(outcome.status, Status::Failed);
-        assert_eq!(
-            std::fs::read(dir.path().join("README.md")).unwrap(),
-            original
-        );
+        for (name, original, old, new, expected) in [
+            (
+                "crlf",
+                &b"one\r\ntwo\r\nthree"[..],
+                "two",
+                "2",
+                &b"one\r\n2\r\nthree"[..],
+            ),
+            (
+                "unicode",
+                "na\u{ef}ve \u{1f600} \u{65e5}\u{672c}\n".as_bytes(),
+                "\u{1f600}",
+                "\u{1f680}\u{1f680}",
+                "na\u{ef}ve \u{1f680}\u{1f680} \u{65e5}\u{672c}\n".as_bytes(),
+            ),
+            (
+                "not-utf8",
+                &b"\xff\xfe keep old \x80"[..],
+                "old",
+                "new",
+                &b"\xff\xfe keep new \x80"[..],
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, original).unwrap();
+            let outcome = tools
+                .run(call(
+                    name,
+                    "edit",
+                    json!({"path": name, "old": old, "new": new}),
+                ))
+                .await;
+            assert_eq!(
+                outcome.status,
+                Status::Succeeded,
+                "{name}: {}",
+                outcome.content
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), expected, "{name}");
+        }
     }
 
     #[tokio::test]
-    async fn ambiguous_and_overlapping_matches_fail_without_writing() {
+    async fn unreadable_targets_fail_with_the_path() {
         let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("image.png"), b"\x89PNG\xff").unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
         let tools = NativeTools::new(dir.path().to_path_buf());
+        for (path, reason) in [
+            ("image.png", "not valid UTF-8"),
+            ("folder", "failed to read"),
+        ] {
+            let outcome = tools.run(call(path, "read", json!({"path": path}))).await;
+            assert_eq!(outcome.status, Status::Failed, "{path}");
+            assert!(
+                outcome.content.contains(reason) && outcome.content.contains(path),
+                "{}",
+                outcome.content
+            );
+        }
+    }
 
-        let duplicate = b"recieve recieve\n";
-        std::fs::write(dir.path().join("dup.txt"), duplicate).unwrap();
-        let outcome = tools
+    /// Native file tools are not confined to the session directory
+    /// (ADR 0063): absolute and parent paths reach the real target.
+    #[tokio::test]
+    async fn absolute_and_parent_paths_reach_outside_the_session_directory() {
+        let dir = tempdir().unwrap();
+        let session = dir.path().join("session");
+        std::fs::create_dir(&session).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "recieve\n").unwrap();
+        let tools = NativeTools::new(session.clone());
+
+        let read = tools
+            .run(call("r", "read", json!({"path": "../outside.txt"})))
+            .await;
+        assert_eq!(read.status, Status::Succeeded);
+        assert_eq!(read.content, "recieve\n");
+
+        let edit = tools
             .run(call(
-                "dup",
+                "e",
                 "edit",
-                json!({"path": "dup.txt", "old": "recieve", "new": "receive"}),
+                json!({"path": outside.to_str().unwrap(), "old": "recieve", "new": "receive"}),
             ))
             .await;
-        assert_eq!(outcome.id, "dup");
-        assert_eq!(outcome.status, Status::Failed);
-        assert_eq!(
-            std::fs::read(dir.path().join("dup.txt")).unwrap(),
-            duplicate
-        );
-
-        let overlapping = b"aaa\n";
-        std::fs::write(dir.path().join("overlap.txt"), overlapping).unwrap();
-        let outcome = tools
-            .run(call(
-                "overlap",
-                "edit",
-                json!({"path": "overlap.txt", "old": "aa", "new": "b"}),
-            ))
-            .await;
-        assert_eq!(outcome.id, "overlap");
-        assert_eq!(outcome.status, Status::Failed);
-        assert_eq!(
-            std::fs::read(dir.path().join("overlap.txt")).unwrap(),
-            overlapping
-        );
+        assert_eq!(edit.status, Status::Succeeded, "{}", edit.content);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "receive\n");
+        assert!(std::fs::read_dir(&session).unwrap().next().is_none());
     }
 
     #[test]

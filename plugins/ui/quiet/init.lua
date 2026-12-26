@@ -1,6 +1,7 @@
--- The bundled preset registers its public UI surfaces and applies options.
-local make_startup = require('bundled.preset.default.startup')
-local make_tools = require('bundled.preset.default.tools')
+-- mote.ui.quiet: routine tool calls collapse into one summary row.
+local status = require('mote.ui.status')
+local make_startup = require('mote.ui.quiet.startup')
+local make_tools = require('mote.ui.quiet.tools')
 
 ---@param value table
 ---@return boolean
@@ -60,6 +61,7 @@ return {
         local status_config = merge_table({ layout = "split" }, opts.status)
         local picker_options = type(opts.picker) == "table" and opts.picker or {}
         local startup_options = type(opts.startup) == "table" and opts.startup or {}
+        status.setup(nil, mote)
         local tool_renderer, helper_exports = make_tools(mote, opts)
         local startup_renderer = make_startup(mote, helper_exports)
         if startup_options.enabled ~= false then
@@ -78,8 +80,8 @@ return {
             function(ctx)
             -- Display-only role prefix lines; Rust renders the message body.
             if ctx.role == "assistant" then
+                -- Separation between blocks is Rust's; this only sets the indent.
                 return {
-                    { type = "blank" },
                     { spans = { { text = " ", token = "message.assistant" } } },
                 }
             end
@@ -135,10 +137,9 @@ return {
             if ctx.nested then
                 spans[#spans + 1] = { text = " ⋯", token = "text.muted" }
             end
-            -- One grouping separator before the compact header; no box or
-            -- bottom padding, and nested child rows stay directly attached.
+            -- No box or bottom padding, and nested child rows stay directly
+            -- attached. Blank rows between blocks come from the core.
             return {
-                { type = "blank" },
                 { spans = spans, padding = { left = 1 } },
             }
             end

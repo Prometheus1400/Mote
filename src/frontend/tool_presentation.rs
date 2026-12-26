@@ -15,16 +15,21 @@
 //! replace concrete colors; native edit arguments are diffed directly;
 //! rendering is represented as plain structured rows for Lua.
 
+mod arguments;
 mod group_context;
 
+use arguments::{DisplayArguments, display_arguments};
 use group_context::group_call_context;
 use std::collections::HashMap;
+
+use super::native;
+use super::spacing::{DEFAULT_GAP, is_unpainted_blank};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
-use crate::extensions::host::Loaded;
+use crate::extensions::host::{Loaded, ToolDisplay};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
 use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens, wrap_styled_line};
@@ -56,7 +61,21 @@ impl Default for PresentationLimits {
     }
 }
 
-/// Tool categories derived from the recorded call name only.
+impl PresentationLimits {
+    /// Limits for the expanded transcript: enough for real output while a
+    /// single call still cannot fill the whole replay budget.
+    pub fn expanded() -> PresentationLimits {
+        PresentationLimits {
+            max_output_bytes: 64 * 1024,
+            max_diff_rows: 2000,
+            max_argument_bytes: 4 * 1024,
+            max_summary_bytes: 160,
+        }
+    }
+}
+
+/// Tool categories derived from the recorded call name, or declared by the
+/// tool's display hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolKind {
     Read,
@@ -78,6 +97,15 @@ impl ToolKind {
             "codemode" => ToolKind::CodeMode,
             _ if split_mcp_name(name).is_some() => ToolKind::Mcp,
             _ => ToolKind::Generic,
+        }
+    }
+}
+
+impl ToolKind {
+    fn from_display(kind: &str) -> Option<ToolKind> {
+        match kind {
+            "read" | "edit" | "write" | "shell" | "codemode" => Some(ToolKind::from_name(kind)),
+            _ => None,
         }
     }
 }
@@ -177,6 +205,22 @@ pub enum ToolInput {
     },
 }
 
+impl ToolInput {
+    /// Whether the recorded arguments carried what this kind presents.
+    fn is_complete(&self) -> bool {
+        match self {
+            ToolInput::Read { path, .. } => path.is_some(),
+            ToolInput::Edit { path, diff } => path.is_some() && diff.is_some(),
+            ToolInput::Write { path, content } => path.is_some() && content.is_some(),
+            ToolInput::Shell { command } => command.is_some(),
+            ToolInput::CodeMode { code } => code.is_some(),
+            ToolInput::Mcp { arguments, .. } | ToolInput::Generic { arguments } => {
+                arguments.is_some()
+            }
+        }
+    }
+}
+
 /// Exit status parsed from the recorded final `exit status:` line of a
 /// shell outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,7 +254,7 @@ pub enum ToolResultDetail {
     Generic,
 }
 
-/// Recorded outcome with full content for detailed viewers and parsed
+/// Recorded outcome with full content for expanded detail and parsed
 /// fields for compact presentation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolResult {
@@ -243,9 +287,55 @@ pub struct ToolPresentation {
     pub input: ToolInput,
     pub result: Option<ToolResult>,
     pub children: Vec<ToolChild>,
+    /// Hint the tool or the user registered for this name, if any.
+    pub display: ToolDisplay,
 }
 
 impl ToolPresentation {
+    /// Apply the display hint registered for this tool. A declared kind is
+    /// used only when the recorded arguments fit it, so a wrong hint never
+    /// hides what was called.
+    pub fn with_display(&self, display: Option<ToolDisplay>) -> ToolPresentation {
+        let mut tool = self.clone();
+        let Some(display) = display else {
+            return tool;
+        };
+        if let Some(kind) = display.kind.as_deref().and_then(ToolKind::from_display)
+            && kind != tool.kind
+        {
+            let input = parse_input(&tool.name, kind, &tool.raw_args);
+            if input.is_complete() {
+                tool.kind = kind;
+                tool.input = input;
+                if let Some(result) = &mut tool.result {
+                    result.detail = parse_result(kind, tool.state, &result.content);
+                }
+            }
+        }
+        tool.display = display;
+        tool
+    }
+
+    /// Name to show for this call: the declared label, the MCP tool without
+    /// its server prefix, or the registered name.
+    pub fn label(&self) -> &str {
+        match (&self.display.label, &self.input) {
+            (Some(label), _) => label,
+            (None, ToolInput::Mcp { tool, .. }) => tool,
+            (None, _) => &self.name,
+        }
+    }
+
+    /// Arguments split for display from the recorded JSON object.
+    pub fn display_arguments(&self, max_bytes: usize) -> DisplayArguments {
+        let parsed: Option<Value> = serde_json::from_str(&self.raw_args).ok();
+        display_arguments(
+            parsed.as_ref().and_then(Value::as_object),
+            self.display.argument.as_deref(),
+            max_bytes,
+        )
+    }
+
     /// Pair one recorded assistant call with the outcome recorded for the
     /// same call ID. `None` means the outcome had not been recorded.
     pub fn from_recorded(call: &Call, outcome: Option<&Outcome>) -> ToolPresentation {
@@ -256,7 +346,7 @@ impl ToolPresentation {
             .unwrap_or(ToolState::Running);
         let result = outcome.map(|outcome| ToolResult {
             content: outcome.content.clone(),
-            detail: parse_result(kind, state, outcome),
+            detail: parse_result(kind, state, &outcome.content),
         });
         let children = outcome
             .map(|outcome| {
@@ -282,6 +372,7 @@ impl ToolPresentation {
             input,
             result,
             children,
+            display: ToolDisplay::default(),
         }
     }
 
@@ -438,6 +529,7 @@ impl ToolPresentation {
         };
         ToolHeaderContext {
             name: truncate_inline(&self.name, limits.max_argument_bytes),
+            label: truncate_inline(self.label(), limits.max_argument_bytes),
             status: self.state.style_status().to_string(),
             argument,
             summary: summary_text,
@@ -447,17 +539,23 @@ impl ToolPresentation {
     }
 
     fn header_argument(&self, limits: &PresentationLimits) -> String {
-        let raw = match &self.input {
+        let known = match &self.input {
             ToolInput::Read { path, .. }
             | ToolInput::Edit { path, .. }
-            | ToolInput::Write { path, .. } => path.as_deref().unwrap_or(""),
-            ToolInput::Shell { command } => command.as_deref().unwrap_or(""),
-            ToolInput::CodeMode { .. } | ToolInput::Generic { .. } => "",
-            ToolInput::Mcp { server, tool, .. } => {
-                return truncate_inline(&format!("{server}/{tool}"), limits.max_argument_bytes);
-            }
+            | ToolInput::Write { path, .. } => path.as_deref(),
+            ToolInput::Shell { command } => command.as_deref(),
+            // The code itself is the presentation; no argument names it.
+            ToolInput::CodeMode { code: Some(_) } => Some(""),
+            ToolInput::CodeMode { code: None }
+            | ToolInput::Generic { .. }
+            | ToolInput::Mcp { .. } => None,
         };
-        truncate_inline(raw, limits.max_argument_bytes)
+        match known {
+            Some(known) if self.display.argument.is_none() => {
+                truncate_inline(known, limits.max_argument_bytes)
+            }
+            _ => self.display_arguments(limits.max_argument_bytes).primary,
+        }
     }
 }
 
@@ -679,6 +777,9 @@ pub struct BoundedText {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolHeaderContext {
     pub name: String,
+    /// Name to show: a declared label or the tool without its MCP server.
+    #[serde(default)]
+    pub label: String,
     pub status: String,
     pub argument: String,
     pub summary: String,
@@ -1034,19 +1135,19 @@ fn string_field(object: &serde_json::Map<String, Value>, key: &str) -> Option<St
         .map(ToOwned::to_owned)
 }
 
-fn parse_result(kind: ToolKind, state: ToolState, outcome: &Outcome) -> ToolResultDetail {
+fn parse_result(kind: ToolKind, state: ToolState, content: &str) -> ToolResultDetail {
     match kind {
         ToolKind::Read => ToolResultDetail::Read {
-            line_count: (state == ToolState::Succeeded).then(|| line_count(&outcome.content)),
+            line_count: (state == ToolState::Succeeded).then(|| line_count(content)),
         },
         ToolKind::Edit => ToolResultDetail::Edit,
         ToolKind::Write => ToolResultDetail::Write,
         ToolKind::Shell => {
-            let (_, exit) = parse_shell_output(&outcome.content);
+            let (_, exit) = parse_shell_output(content);
             ToolResultDetail::Shell {
                 exit,
                 duration_ms: None,
-                recorded_omitted_bytes: recorded_omitted_bytes(&outcome.content),
+                recorded_omitted_bytes: recorded_omitted_bytes(content),
             }
         }
         ToolKind::CodeMode => ToolResultDetail::CodeMode,
@@ -1055,7 +1156,7 @@ fn parse_result(kind: ToolKind, state: ToolState, outcome: &Outcome) -> ToolResu
     }
 }
 
-fn parse_shell_output(content: &str) -> (String, Option<ShellExit>) {
+pub(crate) fn parse_shell_output(content: &str) -> (String, Option<ShellExit>) {
     let (body, exit) = match content.rsplit_once('\n') {
         Some((body, last)) => match parse_exit_line(last) {
             Some(exit) => (body, Some(exit)),
@@ -1133,10 +1234,7 @@ fn bound_text(text: &str, max_bytes: usize) -> BoundedText {
 }
 
 fn truncate_inline(text: &str, max_bytes: usize) -> String {
-    let clean: String = text
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
+    let clean = crate::terminal::frontend::styled::sanitize_text(text);
     if clean.len() <= max_bytes {
         return clean;
     }
@@ -1183,8 +1281,8 @@ fn summary_diff_window(rows: &[DiffRow], limit: usize) -> (Vec<DiffRow>, usize) 
 }
 
 /// Detail level for a rendered recorded tool. The compact summary keeps the
-/// same bounded structures exposed to UI callbacks; the full viewer keeps
-/// every recorded argument/output and every diff row.
+/// same bounded structures exposed to UI callbacks; full detail keeps
+/// every recorded argument/output and every diff row (bounded per call).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolDetailLevel {
     Summary,
@@ -1202,12 +1300,13 @@ pub fn diff_styled_lines(rows: &[DiffRow], width: usize) -> Vec<StyledLine> {
         .max()
         .unwrap_or(0);
     let number_width = line_number_width(max_line);
-    let gutter_width = number_width + 2;
+    // Number, a space, the sign, and one space before the text.
+    let gutter_width = number_width + 3;
     let body_width = width.saturating_sub(gutter_width).max(1);
     let mut out = Vec::new();
     for row in rows {
         let number = row.new_line.or(row.old_line).unwrap_or(0);
-        let first_prefix = format!("{number:>number_width$} {}", row.sign);
+        let first_prefix = format!("{number:>number_width$} {} ", row.sign);
         let continuation = " ".repeat(gutter_width);
         let mut body = StyledLine::new(vec![Span::new(row.text.clone(), row.text_token.clone())]);
         body.background = row.background_token.clone();
@@ -1267,15 +1366,9 @@ fn append_bounded_lines(out: &mut Vec<StyledLine>, bounded: &BoundedText, width:
 }
 
 fn append_child_lines(out: &mut Vec<StyledLine>, children: &[ToolChild], width: usize) {
+    // Detail views are expanded: child rows carry their record ids.
     for child in children {
-        let text = format!(
-            "  ↳ {} · {} · {}",
-            child.call_id,
-            child.name,
-            child.state.style_status()
-        );
-        let line = StyledLine::new(vec![Span::new(text, child.state.text_token())]);
-        out.extend(wrap_styled_line(&line, width.max(1)));
+        out.push(super::native::child_row(child, width, true));
     }
 }
 
@@ -1417,7 +1510,7 @@ pub fn presentation_detail_lines(
 }
 
 fn fallback_header(tool: &ToolPresentation, context: &ToolHeaderContext) -> StyledLine {
-    let mut spans = vec![Span::new(context.name.clone(), tool.state.text_token())];
+    let mut spans = vec![Span::new(context.label.clone(), tool.state.text_token())];
     if !context.argument.is_empty() {
         spans.push(Span::new(" ", Token::new(tokens::TEXT_MUTED)));
         spans.push(Span::new(
@@ -1494,34 +1587,58 @@ fn fit_horizontal_padding(left: usize, right: usize, width: usize) -> (usize, us
 
 const MAX_TOOL_GROUP_LINES: usize = 1000;
 const MAX_TOOL_GROUP_TEXT_BYTES: usize = 256 * 1024;
+/// Columns a preset may use to indent custom detail lines when expanded.
+const EXPANDED_DETAIL_INSET: usize = 4;
 const MAX_TOOL_DETAIL_LINES: usize = 10_000;
 const MAX_TOOL_DETAIL_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Whether a `tools` UI hook is registered. Without one, the native look
+/// draws tool groups and the per-call hook path is skipped.
+pub(crate) fn tools_hook_registered(loaded: &Loaded) -> bool {
+    loaded.ui_component("tools").is_some()
+}
 
 pub(crate) async fn render_timed_tool_group(
     loaded: &Loaded,
     calls: &[&ToolPresentation],
     width: usize,
     elapsed_ms: &HashMap<String, u64>,
-    preceded_by_prose: bool,
+    expanded: bool,
 ) -> Option<Vec<StyledLine>> {
     let component = loaded.ui_component("tool_group")?;
     let width = width.max(1);
+    let limits = if expanded {
+        PresentationLimits::expanded()
+    } else {
+        PresentationLimits::default()
+    };
+    let mut call_contexts = Vec::with_capacity(calls.len());
+    for tool in calls {
+        let tool = tool.with_display(loaded.tool_display(&tool.name));
+        let mut context = group_call_context(&tool, &limits);
+        if let Some(object) = context.as_object_mut() {
+            if let Some(elapsed) = elapsed_ms.get(&tool.call_id) {
+                object.insert("elapsed_ms".to_string(), serde_json::json!(*elapsed));
+            }
+            if expanded {
+                let inset = width.saturating_sub(EXPANDED_DETAIL_INSET).max(1);
+                if let Some((value, _)) = custom_detail(loaded, &tool, inset).await {
+                    object.insert("detail".to_string(), value);
+                }
+            }
+        }
+        call_contexts.push(context);
+    }
     let context = serde_json::json!({
         "width": width,
-        "preceded_by_prose": preceded_by_prose,
-        "calls": calls
-            .iter()
-            .map(|tool| {
-                let mut context = group_call_context(tool);
-                if let Some(elapsed) = elapsed_ms.get(&tool.call_id)
-                    && let Some(object) = context.as_object_mut()
-                {
-                    object.insert("elapsed_ms".to_string(), serde_json::json!(*elapsed));
-                }
-                context
-            })
-            .collect::<Vec<_>>(),
+        "expanded": expanded,
+        "calls": call_contexts,
     });
+    let (max_lines, max_bytes) = if expanded {
+        (MAX_TOOL_DETAIL_LINES, MAX_TOOL_DETAIL_TEXT_BYTES)
+    } else {
+        (MAX_TOOL_GROUP_LINES, MAX_TOOL_GROUP_TEXT_BYTES)
+    };
     let value = match loaded
         .invoke_ui_component(&component, vec![context], None)
         .await
@@ -1549,7 +1666,7 @@ pub(crate) async fn render_timed_tool_group(
         .iter()
         .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
         .sum();
-    if lines.len() > MAX_TOOL_GROUP_LINES || text_bytes > MAX_TOOL_GROUP_TEXT_BYTES {
+    if lines.len() > max_lines || text_bytes > max_bytes {
         loaded.report_diagnostic(
             component.owner(),
             format!(
@@ -1571,9 +1688,9 @@ pub(crate) async fn render_tool_group(
     loaded: &Loaded,
     calls: &[&ToolPresentation],
     width: usize,
-    preceded_by_prose: bool,
+    expanded: bool,
 ) -> Option<Vec<StyledLine>> {
-    render_timed_tool_group(loaded, calls, width, &HashMap::new(), preceded_by_prose).await
+    render_timed_tool_group(loaded, calls, width, &HashMap::new(), expanded).await
 }
 
 #[derive(Default)]
@@ -1616,6 +1733,7 @@ impl ToolStyleCache {
 
     async fn header_lines(&mut self, loaded: &Loaded, tool: &ToolPresentation) -> Vec<StyledLine> {
         self.ensure_source(loaded);
+        let tool = &tool.with_display(loaded.tool_display(&tool.name));
         let context = tool.header_context();
         if let Some(cached) = self.headers.get(&tool.call_id) {
             if cached.context == context {
@@ -1673,7 +1791,7 @@ impl ToolStyleCache {
             .await
     }
 
-    async fn render_tool_mode(
+    pub(crate) async fn render_tool_mode(
         &mut self,
         loaded: &Loaded,
         tool: &ToolPresentation,
@@ -1733,51 +1851,73 @@ impl ToolStyleCache {
         tool: &ToolPresentation,
         width: usize,
     ) -> Option<Vec<StyledLine>> {
-        let context = group_context::tool_detail_context(tool, width);
-        for component in loaded.tool_detail_components(&tool.name) {
-            let value = match loaded
-                .invoke_ui_component(&component, vec![context.clone()], None)
-                .await
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    loaded.report_diagnostic(
-                        component.owner(),
-                        format!("ui.tool_detail callback failed: {error:?}"),
-                    );
-                    continue;
-                }
-            };
-            if value.is_null() {
-                continue;
-            }
-            let lines = match parse_ui_lines(&value) {
-                Ok(lines) => lines,
-                Err(error) => {
-                    loaded.report_diagnostic(
-                        component.owner(),
-                        format!("ui.tool_detail callback returned invalid data: {error}"),
-                    );
-                    continue;
-                }
-            };
-            let text_bytes = lines
-                .iter()
-                .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
-                .sum::<usize>();
-            if lines.len() > MAX_TOOL_DETAIL_LINES || text_bytes > MAX_TOOL_DETAIL_TEXT_BYTES {
-                loaded.report_diagnostic(component.owner(), format!("ui.tool_detail callback returned oversized output: {} lines, {text_bytes} bytes", lines.len()));
-                continue;
-            }
-            let mut body: Vec<StyledLine> = lines
-                .iter()
-                .flat_map(|line| wrap_styled_line(line, width.max(1)))
-                .collect();
-            append_child_lines(&mut body, &tool.children, width.max(1));
-            return Some(body);
-        }
-        None
+        let (_, lines) = custom_detail(loaded, tool, width).await?;
+        let mut body: Vec<StyledLine> = lines
+            .iter()
+            .flat_map(|line| wrap_styled_line(line, width.max(1)))
+            .collect();
+        append_child_lines(&mut body, &tool.children, width.max(1));
+        Some(body)
     }
+}
+
+/// First registered detail renderer that returns usable lines, as both the
+/// Lua value and its parsed form. A failing or malformed renderer is
+/// reported and the next one is tried.
+async fn custom_detail(
+    loaded: &Loaded,
+    tool: &ToolPresentation,
+    width: usize,
+) -> Option<(Value, Vec<StyledLine>)> {
+    let components = loaded.tool_detail_components(&tool.name);
+    if components.is_empty() {
+        return None;
+    }
+    let context = group_context::tool_detail_context(tool, width);
+    for component in components {
+        let result = loaded
+            .invoke_ui_component(&component, vec![context.clone()], None)
+            .await;
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                loaded.report_diagnostic(
+                    component.owner(),
+                    format!("ui.tool_detail callback failed: {error:?}"),
+                );
+                continue;
+            }
+        };
+        if value.is_null() {
+            continue;
+        }
+        let lines = match parse_ui_lines(&value) {
+            Ok(lines) => lines,
+            Err(error) => {
+                loaded.report_diagnostic(
+                    component.owner(),
+                    format!("ui.tool_detail callback returned invalid data: {error}"),
+                );
+                continue;
+            }
+        };
+        let text_bytes = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
+            .sum::<usize>();
+        if lines.len() > MAX_TOOL_DETAIL_LINES || text_bytes > MAX_TOOL_DETAIL_TEXT_BYTES {
+            loaded.report_diagnostic(
+                component.owner(),
+                format!(
+                    "ui.tool_detail callback returned oversized output: {} lines, {text_bytes} bytes",
+                    lines.len()
+                ),
+            );
+            continue;
+        }
+        return Some((value, lines));
+    }
+    None
 }
 
 fn raw_detail_lines(tool: &ToolPresentation, width: usize) -> Vec<StyledLine> {
@@ -1858,7 +1998,7 @@ fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     })
 }
 
-fn render_record_without_calls(
+pub(crate) fn render_record_without_calls(
     record: &Record,
     width: usize,
     style: &MarkdownStyle,
@@ -1876,41 +2016,10 @@ fn render_record_without_calls(
 fn orphan_outcome_rows(
     outcome: &Outcome,
     width: usize,
-    limits: Option<&PresentationLimits>,
+    _limits: Option<&PresentationLimits>,
 ) -> Vec<StyledLine> {
-    let width = width.max(1);
-    let state = ToolState::from_status(&outcome.status);
-    let header = StyledLine::new(vec![
-        Span::new(outcome.id.clone(), state.text_token()),
-        Span::new(" · ", Token::new(tokens::TEXT_MUTED)),
-        Span::new(state.style_status(), Token::new(tokens::TEXT_MUTED)),
-    ]);
-    let mut out: Vec<StyledLine> = wrap_styled_line(&header, width);
-    for child in &outcome.children {
-        let child_state = ToolState::from_status(&child.status);
-        let line = StyledLine::new(vec![Span::new(
-            format!(
-                "  ↳ {} · {} · {}",
-                child.id,
-                child.name,
-                child_state.style_status()
-            ),
-            child_state.text_token(),
-        )]);
-        out.extend(wrap_styled_line(&line, width));
-    }
-    if let Some(limits) = limits {
-        let bounded = bound_text(&outcome.content, limits.max_output_bytes);
-        append_bounded_lines(&mut out, &bounded, width);
-    } else {
-        out.extend(styled_content_lines(
-            &outcome.content,
-            tokens::TEXT_MUTED,
-            None,
-            width,
-        ));
-    }
-    out
+    // The record names no call, so the native look labels it `tool`.
+    super::native::outcome_rows(outcome, width)
 }
 
 struct PagePairing {
@@ -1978,7 +2087,7 @@ fn pair_page_records(records: &[Record]) -> PagePairing {
 /// and folded outcomes leave that record's rows empty. Orphan outcomes stay
 /// visible at their own recorded position instead of being sorted by ID.
 /// The caller can render whichever page is current and flatten the rows into
-/// its viewer; this function never retains earlier pages.
+/// this function never retains earlier pages.
 async fn render_tool_history_page(
     cache: &mut ToolStyleCache,
     loaded: &Loaded,
@@ -1986,7 +2095,6 @@ async fn render_tool_history_page(
     width: usize,
     markdown_style: &MarkdownStyle,
     prefixes: &MessagePrefixes,
-    raw: bool,
 ) -> Vec<ToolHistoryRecordRows> {
     let width = width.max(1);
     let limits = PresentationLimits::default();
@@ -2002,6 +2110,12 @@ async fn render_tool_history_page(
                     markdown_style,
                     prefixes,
                 ));
+                // Prose and the calls after it are two blocks: one gap row.
+                if !reply.calls.is_empty()
+                    && rows.last().is_some_and(|line| !is_unpainted_blank(line))
+                {
+                    rows.push(StyledLine::default());
+                }
                 for (call_position, call) in reply.calls.iter().enumerate() {
                     let outcome = pairing
                         .call_outcomes
@@ -2019,7 +2133,7 @@ async fn render_tool_history_page(
                                 ToolDetailLevel::Full,
                                 width,
                                 &limits,
-                                raw,
+                                false,
                             )
                             .await,
                     );
@@ -2046,97 +2160,8 @@ async fn render_tool_history_page(
     blocks
 }
 
-/// Page-bounded viewer cache. Core replaces the viewer page on PgDn, so only
-/// the current page's rows are cached: replacing the page, changing width,
-/// Markdown style, prefixes, or the loaded style host recomputes; refreshing
-/// the same page while scrolling reuses its rows and header callbacks.
-#[derive(Default)]
-pub struct ToolHistoryViewer {
-    headers: ToolStyleCache,
-    page: Option<CachedToolHistoryPage>,
-    raw: bool,
-}
-
-struct CachedToolHistoryPage {
-    records: Vec<Record>,
-    width: usize,
-    markdown_style: MarkdownStyle,
-    prefixes: MessagePrefixes,
-    blocks: Vec<ToolHistoryRecordRows>,
-    raw: bool,
-}
-
-impl ToolHistoryViewer {
-    pub fn new() -> ToolHistoryViewer {
-        ToolHistoryViewer::default()
-    }
-
-    pub fn set_raw(&mut self, raw: bool) {
-        if self.raw != raw {
-            self.raw = raw;
-            self.page = None;
-        }
-    }
-
-    pub async fn render_page_styled(
-        &mut self,
-        loaded: &Loaded,
-        records: &[Record],
-        width: usize,
-        markdown_style: &MarkdownStyle,
-        prefixes: &MessagePrefixes,
-    ) -> Vec<ToolHistoryRecordRows> {
-        let width = width.max(1);
-        if self.headers.source_changed(loaded) {
-            self.page = None;
-        }
-        let reusable = self.page.as_ref().is_some_and(|page| {
-            page.records == records
-                && page.width == width
-                && page.markdown_style == *markdown_style
-                && page.prefixes == *prefixes
-                && page.raw == self.raw
-        });
-        if reusable {
-            return self
-                .page
-                .as_ref()
-                .expect("checked cached page")
-                .blocks
-                .clone();
-        }
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|page| page.records != records)
-        {
-            self.headers.headers.clear();
-        }
-        let blocks = render_tool_history_page(
-            &mut self.headers,
-            loaded,
-            records,
-            width,
-            markdown_style,
-            prefixes,
-            self.raw,
-        )
-        .await;
-        self.page = Some(CachedToolHistoryPage {
-            records: records.to_vec(),
-            width,
-            markdown_style: markdown_style.clone(),
-            prefixes: prefixes.clone(),
-            blocks: blocks.clone(),
-            raw: self.raw,
-        });
-        blocks
-    }
-}
-
-/// Render the current viewer page as full-detail rows in recorded position
-/// order. This one-shot form is bounded to the supplied page; callers that
-/// refresh or resize a page should keep a [`ToolHistoryViewer`].
+/// Full-detail rows for the supplied records in recorded position order.
+/// The caller owns the records and any re-render cache.
 pub async fn render_tool_history_styled(
     loaded: &Loaded,
     records: &[Record],
@@ -2152,7 +2177,6 @@ pub async fn render_tool_history_styled(
         width,
         markdown_style,
         prefixes,
-        false,
     )
     .await
 }
@@ -2162,11 +2186,15 @@ pub async fn render_tool_history_styled(
 /// outcome can render the recorded arguments; a `User` record ends the turn
 /// and flushes unresolved calls before the new message. Callers cache the
 /// returned page rows and only invoke this when a new catch-up page arrives.
-#[derive(Default)]
 pub struct ToolHistorySummaryState {
     pending_calls: Vec<PendingCall>,
     style: ToolStyleCache,
     preserve_headers: bool,
+    /// Blank rows inside a native group, from the configured transcript gap.
+    gap: usize,
+    /// Full tool detail (Ctrl+O): groups render expanded and `tool_group`
+    /// callbacks receive `expanded = true`.
+    expanded: bool,
 }
 
 struct PendingCall {
@@ -2174,12 +2202,33 @@ struct PendingCall {
     call_pos: Pos,
     outcome: Option<Outcome>,
     outcome_pos: Option<Pos>,
-    preceded_by_prose: bool,
 }
 
 impl ToolHistorySummaryState {
     pub fn new() -> ToolHistorySummaryState {
-        ToolHistorySummaryState::default()
+        ToolHistorySummaryState {
+            pending_calls: Vec::new(),
+            style: ToolStyleCache::default(),
+            preserve_headers: false,
+            gap: DEFAULT_GAP,
+            expanded: false,
+        }
+    }
+
+    /// Render groups expanded (full detail) instead of collapsed.
+    pub fn with_expanded(mut self, expanded: bool) -> ToolHistorySummaryState {
+        self.expanded = expanded;
+        self
+    }
+
+    /// Use the configured transcript gap for native group rows.
+    pub fn with_gap(mut self, gap: usize) -> ToolHistorySummaryState {
+        self.gap = gap;
+        self
+    }
+
+    pub fn set_gap(&mut self, gap: usize) {
+        self.gap = gap;
     }
 
     /// Keep rendered header rows cached across redraws of the same bounded
@@ -2219,7 +2268,6 @@ impl ToolHistorySummaryState {
         entries: &[PendingCall],
         width: usize,
         limits: &PresentationLimits,
-        preceded_by_prose: bool,
     ) -> Vec<StyledLine> {
         if entries.is_empty() {
             return Vec::new();
@@ -2228,9 +2276,39 @@ impl ToolHistorySummaryState {
             .iter()
             .map(|entry| ToolPresentation::from_recorded(&entry.call, entry.outcome.as_ref()))
             .collect();
-        let refs: Vec<&ToolPresentation> = tools.iter().collect();
-        if let Some(rows) = render_tool_group(loaded, &refs, width, preceded_by_prose).await {
+        // Expanded calls with a registered detail renderer show that
+        // renderer's full detail (UI override, then tool owner, then Rust).
+        if self.expanded
+            && tools
+                .iter()
+                .any(|tool| !loaded.tool_detail_components(&tool.name).is_empty())
+        {
+            let mut rows = Vec::new();
+            for tool in &tools {
+                rows.extend(
+                    self.style
+                        .render_tool_mode(loaded, tool, ToolDetailLevel::Full, width, limits, false)
+                        .await,
+                );
+            }
             return rows;
+        }
+        let refs: Vec<&ToolPresentation> = tools.iter().collect();
+        if let Some(rows) = render_tool_group(loaded, &refs, width, self.expanded).await {
+            return rows;
+        }
+        if !tools_hook_registered(loaded) {
+            let presentations: Vec<ToolPresentation> = tools
+                .iter()
+                .map(|tool| tool.with_display(loaded.tool_display(&tool.name)))
+                .collect();
+            return native::render_tool_group_with_gap(
+                &presentations,
+                &HashMap::new(),
+                width,
+                self.expanded,
+                self.gap,
+            );
         }
         let mut rows = Vec::new();
         for entry in entries {
@@ -2279,9 +2357,8 @@ impl ToolHistorySummaryState {
                 })
             })
             .unwrap_or(fallback_index);
-        let preceded_by_prose = entries.iter().any(|entry| entry.preceded_by_prose);
         let rows = self
-            .render_call_group(loaded, &entries, width, limits, preceded_by_prose)
+            .render_call_group(loaded, &entries, width, limits)
             .await;
         blocks[anchor].rows.extend(rows);
     }
@@ -2425,7 +2502,6 @@ impl ToolHistorySummaryState {
                             call_pos: record.pos,
                             outcome: None,
                             outcome_pos: None,
-                            preceded_by_prose: !reply.text.trim().is_empty(),
                         }));
                 }
                 Entry::Tool(outcome) => {
@@ -2484,25 +2560,8 @@ impl ToolHistorySummaryState {
                     ));
                     floor = index.saturating_add(1);
                 }
-                Entry::Extension(_) => {
-                    self.flush_pending_group(
-                        loaded,
-                        &mut blocks,
-                        &pos_index,
-                        floor,
-                        index,
-                        width,
-                        &limits,
-                    )
-                    .await;
-                    floor = index.saturating_add(1);
-                    blocks[index].rows.extend(render_record_without_calls(
-                        record,
-                        width,
-                        markdown_style,
-                        prefixes,
-                    ));
-                }
+                // Extension state renders no rows and does not end the group.
+                Entry::Extension(_) => {}
             }
             if breaks.contains(&record.pos) {
                 self.flush_completed_group(
@@ -2562,8 +2621,7 @@ impl ToolHistorySummaryState {
         let width = width.max(1);
         let limits = PresentationLimits::default();
         let pending = std::mem::take(&mut self.pending_calls);
-        let preceded_by_prose = pending.iter().any(|entry| entry.preceded_by_prose);
-        self.render_call_group(loaded, &pending, width, &limits, preceded_by_prose)
+        self.render_call_group(loaded, &pending, width, &limits)
             .await
     }
 }
@@ -2656,7 +2714,7 @@ mod tests {
         let after_break = row_text(&blocks, 3);
         assert!(at_request.contains("before-notice.rs"), "{at_request:?}");
         assert!(
-            at_request.contains("completed-result"),
+            at_request.contains(" • read"),
             "completed pair renders before the notice: {at_request:?}"
         );
         assert!(
@@ -2669,7 +2727,7 @@ mod tests {
         );
         assert!(after_break.contains("after-notice.rs"), "{after_break:?}");
         assert!(
-            after_break.contains("pending-result"),
+            after_break.contains(" • read"),
             "settled call anchors after the break: {after_break:?}"
         );
         assert!(
@@ -2685,8 +2743,12 @@ mod tests {
             .join("\n");
         assert_eq!(all.matches("before-notice.rs").count(), 1, "{all:?}");
         assert_eq!(all.matches("after-notice.rs").count(), 1, "{all:?}");
-        assert_eq!(all.matches("completed-result").count(), 1, "{all:?}");
-        assert_eq!(all.matches("pending-result").count(), 1, "{all:?}");
+        assert_eq!(
+            all.matches(" • read before-notice.rs").count(),
+            1,
+            "{all:?}"
+        );
+        assert_eq!(all.matches(" • read after-notice.rs").count(), 1, "{all:?}");
         assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
         assert!(!all.contains("pending-call"), "orphan outcome: {all:?}");
     }
@@ -2722,7 +2784,7 @@ mod tests {
         let at_request = row_text(&blocks, 1);
         assert!(at_request.contains("before-user.rs"), "{at_request:?}");
         assert!(
-            at_request.contains("completed-result"),
+            at_request.contains(" • read"),
             "completed group stays at its request position: {at_request:?}"
         );
         assert!(
@@ -2758,7 +2820,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(all.matches("before-user.rs").count(), 1, "{all:?}");
-        assert_eq!(all.matches("completed-result").count(), 1, "{all:?}");
+        assert_eq!(all.matches(" • read").count(), 1, "{all:?}");
         assert_eq!(all.matches("make check").count(), 1, "{all:?}");
         assert_eq!(all.matches("fresh user turn").count(), 1, "{all:?}");
         assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");

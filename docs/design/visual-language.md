@@ -1,0 +1,143 @@
+# Mote's visual language
+
+Status: accepted for implementation, 2026-12-26. Kaleb set the direction (a
+native look with no Lua, about as compact as Pi's, but recognisably Mote); the
+details below are proposals open to change.
+
+This is what Mote draws with no UI plugin loaded. It is Rust
+(`src/frontend/native.rs`) and needs no Lua. Plugins replace it surface by
+surface through the public `mote.register_ui_*` hooks.
+
+## Principles
+
+1. **Tint marks what you typed.** Your messages and the composer sit on
+   `message.userBackground`. Everything the agent produces sits on the plain
+   terminal background, so scrolling back you find your own turns by shape.
+2. **One mote carries state.** Every call starts with a single small glyph:
+   `·` waiting or running, `•` done, `×` failed. There are no boxes, no icons
+   and no Nerd Font requirement. The glyph differs by state, so the display
+   still works without colour.
+3. **Colour means state, not decoration.** Labels are bold primary text.
+   Arguments are secondary. Metadata is muted. Only failures, warnings and
+   diffs use strong colour.
+4. **Quiet until it matters.** Reading is one row. Changes, command output and
+   failures show a short body. Everything else is one key away (`Ctrl+O`).
+5. **The core does not know tool names it was not built with.** A tool added
+   tomorrow gets the same treatment as `read`, from its recorded arguments and
+   an optional display hint.
+
+## Example
+
+```text
+                                                                  (tinted)
+  make the client back off when it retries                        (tinted)
+                                                                  (tinted)
+
+ I'll look at the client first.
+
+ • read src/client.rs:1-80
+ • search retry path=src
+
+ • edit src/client.rs  +1 -1
+   1 -    Duration::from_secs(1)
+   1 +    Duration::from_secs(1 << n.min(5))
+
+ • $ cargo test retry  2.4s
+   … 12 earlier lines (ctrl+o to expand)
+   running 3 tests
+   test retry::backs_off ... ok
+   test retry::caps_at_five ... ok
+   test result: ok. 3 passed; 0 failed
+
+ × deploy env=staging  1.1s
+   connection refused
+
+ The client now backs off, but the deploy failed.
+
+ · running cargo test · 3s · esc to interrupt
+
+                                                                  (tinted)
+  Write a message…                                                (tinted)
+                                                                  (tinted)
+ ~/src/client (main)                          opus-5.6 · high · 12%
+```
+
+## Layout rules
+
+| Rule | Value |
+|---|---|
+| Gutter | Column 0 is empty. Content starts at column 1. This includes prose, calls, notices, activity, queue and status rows |
+| Tinted bands | Full width, one tinted row above and below, text at column 2 |
+| Between blocks | Exactly one blank row |
+| Inside a call | The body starts at column 3, under the label, with no blank row between header and body |
+| Below 24 columns | Bands lose their vertical padding and bodies lose their indent before any text is dropped |
+
+A **block** is one of: a user message, a run of assistant prose, a run of
+adjacent calls that show no body, one call that shows a body, or a notice.
+Adjacent notices form one block. So one-row calls stack tightly and anything
+with a body gets air around it. Extension records (saved state such as a
+policy or a selected model) print no row and leave no gap, so the blocks
+around them stack as if they were absent.
+
+The core owns the space between blocks. Blank rows that a hook returns at the
+start or end of its output are trimmed, and the gap is inserted in one place
+used by live output, replay and resume. A preset changes it with
+`mote.register_ui_transcript({ gap = 1, gutter = 1 })`; it cannot create a
+different gap in one path only.
+
+## Calls
+
+Header: `glyph label argument rest  meta`.
+
+- **label**: the display hint's `label`, the MCP tool name without its server,
+  or the registered name. Shell calls show `$` instead of a label.
+- **argument**: the argument that identifies the call. The display hint names
+  it; otherwise it is inferred (`path`, `command`, `query`, `url`, …, then the
+  first text argument).
+- **rest**: remaining arguments as `key=value`, muted, first to be cut.
+- **meta**: line range, `+a -r`, `exit N`, elapsed time from 1 s, `denied`,
+  `cancelled`. Never cut before `rest`.
+
+Header text stays on one row when collapsed. Truncating a path keeps its file
+name.
+
+| Body | Collapsed | Expanded |
+|---|---|---|
+| Diff | first 12 rows | every row, up to the replay limit |
+| Written or executed code | first 8 rows | every row up to the limits |
+| Shell output | last 5 rows | every row up to the limits |
+| Any other text output | first 4 rows | every row up to the limits |
+| `read` output | none | every row up to the limits |
+| Failure of any kind | last 8 rows | every row up to the limits |
+
+Diff line numbers count rows within the recorded snippet, not file lines.
+
+A cut is always announced: `… 12 earlier lines (ctrl+o to expand)` before a
+tail or `… 12 more lines (ctrl+o to expand)` after a head. Child calls appear
+as one-row calls indented under their parent.
+
+Argument values under names that look like credentials (`token`, `password`,
+`secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are
+shown as run.
+
+## Expansion
+
+`Ctrl+O` (also `Ctrl+T` and `F2` by default) switches the transcript between
+collapsed and expanded and redraws it in place, the same way a resize or
+`/reload` does. There is no second screen, so the terminal's own scrolling,
+selection and search keep working.
+
+- The redraw covers the newest part of the session within a fixed budget. A
+  notice above it says how to see more: `/history <n>` or `/history all`.
+- The current turn, the draft, the cursor and the queue are unaffected.
+- Like any full redraw, it replaces the terminal's scrollback.
+
+## Activity, queue, status
+
+- Activity is one row above the composer: the mote cycling `·` `•` `∙`, the
+  phase, elapsed seconds and `esc to interrupt`. It appears with a blank row
+  above it and disappears without leaving one behind.
+- Queued messages are muted rows under it: ` ↳ 1. text`.
+- The status row is below the composer: directory and branch on the left,
+  model, effort and context use on the right. The left side is cut first.
+- Notices use ` ! ` for warnings and errors and ` · ` for information.

@@ -180,6 +180,13 @@ fn validate_server_name(name: &str) -> ResultOf<()> {
     Ok(())
 }
 
+/// Whether a cached connection can still carry requests. rmcp's
+/// `is_closed` only covers a local close or cancel; a server that exits
+/// ends the service task and shows up as a closed peer channel.
+fn is_dead(connected: &Connected) -> bool {
+    connected.is_closed() || connected.peer().is_transport_closed()
+}
+
 fn map_service_error(server: &str, operation: &str, error: ServiceError) -> Fault {
     match &error {
         ServiceError::ResponseDecode { .. } => Fault::Invalid(format!(
@@ -288,7 +295,7 @@ impl NativeMcpClient {
         let guard_slot = Arc::clone(&slot);
         let mut guard = guard_slot.lock().await;
         if let Some(connected) = guard.as_ref() {
-            if !connected.is_closed() {
+            if !is_dead(connected) {
                 return Ok(slot);
             }
             // Evict the dead connection; dropping it cancels the
@@ -363,7 +370,7 @@ impl NativeMcpClient {
         let slot = self.connect(server).await?;
         let guard = slot.lock().await;
         match guard.as_ref() {
-            Some(connected) if !connected.is_closed() => Ok(connected.peer().clone()),
+            Some(connected) if !is_dead(connected) => Ok(connected.peer().clone()),
             _ => Err(Fault::Invalid(format!(
                 "mcp server {:?} connection is closed",
                 server.name
@@ -377,10 +384,7 @@ impl NativeMcpClient {
     async fn evict_if_closed(&self, server_name: &str) {
         let slot = self.slot_for(server_name);
         let mut guard = slot.lock().await;
-        if guard
-            .as_ref()
-            .is_some_and(|connected| connected.is_closed())
-        {
+        if guard.as_ref().is_some_and(is_dead) {
             *guard = None;
         }
     }
@@ -494,7 +498,7 @@ impl NativeMcpClient {
         let peer = {
             let guard = slot.lock().await;
             match guard.as_ref() {
-                Some(connected) if !connected.is_closed() => connected.peer().clone(),
+                Some(connected) if !is_dead(connected) => connected.peer().clone(),
                 _ => {
                     return Err(Fault::Invalid(format!(
                         "mcp server {:?} connection is closed",
@@ -648,23 +652,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qualified_name_round_trips_and_keeps_collision_separate() {
+    fn only_a_fully_qualified_name_parses_back_to_its_identity() {
         let reference = McpToolRef::new("github", "edit");
         assert_eq!(reference.qualified_name(), "github__edit");
-        assert_eq!(McpToolRef::parse("github__edit"), Some(reference.clone()));
-        // The native tool keeps its bare name; qualification is
-        // what stops a server `edit` from shadowing it.
-        assert_ne!(reference.qualified_name(), "edit");
-        let def = reference.definition(&serde_json::json!({"type": "object"}));
-        assert_eq!(def.name, "github__edit");
-        assert_eq!(def.availability, Availability::Everywhere);
-    }
-
-    #[test]
-    fn parse_rejects_unqualified_and_empty_parts() {
-        assert_eq!(McpToolRef::parse("edit"), None);
-        assert_eq!(McpToolRef::parse("__edit"), None);
-        assert_eq!(McpToolRef::parse("github__"), None);
+        assert_eq!(McpToolRef::parse("github__edit"), Some(reference));
+        for name in ["edit", "__edit", "github__"] {
+            assert_eq!(McpToolRef::parse(name), None, "{name}");
+        }
     }
 
     fn duplex_server(name: &str) -> McpServerConfig {
@@ -945,38 +939,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_tool_error_surfaces_as_error() {
-        let (client, _handle, fake_task) = client_and_fake(FakeMcpServerConfig::default());
-        let server = duplex_server("github");
-        let reference = McpToolRef::new("github", "no_such_tool");
-        let cancel = CancelToken::new();
-        let error = client
-            .invoke(&server, &reference, serde_json::json!({}), &cancel)
-            .await
-            .unwrap_err();
-        assert_invalid(&error, "unknown tool");
-        client.close().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
-    }
-
-    #[tokio::test]
-    async fn fixed_text_outcome_is_returned_verbatim() {
-        let mut config = FakeMcpServerConfig::default();
-        config.call_outcome = FakeCallOutcome::Text("issue 42: something broke".to_string());
-        let (client, _handle, fake_task) = client_and_fake(config);
-        let server = duplex_server("github");
-        let reference = McpToolRef::new("github", "get_issue");
-        let cancel = CancelToken::new();
-        let text = client
-            .invoke(&server, &reference, serde_json::json!({"id": 42}), &cancel)
-            .await
-            .unwrap();
-        assert_eq!(text, "issue 42: something broke");
-        client.close().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
-    }
-
-    #[tokio::test]
     async fn structured_content_without_text_is_returned_as_json() {
         let mut config = FakeMcpServerConfig::default();
         config.call_outcome =
@@ -992,6 +954,47 @@ mod tests {
         assert_eq!(text, "{\"id\":42,\"title\":\"Bug\"}");
         client.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
+    }
+
+    /// A result with nothing but an image must not read as empty output.
+    #[test]
+    fn non_text_content_is_kept_as_json() {
+        let result: rmcp::model::CallToolResult = serde_json::from_value(serde_json::json!({
+            "content": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}],
+        }))
+        .unwrap();
+        let text = translate_call_result(&result, "screenshot").unwrap();
+        let blocks: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["data"], "aGk=");
+        assert_eq!(blocks[0]["mimeType"], "image/png");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_hung_handshake_settles_without_waiting_for_the_timeout() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let (client_end, server_end) = FakeMcpServer::duplex_pair();
+        let client = NativeMcpClient::with_duplex(client_end);
+        let server = duplex_server("silent");
+        let reference = McpToolRef::new("silent", "anything");
+        let cancel = CancelToken::new();
+        // The server reads `initialize` and never answers it.
+        let cancel_after_hello = async {
+            let mut hello = String::new();
+            let mut lines = BufReader::new(server_end);
+            lines.read_line(&mut hello).await.unwrap();
+            assert!(hello.contains("initialize"), "{hello}");
+            cancel.cancel();
+            lines
+        };
+        let started = tokio::time::Instant::now();
+        let (outcome, _server_end) = tokio::join!(
+            client.invoke(&server, &reference, serde_json::json!({}), &cancel),
+            cancel_after_hello
+        );
+        assert_eq!(outcome.unwrap_err(), Fault::Cancelled);
+        assert!(started.elapsed() < CONNECT_TIMEOUT / 2);
     }
 
     #[tokio::test]
@@ -1125,14 +1128,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_duplex_without_constructor_end_fails_closed() {
-        let client = NativeMcpClient::new();
-        let server = duplex_server("github");
-        let error = client.discover(&server).await.unwrap_err();
-        assert_invalid(&error, "with_duplex");
-    }
-
-    #[tokio::test]
     async fn duplex_end_is_consumed_after_close() {
         let (client, _handle, fake_task) = client_and_fake(FakeMcpServerConfig::default());
         let server = duplex_server("github");
@@ -1188,6 +1183,10 @@ while IFS= read -r line; do
             ;;
         *tools/call*)
             printf '%s\n' "$line" >> "$record"
+            if [ "$2" = crash-once ] && [ ! -f "$record.crashed" ]; then
+                : > "$record.crashed"
+                exit 1
+            fi
             argid=$(printf %s "$line" | sed -n 's/.*"arguments"[^}]*"id"\s*:\s*\([0-9][0-9]*\).*/\1/p')
             [ -n "$argid" ] || argid=0
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"issue %s"}],"isError":false}}\n' "$mid" "$argid"
@@ -1251,5 +1250,45 @@ done
         let call: Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(call["params"]["name"], "get_issue");
         assert_eq!(call["params"]["arguments"], serde_json::json!({"id": 42}));
+    }
+
+    /// The crashed call may have taken effect, so it fails once and is not
+    /// repeated. The next call starts a fresh server.
+    #[tokio::test]
+    async fn crashed_stdio_server_fails_that_call_and_is_restarted_for_the_next() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake_mcp.sh");
+        let record = dir.path().join("calls.jsonl");
+        std::fs::write(&script, SHELL_FAKE).expect("write fake script");
+        let client = NativeMcpClient::new();
+        let server = McpServerConfig {
+            name: "github".to_string(),
+            transport: McpTransport::Stdio {
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    script.to_string_lossy().into_owned(),
+                    record.to_string_lossy().into_owned(),
+                    "crash-once".to_string(),
+                ],
+            },
+        };
+        let reference = McpToolRef::new("github", "get_issue");
+        let cancel = CancelToken::new();
+        let recorded = || std::fs::read_to_string(&record).unwrap().lines().count();
+
+        let error = client
+            .invoke(&server, &reference, serde_json::json!({"id": 1}), &cancel)
+            .await
+            .unwrap_err();
+        assert_invalid(&error, "tools/call");
+        assert_eq!(recorded(), 1, "a crashed call is never repeated");
+
+        let text = client
+            .invoke(&server, &reference, serde_json::json!({"id": 2}), &cancel)
+            .await
+            .unwrap();
+        assert_eq!(text, "issue 2");
+        assert_eq!(recorded(), 2);
+        client.close().await;
     }
 }

@@ -6,9 +6,9 @@ special-cases their names or colors.
 
 | Family | Repository | Commit | Upstream paths | Bundled file |
 | --- | --- | --- | --- | --- |
-| Catppuccin | https://github.com/catppuccin/palette | `07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd` | `palette.json` (`latte`, `frappe`, `macchiato`, `mocha`) | `bundled/ui/themes/catppuccin.lua` |
-| Tokyo Night | https://github.com/folke/tokyonight.nvim | `590951094a8f0b422b17c45788500fd719de86aa` | `lua/tokyonight/colors/{night,storm,moon,day}.lua`, `util.lua`, `extras/opencode/tokyonight_day.json` | `bundled/ui/themes/tokyo-night.lua` |
-| Rosé Pine | https://github.com/rose-pine/palette | `92af52b465ab6e47437aca223c9b8d3009a2023b` | `palette.json` (`main`, `moon`, `dawn`) | `bundled/ui/themes/rose-pine.lua` |
+| Catppuccin | https://github.com/catppuccin/palette | `07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd` | `palette.json` (`latte`, `frappe`, `macchiato`, `mocha`) | `plugins/themes/catppuccin.lua` |
+| Tokyo Night | https://github.com/folke/tokyonight.nvim | `590951094a8f0b422b17c45788500fd719de86aa` | `lua/tokyonight/colors/{night,storm,moon,day}.lua`, `util.lua`, `extras/opencode/tokyonight_day.json` | `plugins/themes/tokyo-night.lua` |
+| Rosé Pine | https://github.com/rose-pine/palette | `92af52b465ab6e47437aca223c9b8d3009a2023b` | `palette.json` (`main`, `moon`, `dawn`) | `plugins/themes/rose-pine.lua` |
 
 ## Modifications
 

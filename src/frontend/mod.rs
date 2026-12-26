@@ -8,13 +8,17 @@
 pub mod clock;
 pub mod composer;
 pub mod core;
+pub mod external_editor;
 pub mod input;
 #[path = "loop.rs"]
 pub mod loop_;
+pub mod native;
 pub mod picker;
 pub mod render;
 pub mod session_port;
+pub mod spacing;
 pub mod styled;
+pub mod terminal_modes;
 pub mod theme;
 pub mod tool_presentation;
 pub mod ui;
@@ -23,7 +27,7 @@ pub mod views;
 pub mod writer;
 
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use core::{Effect, PagePurpose, PageToken, TerminalCore, ViewerState};
+pub use core::{Effect, PagePurpose, PageToken, TerminalCore};
 pub use input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
 pub use loop_::{LoopConfig, run_terminal};
 pub use picker::{

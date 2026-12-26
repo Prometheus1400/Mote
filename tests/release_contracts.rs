@@ -19,7 +19,7 @@
 //! Every leg also carries a deliberately broken plugin (registers a
 //! view + tool, then errors in `setup`): its registrations must be
 //! rolled back, a setup diagnostic must name it, and the good
-//! plugin plus the bundled `bundled.status` widget (spinner +
+//! plugin plus the bundled `mote.ui.status` widget (spinner +
 //! queue views) must be unaffected.
 
 #[allow(dead_code)]
@@ -45,7 +45,7 @@ use mote::contracts::{
     CancelToken, Entry, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Observe,
     Outcome, Pending, Preview, Record, RecordData, Reply, Request, Status, Stop, TurnId,
 };
-use mote::extensions::assets::{ASSET_STATUS_VIEW, BUNDLED_PRESET_MODULES, BundledSources};
+use mote::extensions::assets::{ASSET_UI_STATUS, BundledSources, EMBEDDED_MODULES};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
@@ -161,7 +161,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { name = "mote.ui.status" }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -226,8 +226,8 @@ fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
     for id in ["spinner", "queue"] {
         let view = views
             .iter()
-            .find(|v| v.owner == "bundled.status" && v.view_id == id)
-            .unwrap_or_else(|| panic!("bundled.status view '{id}' registered: {views:?}"));
+            .find(|v| v.owner == "mote.ui.status" && v.view_id == id)
+            .unwrap_or_else(|| panic!("mote.ui.status view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
         assert!(!view.focusable, "{view:?}");
     }
@@ -627,6 +627,7 @@ fn idle_composer_frame(lines: &[String]) -> bool {
         line == "> \u{258c}"
             || line == "\u{203a} \u{258c} Write a message\u{2026}"
             || line == "\u{258f} Write a message\u{2026}"
+            || line == "\u{258c} Write a message\u{2026}"
     });
     let spinner_active = lines
         .iter()
@@ -939,7 +940,7 @@ fn bundled_memory_modules_are_present_in_embedded_and_selected_sources() {
         "bundled.memory.policy",
         "bundled.memory.ledger",
     ] {
-        let asset = BUNDLED_PRESET_MODULES
+        let asset = EMBEDDED_MODULES
             .iter()
             .find(|asset| asset.owner == owner)
             .unwrap_or_else(|| panic!("embedded asset exists: {owner}"));
@@ -961,14 +962,14 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     );
 
     let dir = TempDir::new().unwrap();
-    let status_path = dir.path().join("ui/status.lua");
+    let status_path = dir.path().join("plugins/ui/status/init.lua");
     std::fs::create_dir_all(status_path.parent().unwrap()).unwrap();
 
     let write_edited = |label: &str| {
-        let edited = ASSET_STATUS_VIEW
+        let edited = ASSET_UI_STATUS
             .embedded
             .replace("\"working\"", &format!("\"{label}\""));
-        assert_ne!(edited, ASSET_STATUS_VIEW.embedded, "edit marker applied");
+        assert_ne!(edited, ASSET_UI_STATUS.embedded, "edit marker applied");
         std::fs::write(&status_path, &edited).unwrap();
     };
 
@@ -977,7 +978,7 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     for label in ["edited-working", "edited-again"] {
         write_edited(label);
         let disk = BundledSources::with_disk_root(dir.path());
-        let source = disk.source_for("bundled.status").unwrap();
+        let source = disk.source_for("mote.ui.status").unwrap();
         assert!(
             source.contains(&format!("\"{label}\"")),
             "disk source edited"
@@ -986,19 +987,19 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
             !source.contains("\"working\""),
             "disk source no longer carries the embedded label"
         );
-        let loaded = mote::extensions::host::load(None, disk.specs_for(&["bundled.status"]))
+        let loaded = mote::extensions::host::load(None, disk.specs_for(&["mote.ui.status"]))
             .await
             .unwrap();
         assert!(
             loaded
                 .view_registrations()
                 .iter()
-                .any(|v| v.owner == "bundled.status" && v.view_id == "spinner"),
+                .any(|v| v.owner == "mote.ui.status" && v.view_id == "spinner"),
             "edited asset still registers its views"
         );
         let snapshot = loaded
             .refresh_view(
-                "bundled.status",
+                "mote.ui.status",
                 "spinner",
                 vec![json!({"data": {"active": true, "frame": 0}})],
                 None,
@@ -1022,15 +1023,15 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     // build profile: the baked copy renders.
     let embedded = BundledSources::embedded_only();
     assert_eq!(
-        embedded.source_for("bundled.status").unwrap(),
-        ASSET_STATUS_VIEW.embedded
+        embedded.source_for("mote.ui.status").unwrap(),
+        ASSET_UI_STATUS.embedded
     );
-    let loaded = mote::extensions::host::load(None, embedded.specs_for(&["bundled.status"]))
+    let loaded = mote::extensions::host::load(None, embedded.specs_for(&["mote.ui.status"]))
         .await
         .unwrap();
     let snapshot = loaded
         .refresh_view(
-            "bundled.status",
+            "mote.ui.status",
             "spinner",
             vec![json!({"data": {"active": true, "frame": 0}})],
             None,

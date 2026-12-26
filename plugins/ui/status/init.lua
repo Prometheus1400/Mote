@@ -1,5 +1,5 @@
 -- Bundled working indicator and queue preview (Phase 6B,
--- decisions 0025/0048/0049). Owner: bundled.status.
+-- decisions 0025/0048/0049). Owner: mote.ui.status.
 --
 -- Two ordinary widgets above the composer, registered through the
 -- same public Lua API as any third-party view; users can reorder,
@@ -57,7 +57,8 @@ local function render_spinner(arg)
 	end
 	local frame = tonumber(data.frame) or 0
 	local glyph = FRAMES[(frame % #FRAMES) + 1]
-	local line = glyph .. " " .. (tostring(data.label or "working"))
+	local label = type(data.label) == "string" and data.label or "working"
+	local line = glyph .. " " .. label
 	if tonumber(data.step) and data.step > 0 then
 		line = line .. " · step " .. tostring(data.step)
 	end
@@ -78,13 +79,16 @@ local function render_queue(arg)
 	---@type string[]
 	local lines = {}
 	for index, text in ipairs(pending) do
-		lines[#lines + 1] = "⧗ " .. tostring(index) .. ". " .. tostring(text):gsub("\n", " ")
+		lines[#lines + 1] = "⧗ " .. tostring(index) .. ". " .. (type(text) == "string" and text or ""):gsub("\n", " ")
 	end
 	return { lines = lines }
 end
 
 return {
-	setup = function()
+	-- Runs as a plugin of its own or from a preset, which passes its own
+	-- `mote` so the widgets belong to that preset.
+	setup = function(_, host)
+		local mote = host or mote
 		---@type MoteViewSpec
 		local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
 		---@type MoteViewSpec

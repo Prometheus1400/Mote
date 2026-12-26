@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-17
 Decision maker: Kaleb
 
+Partly superseded by [0086](0086-required-components-and-plugins.md): the working indicator and queue preview are no longer default widgets. They are an opt-in `mote.ui.status` plugin.
+
 ## Context
 
 A user may want queued input next to the draft or a custom progress view in place of the working indicator. Reserving fixed rows for those views would prevent the [layout extension](0024-widget-ordering.md) from arranging them alongside other widgets. The [local Pi layout](../research/references/ui-layout.md#local-pi-extensions) illustrates both needs.

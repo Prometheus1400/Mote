@@ -70,7 +70,7 @@ use crate::contracts::{
     ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
-use crate::extensions::{RoleChoice, resolve_role};
+use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
@@ -277,6 +277,23 @@ impl Loaded {
             components.push(default.component.clone());
         }
         components
+    }
+
+    /// How one tool asked to be labelled. An explicit
+    /// `mote.register_tool_display` wins, then the hint declared by the
+    /// selected owner of the tool. `None` leaves presentation to inference
+    /// from the recorded call.
+    pub fn tool_display(&self, name: &str) -> Option<ToolDisplay> {
+        let displays = self.shared.tool_displays.lock().unwrap();
+        let selected_owner = self.selected(&format!("tool.{name}"));
+        displays
+            .iter()
+            .filter(|entry| entry.name == name)
+            .filter(|entry| {
+                entry.explicit || selected_owner.is_none_or(|owner| owner == entry.owner)
+            })
+            .max_by_key(|entry| (entry.explicit, entry.rank, entry.order))
+            .map(|entry| entry.display.clone())
     }
 
     /// Committed `mote.register_command` registrations (live: commands
@@ -844,6 +861,7 @@ struct PendingRegs {
     tool_filters: Vec<Value>,
     tool_defs: Vec<(String, String, Availability)>,
     tool_detail_defaults: Vec<(String, Value, UiRank)>,
+    tool_displays: Vec<(String, ToolDisplay, bool, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
     views: Vec<(String, String, bool, Value)>,
@@ -867,7 +885,7 @@ struct PendingRegs {
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 8] = [
+const UI_SURFACES: [&str; 9] = [
     "composer",
     "messages",
     "tools",
@@ -876,6 +894,7 @@ const UI_SURFACES: [&str; 8] = [
     "status",
     "picker",
     "markdown",
+    "transcript",
 ];
 
 const UI_HELPER_MAX_WIDTH: usize = u16::MAX as usize;
@@ -1081,6 +1100,81 @@ struct ToolDetailDefault {
     order: u64,
 }
 
+/// How a tool wants its calls labelled, whatever preset draws them. Every
+/// field is optional; presets infer the rest from the recorded call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolDisplay {
+    /// Shown instead of the registered tool name.
+    pub label: Option<String>,
+    /// A known kind (`read`, `edit`, `write`, `shell`, `codemode`) whose
+    /// presentation fits this tool.
+    pub kind: Option<String>,
+    /// Name of the argument that identifies a call.
+    pub argument: Option<String>,
+}
+
+struct ToolDisplayEntry {
+    owner: String,
+    name: String,
+    display: ToolDisplay,
+    explicit: bool,
+    rank: UiRank,
+    order: u64,
+}
+
+const TOOL_DISPLAY_KINDS: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
+
+fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay> {
+    let Value::Table(table) = value else {
+        return Err(runtime_err(format!(
+            "{api}: display must be a table, got {}",
+            value.type_name()
+        )));
+    };
+    for pair in table.pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        let known = matches!(&key, Value::String(name)
+            if ["label", "kind", "argument"].iter().any(|field| name.as_bytes() == field.as_bytes()));
+        if !known {
+            let shown = match &key {
+                Value::String(name) => name
+                    .to_str()
+                    .map(|text| text.to_string())
+                    .unwrap_or_default(),
+                other => other.type_name().to_string(),
+            };
+            return Err(runtime_err(format!(
+                "{api}: display.{shown} is not a known field; display accepts label, kind and argument"
+            )));
+        }
+    }
+    let field = |name: &str| -> mlua::Result<Option<String>> {
+        match table.get::<Value>(name)? {
+            Value::Nil => Ok(None),
+            Value::String(text) if !text.to_str()?.trim().is_empty() => {
+                Ok(Some(text.to_str()?.to_string()))
+            }
+            _ => Err(runtime_err(format!(
+                "{api}: display.{name} must be a non-empty string"
+            ))),
+        }
+    };
+    let display = ToolDisplay {
+        label: field("label")?,
+        kind: field("kind")?,
+        argument: field("argument")?,
+    };
+    if let Some(kind) = &display.kind
+        && !TOOL_DISPLAY_KINDS.contains(&kind.as_str())
+    {
+        return Err(runtime_err(format!(
+            "{api}: display.kind must be one of {}",
+            TOOL_DISPLAY_KINDS.join(", ")
+        )));
+    }
+    Ok(display)
+}
+
 fn tool_detail_ui_key(name: &str) -> String {
     format!("tool_detail:{name}")
 }
@@ -1135,6 +1229,7 @@ struct Shared {
     tool_filters: Mutex<Vec<ToolFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
     tool_detail_defaults: Mutex<Vec<ToolDetailDefault>>,
+    tool_displays: Mutex<Vec<ToolDisplayEntry>>,
     themes: Mutex<BTreeMap<String, ThemeRegistration>>,
     ui: Mutex<BTreeMap<String, UiSelection>>,
     selected_theme: Mutex<Option<String>>,
@@ -1181,6 +1276,7 @@ impl Shared {
             tool_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
             tool_detail_defaults: Mutex::new(Vec::new()),
+            tool_displays: Mutex::new(Vec::new()),
             themes: Mutex::new(BTreeMap::new()),
             ui: Mutex::new(BTreeMap::new()),
             selected_theme: Mutex::new(None),
@@ -1295,6 +1391,21 @@ impl Shared {
                     owner: owner.to_string(),
                     export,
                 },
+                rank,
+                order,
+            });
+        }
+        for (name, display, explicit, rank) in pending.tool_displays {
+            let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut displays = self.tool_displays.lock().unwrap();
+            displays.retain(|entry| {
+                !(entry.owner == owner && entry.name == name && entry.explicit == explicit)
+            });
+            displays.push(ToolDisplayEntry {
+                owner: owner.to_string(),
+                name,
+                display,
+                explicit,
                 rank,
                 order,
             });
@@ -1471,7 +1582,7 @@ impl Shared {
     /// earlier bundled registration during a reload. Repeated registration
     /// by the same owner replaces that owner's prior definition.
     fn may_replace(existing_owner: &str, new_owner: &str) -> bool {
-        existing_owner == new_owner || existing_owner.starts_with("bundled.")
+        existing_owner == new_owner || assets::is_embedded_owner(existing_owner)
     }
 
     /// Queue one refresh, coalesced per (owner, view): repeat
@@ -1789,6 +1900,24 @@ impl PluginCtx {
                     &self.owner,
                     PendingRegs {
                         tool_detail_defaults: vec![registration],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_tool_display(&self, name: String, display: ToolDisplay, explicit: bool) {
+        let registration = (name, display, explicit, self.ui_rank);
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.tool_displays.push(registration),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        tool_displays: vec![registration],
                         ..PendingRegs::default()
                     },
                 );
@@ -2626,9 +2755,24 @@ fn make_mote_table(
     {
         let c = ctx.clone();
         mote.raw_set(
+            "register_tool_display",
+            lua.create_function(move |_lua, (name, value): (String, Value)| {
+                if name.trim().is_empty() {
+                    return Err(runtime_err("register_tool_display: name must not be empty"));
+                }
+                let display = tool_display_from_value(&value, "register_tool_display")?;
+                c.add_tool_display(name, display, true);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
             "register_tool",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
+                let mut display = None;
                 let (name, func, schema, availability) = match values.as_slice() {
                     [Value::String(name), Value::Function(func)] => (
                         name.to_str()?.to_string(),
@@ -2670,6 +2814,9 @@ fn make_mote_table(
                             }
                             None => Availability::Everywhere,
                         };
+                        if let Some(value) = table.get::<Option<Value>>("display")? {
+                            display = Some(tool_display_from_value(&value, "register_tool")?);
+                        }
                         (name, func, schema, availability)
                     }
                     _ => {
@@ -2678,6 +2825,9 @@ fn make_mote_table(
                         ));
                     }
                 };
+                if let Some(display) = display {
+                    c.add_tool_display(name.clone(), display, false);
+                }
                 c.add_export(format!("tool.{name}"), Value::Function(func));
                 c.add_tool_def(name.clone(), schema, availability);
                 c.add_candidate(format!("tool.{name}"));
@@ -4779,14 +4929,59 @@ pub async fn load_with_home(
     load_inner(init, bundled, Some(home)).await
 }
 
-fn is_bundled_preset_module(owner: &str) -> bool {
-    crate::extensions::assets::BUNDLED_PRESET_MODULES
+fn is_embedded_module(owner: &str) -> bool {
+    assets::EMBEDDED_MODULES
         .iter()
         .any(|module| module.owner == owner)
 }
 
-fn is_opt_in_bundled_owner(owner: &str) -> bool {
-    owner == crate::extensions::assets::ASSET_MEMORY.owner
+/// Whether an embedded extension waits for `init.lua` to name it. A caller
+/// that supplies a single extension wants it running, except the memory
+/// strategy, which always needs an explicit choice.
+fn is_opt_in(owner: &str, supplied: &[(String, String)]) -> bool {
+    if assets::load_policy(owner) != Some(assets::Load::OptIn) {
+        return false;
+    }
+    let sole = |family: &[&str]| {
+        supplied
+            .iter()
+            .filter(|(candidate, _)| family.contains(&candidate.as_str()))
+            .count()
+            == 1
+    };
+    if assets::UI_PRESETS.contains(&owner) {
+        return !sole(assets::UI_PRESETS);
+    }
+    let presets_supplied = supplied
+        .iter()
+        .any(|(candidate, _)| assets::UI_PRESETS.contains(&candidate.as_str()));
+    owner == assets::ASSET_MEMORY.owner || presets_supplied
+}
+
+/// Presets are complete looks, so at most one runs. Several enabled at once
+/// is a conflict that load order must not settle (decision 0042): report it
+/// and keep Mote's own look.
+fn select_ui_preset(specs: &mut [Spec], shared: &Shared) {
+    let is_preset =
+        |spec: &Spec| spec.inline.is_none() && assets::UI_PRESETS.contains(&spec.owner.as_str());
+    let enabled: Vec<String> = specs
+        .iter()
+        .filter(|spec| spec.enabled && is_preset(spec))
+        .map(|spec| spec.owner.clone())
+        .collect();
+    if enabled.len() < 2 {
+        return;
+    }
+    shared.diagnostic(
+        Some(INIT_OWNER),
+        format!(
+            "several UI presets are enabled ({}); keep one of them",
+            enabled.join(", ")
+        ),
+    );
+    for spec in specs.iter_mut().filter(|spec| is_preset(spec)) {
+        spec.enabled = false;
+    }
 }
 
 async fn load_inner(
@@ -4814,7 +5009,7 @@ async fn load_inner(
     let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
     let bundled_names: BTreeSet<String> = bundled
         .iter()
-        .filter(|(owner, _)| !is_bundled_preset_module(owner) && !is_opt_in_bundled_owner(owner))
+        .filter(|(owner, _)| !is_embedded_module(owner) && !is_opt_in(owner, &bundled))
         .map(|(owner, _)| owner.clone())
         .collect();
 
@@ -4827,7 +5022,7 @@ async fn load_inner(
 
     let mut specs: Vec<Spec> = Vec::new();
     for (owner, source) in &bundled {
-        if is_bundled_preset_module(owner) {
+        if is_embedded_module(owner) {
             continue;
         }
         if spec_index(&specs, owner).is_none() {
@@ -4836,7 +5031,7 @@ async fn load_inner(
                 path: None,
                 source: Some(source.clone()),
                 inline: None,
-                enabled: !is_opt_in_bundled_owner(owner),
+                enabled: !is_opt_in(owner, &bundled),
                 opts: json!({}),
             });
         }
@@ -4899,6 +5094,8 @@ async fn load_inner(
             }
         }
     }
+
+    select_ui_preset(&mut specs, &shared);
 
     // --- setup phase: each enabled spec exactly once, transactional ---
     for spec in &specs {
@@ -5138,11 +5335,7 @@ async fn load_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{
-        Appender, DirectModel, EntryData, HistoryView, Outcome, Pos, Status, Tools,
-    };
-    use crate::extensions::{CallbackOutcome, collect_feedback};
-    use std::sync::atomic::AtomicUsize;
+    use crate::contracts::{Appender, DirectModel, HistoryView, Outcome, Pos, Status, Tools};
     use tokio::sync::{Barrier, oneshot};
 
     // ---- deterministic offline fakes (scripted services only) ----
@@ -5184,7 +5377,7 @@ mote.register_export("api_probe", {
            and has(mote.register_tool_detail)
            and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
            and has(mote.register_ui_status) and has(mote.register_ui_picker)
-           and has(mote.register_ui_markdown)
+           and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
            and has(mote.register_check) and has(mote.register_tool_check)
            and has(mote.register_command) and has(mote.register_editor)
            and has(mote.register_autocomplete_contributor)
@@ -5772,9 +5965,9 @@ return {{
     #[tokio::test]
     async fn bundled_preset_modules_are_requireable_without_becoming_specs() {
         let mut sources = bundled(&[(
-            "bundled.preset.default",
+            "mote.ui.quiet",
             r#"return { setup = function()
-                local tools = require("bundled.preset.default.tools")
+                local tools = require("mote.ui.quiet.tools")
                 mote.register_export("preset-module-probe", {
                     read = function() return tools.value end,
                 })
@@ -5782,26 +5975,17 @@ return {{
         )]);
         sources.extend([
             (
-                "bundled.preset.default.tools".into(),
+                "mote.ui.quiet.tools".into(),
                 r#"return { value = "tools" }"#.into(),
             ),
-            (
-                "bundled.preset.default.summaries".into(),
-                r#"return {}"#.into(),
-            ),
-            (
-                "bundled.preset.default.previews".into(),
-                r#"return {}"#.into(),
-            ),
-            (
-                "bundled.preset.default.startup".into(),
-                r#"return {}"#.into(),
-            ),
+            ("mote.ui.quiet.summaries".into(), r#"return {}"#.into()),
+            ("mote.ui.quiet.previews".into(), r#"return {}"#.into()),
+            ("mote.ui.quiet.startup".into(), r#"return {}"#.into()),
         ]);
         let loaded = load(None, sources).await.unwrap();
         let probe = call_ok(
             &loaded,
-            "bundled.preset.default",
+            "mote.ui.quiet",
             "preset-module-probe.read",
             CallbackKind::Export,
             vec![],
@@ -6102,53 +6286,6 @@ return {{
         assert_eq!(probe["relative_loaded"], json!(false));
     }
 
-    #[tokio::test]
-    async fn failed_setup_is_transactional() {
-        let loaded = load(
-            None,
-            bundled(&[
-                (
-                    "bad",
-                    r#"
-return {
-    setup = function()
-        mote.register_export("x", { v = function() return "partial" end })
-        mote.on("evt", function() end)
-        error("boom")
-    end,
-}
-"#,
-                ),
-                (
-                    "good",
-                    r#"return { setup = function() mote.register_export("y", { v = function() return "ok" end }) end }"#,
-                ),
-            ]),
-        )
-        .await
-        .unwrap();
-        assert!(
-            loaded
-                .diagnostics
-                .iter()
-                .any(|d| d.owner.as_deref() == Some("bad") && d.message.contains("boom"))
-        );
-        // Partial registrations from the failed owner are gone.
-        assert!(loaded.exports_of("bad").is_empty());
-        assert!(
-            loaded
-                .host
-                .invoke(req(&loaded, "bad", "x.v", CallbackKind::Export, vec![]))
-                .await
-                .is_err()
-        );
-        // Other owners continue loading.
-        assert_eq!(
-            call_ok(&loaded, "good", "y.v", CallbackKind::Export, vec![]).await,
-            json!("ok")
-        );
-    }
-
     const CONTEXT_PLUGIN: &str = r#"
 return {
     setup = function()
@@ -6290,107 +6427,6 @@ return {}
                 .iter()
                 .any(|d| d.message.contains("ghost-tool") && d.message.contains("tool.read"))
         );
-    }
-
-    #[tokio::test]
-    async fn tool_roles_retain_native_builtin_when_competing() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool_plugin = |tag: &str| {
-            format!(
-                r#"return {{ setup = function() mote.register_tool("read", function() return "{tag}" end) end }}"#
-            )
-        };
-        write_file(dir.path(), "reader-a.lua", &tool_plugin("a"));
-        write_file(dir.path(), "reader-b.lua", &tool_plugin("b"));
-        // Two user candidates for a native tool: warn, retain native
-        // (no Lua owner selected).
-        let init = write_file(
-            dir.path(),
-            "init.lua",
-            r#"return { { "./reader-a.lua" }, { "./reader-b.lua" } }"#,
-        );
-        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.read"), None);
-        assert!(
-            loaded
-                .diagnostics
-                .iter()
-                .any(|d| d.message.contains("tool.read")
-                    && d.message.contains("./reader-a.lua")
-                    && d.message.contains("./reader-b.lua"))
-        );
-        // A sole user candidate for a native tool wins automatically.
-        let init_one = write_file(
-            dir.path(),
-            "init-one.lua",
-            r#"return { { "./reader-a.lua" } }"#,
-        );
-        let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.read"), Some("./reader-a.lua"));
-    }
-
-    #[tokio::test]
-    async fn write_and_shell_are_native_baselines_independently_replaceable() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool_plugin = |name: &str, tag: &str| {
-            format!(
-                r#"return {{ setup = function() mote.register_tool("{name}", function() return "{tag}" end) end }}"#
-            )
-        };
-        for (file, name) in [
-            ("writer-a.lua", "write"),
-            ("writer-b.lua", "write"),
-            ("shell-a.lua", "shell"),
-            ("shell-b.lua", "shell"),
-        ] {
-            write_file(dir.path(), file, &tool_plugin(name, "x"));
-        }
-        // Two competing candidates each for `write` and `shell`:
-        // the native baseline is retained for both roles, with a
-        // diagnostic naming the native tool (not "activating none").
-        let init = write_file(
-            dir.path(),
-            "init-competing.lua",
-            r#"return { { "./writer-a.lua" }, { "./writer-b.lua" }, { "./shell-a.lua" }, { "./shell-b.lua" } }"#,
-        );
-        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
-        for role in ["tool.write", "tool.shell"] {
-            assert_eq!(loaded.selected(role), None, "{role}");
-            let diagnostic = loaded
-                .diagnostics
-                .iter()
-                .find(|d| d.message.contains(role))
-                .expect("native retention diagnostic");
-            assert!(
-                diagnostic
-                    .message
-                    .contains("keeping the native built-in tool"),
-                "{role}: {}",
-                diagnostic.message
-            );
-        }
-        // A sole candidate replaces exactly its own native default;
-        // the other native tools stay native (unselected).
-        let init_write = write_file(
-            dir.path(),
-            "init-write.lua",
-            r#"return { { "./writer-a.lua" } }"#,
-        );
-        let loaded = load(Some(&init_write), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.write"), Some("./writer-a.lua"));
-        for role in ["tool.read", "tool.edit", "tool.shell"] {
-            assert_eq!(loaded.selected(role), None, "{role}");
-        }
-        let init_shell = write_file(
-            dir.path(),
-            "init-shell.lua",
-            r#"return { { "./shell-a.lua" } }"#,
-        );
-        let loaded = load(Some(&init_shell), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.shell"), Some("./shell-a.lua"));
-        for role in ["tool.read", "tool.edit", "tool.write"] {
-            assert_eq!(loaded.selected(role), None, "{role}");
-        }
     }
 
     #[tokio::test]
@@ -6721,41 +6757,6 @@ return {}
     }
 
     #[tokio::test]
-    async fn codemode_is_native_baseline_for_resolution() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool_plugin = |tag: &str| {
-            format!(
-                r#"return {{ setup = function() mote.register_tool("codemode", function() return "{tag}" end) end }}"#
-            )
-        };
-        write_file(dir.path(), "mode-a.lua", &tool_plugin("a"));
-        write_file(dir.path(), "mode-b.lua", &tool_plugin("b"));
-        // Two competing candidates: the native codemode baseline is
-        // retained (no Lua owner selected), like the other natives.
-        let init = write_file(
-            dir.path(),
-            "init-mode.lua",
-            r#"return { { "./mode-a.lua" }, { "./mode-b.lua" } }"#,
-        );
-        let loaded = load(Some(&init), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.codemode"), None);
-        assert!(loaded.diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.contains("tool.codemode")
-                && diagnostic
-                    .message
-                    .contains("keeping the native built-in tool")
-        }));
-        // A sole candidate replaces the native baseline.
-        let init_one = write_file(
-            dir.path(),
-            "init-mode-one.lua",
-            r#"return { { "./mode-a.lua" } }"#,
-        );
-        let loaded = load(Some(&init_one), bundled(&[])).await.unwrap();
-        assert_eq!(loaded.selected("tool.codemode"), Some("./mode-a.lua"));
-    }
-
-    #[tokio::test]
     async fn table_tool_schema_serialization_is_recursively_sorted() {
         let loaded = load(
             None,
@@ -6932,6 +6933,52 @@ return {
     }
 
     #[tokio::test]
+    async fn native_tools_survive_competing_plugins_and_yield_to_a_sole_one() {
+        // Spelled out: looping over the constant would not notice a lost name.
+        let native = ["read", "edit", "write", "shell", "codemode"];
+        for name in native {
+            let dir = tempfile::tempdir().unwrap();
+            let role = format!("tool.{name}");
+            let source = format!(
+                r#"return {{ setup = function() mote.register_tool("{name}", function() return "x" end) end }}"#
+            );
+            write_file(dir.path(), "a.lua", &source);
+            write_file(dir.path(), "b.lua", &source);
+            let both = write_file(
+                dir.path(),
+                "both.lua",
+                r#"return { { "./a.lua" }, { "./b.lua" } }"#,
+            );
+            let loaded = load(Some(&both), bundled(&[])).await.unwrap();
+            assert_eq!(loaded.selected(&role), None, "{role}");
+            assert!(
+                loaded.diagnostics.iter().any(|d| {
+                    [
+                        role.as_str(),
+                        "./a.lua",
+                        "./b.lua",
+                        "keeping the native built-in tool",
+                    ]
+                    .iter()
+                    .all(|part| d.message.contains(part))
+                }),
+                "{role}: {:?}",
+                loaded.diagnostics
+            );
+            // A sole candidate replaces its own tool and no other.
+            let one = write_file(dir.path(), "one.lua", r#"return { { "./a.lua" } }"#);
+            let loaded = load(Some(&one), bundled(&[])).await.unwrap();
+            for other in native {
+                assert_eq!(
+                    loaded.selected(&format!("tool.{other}")),
+                    (other == name).then_some("./a.lua"),
+                    "{name} plugin, {other} role"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn no_event_delivery_before_yield() {
         let (appender, entries) = FakeAppender::new();
         let (signal_tx, signal_rx) = oneshot::channel();
@@ -6945,9 +6992,9 @@ return {
 local seen = 0
 return {
     setup = function()
-        mote.on("ping", function(_payload)
+        mote.on("ping", function(payload)
             seen = seen + 1
-            mote.history.record_extension("pinged", {})
+            mote.history.record_extension("pinged", payload)
         end)
         mote.register_export("state", { seen = function() return seen end })
     end,
@@ -6961,7 +7008,7 @@ return {
     setup = function()
         mote.register_export("pub", {
             fire_and_peek = function()
-                mote.emit("ping", {})
+                mote.emit("ping", { n = 5 })
                 local state = mote.extensions.get("listener", "state.seen")
                 return state()
             end,
@@ -6995,7 +7042,14 @@ return {
             .await
             .expect("listener should run after publisher returns")
             .unwrap();
-        assert_eq!(entries.lock().unwrap().len(), 1);
+        assert_eq!(
+            *entries.lock().unwrap(),
+            [Entry::Extension(ExtensionEntry {
+                owner: "listener".into(),
+                kind: "pinged".into(),
+                payload: json!({"n": 5}),
+            })]
+        );
         assert_eq!(
             call_ok(
                 &loaded,
@@ -7177,80 +7231,6 @@ return {
             .await,
             json!(7)
         );
-    }
-
-    #[tokio::test]
-    async fn events_delivered_after_return() {
-        let (appender, entries) = FakeAppender::new();
-        let (signal_tx, signal_rx) = oneshot::channel();
-        *appender.signal.lock().unwrap() = Some(signal_tx);
-        let loaded = load(
-            None,
-            bundled(&[
-                (
-                    "listener",
-                    r#"
-return {
-    setup = function()
-        mote.on("ping", function(payload)
-            mote.history.record_extension("pinged", payload)
-        end)
-    end,
-}
-"#,
-                ),
-                (
-                    "publisher",
-                    r#"
-return {
-    setup = function()
-        mote.register_export("pub", {
-            fire = function()
-                mote.emit("ping", { n = 5 })
-                return "fired"
-            end,
-        })
-    end,
-}
-"#,
-                ),
-            ]),
-        )
-        .await
-        .unwrap();
-        let services = {
-            let mut services = HostServices::new(
-                loaded.host.generation(),
-                loaded.host.cancel_token(),
-                Arc::new(CharEstimator),
-            );
-            services.appender = Some(appender.clone());
-            services
-        };
-        let invoke = InvokeRequest::new(
-            loaded.host.generation(),
-            loaded.host.cancel_token(),
-            "publisher",
-            "pub.fire",
-            CallbackKind::Export,
-            vec![],
-        )
-        .with_services(services);
-        assert_eq!(loaded.host.invoke(invoke).await.unwrap(), json!("fired"));
-        tokio::time::timeout(std::time::Duration::from_secs(10), signal_rx)
-            .await
-            .expect("listener should run after publisher returns")
-            .unwrap();
-        let recorded = entries.lock().unwrap().clone();
-        assert_eq!(recorded.len(), 1);
-        match &recorded[0] {
-            Entry::Extension(ext) => {
-                assert_eq!(ext.owner, "listener");
-                assert_eq!(ext.kind, "pinged");
-                assert_eq!(ext.payload, json!({"n": 5}));
-            }
-            other => panic!("unexpected entry {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -7461,58 +7441,6 @@ return {
     }
 
     #[tokio::test]
-    async fn completion_checks_collect_independently() {
-        let loaded = load(
-            None,
-            bundled(&[
-                (
-                    "checker-a",
-                    r#"return { setup = function() mote.register_check("tests", function() return "add tests" end) end }"#,
-                ),
-                (
-                    "checker-b",
-                    r#"return { setup = function() mote.register_check("lint", function() error("linter down") end) end }"#,
-                ),
-                (
-                    "checker-c",
-                    r#"return { setup = function() mote.register_check("silent", function() return nil end) end }"#,
-                ),
-            ]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(loaded.checks().len(), 3);
-        let mut outcomes = Vec::new();
-        for check in loaded.checks() {
-            let result = loaded
-                .host
-                .invoke(req(
-                    &loaded,
-                    &check.owner,
-                    &check.export,
-                    CallbackKind::CompletionCheck,
-                    vec![json!({"text": "proposal"})],
-                ))
-                .await;
-            outcomes.push(CallbackOutcome {
-                owner: check.owner.clone(),
-                source: check.source.clone(),
-                result: match result {
-                    Ok(value) => Ok(value.as_str().map(str::to_string)),
-                    Err(fault) => Err(format!("{fault:?}")),
-                },
-            });
-        }
-        let batch = collect_feedback(outcomes);
-        assert_eq!(batch.feedback.len(), 1);
-        assert_eq!(batch.feedback[0].owner, "checker-a");
-        assert_eq!(batch.feedback[0].text, "add tests");
-        assert_eq!(batch.failures.len(), 1);
-        assert_eq!(batch.failures[0].owner, "checker-b");
-        assert!(batch.failures[0].message.contains("linter down"));
-    }
-
-    #[tokio::test]
     async fn cancellation_discards_stale_callbacks() {
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -7662,6 +7590,7 @@ return {
                     latest_pos = latest.pos,
                     latest_v = latest.entry.payload.v,
                     count = #records,
+                    first = { records[1].entry.kind, records[1].entry.owner, records[1].entry.entry_kind },
                     second = records[2].entry.text,
                     bounds_count = #bounds,
                     bounds_first = bounds[1],
@@ -7704,6 +7633,7 @@ return {
         assert_eq!(result["latest_pos"], json!(1));
         assert_eq!(result["latest_v"], json!(1));
         assert_eq!(result["count"], json!(2));
+        assert_eq!(result["first"], json!(["extension", "x", "note"]));
         assert_eq!(result["second"], json!("hello"));
         assert_eq!(result["bounds_count"], json!(2));
         assert_eq!(result["bounds_first"], json!(true));
@@ -8008,7 +7938,27 @@ return {
         )
         .await
         .unwrap();
+        assert!(
+            loaded.diagnostics.iter().any(|d| {
+                d.owner.as_deref() == Some("bad-emitter") && d.message.contains("emitter boom")
+            }),
+            "{:?}",
+            loaded.diagnostics
+        );
         assert!(loaded.exports_of("bad-emitter").is_empty());
+        assert!(
+            loaded
+                .host
+                .invoke(req(
+                    &loaded,
+                    "bad-emitter",
+                    "pub.fire",
+                    CallbackKind::Export,
+                    vec![]
+                ))
+                .await
+                .is_err()
+        );
         assert_eq!(
             call_ok(
                 &loaded,
@@ -8461,64 +8411,6 @@ return {
         );
     }
 
-    #[tokio::test]
-    async fn entry_data_shapes_round_trip() {
-        // Sanity anchor for the DTO shapes the host converts: an
-        // extension record produced by a fake view keeps its tagged
-        // entry shape when it crosses into Lua.
-        let view: Arc<dyn HistoryView> = FakeView::new(vec![ext_record(
-            7,
-            "someone",
-            "summary",
-            json!({"covered_through": 6}),
-        )]);
-        let loaded = load(
-            None,
-            bundled(&[(
-                "probe",
-                r#"
-return {
-    setup = function()
-        mote.register_export("probe", {
-            run = function()
-                local records = mote.history.read(1, 100)
-                local entry = records[1].entry
-                return { kind = entry.kind, owner = entry.owner, entry_kind = entry.entry_kind }
-            end,
-        })
-    end,
-}
-"#,
-            )]),
-        )
-        .await
-        .unwrap();
-        let mut services = HostServices::new(
-            loaded.host.generation(),
-            loaded.host.cancel_token(),
-            Arc::new(CharEstimator),
-        );
-        services.history = Some(view);
-        let invoke = InvokeRequest::new(
-            loaded.host.generation(),
-            loaded.host.cancel_token(),
-            "probe",
-            "probe.run",
-            CallbackKind::Export,
-            vec![],
-        )
-        .with_services(services);
-        let result = loaded.host.invoke(invoke).await.unwrap();
-        assert_eq!(result["kind"], json!("extension"));
-        assert_eq!(result["owner"], json!("someone"));
-        assert_eq!(result["entry_kind"], json!("summary"));
-        let _ = EntryData::User {
-            text: String::new(),
-        };
-        let _ = AtomicUsize::new(0);
-        let _ = Pos::default();
-    }
-
     // ---- command registry / dispatch (Phase 3B) ----
 
     fn command_services(
@@ -8563,7 +8455,7 @@ return {
         );
         let loaded = load(
             Some(&init_tools),
-            bundled(&[("bundled.preset.default", bundled_group)]),
+            bundled(&[("mote.ui.quiet", bundled_group)]),
         )
         .await
         .unwrap();
@@ -8580,7 +8472,7 @@ return {
         );
         let loaded = load(
             Some(&init_group),
-            bundled(&[("bundled.preset.default", bundled_group)]),
+            bundled(&[("mote.ui.quiet", bundled_group)]),
         )
         .await
         .unwrap();
@@ -8609,7 +8501,7 @@ return {
 
         let loaded = load(
             None,
-            bundled(&[("bundled.preset.default", group), ("bundled.tools", tools)]),
+            bundled(&[("mote.ui.quiet", group), ("bundled.tools", tools)]),
         )
         .await
         .unwrap();
@@ -8620,7 +8512,7 @@ return {
 
         let loaded = load(
             None,
-            bundled(&[("bundled.tools", tools), ("bundled.preset.default", group)]),
+            bundled(&[("bundled.tools", tools), ("mote.ui.quiet", group)]),
         )
         .await
         .unwrap();
@@ -8628,7 +8520,7 @@ return {
             loaded
                 .ui_component("tool_group")
                 .and_then(|component| component.owner().map(str::to_string)),
-            Some("bundled.preset.default".to_string()),
+            Some("mote.ui.quiet".to_string()),
             "same-tier group registered after tools remains selected"
         );
 
@@ -8730,12 +8622,9 @@ return {
             r#"return { { "./custom-tools.lua" } }"#,
         );
 
-        let first = load(
-            Some(&init),
-            bundled(&[("bundled.preset.default", bundled_group)]),
-        )
-        .await
-        .unwrap();
+        let first = load(Some(&init), bundled(&[("mote.ui.quiet", bundled_group)]))
+            .await
+            .unwrap();
         let selected = first.ui_component("tool_group");
         assert!(
             selected.is_none(),
@@ -8744,16 +8633,13 @@ return {
         drop(first);
 
         write_file(dir.path(), "init.lua", "return {}");
-        let reloaded = load(
-            Some(&init),
-            bundled(&[("bundled.preset.default", bundled_group)]),
-        )
-        .await
-        .unwrap();
+        let reloaded = load(Some(&init), bundled(&[("mote.ui.quiet", bundled_group)]))
+            .await
+            .unwrap();
         let selected = reloaded
             .ui_component("tool_group")
             .expect("bundled group selected");
-        assert_eq!(selected.owner(), Some("bundled.preset.default"));
+        assert_eq!(selected.owner(), Some("mote.ui.quiet"));
         assert_eq!(
             reloaded
                 .invoke_ui_component(&selected, vec![json!({})], None)

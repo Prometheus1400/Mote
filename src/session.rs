@@ -2952,140 +2952,56 @@ mod tests {
         );
     }
 
+    /// A store that acknowledges another position has not saved this record,
+    /// so the held answer must fail instead of completing.
     #[tokio::test]
-    async fn invalid_acknowledgement_does_not_complete_unsaved_answer() {
-        let (store, mut store_rx) = controlled_store();
-        let (session, mut event_rx) = test_session(store);
-
-        let (turn_id, _, turn) = session.submit("first".into()).await.unwrap();
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Accepted(1))
-        );
-        let request = next_append(&mut store_rx).await;
-        request.reply.send(Ok(1)).unwrap();
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Confirmed(1))
-        );
-
-        let entry2 = assistant_call("r1", "read");
-        assert_eq!(turn.record(entry2.clone()).await, Ok(2));
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Accepted(2))
-        );
-        let held_request = next_append(&mut store_rx).await;
-        assert_eq!(
-            held_request.record,
-            Record {
-                pos: 2,
-                entry: entry2
+    async fn wrong_acknowledgement_fails_the_save_and_the_held_answer() {
+        // Position 1 is already confirmed; position 3 is accepted but unsaved.
+        for wrong in [1, 3] {
+            let (store, mut store_rx) = controlled_store();
+            let (session, mut event_rx) = test_session(store);
+            let (turn_id, turn) =
+                submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+            assert_eq!(turn.record(assistant_call("r1", "read")).await, Ok(2));
+            let held_request = next_append(&mut store_rx).await;
+            assert_eq!(held_request.record.pos, 2);
+            assert_eq!(turn.record(answer("done")).await, Ok(3));
+            for pos in [2, 3] {
+                assert_eq!(
+                    next_event(&mut event_rx).await,
+                    (turn_id, Event::Accepted(pos))
+                );
             }
-        );
+            let mut end_fut = turn.end_step(StepEnd::Answer);
+            tokio::select! {
+                biased;
+                res = &mut end_fut => panic!("answer closed before confirmation: {res:?}"),
+                res = turn.check_active() => assert_eq!(res, Ok(())),
+            }
 
-        let answer = Entry::Assistant(Reply {
-            effort: None,
-            replay: None,
+            held_request.reply.send(Ok(wrong)).unwrap();
 
-            usage: None,
-            metadata: None,
-            text: "done".into(),
-            calls: Vec::new(),
-        });
-        assert_eq!(turn.record(answer.clone()).await, Ok(3));
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Accepted(3))
-        );
-
-        let mut end_fut = turn.end_step(StepEnd::Answer);
-        tokio::select! {
-            biased;
-            res = &mut end_fut => panic!("answer closed before confirmation: {res:?}"),
-            res = turn.check_active() => assert_eq!(res, Ok(())),
-        }
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-
-        // Position 3 is accepted but not yet written; acknowledging it here
-        // must not confirm entry 2 or complete the held answer.
-        held_request.reply.send(Ok(3)).unwrap();
-
-        let fault = Fault::Save("store acknowledged position 3 for record 2".into());
-        let end = tokio::time::timeout(WAIT, &mut end_fut)
-            .await
-            .expect("held answer timed out");
-        assert_eq!(end, Err(fault.clone()));
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Failed(fault.clone()))
-        );
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-        assert_eq!(turn.check_active().await, Err(fault.clone()));
-
-        assert_eq!(
-            tokio::time::timeout(WAIT, session.shutdown())
+            let fault = Fault::Save(format!("store acknowledged position {wrong} for record 2"));
+            let end = tokio::time::timeout(WAIT, &mut end_fut)
                 .await
-                .expect("shutdown timed out"),
-            Err(fault)
-        );
-    }
-
-    #[tokio::test]
-    async fn stale_acknowledgement_fails_save() {
-        let (store, mut store_rx) = controlled_store();
-        let (session, mut event_rx) = test_session(store);
-
-        let (turn_id, _, turn) = session.submit("first".into()).await.unwrap();
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Accepted(1))
-        );
-        let request = next_append(&mut store_rx).await;
-        request.reply.send(Ok(1)).unwrap();
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Confirmed(1))
-        );
-
-        let entry2 = assistant_call("r1", "read");
-        assert_eq!(turn.record(entry2.clone()).await, Ok(2));
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Accepted(2))
-        );
-        let held_request = next_append(&mut store_rx).await;
-
-        let mut end_fut = turn.end_step(StepEnd::Answer);
-        tokio::select! {
-            biased;
-            res = &mut end_fut => panic!("answer closed before confirmation: {res:?}"),
-            res = turn.check_active() => assert_eq!(res, Ok(())),
+                .expect("held answer timed out");
+            assert_eq!(end, Err(fault.clone()));
+            assert_eq!(
+                next_event(&mut event_rx).await,
+                (turn_id, Event::Failed(fault.clone()))
+            );
+            assert!(matches!(
+                event_rx.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            assert_eq!(turn.check_active().await, Err(fault.clone()));
+            assert_eq!(
+                tokio::time::timeout(WAIT, session.shutdown())
+                    .await
+                    .expect("shutdown timed out"),
+                Err(fault)
+            );
         }
-
-        held_request.reply.send(Ok(1)).unwrap();
-
-        let fault = Fault::Save("store acknowledged position 1 for record 2".into());
-        let end = tokio::time::timeout(WAIT, &mut end_fut)
-            .await
-            .expect("held answer timed out");
-        assert_eq!(end, Err(fault.clone()));
-        assert_eq!(
-            next_event(&mut event_rx).await,
-            (turn_id, Event::Failed(fault.clone()))
-        );
-        assert_eq!(
-            tokio::time::timeout(WAIT, session.shutdown())
-                .await
-                .expect("shutdown timed out"),
-            Err(fault)
-        );
     }
 
     #[tokio::test]
@@ -4503,6 +4419,147 @@ mod tests {
         assert_eq!(session.shutdown().await, Ok(()));
     }
 
+    /// Steering typed while the final answer streams must not be lost: the
+    /// turn takes it as input and continues instead of completing.
+    #[tokio::test]
+    async fn steering_at_the_answer_boundary_continues_the_turn() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fix it").await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            answer("done"),
+            2,
+        )
+        .await;
+        assert_eq!(
+            session.steer(turn_id, "also the tests".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Continue(3)));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("also the tests".into()));
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+        assert!(
+            session
+                .attach()
+                .await
+                .unwrap()
+                .snapshot
+                .pending_input
+                .is_empty()
+        );
+
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            answer("both"),
+            4,
+        )
+        .await;
+        assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(4))
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// Whatever the loop was about to do, a stopping turn ends interrupted,
+    /// records nothing more and accepts no steering it would then drop.
+    #[tokio::test]
+    async fn stopping_turn_ends_interrupted_at_any_boundary_and_refuses_steering() {
+        let feedback = crate::contracts::Feedback {
+            owner: "reviewer".into(),
+            source: "lint".into(),
+            text: "keep going".into(),
+        };
+        for reason in [
+            StepEnd::Tools,
+            StepEnd::Answer,
+            StepEnd::Workflow(vec![feedback]),
+        ] {
+            let (store, mut store_rx) = controlled_store();
+            let (session, mut event_rx) = test_session(store);
+            let (turn_id, turn) =
+                submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+            assert_eq!(
+                session.steer(turn_id, "before the stop".into()).await,
+                Ok(ControlReply::Queued(turn_id))
+            );
+            assert_eq!(
+                session.cancel(turn_id).await,
+                Ok(ControlReply::Stopping(turn_id))
+            );
+            match session.steer(turn_id, "too late".into()).await {
+                Err(Fault::Invalid(message)) => {
+                    assert!(message.contains("is stopping"), "{message}")
+                }
+                other => panic!("steering must be refused, got {other:?}"),
+            }
+            assert_eq!(turn.end_step(reason).await, Ok(Next::Closed));
+            assert_eq!(
+                next_event(&mut event_rx).await,
+                (turn_id, Event::Interrupted(1))
+            );
+            assert!(matches!(
+                store_rx.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            assert_eq!(session.shutdown().await, Ok(()));
+        }
+    }
+
+    /// Resuming follow-ups while the turn is still stopping takes effect once
+    /// the interruption is final, not before.
+    #[tokio::test]
+    async fn follow_ups_resumed_while_stopping_start_after_the_interruption() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        session.follow_up("later".into()).await.unwrap();
+        session.cancel(turn_id).await.unwrap();
+        assert!(session.resume_follow_ups().await.unwrap().is_none());
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Interrupted(1))
+        );
+        let pending = session
+            .take_next_turn()
+            .await
+            .unwrap()
+            .expect("resumed follow-up starts");
+        assert_eq!((pending.turn, pending.through), (2, 2));
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("later".into()));
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(
+            pending.handle.end_step(StepEnd::Interrupted).await,
+            Ok(Next::Closed)
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
     #[tokio::test]
     async fn follow_up_starts_next_turn_only_after_confirmed_completion() {
         let (store, mut store_rx) = controlled_store();
@@ -4732,6 +4789,12 @@ mod tests {
                 assert!(message.contains("already finishing"), "{message}");
             }
             other => panic!("expected ignored cancellation, got {other:?}"),
+        }
+        match session.steer(turn_id, "one more thing".into()).await {
+            Err(Fault::Invalid(message)) => {
+                assert!(message.contains("already finishing"), "{message}");
+            }
+            other => panic!("expected refused steering, got {other:?}"),
         }
         assert!(!turn.cancel_token().is_cancelled());
         request.reply.send(Ok(2)).unwrap();

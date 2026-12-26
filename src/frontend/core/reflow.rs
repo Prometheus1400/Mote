@@ -4,7 +4,7 @@
 //! the committed streaming source prefix), not from previously wrapped rows.
 //! Reads run newest-to-oldest through the bounded page API and stop at the
 //! source-byte, page and display-row budgets. Older history remains available
-//! through the transcript viewer (`Ctrl-T`), which the leading notice names.
+//! through `/history <n|all>` (or Ctrl+O for expanded output), which the leading notice names.
 //!
 //! The backward newest-tail policy and the leading notice reserve rows from
 //! the display-row cap are adapted from OpenAI Codex
@@ -22,10 +22,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{
-    REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone, ReplayStats,
-    ReplayStream, TRANSCRIPT_REPLAY_PAGE_BUDGET, TRANSCRIPT_ROW_BUDGET,
-    TRANSCRIPT_SOURCE_BYTE_BUDGET, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
-    TranscriptReplay, bounded_suffix,
+    HistoryDepth, REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone,
+    ReplayStats, ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
+    TranscriptReplay, bounded_suffix, record_block_kind,
 };
 use crate::contracts::{Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
 use crate::extensions::host::Loaded;
@@ -35,11 +34,23 @@ use crate::terminal::frontend::render::{
     wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
+use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, place_block};
 use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens};
-use crate::terminal::frontend::tool_presentation::ToolHistorySummaryState;
+use crate::terminal::frontend::tool_presentation::{
+    ToolHistorySummaryState, render_record_without_calls,
+};
 
-const OLDER_HISTORY_NOTICE: &str =
-    "Earlier messages are available — press Ctrl-T to view the full transcript";
+/// Names the action that shows more. Stays one short line at any width.
+fn older_history_notice(record_capped: bool) -> String {
+    if record_capped {
+        format!(
+            "older messages hidden · /history <n> or /history all (capped at {} records)",
+            super::HISTORY_ALL_RECORD_CAP
+        )
+    } else {
+        "older messages hidden · /history <n> or /history all".to_string()
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct ReplaySnapshot {
@@ -50,12 +61,14 @@ pub(super) struct ReplaySnapshot {
     pub source_truncated: bool,
     pub markdown_style: MarkdownStyle,
     pub prefixes: MessagePrefixes,
+    pub transcript: TranscriptStyle,
     pub committed_preview_source: String,
     pub notices: Vec<ReplayNotice>,
     pub streams: Vec<ReplayStream>,
+    pub view: ReplayView,
 }
 
-type KeyedRows = (Pos, u8, u64, Vec<StyledLine>);
+type KeyedRows = (Pos, u8, u64, BlockKind, Vec<StyledLine>);
 
 pub(super) fn prepare_replay<P: SessionPort + 'static>(
     port: Arc<P>,
@@ -65,11 +78,12 @@ pub(super) fn prepare_replay<P: SessionPort + 'static>(
     async move {
         let started = Instant::now();
         let mut stats = ReplayStats::default();
-        let rows = replay_inner(port, host, &snapshot, &mut stats).await?;
+        let (rows, last_block) = replay_inner(port, host, &snapshot, &mut stats).await?;
         stats.elapsed_nanos = started.elapsed().as_nanos() as u64;
         Ok(TranscriptReplay {
             boundary: snapshot.boundary.clone(),
             rows,
+            last_block,
             stats,
         })
     }
@@ -80,21 +94,20 @@ async fn replay_inner<P: SessionPort + 'static>(
     host: Option<Arc<Loaded>>,
     snapshot: &ReplaySnapshot,
     stats: &mut ReplayStats,
-) -> ResultOf<Vec<StyledLine>> {
+) -> ResultOf<(Vec<StyledLine>, Option<BlockKind>)> {
     let width = snapshot.width.max(1);
     let boundary = &snapshot.boundary;
+    let budget = snapshot.view.budget();
+    let page_budget = budget.rows.div_ceil(MAX_PAGE_ENTRIES) + 1;
 
     // The committed preview is the newest source; keep its tail within the
     // same byte budget before spending the rest on accepted records. Core
     // already bounds the captured snapshot before cloning; keep this sink
     // boundary defensive for other callers.
-    let committed_source = bounded_suffix(
-        &snapshot.committed_preview_source,
-        TRANSCRIPT_SOURCE_BYTE_BUDGET,
-    );
+    let committed_source = bounded_suffix(&snapshot.committed_preview_source, budget.source_bytes);
     let source_bytes = committed_source.len();
     let mut retained_bytes = source_bytes;
-    let mut remaining = TRANSCRIPT_SOURCE_BYTE_BUDGET.saturating_sub(retained_bytes);
+    let mut remaining = budget.source_bytes.saturating_sub(retained_bytes);
     let mut history_truncated = snapshot.source_truncated
         || committed_source.len() < snapshot.committed_preview_source.len();
 
@@ -144,28 +157,39 @@ async fn replay_inner<P: SessionPort + 'static>(
         history_truncated = true;
     }
 
-    let capacity_rows = TRANSCRIPT_ROW_BUDGET;
+    let capacity_rows = budget.rows;
     let mut raw_rows: Vec<StyledLine> = Vec::new();
+    let mut raw_last: Option<BlockKind> = None;
     let mut rendered_count: Option<usize> = None;
+    let mut record_capped = false;
     let mut pages_to_fetch = 1usize;
     let mut page_hint: Option<usize> = None;
     let mut tool_summary = host.as_ref().map(|_| {
-        let mut summary = ToolHistorySummaryState::new();
+        let mut summary = ToolHistorySummaryState::new()
+            .with_gap(snapshot.transcript.gap)
+            .with_expanded(snapshot.view.expanded);
         summary.preserve_header_cache();
         summary
     });
 
     loop {
-        if !stop && !exhausted && cursor > 0 && stats.pages_read < TRANSCRIPT_REPLAY_PAGE_BUDGET {
+        if !stop && !exhausted && cursor > 0 && stats.pages_read < page_budget {
             let mut windows = 0usize;
             while windows < pages_to_fetch
                 && !stop
                 && !exhausted
                 && cursor > 0
-                && stats.pages_read < TRANSCRIPT_REPLAY_PAGE_BUDGET
+                && stats.pages_read < page_budget
             {
-                let fetched =
-                    fetch_window(port.as_ref(), boundary, cursor, stats, &mut page_hint).await?;
+                let fetched = fetch_window(
+                    port.as_ref(),
+                    boundary,
+                    cursor,
+                    stats,
+                    &mut page_hint,
+                    page_budget,
+                )
+                .await?;
                 windows += 1;
                 if fetched.page_budget_exhausted {
                     history_truncated = true;
@@ -179,6 +203,13 @@ async fn replay_inner<P: SessionPort + 'static>(
                         || retained.contains_key(&record.pos)
                     {
                         continue;
+                    }
+                    if retained.len() >= budget.records {
+                        // Only `/history` sets a record cap; the notice says so.
+                        record_capped = true;
+                        history_truncated = true;
+                        stop = true;
+                        break;
                     }
                     let bytes = record_source_bytes(&record);
                     if bytes > remaining {
@@ -213,7 +244,7 @@ async fn replay_inner<P: SessionPort + 'static>(
 
         if rendered_count != Some(retained.len()) || rendered_count.is_none() {
             let records: Vec<Record> = retained.values().cloned().collect();
-            raw_rows = render_replay_rows(
+            (raw_rows, raw_last) = render_replay_rows(
                 snapshot,
                 &records,
                 &selected_streams,
@@ -240,7 +271,7 @@ async fn replay_inner<P: SessionPort + 'static>(
             }
             break;
         }
-        if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+        if stats.pages_read >= page_budget {
             history_truncated = true;
             break;
         }
@@ -251,7 +282,7 @@ async fn replay_inner<P: SessionPort + 'static>(
         let average_rows = (raw_rows.len() / records).max(1);
         let missing = capacity_rows.saturating_sub(raw_rows.len()).max(1);
         let need_records = missing.div_ceil(average_rows).max(1);
-        let remaining_pages = TRANSCRIPT_REPLAY_PAGE_BUDGET.saturating_sub(stats.pages_read);
+        let remaining_pages = page_budget.saturating_sub(stats.pages_read);
         if remaining_pages == 0 {
             history_truncated = true;
             break;
@@ -264,9 +295,10 @@ async fn replay_inner<P: SessionPort + 'static>(
     stats.retained_records = retained.len();
     stats.retained_source_bytes = retained_bytes + stream_retained_bytes;
 
+    let last_block = raw_last;
     let mut rebuilt = raw_rows;
-    if rebuilt.len() > TRANSCRIPT_ROW_BUDGET {
-        let drop = rebuilt.len() - TRANSCRIPT_ROW_BUDGET;
+    if rebuilt.len() > budget.rows {
+        let drop = rebuilt.len() - budget.rows;
         rebuilt.drain(..drop);
         history_truncated = true;
     }
@@ -276,12 +308,14 @@ async fn replay_inner<P: SessionPort + 'static>(
                 session: boundary.session.clone(),
                 after: 0,
                 order: u64::MAX,
-                text: OLDER_HISTORY_NOTICE.to_string(),
+                text: older_history_notice(
+                    record_capped && snapshot.view.history == HistoryDepth::All,
+                ),
                 tone: ReplayNoticeTone::Muted,
             },
             width,
         );
-        let available = TRANSCRIPT_ROW_BUDGET.saturating_sub(notice.len());
+        let available = budget.rows.saturating_sub(notice.len());
         if available > 0 {
             if rebuilt.len() > available {
                 let drop = rebuilt.len() - available;
@@ -294,7 +328,7 @@ async fn replay_inner<P: SessionPort + 'static>(
     }
     stats.rendered_rows = rebuilt.len();
     stats.truncated = history_truncated;
-    Ok(rebuilt)
+    Ok((rebuilt, last_block))
 }
 
 /// Fetch the contiguous accepted positions `window_start..=cursor` (wrapping
@@ -307,6 +341,7 @@ async fn fetch_window<P: SessionPort>(
     cursor: Pos,
     stats: &mut ReplayStats,
     page_hint: &mut Option<usize>,
+    page_budget: usize,
 ) -> ResultOf<WindowFetch> {
     let window_span = page_hint
         .unwrap_or(MAX_PAGE_ENTRIES)
@@ -315,7 +350,7 @@ async fn fetch_window<P: SessionPort>(
     let mut page_cursor = window_start;
     let mut collected = Vec::new();
     loop {
-        if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+        if stats.pages_read >= page_budget {
             return Ok(WindowFetch {
                 records: Vec::new(),
                 next_cursor: cursor,
@@ -374,12 +409,11 @@ async fn fetch_window<P: SessionPort>(
                 // advances only a little and the remaining page budget cannot
                 // reach the newest target, switch to one-record newest-first
                 // reads so the retained tail stays the newest tail.
-                let remaining_pages =
-                    TRANSCRIPT_REPLAY_PAGE_BUDGET.saturating_sub(stats.pages_read);
+                let remaining_pages = page_budget.saturating_sub(stats.pages_read);
                 let needed = target_next.saturating_sub(expected) as usize;
                 if returned_len < limit && *page_hint != Some(1) && needed > remaining_pages {
                     *page_hint = Some(1);
-                    if stats.pages_read >= TRANSCRIPT_REPLAY_PAGE_BUDGET {
+                    if stats.pages_read >= page_budget {
                         return Ok(WindowFetch {
                             records: Vec::new(),
                             next_cursor: cursor,
@@ -449,7 +483,7 @@ async fn render_replay_rows(
     committed_source: &str,
     host: Option<&Loaded>,
     summary: Option<&mut ToolHistorySummaryState>,
-) -> Vec<StyledLine> {
+) -> (Vec<StyledLine>, Option<BlockKind>) {
     let width = snapshot.width.max(1);
     // Calls still open in the session live in the streaming/group tracker.
     // Suppress only the trailing unresolved occurrence of an open call id;
@@ -528,12 +562,29 @@ async fn render_replay_rows(
     let last_pos = records.last().map(|record| record.pos).unwrap_or(0);
     let mut events: Vec<KeyedRows> = Vec::new();
     for record in records {
-        events.push((
-            record.pos,
-            0,
-            record.pos,
-            rows_by_pos.remove(&record.pos).unwrap_or_default(),
-        ));
+        let rows = rows_by_pos.remove(&record.pos).unwrap_or_default();
+        // An assistant record with text and calls is two blocks: its prose
+        // rows come first, then the call rows that the summary appends.
+        let prose_rows = match &record.entry {
+            Entry::Assistant(reply) if !reply.text.trim().is_empty() && !reply.calls.is_empty() => {
+                render_record_without_calls(
+                    record,
+                    width,
+                    &snapshot.markdown_style,
+                    &snapshot.prefixes,
+                )
+                .len()
+            }
+            _ => 0,
+        };
+        if prose_rows > 0 && prose_rows < rows.len() {
+            let mut rows = rows;
+            let calls = rows.split_off(prose_rows);
+            events.push((record.pos, 0, record.pos, BlockKind::Prose, rows));
+            events.push((record.pos, 0, record.pos, BlockKind::ToolGroup, calls));
+        } else {
+            events.push((record.pos, 0, record.pos, record_block_kind(record), rows));
+        }
     }
     for (stream, source) in selected_streams {
         if stream.after > 0 {
@@ -545,7 +596,7 @@ async fn render_replay_rows(
         let body_width = message_body_width(width, &snapshot.prefixes.assistant);
         let body = markdown::render(source, body_width, &snapshot.markdown_style);
         let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
-        events.push((stream.after, 1, stream.order, lines));
+        events.push((stream.after, 1, stream.order, BlockKind::Prose, lines));
     }
     for notice in &snapshot.notices {
         if notice.session != snapshot.boundary.session {
@@ -561,25 +612,40 @@ async fn render_replay_rows(
             notice.after,
             1,
             notice.order,
+            BlockKind::Notice,
             replay_notice_rows(notice, width),
         ));
     }
     if !tail_rows.is_empty() {
-        events.push((last_pos, 2, 0, tail_rows));
+        events.push((last_pos, 2, 0, BlockKind::ToolGroup, tail_rows));
     }
     if !committed_source.is_empty() {
         let body_width = message_body_width(width, &snapshot.prefixes.assistant);
         let body = markdown::render(committed_source, body_width, &snapshot.markdown_style);
         let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
-        events.push((Pos::MAX, 3, 0, lines));
+        events.push((Pos::MAX, 3, 0, BlockKind::Prose, lines));
     }
-    events.sort_by_key(|(pos, kind, order, _)| (*pos, *kind, *order));
+    events.sort_by_key(|(pos, kind, order, _, _)| (*pos, *kind, *order));
 
+    // Same placement rule as live commits: gap from the previous block,
+    // trimmed edges and gutter.
+    let prose_drawn_here = snapshot.prefixes.assistant.is_empty();
+    let mut previous = None;
     let mut rebuilt: Vec<StyledLine> = Vec::new();
-    for (_, _, _, rows) in events {
-        rebuilt.extend(rows);
+    for (_, tag, _, kind, rows) in events {
+        let rust_drawn = kind != BlockKind::Prose || prose_drawn_here;
+        // The uncommitted source tail (tag 3) is still streaming: a stage.
+        let ends_block = !(kind == BlockKind::Prose && tag == 3);
+        rebuilt.extend(place_block(
+            &mut previous,
+            kind,
+            rows,
+            snapshot.transcript,
+            rust_drawn,
+            ends_block,
+        ));
     }
-    rebuilt
+    (rebuilt, previous)
 }
 
 fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
@@ -612,7 +678,9 @@ fn unresolved_call_positions(
                     pending.remove(index);
                 }
             }
-            Entry::User(_) | Entry::Extension(_) => pending.clear(),
+            Entry::User(_) => pending.clear(),
+            // Extension state is not a turn boundary: calls stay open.
+            Entry::Extension(_) => {}
         }
     }
     pending

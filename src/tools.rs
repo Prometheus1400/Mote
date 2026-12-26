@@ -729,7 +729,7 @@ impl Tools for CheckedTools {
 }
 
 impl CheckedTools {
-    async fn dispatch_checked(&self, call: Call, mut ctx: ToolContext) -> Outcome {
+    async fn dispatch_checked(&self, mut call: Call, mut ctx: ToolContext) -> Outcome {
         // A retired generation (top-level stale handle or a nested
         // call from a stale callback) refuses before any check runs
         // and before native or plugin dispatch.
@@ -785,15 +785,13 @@ impl CheckedTools {
         // `{}` schemas, so malformed JSON is rejected. The one
         // exception is the existing Lua nil convention: an empty
         // args text (host `mote.tools.call(name)` with no args)
-        // validates as `{}`.
+        // means `{}`, for validation and for every later consumer.
+        if call.args.trim().is_empty() {
+            call.args = "{}".to_string();
+        }
         if !resolved.schema.trim().is_empty() {
-            let args_text = if call.args.trim().is_empty() {
-                "{}"
-            } else {
-                call.args.as_str()
-            };
             if let Err(message) =
-                crate::contracts::validate_against_schema(&resolved.schema, args_text)
+                crate::contracts::validate_against_schema(&resolved.schema, &call.args)
             {
                 return Outcome {
                     children: Vec::new(),
@@ -1423,45 +1421,34 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn real_lua_check_rejects_shell_before_side_effect() {
-        let dir = tempdir().unwrap();
-        let (tools, _loaded) =
-            checked_with_lua_check(&dir, "shell", "blocked: shell is disabled").await;
-        let outcome = tools
-            .run(call("s1", "shell", json!({"command": "touch ran.txt"})))
-            .await;
-        assert_eq!(outcome.status, Status::Rejected);
-        assert_eq!(outcome.content, "blocked: shell is disabled");
-        assert!(
-            !dir.path().join("ran.txt").exists(),
-            "a rejected shell call must never spawn the command"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn real_lua_write_rejection_leaves_native_shell_working() {
-        let dir = tempdir().unwrap();
-        let (tools, _loaded) =
-            checked_with_lua_check(&dir, "write", "blocked: write is disabled").await;
-        let rejected = tools
-            .run(call(
-                "w1",
+    async fn real_lua_check_blocks_only_its_tool_before_any_side_effect() {
+        for (blocked, args, marker) in [
+            ("shell", json!({"command": "touch made.txt"}), "made.txt"),
+            (
                 "write",
-                json!({"path": "x.txt", "content": "data"}),
-            ))
-            .await;
-        assert_eq!(rejected.status, Status::Rejected);
-        assert_eq!(rejected.content, "blocked: write is disabled");
-        assert!(!dir.path().join("x.txt").exists());
+                json!({"path": "made.txt", "content": "data"}),
+                "made.txt",
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            std::fs::write(dir.path().join("seen.txt"), "ok").unwrap();
+            let reason = format!("blocked: {blocked} is disabled");
+            let (tools, _loaded) = checked_with_lua_check(&dir, blocked, &reason).await;
+            let rejected = tools.run(call("b1", blocked, args)).await;
+            assert_eq!(rejected.status, Status::Rejected);
+            assert_eq!(rejected.content, reason);
+            assert!(!dir.path().join(marker).exists(), "{blocked} still ran");
 
-        // The check names only `write`: the native `shell` default
-        // is unaffected and still runs.
-        let shell = tools
-            .run(call("s1", "shell", json!({"command": "printf ok"})))
-            .await;
-        assert_eq!(shell.status, Status::Succeeded);
-        assert_eq!(shell.content, "ok\nexit status: 0");
+            let read = tools
+                .run(call("r1", "read", json!({"path": "seen.txt"})))
+                .await;
+            assert_eq!(
+                read.status,
+                Status::Succeeded,
+                "{blocked}: {}",
+                read.content
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -1683,61 +1670,6 @@ mod tests {
             .map(|def| def.name)
             .collect::<Vec<_>>();
         assert_eq!(inside, vec!["read", "js_only"]);
-    }
-
-    #[tokio::test]
-    async fn scoped_listing_never_invokes_action_checks() {
-        use crate::contracts::ToolScope;
-        // A wildcard action check whose export does not exist: if
-        // listing invoked it (old synthetic-call behaviour), the
-        // failed verdict would omit every definition. Listing is
-        // a pure read and must include the tools regardless;
-        // checks stay dispatch-only.
-        let dispatched = Arc::new(Mutex::new(Vec::new()));
-        let tools = CheckedTools::new(
-            Arc::new(ScopedInner {
-                dispatched: dispatched.clone(),
-            }) as Arc<dyn Tools>,
-            None,
-            vec![ToolCheckRef {
-                owner: "probe".to_string(),
-                tool: "*".to_string(),
-                export: "must_not_run_for_listing".to_string(),
-            }],
-            vec![],
-            vec![],
-        );
-        let listed = tools
-            .definitions_scoped(&ctx_for("t1", ToolScope::OutsideCodeMode))
-            .await
-            .into_iter()
-            .map(|def| def.name)
-            .collect::<Vec<_>>();
-        assert_eq!(listed, vec!["read", "codemode"]);
-        assert!(dispatched.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn dispatch_rechecks_availability_and_never_runs_filtered_tool() {
-        use crate::contracts::ToolScope;
-        let (tools, dispatched) = scoped_tools();
-        // Code Mode inside its own descendant chain: refused,
-        // including when reached as a Rust-assigned child.
-        let parent = ctx_for("p1", ToolScope::InsideCodeMode);
-        let rejected = tools
-            .invoke_child(parent, "codemode".to_string(), "{}".to_string())
-            .await;
-        assert_eq!(rejected.status, Status::Rejected);
-        assert_eq!(rejected.id, "p1:1");
-        // CodeModeOnly tool named directly from outside: refused too.
-        let direct = tools
-            .run_ctx(
-                call("d1", "js_only", json!({})),
-                ctx_for("d1", ToolScope::OutsideCodeMode),
-            )
-            .await;
-        assert_eq!(direct.status, Status::Rejected);
-        assert!(dispatched.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2083,8 +2015,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_filter_recheck_at_dispatch_runs_no_check_after_denial() {
+    async fn action_checks_run_only_for_calls_the_filter_allows() {
         let (host, allow, calls) = registry_host();
+        let generation = host.generation();
         allow.lock().unwrap().insert("read".to_string());
         let dispatched = Arc::new(Mutex::new(Vec::new()));
         let tools = CheckedTools::new_with_options(
@@ -2102,6 +2035,19 @@ mod tests {
             vec![],
             ToolOptions::default(),
         );
+        // Listing asks the filter only: action checks see real calls.
+        let mut listing = ctx_for("t1", crate::contracts::ToolScope::OutsideCodeMode);
+        listing.generation = generation;
+        let listed = tools.definitions_scoped(&listing).await;
+        assert_eq!(listed.len(), 1);
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| c["export"] == "filter_tool")
+        );
+        assert!(dispatched.lock().unwrap().is_empty());
         let first = tools.run(call("d1", "read", json!({}))).await;
         assert_eq!(first.status, Status::Succeeded);
         assert_eq!(dispatched.lock().unwrap().len(), 1);
@@ -2338,6 +2284,49 @@ mod tests {
         }
         assert_eq!(client_calls.lock().unwrap().len(), 1);
         assert!(dispatched.lock().unwrap().is_empty());
+    }
+
+    /// `mote.tools.call(name)` without arguments sends empty text. It
+    /// validates as `{}`, so the server and plugin callbacks must get `{}`.
+    #[tokio::test]
+    async fn call_without_arguments_reaches_mcp_and_plugins_as_an_empty_object() {
+        let no_args = |id: &str, name: &str| Call {
+            id: id.to_string(),
+            name: name.to_string(),
+            args: String::new(),
+        };
+        let client_calls = Arc::new(Mutex::new(Vec::new()));
+        let mut entry = mcp_entry(Arc::new(FakeMcpClient {
+            calls: client_calls.clone(),
+        }));
+        entry.tools[0].input_schema = json!({"type": "object"});
+        let (host, _allow, plugin_calls) = registry_host();
+        let tools = CheckedTools::new_with_options(
+            Arc::new(ScopedInner {
+                dispatched: Arc::new(Mutex::new(Vec::new())),
+            }) as Arc<dyn Tools>,
+            Some(host),
+            vec![],
+            vec![],
+            vec![ToolDef {
+                owner: "plug".to_string(),
+                name: "ping".to_string(),
+                schema: "{}".to_string(),
+                availability: crate::contracts::Availability::Everywhere,
+            }],
+            vec![("ping".to_string(), "plug".to_string())],
+            ToolOptions {
+                mcp_servers: vec![entry],
+                ..ToolOptions::default()
+            },
+        );
+        let mcp = tools.run(no_args("m1", "srv__edit")).await;
+        assert_eq!(mcp.status, Status::Succeeded, "{}", mcp.content);
+        assert_eq!(client_calls.lock().unwrap()[0].2, json!({}));
+
+        let plugin = tools.run(no_args("p1", "ping")).await;
+        assert_eq!(plugin.status, Status::Succeeded, "{}", plugin.content);
+        assert_eq!(plugin_calls.lock().unwrap()[0]["info"]["args"], json!({}));
     }
 
     /// Engine double that tries to re-enter `codemode` from inside

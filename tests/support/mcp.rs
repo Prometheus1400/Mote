@@ -28,8 +28,6 @@ use tokio::io::DuplexStream;
 #[derive(Clone, Debug)]
 #[doc(hidden)]
 pub enum FakeCallOutcome {
-    /// Success text blocks with the given text.
-    Text(String),
     /// `isError: true` result carrying the given text.
     ErrorText(String),
     /// JSON-RPC error response.
@@ -392,10 +390,6 @@ fn fake_call_response(config: &FakeMcpServerConfig, params: &Value) -> Value {
                 "result": {"content": [{"type": "text", "text": text}], "isError": false}
             })
         }
-        FakeCallOutcome::Text(text) => serde_json::json!({
-            "jsonrpc": "2.0",
-            "result": {"content": [{"type": "text", "text": text}], "isError": false}
-        }),
         FakeCallOutcome::ErrorText(text) => serde_json::json!({
             "jsonrpc": "2.0",
             "result": {"content": [{"type": "text", "text": text}], "isError": true}

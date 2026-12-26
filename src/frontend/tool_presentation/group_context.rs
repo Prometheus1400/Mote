@@ -13,9 +13,14 @@ use super::{
 };
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::markdown::highlight::CodeHighlighter;
-use crate::terminal::frontend::styled::{Span, tokens};
+use crate::terminal::frontend::styled::{Span, strip_escape_sequences, tokens};
 
 const FIELD_TEXT_LIMIT: usize = 512;
+/// Most child records one group call carries to a preset.
+const MAX_GROUP_CHILDREN: usize = 20;
+/// Most rows of the recorded output's end one group call carries, so a
+/// preset can show a tail when the bounded head is cut.
+const OUTPUT_TAIL_ROWS: usize = 16;
 const ELLIPSIS: &str = "…";
 
 #[derive(Debug, Serialize)]
@@ -70,9 +75,30 @@ pub(super) fn tool_detail_context(tool: &ToolPresentation, width: usize) -> Valu
     })
 }
 
-pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
-    let summary = tool.summary();
-    let limits = PresentationLimits::default();
+/// Display context for one tool row. Every string is stripped of escape
+/// sequences so no preset sees them; the stored record is untouched.
+pub(super) fn group_call_context(tool: &ToolPresentation, limits: &PresentationLimits) -> Value {
+    let mut context = group_call_context_raw(tool, limits);
+    strip_escape_strings(&mut context);
+    context
+}
+
+fn strip_escape_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(clean) = strip_escape_sequences(text) {
+                *text = clean;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_escape_strings),
+        Value::Object(map) => map.values_mut().for_each(strip_escape_strings),
+        _ => {}
+    }
+}
+
+fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) -> Value {
+    let summary = tool.summary_with(limits);
+    let field_limit = FIELD_TEXT_LIMIT.max(limits.max_argument_bytes);
 
     let path = match &tool.input {
         ToolInput::Read { path, .. }
@@ -85,15 +111,18 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
 
     let (command, code) = match &tool.input {
         ToolInput::Shell { command } => (
-            truncate_field(command.as_deref().unwrap_or(""), FIELD_TEXT_LIMIT),
+            truncate_field(command.as_deref().unwrap_or(""), field_limit),
             String::new(),
         ),
         ToolInput::CodeMode { code } => (
             String::new(),
-            truncate_field(code.as_deref().unwrap_or(""), FIELD_TEXT_LIMIT),
+            truncate_field(code.as_deref().unwrap_or(""), field_limit),
         ),
         _ => (String::new(), String::new()),
     };
+    // Display context only: escape sequences never reach Lua or the highlighter.
+    let command = strip_escape_sequences(&command).into_owned();
+    let code = strip_escape_sequences(&code).into_owned();
     let command_spans = highlight_code(&command, "bash");
     let code_spans = highlight_code(&code, "javascript");
 
@@ -135,6 +164,28 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
     } else {
         None
     };
+    // Exact totals of the whole body, so a preset can count what it cuts
+    // even though the carried head is bounded. Trailing blank rows are not
+    // counted, matching what `kit.output_rows` keeps.
+    let body = match (&tool.input, &tool.result) {
+        (ToolInput::Shell { .. }, Some(result)) => {
+            crate::terminal::frontend::tool_presentation::parse_shell_output(&result.content).0
+        }
+        (_, Some(result)) => result.content.clone(),
+        (_, None) => String::new(),
+    };
+    let mut body_rows: Vec<&str> = body.lines().collect();
+    while body_rows.last().is_some_and(|row| row.is_empty()) {
+        body_rows.pop();
+    }
+    let output_lines = body_rows.len();
+    let output_tail: Vec<&str> = body_rows
+        .iter()
+        .rev()
+        .take(OUTPUT_TAIL_ROWS)
+        .rev()
+        .copied()
+        .collect();
     let output_total_bytes = bounded_output
         .as_ref()
         .map(|bounded| bounded.total_bytes)
@@ -148,6 +199,10 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
         .is_some_and(|bounded| bounded.truncated)
         || recorded_omitted_bytes.is_some();
 
+    let code_lines = match &tool.input {
+        ToolInput::CodeMode { code: Some(code) } => line_count(code),
+        _ => 0,
+    };
     let (added, removed, more, diff) = match &summary.detail {
         ToolSummaryDetail::Edit {
             path,
@@ -175,24 +230,63 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
         },
     };
 
+    let diff_rows = diff.len() + more;
     let children_count = tool.children.len();
     let children_failed = tool
         .children
         .iter()
         .filter(|child| matches!(child.state, ToolState::Failed | ToolState::Rejected))
         .count();
+    // Bounded child records (name and status only); the counts above stay
+    // exact even when more children than this are recorded.
+    let children: Vec<Value> = tool
+        .children
+        .iter()
+        .take(MAX_GROUP_CHILDREN)
+        .map(|child| {
+            serde_json::json!({
+                "name": truncate_field(&child.name, FIELD_TEXT_LIMIT),
+                "status": child.state.style_status(),
+            })
+        })
+        .collect();
 
     let ToolHeaderContext {
         name,
+        label,
         status,
         argument,
         summary,
         exit,
         nested,
-    } = tool.header_context();
+    } = tool.header_context_with(limits);
+
+    // What the collapsed body should show, so a preset can lay out a tool it
+    // has never heard of without switching on the name.
+    let body = if !diff.is_empty() {
+        "diff"
+    } else if !code.is_empty() {
+        "code"
+    } else if !output.is_empty() {
+        "text"
+    } else {
+        "none"
+    };
+    let arguments = match tool.kind {
+        ToolKind::Generic | ToolKind::Mcp => tool.display_arguments(limits.max_argument_bytes).rest,
+        _ => String::new(),
+    };
+    let server = match &tool.input {
+        ToolInput::Mcp { server, .. } => server.as_str(),
+        _ => "",
+    };
 
     let mut context = serde_json::json!({
         "name": name,
+        "label": label,
+        "server": server,
+        "arguments": arguments,
+        "body": body,
         "status": status,
         "argument": argument,
         "summary": summary,
@@ -203,6 +297,8 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
         "code": code,
         "output": output,
         "output_line_count": output_line_count,
+        "output_lines": output_lines,
+        "output_tail": output_tail,
         "output_nonempty_line_count": output_nonempty_line_count,
         "output_total_bytes": output_total_bytes,
         "output_omitted_bytes": output_omitted_bytes,
@@ -210,10 +306,13 @@ pub(super) fn group_call_context(tool: &ToolPresentation) -> Value {
         "output_truncated": output_truncated,
         "children_count": children_count,
         "children_failed": children_failed,
+        "children": children,
         "added": added,
         "removed": removed,
         "more": more,
+        "diff_rows": diff_rows,
         "diff": diff,
+        "code_lines": code_lines,
         "command_spans": command_spans,
         "code_spans": code_spans,
     });
@@ -519,7 +618,7 @@ mod tests {
                 "one\ntwo\nthree\n",
             )),
         );
-        let context = group_call_context(&tool);
+        let context = group_call_context(&tool, &PresentationLimits::default());
         let header = serde_json::to_value(tool.header_context()).expect("header serializes");
         let object = context.as_object().expect("context object");
         for key in ["name", "status", "argument", "summary", "nested"] {
@@ -549,7 +648,7 @@ mod tests {
             call("read", json!({"path": long_path})),
             Some(Outcome::new("call-1", Status::Succeeded, "contents")),
         );
-        let read_context = group_call_context(&read);
+        let read_context = group_call_context(&read, &PresentationLimits::default());
         let path = read_context["path"].as_str().unwrap();
         assert!(path.len() <= 512);
         assert!(path.ends_with("/script.sh"));
@@ -563,7 +662,7 @@ mod tests {
             ChildCallRecord::new("c3", "grep", "call-1", Status::Rejected),
         ];
         let shell = presentation(call("shell", json!({"command": command})), Some(outcome));
-        let context = group_call_context(&shell);
+        let context = group_call_context(&shell, &PresentationLimits::default());
         assert_eq!(context["exit"], "exit 0");
         assert_eq!(context["output"], "ok");
         assert_eq!(context["children_count"], 3);
@@ -587,7 +686,7 @@ mod tests {
             call("codemode", json!({"code": code})),
             Some(Outcome::new("call-1", Status::Succeeded, "result")),
         );
-        let context = group_call_context(&tool);
+        let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "codemode");
         assert_eq!(context["code"], code);
         let joined: String = context["code_spans"]
@@ -618,7 +717,7 @@ mod tests {
             ),
             Some(Outcome::new("call-1", Status::Succeeded, "ok")),
         );
-        let context = group_call_context(&tool);
+        let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "edit");
         assert_eq!(context["path"], "src/lib.rs");
         assert_eq!(context["added"], 1);
@@ -660,7 +759,7 @@ mod tests {
             call("write", json!({"path": "src/model.rs", "content": content})),
             Some(Outcome::new("call-1", Status::Succeeded, "wrote file")),
         );
-        let context = group_call_context(&tool);
+        let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "write");
         assert_eq!(context["added"], 30);
         assert_eq!(context["removed"], 0);
@@ -694,7 +793,7 @@ mod tests {
             call("write", json!({"path": "src/model.rs", "content": huge})),
             Some(Outcome::new("call-1", Status::Succeeded, "wrote file")),
         );
-        let write_context = group_call_context(&write);
+        let write_context = group_call_context(&write, &PresentationLimits::default());
         assert_eq!(write_context["added"], 1);
         let write_rows = write_context["diff"].as_array().unwrap();
         assert_eq!(write_rows.len(), 1);
@@ -718,7 +817,7 @@ mod tests {
             ),
             Some(Outcome::new("call-1", Status::Succeeded, "ok")),
         );
-        let edit_context = group_call_context(&edit);
+        let edit_context = group_call_context(&edit, &PresentationLimits::default());
         let edit_rows = edit_context["diff"].as_array().unwrap();
         let edit_text: String = edit_rows
             .iter()
@@ -728,5 +827,59 @@ mod tests {
             .collect();
         assert!(edit_text.len() <= FIELD_TEXT_LIMIT);
         assert!(edit_text.ends_with('…'));
+    }
+
+    #[test]
+    fn output_total_and_tail_come_from_the_whole_body_not_the_bounded_head() {
+        let mut body = String::new();
+        for line in 1..=30 {
+            body.push_str(&format!("line {line:02} {}\n", "x".repeat(40)));
+        }
+        let shell = presentation(
+            call("shell", json!({"command": "seq 30"})),
+            Some(Outcome::new(
+                "call-1",
+                Status::Succeeded,
+                &format!("{body}exit status: 0"),
+            )),
+        );
+        let context = group_call_context(&shell, &PresentationLimits::default());
+        assert_eq!(context["output_truncated"], true, "the head is bounded");
+        assert_eq!(context["output_lines"], 30, "exact total of the body");
+        let tail = context["output_tail"].as_array().expect("tail rows");
+        assert_eq!(tail.len(), OUTPUT_TAIL_ROWS);
+        assert!(
+            tail[tail.len() - 1]
+                .as_str()
+                .unwrap()
+                .starts_with("line 30 ")
+        );
+        assert!(tail[0].as_str().unwrap().starts_with("line 15 "));
+        assert!(context["output"].as_str().unwrap().starts_with("line 01 "));
+    }
+
+    #[test]
+    fn code_and_diff_totals_count_rows_that_are_cut_from_the_context() {
+        let code: String = (1..=40)
+            .map(|line| format!("let v{line} = {line};\n"))
+            .collect();
+        let run = presentation(
+            call("codemode", json!({"code": code})),
+            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+        );
+        let run_context = group_call_context(&run, &PresentationLimits::default());
+        assert_eq!(run_context["code_lines"], 40);
+
+        let write_body: String = (1..=25).map(|line| format!("row {line}\n")).collect();
+        let write = presentation(
+            call(
+                "write",
+                json!({"path": "notes/a.md", "content": write_body}),
+            ),
+            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+        );
+        let write_context = group_call_context(&write, &PresentationLimits::default());
+        assert_eq!(write_context["diff_rows"], 25);
+        assert_eq!(write_context["diff"].as_array().unwrap().len(), 16);
     }
 }

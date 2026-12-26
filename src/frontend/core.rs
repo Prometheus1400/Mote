@@ -12,9 +12,6 @@
 //! - live records arriving before the initial page completes are
 //!   buffered and matched by position, so an accepted record prints
 //!   exactly once across snapshot, pages, and subscription;
-//! - viewer page replies are scoped to viewer instance, session, and
-//!   captured boundary; stale replies are discarded and read failures
-//!   keep the current page.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -29,8 +26,9 @@ use crate::contracts::{
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
-use crate::terminal::frontend::composer::{Composer, ComposerStyle, KeyStroke};
-use crate::terminal::frontend::input::InputEvent;
+use crate::terminal::frontend::composer::{Composer, ComposerStyle, DefaultAction, KeyStroke};
+use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, InputEvent, TOGGLE_EXPANDED_KEYS};
+use crate::terminal::frontend::native;
 use crate::terminal::frontend::picker::{
     MaskedPrompt, ModelPicker, PickerStyle, ProviderActionReply, ProviderOverview, SecretInput,
     masked_prompt_frame, model_label,
@@ -38,25 +36,21 @@ use crate::terminal::frontend::picker::{
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
-    render_assistant_markdown, render_call_styled, render_record_styled_with_style, wrap_line,
+    render_assistant_markdown, render_call_rows, render_record_styled_with_style, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
-use crate::terminal::frontend::styled::{
-    self, Attributes, Span, StyledLine, Token, to_plain_lines, tokens,
-};
+use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, place_block};
+use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
-pub const VIEWER_PAGE: usize = MAX_PAGE_ENTRIES;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PagePurpose {
     /// Session history from a snapshot bound (initial load, overflow
     /// catch-up, or gap fill).
     CatchUp,
-    /// Transcript viewer pages, scoped to one viewer instance.
-    Viewer { id: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,8 +61,8 @@ pub struct PageToken {
     pub cursor: Pos,
 }
 
-/// Work for the event loop. `Commit`/`Live`/`Viewer` carry rendered
-/// lines; everything else is a session call or a sink mode change.
+/// Work for the event loop. `Commit`/`Live` carry rendered lines;
+/// everything else is a session call or a sink mode change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Attach,
@@ -142,9 +136,11 @@ pub enum Effect {
         secret: SecretInput,
     },
     ProviderCancelSecret,
-    EnterViewer,
-    Viewer(Vec<String>),
-    ExitViewer,
+    /// Hand the terminal to the user's editor with the current draft.
+    OpenExternalEditor,
+    /// Redraw the retained transcript for the current [`ReplayView`],
+    /// through the same replacement a resize or `/reload` uses.
+    ReplayView,
     Resize {
         width: u16,
         height: u16,
@@ -157,45 +153,6 @@ pub enum Effect {
 }
 
 #[derive(Clone, Debug)]
-pub struct ViewerState {
-    pub id: u64,
-    pub session: Option<SessionId>,
-    pub through: Pos,
-    pub cursor: Pos,
-    pub next: Option<Pos>,
-    pub page_stack: Vec<Pos>,
-    pub records: Vec<Record>,
-    pub error: Option<String>,
-    pub loading: bool,
-    pub scroll: usize,
-    pub raw: bool,
-    search_entry: Option<String>,
-    search_query: Option<String>,
-    search_matches: Vec<usize>,
-    search_index: Option<usize>,
-    rendered_body: Vec<StyledLine>,
-}
-
-struct ViewerLayout {
-    header: Vec<StyledLine>,
-    content: Vec<StyledLine>,
-    viewport: usize,
-    max_scroll: usize,
-    content_rows: usize,
-}
-
-/// Layout metrics for one viewer revision at one terminal size.
-#[derive(Clone, Copy, Debug)]
-struct ViewerMetrics {
-    revision: u64,
-    width: u16,
-    height: u16,
-    viewport: usize,
-    max_scroll: usize,
-    content_rows: usize,
-}
-
-#[derive(Clone, Debug)]
 struct Collecting {
     name: String,
     args: Vec<String>,
@@ -204,11 +161,10 @@ struct Collecting {
 /// Terminal-local slash actions. A registered definition with the
 /// same name takes precedence; these only fire when no selected
 /// registration shadows them. The same actions stay available on
-/// keyboard shortcuts (Ctrl-T viewer, Alt+Enter follow-up, Ctrl-C
-/// interrupt).
+/// keyboard shortcuts (Alt+Enter follow-up, Ctrl-C interrupt).
 const LOCAL_COMMANDS: [&str; 7] = [
     "commands",
-    "viewer",
+    "editor",
     "steer",
     "followup",
     "interrupt",
@@ -262,6 +218,8 @@ pub struct TranscriptBoundary {
 pub struct TranscriptReplay {
     pub boundary: TranscriptBoundary,
     pub rows: Vec<StyledLine>,
+    /// Kind of the last replayed block, so live commits continue the gap rule.
+    pub last_block: Option<BlockKind>,
     /// Work counters for the replay pass (pages/records/source/rows/time).
     pub stats: ReplayStats,
 }
@@ -278,6 +236,68 @@ pub const TRANSCRIPT_REPLAY_PAGE_BUDGET: usize =
 pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
 pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;
 pub(super) const TRANSCRIPT_STREAM_BYTE_BUDGET: usize = 32 * 1024;
+/// Expanded replays (Ctrl+O) keep a larger, still bounded, window.
+pub const EXPANDED_ROW_BUDGET: usize = 4000;
+pub const EXPANDED_SOURCE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
+/// `/history n` and `/history all` raise the row and source caps; `all`
+/// also stops at this many records and names the cap in the notice.
+pub const HISTORY_ROW_CAP: usize = 20_000;
+pub const HISTORY_SOURCE_BYTE_CAP: usize = 16 * 1024 * 1024;
+pub const HISTORY_ALL_RECORD_CAP: usize = 5000;
+
+/// How much older history a replay reads beyond the default window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistoryDepth {
+    /// The newest part of the session within the mode's budget.
+    #[default]
+    Newest,
+    /// The newest `n` records (`/history n`).
+    Records(usize),
+    /// Everything up to [`HISTORY_ALL_RECORD_CAP`] (`/history all`).
+    All,
+}
+
+/// Display choices that change what a replay renders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplayView {
+    pub expanded: bool,
+    pub history: HistoryDepth,
+}
+
+/// Row, byte and record caps for one replay pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReplayBudget {
+    pub rows: usize,
+    pub source_bytes: usize,
+    pub records: usize,
+}
+
+impl ReplayView {
+    pub(super) fn budget(self) -> ReplayBudget {
+        match (self.history, self.expanded) {
+            (HistoryDepth::Newest, false) => ReplayBudget {
+                rows: TRANSCRIPT_ROW_BUDGET,
+                source_bytes: TRANSCRIPT_SOURCE_BYTE_BUDGET,
+                records: usize::MAX,
+            },
+            (HistoryDepth::Newest, true) => ReplayBudget {
+                rows: EXPANDED_ROW_BUDGET,
+                source_bytes: EXPANDED_SOURCE_BYTE_BUDGET,
+                records: usize::MAX,
+            },
+            (HistoryDepth::Records(n), _) => ReplayBudget {
+                rows: HISTORY_ROW_CAP,
+                source_bytes: HISTORY_SOURCE_BYTE_CAP,
+                records: n,
+            },
+            (HistoryDepth::All, _) => ReplayBudget {
+                rows: HISTORY_ROW_CAP,
+                source_bytes: HISTORY_SOURCE_BYTE_CAP,
+                records: HISTORY_ALL_RECORD_CAP,
+            },
+        }
+    }
+}
 
 /// Counters returned with every [`TranscriptReplay`] for 9B/9E
 /// instrumentation and offline tests.
@@ -291,6 +311,16 @@ pub struct ReplayStats {
     pub rendered_rows: usize,
     pub elapsed_nanos: u64,
     pub truncated: bool,
+}
+
+/// Block kind of one accepted record for separation.
+fn record_block_kind(record: &Record) -> BlockKind {
+    match &record.entry {
+        Entry::User(_) => BlockKind::User,
+        Entry::Assistant(reply) if !reply.text.trim().is_empty() => BlockKind::Prose,
+        Entry::Assistant(_) | Entry::Tool(_) => BlockKind::ToolGroup,
+        Entry::Extension(_) => BlockKind::Extension,
+    }
 }
 
 pub(super) fn bounded_suffix(text: &str, max_bytes: usize) -> String {
@@ -410,6 +440,10 @@ pub struct TerminalCore {
     printed_source: usize,
     markdown_style: MarkdownStyle,
     message_prefixes: MessagePrefixes,
+    /// Spacing from `mote.register_ui_transcript`; shared with replay.
+    transcript_style: TranscriptStyle,
+    /// Kind of the last block printed to scrollback, for the gap rule.
+    last_block: Option<BlockKind>,
     markdown: MarkdownStream,
     markdown_live: Vec<StyledLine>,
     /// Optional structured/legacy composer and picker styles from the
@@ -433,9 +467,8 @@ pub struct TerminalCore {
     /// Structured lines emitted alongside the compatibility `Effect`
     /// rows. The loop drains them when the matching effect runs.
     styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
-    styled_viewers: std::cell::RefCell<Vec<Vec<StyledLine>>>,
     styled_live: std::cell::RefCell<Option<Vec<StyledLine>>>,
-    /// True while the bridge's bundled.status views own the
+    /// True while the bridge's mote.ui.status views own the
     /// working and queue rows: the core suppresses its own copies
     /// so no widget is ever drawn twice (decision 0025).
     external_widgets: bool,
@@ -460,15 +493,6 @@ pub struct TerminalCore {
     /// The invoke awaiting its reply, so `MissingArgs` can resume
     /// collection with the arguments already given.
     invoking: Option<(String, Vec<String>)>,
-    viewer: Option<ViewerState>,
-    next_viewer_id: u64,
-    viewer_pending_page_down: bool,
-    viewer_reveal_bottom: bool,
-    viewer_revision: u64,
-    viewer_metrics: Option<ViewerMetrics>,
-    /// The loop supplied a host-rendered viewer body. Until the host
-    /// goes away, that body is authoritative for scroll limits.
-    viewer_actual_body: bool,
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
@@ -483,6 +507,8 @@ pub struct TerminalCore {
     spinner_frame: usize,
     clock: Arc<dyn Clock>,
     cursor_blink_origin: std::cell::Cell<Instant>,
+    /// When the active turn was first drawn, for the activity row's elapsed time.
+    turn_started: std::cell::Cell<Option<Instant>>,
     last_cursor_blink_visible: std::cell::Cell<Option<bool>>,
     /// Monotonic revision of retained transcript source. Width-only
     /// changes do not alter source; commits, preview corrections and
@@ -493,6 +519,8 @@ pub struct TerminalCore {
     replay_notice_order: u64,
     replay_notice_bytes: usize,
     replay_truncated: bool,
+    /// Expanded tool output and history depth for the next replay.
+    pub(super) replay_view: ReplayView,
     quit: bool,
 }
 
@@ -533,6 +561,8 @@ impl TerminalCore {
             printed_source: 0,
             markdown_style: MarkdownStyle::default(),
             message_prefixes: MessagePrefixes::default(),
+            transcript_style: TranscriptStyle::default(),
+            last_block: None,
             markdown: MarkdownStream::new(MarkdownStyle::default()),
             markdown_live: Vec::new(),
             composer_style: None,
@@ -542,7 +572,6 @@ impl TerminalCore {
             above_composer: Vec::new(),
             above_composer_styled: Vec::new(),
             styled_commits: std::cell::RefCell::new(Vec::new()),
-            styled_viewers: std::cell::RefCell::new(Vec::new()),
             styled_live: std::cell::RefCell::new(None),
             external_widgets: false,
             footer_height: 0,
@@ -552,13 +581,6 @@ impl TerminalCore {
             submitted_text: None,
             collecting: None,
             invoking: None,
-            viewer: None,
-            next_viewer_id: 0,
-            viewer_pending_page_down: false,
-            viewer_reveal_bottom: false,
-            viewer_revision: 0,
-            viewer_metrics: None,
-            viewer_actual_body: false,
             picker: None,
             theme_picker: None,
             theme_previewed: None,
@@ -566,6 +588,7 @@ impl TerminalCore {
             spinner_frame: 0,
             clock,
             cursor_blink_origin: std::cell::Cell::new(cursor_blink_origin),
+            turn_started: std::cell::Cell::new(None),
             last_cursor_blink_visible: std::cell::Cell::new(Some(true)),
             transcript_revision: std::cell::Cell::new(0),
             replay_notices: Vec::new(),
@@ -573,6 +596,7 @@ impl TerminalCore {
             replay_notice_order: 0,
             replay_notice_bytes: 0,
             replay_truncated: false,
+            replay_view: ReplayView::default(),
             quit: false,
         }
     }
@@ -616,16 +640,18 @@ impl TerminalCore {
     }
 
     fn cursor_blink_active(&self) -> bool {
-        self.composer_style
-            .as_ref()
-            .is_some_and(|style| match style {
-                ComposerStyle::Structured(presentation) => presentation.cursor_blink,
-                ComposerStyle::Legacy(_) => false,
-            })
-            && self.viewer.is_none()
-            && self.picker.is_none()
-            && self.masked.is_none()
-            && self.theme_picker.is_none()
+        // Mirrors the composer the live frame draws: a structured style, or
+        // the native default when no style (or only an empty legacy one) is
+        // set and no collection replaces the composer.
+        let blinks = match &self.composer_style {
+            Some(ComposerStyle::Structured(presentation)) => presentation.cursor_blink,
+            Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => false,
+            _ => {
+                self.collecting.is_none()
+                    && native::default_composer_presentation(self.width()).cursor_blink
+            }
+        };
+        blinks && self.picker.is_none() && self.masked.is_none() && self.theme_picker.is_none()
     }
 
     fn cursor_blink_visible(&self) -> bool {
@@ -773,10 +799,6 @@ impl TerminalCore {
         self.push_replay_stream(self.session.clone(), self.printed_here(), source);
     }
 
-    pub fn viewer(&self) -> Option<&ViewerState> {
-        self.viewer.as_ref()
-    }
-
     /// The open model picker, for keyboard tests and focused state
     /// assertions.
     pub fn provider_picker(&self) -> Option<&ModelPicker> {
@@ -913,6 +935,54 @@ impl TerminalCore {
         true
     }
 
+    /// The configured transcript spacing (gap and gutter).
+    pub fn transcript_style(&self) -> TranscriptStyle {
+        self.transcript_style
+    }
+
+    pub fn set_transcript_style(&mut self, style: TranscriptStyle) -> bool {
+        if self.transcript_style == style {
+            return false;
+        }
+        self.transcript_style = style;
+        true
+    }
+
+    /// Place one block for scrollback: the gap from the last printed block,
+    /// trimmed edges and gutter. Live commits, loop-owned tool groups and
+    /// replay all use this rule.
+    pub fn place_commit(&mut self, kind: BlockKind, rows: Vec<StyledLine>) -> Vec<StyledLine> {
+        // Prose indents itself only when no assistant prefix supplies it.
+        let rust_drawn = kind != BlockKind::Prose || self.message_prefixes.assistant.is_empty();
+        place_block(
+            &mut self.last_block,
+            kind,
+            rows,
+            self.transcript_style,
+            rust_drawn,
+            true,
+        )
+    }
+
+    fn emit_block(&mut self, kind: BlockKind, rows: Vec<StyledLine>) -> Effect {
+        let placed = self.place_commit(kind, rows);
+        self.emit_commit(placed)
+    }
+
+    /// Placement for a stable prose stage that more prose follows: its
+    /// trailing blank row is Markdown paragraph spacing.
+    fn place_prose_stage(&mut self, rows: Vec<StyledLine>) -> Vec<StyledLine> {
+        let rust_drawn = self.message_prefixes.assistant.is_empty();
+        place_block(
+            &mut self.last_block,
+            BlockKind::Prose,
+            rows,
+            self.transcript_style,
+            rust_drawn,
+            false,
+        )
+    }
+
     pub fn set_composer_style(&mut self, style: Option<ComposerStyle>) -> bool {
         if self.composer_style == style {
             return false;
@@ -994,6 +1064,91 @@ impl TerminalCore {
         }
     }
 
+    /// Edit the draft in the user's external editor. Only the composer
+    /// owns a draft, so modal pickers ignore the request.
+    pub fn open_external_editor(&mut self) -> Vec<Effect> {
+        if self.provider_modal_active() {
+            return Vec::new();
+        }
+        self.completion = None;
+        self.pending_completion = None;
+        self.status.clear();
+        vec![Effect::OpenExternalEditor]
+    }
+
+    /// Switch the whole transcript between collapsed and expanded. The
+    /// redraw is a replay; the draft, cursor, queue and turn are untouched.
+    pub fn toggle_expanded(&mut self) -> Vec<Effect> {
+        if self.provider_modal_active() {
+            return Vec::new();
+        }
+        self.replay_view.expanded = !self.replay_view.expanded;
+        vec![Effect::ReplayView, self.live()]
+    }
+
+    /// Whether the transcript is currently expanded (Ctrl+O).
+    pub fn expanded(&self) -> bool {
+        self.replay_view.expanded
+    }
+
+    /// `/history n` shows the newest `n` records; `/history all` shows up to
+    /// [`HISTORY_ALL_RECORD_CAP`]. A bad argument changes nothing.
+    fn submit_history(&mut self, args: &[String]) -> Vec<Effect> {
+        let depth = match args.first().map(String::as_str) {
+            Some("all") if args.len() == 1 => HistoryDepth::All,
+            Some(value) => match value.parse::<usize>() {
+                Ok(0) | Err(_) => {
+                    return self.set_status(
+                        "usage: /history <n|all> with a positive number of records".to_string(),
+                    );
+                }
+                Ok(n) if n > HISTORY_ALL_RECORD_CAP => {
+                    return self.set_status(format!(
+                        "/history is capped at {HISTORY_ALL_RECORD_CAP} records; use /history all"
+                    ));
+                }
+                Ok(n) => HistoryDepth::Records(n),
+            },
+            None => {
+                return self.set_status("usage: /history <n|all>".to_string());
+            }
+        };
+        self.set_history_depth(depth)
+    }
+
+    /// The view the next replay renders with.
+    pub fn replay_view(&self) -> ReplayView {
+        self.replay_view
+    }
+
+    /// Set how much history the next redraws show (`/history`). The mode
+    /// is kept, and the choice lasts until the session changes.
+    pub fn set_history_depth(&mut self, depth: HistoryDepth) -> Vec<Effect> {
+        self.replay_view.history = depth;
+        vec![Effect::ReplayView, self.live()]
+    }
+
+    /// The external editor returned. An error keeps the draft as it was.
+    pub fn on_external_editor(&mut self, result: Result<String, String>) -> Vec<Effect> {
+        self.reset_cursor_blink();
+        match result {
+            Ok(text) => {
+                self.composer.replace_draft(&text);
+            }
+            Err(error) => self.status = format!("editor: {error}; draft kept"),
+        }
+        vec![self.live()]
+    }
+
+    /// Submit the draft as it is. The UI bridge uses this once an editor,
+    /// menu or default key has already decided to submit.
+    pub fn submit_composer(&mut self, followup: bool) -> Vec<Effect> {
+        self.reset_cursor_blink();
+        self.completion = None;
+        self.pending_completion = None;
+        self.submit_draft(followup)
+    }
+
     /// A fresh UI host was installed (or removed): retire
     /// host-scoped composer state (open menu) but preserve the
     /// draft exactly (decision 0026).
@@ -1006,8 +1161,6 @@ impl TerminalCore {
         self.external_tools = false;
         self.tracker_active = false;
         self.last_above_start.set(None);
-        self.viewer_actual_body = false;
-        self.viewer_metrics = None;
     }
 
     /// Supply the bridge's above-composer rows (tool-group live
@@ -1023,7 +1176,7 @@ impl TerminalCore {
         self.above_composer_styled = rows;
     }
 
-    /// Toggle status-widget row ownership: with bundled.status
+    /// Toggle status-widget row ownership: with mote.ui.status
     /// live, the core stops drawing its own spinner/queue rows.
     pub fn set_external_widgets(&mut self, external: bool) {
         self.external_widgets = external;
@@ -1088,81 +1241,6 @@ impl TerminalCore {
         Effect::Commit(plain)
     }
 
-    fn emit_viewer(&mut self) -> Effect {
-        let body = self.viewer_body();
-        let styled = if self.viewer_actual_body {
-            // The host will immediately supply its rendered body. Keep
-            // this compatibility frame local without letting the plain
-            // default body clamp the real page's scroll.
-            match self.viewer_layout(&body) {
-                Some(layout) => {
-                    let scroll = self
-                        .viewer
-                        .as_ref()
-                        .map(|viewer| viewer.scroll.min(layout.max_scroll))
-                        .unwrap_or(0);
-                    Self::render_viewer_layout(layout, scroll)
-                }
-                None => Vec::new(),
-            }
-        } else {
-            self.update_viewer_body(&body, true);
-            match self.viewer_layout(&body) {
-                Some(layout) => {
-                    self.store_viewer_metrics(&layout);
-                    let scroll = match self.viewer.as_mut() {
-                        Some(viewer) => {
-                            viewer.scroll = viewer.scroll.min(layout.max_scroll);
-                            viewer.scroll
-                        }
-                        None => 0,
-                    };
-                    Self::render_viewer_layout(layout, scroll)
-                }
-                None => Vec::new(),
-            }
-        };
-        let plain = to_plain_lines(&styled);
-        self.styled_viewers.borrow_mut().push(styled);
-        Effect::Viewer(plain)
-    }
-
-    fn store_viewer_metrics(&mut self, layout: &ViewerLayout) {
-        if self.viewer.is_none() {
-            return;
-        }
-        self.viewer_metrics = Some(ViewerMetrics {
-            revision: self.viewer_revision,
-            width: self.width,
-            height: self.height,
-            viewport: layout.viewport,
-            max_scroll: layout.max_scroll,
-            content_rows: layout.content_rows,
-        });
-    }
-
-    fn bump_viewer_revision(&mut self) {
-        self.viewer_revision = self.viewer_revision.wrapping_add(1);
-        self.viewer_metrics = None;
-    }
-
-    fn viewer_body(&self) -> Vec<StyledLine> {
-        let viewer = match self.viewer.as_ref() {
-            Some(viewer) => viewer,
-            None => return Vec::new(),
-        };
-        let mut body = Vec::new();
-        for record in &viewer.records {
-            body.extend(render_record_styled_with_style(
-                record,
-                self.width(),
-                &self.markdown_style,
-                &self.message_prefixes,
-            ));
-        }
-        body
-    }
-
     /// Drain the structured commit lines emitted by the next commit effect.
     pub fn take_styled_commit(&self) -> Option<Vec<StyledLine>> {
         let mut queue = self.styled_commits.borrow_mut();
@@ -1182,13 +1260,7 @@ impl TerminalCore {
                 styled::wrap_styled_line(&row, width)
             })
             .collect();
-        self.emit_commit(styled)
-    }
-
-    /// Drain the structured viewer lines emitted by the next viewer effect.
-    pub fn take_styled_viewer(&self) -> Option<Vec<StyledLine>> {
-        let mut queue = self.styled_viewers.borrow_mut();
-        (!queue.is_empty()).then(|| queue.remove(0))
+        self.emit_block(BlockKind::Notice, styled)
     }
 
     /// Take the structured live frame computed for the most recent live effect.
@@ -1226,16 +1298,9 @@ impl TerminalCore {
                 .unwrap_or_else(|| "(in-memory)".to_string());
             format!("── session {id} ──")
         });
-        if self.viewer.take().is_some() {
-            self.viewer_pending_page_down = false;
-            self.viewer_reveal_bottom = false;
-            self.viewer_actual_body = false;
-            self.bump_viewer_revision();
-            effects.push(Effect::ExitViewer);
-        }
         if let Some(banner) = switched_banner {
             let lines = wrap_line(&banner, self.width());
-            effects.push(self.emit_commit(styled::from_plain_lines(&lines)));
+            effects.push(self.emit_block(BlockKind::Notice, styled::from_plain_lines(&lines)));
             self.partial.clear();
             self.provisional_tool = None;
             self.calls.clear();
@@ -1260,6 +1325,9 @@ impl TerminalCore {
             self.replay_streams
                 .retain(|stream| stream.session == self.session);
             self.replay_truncated = false;
+            // `/history` depth lasts until the session changes; the
+            // expanded mode is the user's display choice and stays.
+            self.replay_view.history = HistoryDepth::Newest;
             let banner = snapshot
                 .session
                 .clone()
@@ -1379,6 +1447,11 @@ impl TerminalCore {
     /// Finish an initial long-session replay. Commits any buffered stable
     /// preview blocks and preserves live accepted records newer than the
     /// replayed boundary exactly once.
+    /// Continue the gap rule from the last block a replay printed.
+    pub fn set_last_block(&mut self, kind: Option<BlockKind>) {
+        self.last_block = kind;
+    }
+
     pub fn adopt_replayed_transcript(&mut self, boundary: &TranscriptBoundary) -> Vec<Effect> {
         if boundary.session != self.session {
             return vec![self.live()];
@@ -1428,9 +1501,11 @@ impl TerminalCore {
             source_truncated: self.replay_truncated,
             markdown_style: self.markdown_style.clone(),
             prefixes: self.message_prefixes.clone(),
+            transcript: self.transcript_style,
             committed_preview_source: self.committed_preview_source(),
             notices: self.replay_notices.clone(),
             streams: self.replay_streams.clone(),
+            view: self.replay_view,
         };
         reflow::prepare_replay(port, host, snapshot)
     }
@@ -1476,7 +1551,6 @@ impl TerminalCore {
     ) -> Vec<Effect> {
         match &token.purpose {
             PagePurpose::CatchUp => self.on_catchup_page(&token, result, rows, tail),
-            PagePurpose::Viewer { id } => self.on_viewer_page(*id, &token, result),
         }
     }
 
@@ -1533,14 +1607,14 @@ impl TerminalCore {
             }));
         } else {
             if let Some(tail) = tail.filter(|rows| !rows.is_empty()) {
-                effects.push(self.emit_commit(tail));
+                effects.push(self.emit_block(BlockKind::ToolGroup, tail));
             }
             self.paging_done = true;
             self.catchup_through = None;
             effects.extend(self.flush_buffered());
             let trailing = std::mem::take(&mut self.buffered_tail_rendered);
             if !trailing.is_empty() {
-                effects.push(self.emit_commit(trailing));
+                effects.push(self.emit_block(BlockKind::Prose, trailing));
             }
             // Catch-up is over: a retained printed prefix that no
             // accepted record matched belongs to an attempt that
@@ -1549,65 +1623,6 @@ impl TerminalCore {
             effects.extend(self.commit_stable_blocks());
         }
         effects.push(self.live());
-        effects
-    }
-
-    fn on_viewer_page(
-        &mut self,
-        id: u64,
-        token: &PageToken,
-        result: ResultOf<Page>,
-    ) -> Vec<Effect> {
-        let viewer = match self.viewer.as_mut() {
-            Some(viewer) if viewer.id == id => viewer,
-            _ => return Vec::new(),
-        };
-        if token.session != viewer.session
-            || token.through != viewer.through
-            || token.cursor != viewer.cursor
-        {
-            // Stale reply: discard without touching the current page.
-            return Vec::new();
-        }
-        let reveal_bottom = std::mem::take(&mut self.viewer_reveal_bottom);
-        let mut advance = None;
-        match result {
-            Ok(page) => {
-                viewer.records = page.records;
-                viewer.next = page.next;
-                viewer.loading = false;
-                viewer.error = None;
-                viewer.scroll = if reveal_bottom { usize::MAX } else { 0 };
-                if self.viewer_pending_page_down {
-                    self.viewer_pending_page_down = false;
-                    if let Some(next) = viewer.next.take() {
-                        viewer.page_stack.push(viewer.cursor);
-                        viewer.cursor = next;
-                        viewer.loading = true;
-                        viewer.error = None;
-                        viewer.scroll = 0;
-                        advance = Some(PageToken {
-                            purpose: PagePurpose::Viewer { id: viewer.id },
-                            session: viewer.session.clone(),
-                            through: viewer.through,
-                            cursor: next,
-                        });
-                    }
-                }
-            }
-            Err(fault) => {
-                // Keep the current page; the user may retry with `r`.
-                viewer.loading = false;
-                viewer.error = Some(fault_label(&fault));
-                self.viewer_pending_page_down = false;
-            }
-        }
-        self.bump_viewer_revision();
-        let mut effects = Vec::new();
-        if let Some(token) = advance {
-            effects.push(Effect::Page(token));
-        }
-        effects.push(self.emit_viewer());
         effects
     }
 
@@ -1765,18 +1780,10 @@ impl TerminalCore {
     }
 
     fn call_lines(&self, calls: &[crate::contracts::Call], width: usize) -> Vec<StyledLine> {
-        let mut lines = Vec::new();
-        for call in calls {
-            let args: String = call.args.replace('\n', " ").chars().take(80).collect();
-            let call_line = StyledLine::new(vec![
-                Span::new("  → ", Token::new(tokens::TEXT_MUTED)),
-                Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
-                    .with_attributes(Attributes::bold()),
-                Span::new(format!(" {args}"), Token::new(tokens::TOOL_ARGUMENT)),
-            ]);
-            lines.extend(styled::wrap_styled_line(&call_line, width));
-        }
-        lines
+        calls
+            .iter()
+            .flat_map(|call| native::call_rows(call, width))
+            .collect()
     }
 
     /// Commit one accepted record exactly once. Returns the commit
@@ -1858,7 +1865,7 @@ impl TerminalCore {
         );
         if let Some(lines) = pre_rendered.filter(|_| !streamed_suffix) {
             if !lines.is_empty() {
-                effects.push(self.emit_commit(lines));
+                effects.push(self.emit_block(record_block_kind(&record), lines));
             }
         } else {
             match &record.entry {
@@ -1898,12 +1905,18 @@ impl TerminalCore {
                     // per-call lines are the no-host fallback. Catch-up
                     // summaries also own calls at their paired outcome
                     // positions, so the streaming suffix only renders text.
+                    // The fallback calls are their own tool block: they take the
+                    // tool gutter and the gap after prose, not the prose gutter.
+                    let mut fallback_calls = Vec::new();
                     if !tracker_owned && !summary_owns_calls {
                         let calls = self.call_lines(&reply.calls, body_width);
-                        lines.extend(apply_message_prefix(assistant_prefix, calls, false));
+                        fallback_calls = apply_message_prefix(assistant_prefix, calls, false);
                     }
                     if !lines.is_empty() {
-                        effects.push(self.emit_commit(lines));
+                        effects.push(self.emit_block(BlockKind::Prose, lines));
+                    }
+                    if !fallback_calls.is_empty() {
+                        effects.push(self.emit_block(BlockKind::ToolGroup, fallback_calls));
                     }
                 }
                 _ => {
@@ -1920,7 +1933,7 @@ impl TerminalCore {
                         _ => render_record_styled_with_style(&record, width, &style, &prefixes),
                     };
                     if !lines.is_empty() {
-                        effects.push(self.emit_commit(lines));
+                        effects.push(self.emit_block(record_block_kind(&record), lines));
                     }
                 }
             }
@@ -1999,7 +2012,8 @@ impl TerminalCore {
         if committed.is_empty() {
             Vec::new()
         } else {
-            vec![self.emit_commit(committed)]
+            let placed = self.place_prose_stage(committed);
+            vec![self.emit_commit(placed)]
         }
     }
 
@@ -2025,7 +2039,7 @@ impl TerminalCore {
                 .into_iter()
                 .map(|text| StyledLine::new(vec![Span::new(text, Token::new(tokens::WARNING))]))
                 .collect();
-            effects.push(self.emit_commit(lines));
+            effects.push(self.emit_block(BlockKind::Notice, lines));
             let marker = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
             self.push_replay_notice(
                 self.session.clone(),
@@ -2075,7 +2089,7 @@ impl TerminalCore {
                         StyledLine::new(vec![Span::new(text, Token::new(tokens::TEXT_MUTED))])
                     })
                     .collect();
-                effects.push(self.emit_commit(lines));
+                effects.push(self.emit_block(BlockKind::Notice, lines));
                 self.push_replay_notice(
                     self.session.clone(),
                     self.printed_here(),
@@ -2106,9 +2120,6 @@ impl TerminalCore {
             InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_)
         ) {
             self.reset_cursor_blink();
-        }
-        if self.viewer.is_some() {
-            return self.on_viewer_input(input);
         }
         if self.masked.is_some() {
             return self.on_masked_input(input);
@@ -2194,9 +2205,9 @@ impl TerminalCore {
                     vec![Effect::Quit]
                 }
             }
+            InputEvent::Enter if self.composer.continue_line() => vec![self.live()],
             InputEvent::Enter => self.submit_draft(false),
             InputEvent::FollowUpSubmit => self.submit_draft(true),
-            InputEvent::OpenViewer => self.open_viewer(),
             InputEvent::Tab => self.on_tab(),
             InputEvent::Resize { width, height } => {
                 self.width = width.max(1);
@@ -2230,11 +2241,21 @@ impl TerminalCore {
                 self.status = "cycling preferred model…".to_string();
                 vec![Effect::ProviderCycle, self.live()]
             }
-            // Rich modified keys and pointer events are routed by
-            // the loop's UI bridge when a host is present; the
-            // legacy core has no interpretation for them. (The
-            // viewer handler has its own catch-all.)
-            InputEvent::Key(_) | InputEvent::Pointer(_) => Vec::new(),
+            // The loop's UI bridge offers rich keys to editors and
+            // shortcuts first when a host is present. What it leaves
+            // gets the same defaults here as without a host.
+            InputEvent::Key(stroke) => match self.composer.apply_default_key(&stroke) {
+                DefaultAction::Edited => vec![self.live()],
+                DefaultAction::Submit => self.submit_draft(false),
+                DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
+                    self.open_external_editor()
+                }
+                DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
+                    self.toggle_expanded()
+                }
+                DefaultAction::Unhandled => Vec::new(),
+            },
+            InputEvent::Pointer(_) => Vec::new(),
         }
     }
 
@@ -2655,7 +2676,12 @@ impl TerminalCore {
             _ => None,
         };
         EffortDisplay {
-            badge: effort_badge(state, &route.support, &route.next),
+            // A route whose support is not known shows no badge in the footer
+            // (the `/effort` report still explains it).
+            badge: match route.support {
+                crate::effort::EffortSupport::Unknown => None,
+                _ => effort_badge(state, &route.support, &route.next),
+            },
             requested: Some(requested),
             effective: Some(effective),
             next,
@@ -2862,9 +2888,22 @@ impl TerminalCore {
             "models" | "model" | "login" | "logout" | "effort" => {
                 return self.submit_provider_command(&name, args, original);
             }
-            "viewer" => {
+            "history" => {
                 self.take_draft();
-                self.open_viewer()
+                self.submit_history(&args)
+            }
+            "editor" => {
+                // `/editor text` opens on the text after the command.
+                let rest = original
+                    .trim_start()
+                    .trim_start_matches('/')
+                    .trim_start()
+                    .strip_prefix("editor")
+                    .unwrap_or_default()
+                    .trim_start()
+                    .to_string();
+                self.set_draft(&rest);
+                self.open_external_editor()
             }
             "steer" => {
                 let rest = args.join(" ");
@@ -2933,10 +2972,10 @@ impl TerminalCore {
                     lines.extend(wrap_token(&line, tokens::TEXT_PRIMARY));
                 }
                 lines.extend(wrap_token(
-                    "terminal: /viewer /steer /followup /interrupt /resume-followups /remove-followup",
+                    "terminal: /editor /steer /followup /interrupt /resume-followups /remove-followup",
                     tokens::TEXT_MUTED,
                 ));
-                vec![self.emit_commit(lines), self.live()]
+                vec![self.emit_block(BlockKind::Notice, lines), self.live()]
             }
             "resume-followups" => {
                 self.take_draft();
@@ -3254,560 +3293,6 @@ impl TerminalCore {
         self.composer.set_cursor(start + text.chars().count());
     }
 
-    // -- viewer ---------------------------------------------------------------
-
-    fn open_viewer(&mut self) -> Vec<Effect> {
-        if self.viewer.is_some() {
-            return Vec::new();
-        }
-        self.next_viewer_id += 1;
-        let id = self.next_viewer_id;
-        let through = self.bound.max(self.printed_here());
-        let cursor = if through == 0 {
-            1
-        } else {
-            through.saturating_sub(VIEWER_PAGE as Pos - 1).max(1)
-        };
-        self.viewer_pending_page_down = false;
-        self.viewer_reveal_bottom = false;
-        self.viewer_actual_body = false;
-        self.viewer = Some(ViewerState {
-            id,
-            session: self.session_key(),
-            through,
-            cursor,
-            next: None,
-            page_stack: Vec::new(),
-            records: Vec::new(),
-            error: None,
-            loading: true,
-            scroll: 0,
-            raw: false,
-            search_entry: None,
-            search_query: None,
-            search_matches: Vec::new(),
-            search_index: None,
-            rendered_body: Vec::new(),
-        });
-        self.bump_viewer_revision();
-        vec![
-            Effect::EnterViewer,
-            Effect::Page(PageToken {
-                purpose: PagePurpose::Viewer { id },
-                session: self.session_key(),
-                through,
-                cursor,
-            }),
-            self.emit_viewer(),
-        ]
-    }
-
-    fn close_viewer(&mut self) -> Vec<Effect> {
-        if self.viewer.take().is_none() {
-            return Vec::new();
-        }
-        self.viewer_pending_page_down = false;
-        self.viewer_reveal_bottom = false;
-        self.viewer_actual_body = false;
-        self.bump_viewer_revision();
-        // Committed scrollback was never touched by the viewer; the
-        // live region redraws from current state, and any output
-        // committed while open is flushed by the sink on return.
-        vec![Effect::ExitViewer, self.live()]
-    }
-
-    fn on_viewer_input(&mut self, input: InputEvent) -> Vec<Effect> {
-        if let Some(mut query) = self
-            .viewer
-            .as_ref()
-            .and_then(|viewer| viewer.search_entry.clone())
-        {
-            match input {
-                InputEvent::InterruptKey => return self.close_viewer(),
-                InputEvent::Resize { width, height } => {
-                    let previous_width = self.width;
-                    self.width = width.max(1);
-                    self.height = height.max(1);
-                    if self.viewer_actual_body && self.width == previous_width {
-                        self.recompute_viewer_metrics_for_height();
-                    }
-                    return vec![
-                        Effect::Resize {
-                            width: self.width,
-                            height: self.height,
-                        },
-                        self.emit_viewer(),
-                    ];
-                }
-                InputEvent::Pointer(pointer) => match pointer.kind {
-                    crate::terminal::frontend::input::PointerKind::ScrollUp => {
-                        return self.scroll_viewer(-3);
-                    }
-                    crate::terminal::frontend::input::PointerKind::ScrollDown => {
-                        return self.scroll_viewer(3);
-                    }
-                    _ => return Vec::new(),
-                },
-                InputEvent::Escape => {
-                    if let Some(viewer) = self.viewer.as_mut() {
-                        viewer.search_entry = None;
-                    }
-                    return vec![self.emit_viewer()];
-                }
-                InputEvent::Enter => {
-                    if let Some(viewer) = self.viewer.as_mut() {
-                        viewer.search_entry = None;
-                        if query.is_empty() {
-                            viewer.search_query = None;
-                            viewer.search_matches.clear();
-                            viewer.search_index = None;
-                        } else {
-                            viewer.search_query = Some(query.clone());
-                            viewer.search_matches =
-                                Self::viewer_matches(&viewer.rendered_body, &query);
-                            viewer.search_index = (!viewer.search_matches.is_empty()).then_some(0);
-                            if let Some(index) = viewer.search_matches.first().copied() {
-                                viewer.scroll = index;
-                            }
-                        }
-                    }
-                    return vec![self.emit_viewer()];
-                }
-                InputEvent::Backspace => {
-                    query.pop();
-                }
-                InputEvent::Char(ch) => query.push(ch),
-                InputEvent::Paste(text) => query.push_str(&text),
-                _ => return Vec::new(),
-            }
-            if let Some(viewer) = self.viewer.as_mut() {
-                viewer.search_entry = Some(query);
-            }
-            return vec![self.emit_viewer()];
-        }
-        match input {
-            InputEvent::Escape | InputEvent::InterruptKey => self.close_viewer(),
-            InputEvent::Char('q') => self.close_viewer(),
-            InputEvent::Char('/') => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.search_entry = Some(String::new());
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Char('v') => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.raw = !viewer.raw;
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Char('n') => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    let len = viewer.search_matches.len();
-                    if len > 0 {
-                        let current = viewer.search_index.unwrap_or(0);
-                        let next = (current + 1) % len;
-                        viewer.search_index = Some(next);
-                        viewer.scroll = viewer.search_matches[next];
-                    }
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Char('N') => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    let len = viewer.search_matches.len();
-                    if len > 0 {
-                        let current = viewer.search_index.unwrap_or(0);
-                        let next = (current + len - 1) % len;
-                        viewer.search_index = Some(next);
-                        viewer.scroll = viewer.search_matches[next];
-                    }
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Char('r') => {
-                self.viewer_pending_page_down = false;
-                self.viewer_reveal_bottom = false;
-                let viewer = match self.viewer.as_mut() {
-                    Some(viewer) => viewer,
-                    None => return Vec::new(),
-                };
-                viewer.loading = true;
-                viewer.error = None;
-                let token = PageToken {
-                    purpose: PagePurpose::Viewer { id: viewer.id },
-                    session: viewer.session.clone(),
-                    through: viewer.through,
-                    cursor: viewer.cursor,
-                };
-                self.bump_viewer_revision();
-                vec![Effect::Page(token), self.emit_viewer()]
-            }
-            InputEvent::Home => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.scroll = 0;
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::End => {
-                let Some((_, max_scroll)) = self.viewer_scroll_metrics() else {
-                    return Vec::new();
-                };
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.scroll = max_scroll;
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Pointer(pointer) => match pointer.kind {
-                crate::terminal::frontend::input::PointerKind::ScrollUp => self.scroll_viewer(-3),
-                crate::terminal::frontend::input::PointerKind::ScrollDown => self.scroll_viewer(3),
-                _ => Vec::new(),
-            },
-            InputEvent::Char('j') | InputEvent::Down => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.scroll = viewer.scroll.saturating_add(1);
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::Char('k') | InputEvent::Up => {
-                if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.scroll = viewer.scroll.saturating_sub(1);
-                }
-                vec![self.emit_viewer()]
-            }
-            InputEvent::PageDown => {
-                let Some((viewport, max_scroll)) = self.viewer_scroll_metrics() else {
-                    return Vec::new();
-                };
-                let scroll = self
-                    .viewer
-                    .as_ref()
-                    .map(|viewer| viewer.scroll.min(max_scroll))
-                    .unwrap_or(0);
-                if scroll < max_scroll {
-                    if let Some(viewer) = self.viewer.as_mut() {
-                        viewer.scroll = scroll.saturating_add(viewport.max(1)).min(max_scroll);
-                    }
-                    return vec![self.emit_viewer()];
-                }
-                let mut advanced = false;
-                let token = match self.viewer.as_mut() {
-                    Some(viewer) => match viewer.next.take() {
-                        Some(next) => {
-                            self.viewer_pending_page_down = false;
-                            self.viewer_reveal_bottom = false;
-                            viewer.page_stack.push(viewer.cursor);
-                            viewer.cursor = next;
-                            viewer.loading = true;
-                            viewer.error = None;
-                            advanced = true;
-                            Some(PageToken {
-                                purpose: PagePurpose::Viewer { id: viewer.id },
-                                session: viewer.session.clone(),
-                                through: viewer.through,
-                                cursor: next,
-                            })
-                        }
-                        None => {
-                            self.viewer_pending_page_down = viewer.loading;
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                if advanced {
-                    self.bump_viewer_revision();
-                }
-                match token {
-                    Some(token) => vec![Effect::Page(token), self.emit_viewer()],
-                    None => vec![self.emit_viewer()],
-                }
-            }
-            InputEvent::PageUp => {
-                let Some((viewport, max_scroll)) = self.viewer_scroll_metrics() else {
-                    return Vec::new();
-                };
-                let scroll = self
-                    .viewer
-                    .as_ref()
-                    .map(|viewer| viewer.scroll.min(max_scroll))
-                    .unwrap_or(0);
-                if scroll > 0 {
-                    if let Some(viewer) = self.viewer.as_mut() {
-                        viewer.scroll = scroll.saturating_sub(viewport.max(1));
-                    }
-                    return vec![self.emit_viewer()];
-                }
-                self.viewer_pending_page_down = false;
-                let mut changed = false;
-                let token = match self.viewer.as_mut() {
-                    Some(viewer) => match viewer.page_stack.pop() {
-                        Some(previous) => {
-                            self.viewer_reveal_bottom = true;
-                            viewer.cursor = previous;
-                            // Unknown until the page reply reports it.
-                            viewer.next = None;
-                            viewer.loading = true;
-                            viewer.error = None;
-                            changed = true;
-                            Some(PageToken {
-                                purpose: PagePurpose::Viewer { id: viewer.id },
-                                session: viewer.session.clone(),
-                                through: viewer.through,
-                                cursor: previous,
-                            })
-                        }
-                        None => {
-                            self.viewer_reveal_bottom = false;
-                            None
-                        }
-                    },
-                    None => {
-                        self.viewer_reveal_bottom = false;
-                        None
-                    }
-                };
-                if changed {
-                    self.bump_viewer_revision();
-                }
-                match token {
-                    Some(token) => vec![Effect::Page(token), self.emit_viewer()],
-                    None => vec![self.emit_viewer()],
-                }
-            }
-            InputEvent::Resize { width, height } => {
-                let previous_width = self.width;
-                self.width = width.max(1);
-                self.height = height.max(1);
-                if self.viewer_actual_body && self.width == previous_width {
-                    self.recompute_viewer_metrics_for_height();
-                }
-                vec![
-                    Effect::Resize {
-                        width: self.width,
-                        height: self.height,
-                    },
-                    self.emit_viewer(),
-                ]
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn viewer_scroll_metrics(&mut self) -> Option<(usize, usize)> {
-        self.viewer.as_ref()?;
-        if let Some(metrics) = self.viewer_metrics {
-            if metrics.revision == self.viewer_revision
-                && metrics.width == self.width
-                && metrics.height == self.height
-            {
-                return Some((metrics.viewport, metrics.max_scroll));
-            }
-        }
-        let body = self.viewer_body();
-        let layout = self.viewer_layout(&body)?;
-        if !self.viewer_actual_body {
-            self.store_viewer_metrics(&layout);
-        }
-        Some((layout.viewport, layout.max_scroll))
-    }
-
-    fn viewer_matches(body: &[StyledLine], query: &str) -> Vec<usize> {
-        let needle = query.to_lowercase();
-        body.iter()
-            .enumerate()
-            .filter_map(|(index, line)| {
-                line.plain_text()
-                    .to_lowercase()
-                    .contains(&needle)
-                    .then_some(index)
-            })
-            .collect()
-    }
-
-    fn update_viewer_body(&mut self, body: &[StyledLine], reanchor_on_change: bool) {
-        let Some(viewer) = self.viewer.as_mut() else {
-            return;
-        };
-        let body_changed = viewer.rendered_body != body;
-        viewer.rendered_body = body.to_vec();
-        let Some(query) = viewer.search_query.as_ref() else {
-            return;
-        };
-        viewer.search_matches = Self::viewer_matches(body, query);
-        if viewer.search_matches.is_empty() {
-            viewer.search_index = None;
-        } else {
-            let index = viewer
-                .search_index
-                .unwrap_or(0)
-                .min(viewer.search_matches.len() - 1);
-            viewer.search_index = Some(index);
-            if body_changed && reanchor_on_change {
-                viewer.scroll = viewer.search_matches[index];
-            }
-        }
-    }
-
-    fn scroll_viewer(&mut self, delta: isize) -> Vec<Effect> {
-        let Some((_, max_scroll)) = self.viewer_scroll_metrics() else {
-            return Vec::new();
-        };
-        if let Some(viewer) = self.viewer.as_mut() {
-            viewer.scroll = if delta < 0 {
-                viewer.scroll.saturating_sub(delta.unsigned_abs())
-            } else {
-                viewer.scroll.saturating_add(delta as usize).min(max_scroll)
-            };
-        }
-        vec![self.emit_viewer()]
-    }
-
-    fn viewer_header(&self, viewer: &ViewerState) -> Vec<StyledLine> {
-        let session = viewer
-            .session
-            .clone()
-            .unwrap_or_else(|| "(in-memory)".to_string());
-        let mut text = format!(
-            "[viewer #{}] session {} through {} — q/Esc close, r retry, PgUp/PgDn pages, / page, n/N find, v {}",
-            viewer.id,
-            session,
-            viewer.through,
-            if viewer.raw { "raw" } else { "custom" }
-        );
-        if let Some(entry) = &viewer.search_entry {
-            text.push_str(&format!(" — page-local search: {entry}"));
-        } else if let Some(query) = &viewer.search_query {
-            text.push_str(&format!(
-                " — page-local /{query}/ ({}/{})",
-                viewer.search_index.map(|i| i + 1).unwrap_or(0),
-                viewer.search_matches.len()
-            ));
-        }
-        let header = StyledLine::new(vec![Span::new(text, Token::new(tokens::TEXT_SECONDARY))]);
-        let max_rows = (self.height as usize).max(1);
-        let mut header = styled::wrap_styled_line(&header, self.width());
-        header.truncate(max_rows);
-        header
-    }
-
-    fn viewer_layout(&self, body: &[StyledLine]) -> Option<ViewerLayout> {
-        let viewer = self.viewer.as_ref()?;
-        let header = self.viewer_header(viewer);
-        let max_rows = (self.height as usize).max(1);
-        let viewport = max_rows.saturating_sub(header.len());
-        let mut content = Vec::new();
-        if viewer.loading && viewer.records.is_empty() {
-            content.push(StyledLine::new(vec![Span::new(
-                "loading…",
-                Token::new(tokens::TEXT_MUTED),
-            )]));
-        }
-        content.extend(body.iter().cloned());
-        if let Some(error) = &viewer.error {
-            content.push(StyledLine::new(vec![Span::new(
-                format!("read failed: {error} — press r to retry"),
-                Token::new(tokens::ERROR),
-            )]));
-        }
-        let content_rows = content.len();
-        let max_scroll = if viewport == 0 {
-            0
-        } else {
-            content_rows.saturating_sub(viewport)
-        };
-        Some(ViewerLayout {
-            header,
-            content,
-            viewport,
-            max_scroll,
-            content_rows,
-        })
-    }
-
-    fn recompute_viewer_metrics_for_height(&mut self) {
-        let Some(metrics) = self.viewer_metrics else {
-            return;
-        };
-        if metrics.revision != self.viewer_revision || metrics.width != self.width {
-            return;
-        }
-        let max_rows = (self.height as usize).max(1);
-        let Some(viewer) = self.viewer.as_ref() else {
-            return;
-        };
-        let viewport = max_rows.saturating_sub(self.viewer_header(viewer).len());
-        let max_scroll = if viewport == 0 {
-            0
-        } else {
-            metrics.content_rows.saturating_sub(viewport)
-        };
-        self.viewer_metrics = Some(ViewerMetrics {
-            height: self.height,
-            viewport,
-            max_scroll,
-            ..metrics
-        });
-        if let Some(viewer) = self.viewer.as_mut() {
-            viewer.scroll = viewer.scroll.min(max_scroll);
-        }
-    }
-
-    fn render_viewer_layout(layout: ViewerLayout, scroll: usize) -> Vec<StyledLine> {
-        let mut lines = layout.header;
-        let scroll = scroll.min(layout.max_scroll);
-        lines.extend(
-            layout
-                .content
-                .into_iter()
-                .skip(scroll)
-                .take(layout.viewport),
-        );
-        lines
-    }
-
-    fn styled_viewer_lines(&self) -> Vec<StyledLine> {
-        let viewer = match self.viewer.as_ref() {
-            Some(viewer) => viewer,
-            None => return Vec::new(),
-        };
-        let body = self.viewer_body();
-        let layout = match self.viewer_layout(&body) {
-            Some(layout) => layout,
-            None => return Vec::new(),
-        };
-        Self::render_viewer_layout(layout, viewer.scroll)
-    }
-
-    /// Draw the viewer around a freshly rendered current-page body and
-    /// record that body's layout as authoritative for this revision.
-    pub fn viewer_frame_styled(&mut self, body: &[StyledLine]) -> Vec<StyledLine> {
-        if self.viewer.is_none() {
-            return Vec::new();
-        }
-        let layout = match self.viewer_layout(body) {
-            Some(layout) => layout,
-            None => return Vec::new(),
-        };
-        self.viewer_actual_body = true;
-        self.store_viewer_metrics(&layout);
-        self.update_viewer_body(body, true);
-        if let Some(viewer) = self.viewer.as_mut() {
-            viewer.scroll = viewer.scroll.min(layout.max_scroll);
-        }
-        let scroll = match self.viewer.as_mut() {
-            Some(viewer) => {
-                viewer.scroll = viewer.scroll.min(layout.max_scroll);
-                viewer.scroll
-            }
-            None => 0,
-        };
-        Self::render_viewer_layout(layout, scroll)
-    }
-
-    pub fn viewer_lines(&self) -> Vec<String> {
-        to_plain_lines(&self.styled_viewer_lines())
-    }
-
     // -- live frame -------------------------------------------------------------
 
     fn wrap_role(&self, text: &str, token: &str, width: usize) -> Vec<StyledLine> {
@@ -3824,43 +3309,76 @@ impl TerminalCore {
         let cursor_visible = self.cursor_blink_visible();
         self.last_cursor_blink_visible.set(Some(cursor_visible));
         let mut upper: Vec<StyledLine> = Vec::new();
+        let now = self.clock.now();
+        let turn_started = if self.active_turn.is_some() {
+            match self.turn_started.get() {
+                Some(started) => Some(started),
+                None => {
+                    self.turn_started.set(Some(now));
+                    Some(now)
+                }
+            }
+        } else {
+            self.turn_started.set(None);
+            None
+        };
         if self.active_turn.is_some() && !self.external_widgets {
-            let spinner = SPINNER[self.spinner_frame % SPINNER.len()];
-            let label = self.phase_label();
-            let mut line = format!("{spinner} {label}");
+            let mut label = self.phase_label().to_string();
             if self.step > 0 {
-                line.push_str(&format!(" · step {}", self.step));
+                label.push_str(&format!(" · step {}", self.step));
             }
             if self.attempt > 1 {
-                line.push_str(&format!(" · attempt {}", self.attempt));
+                label.push_str(&format!(" · attempt {}", self.attempt));
             }
-            upper.extend(self.wrap_role(&line, tokens::ACCENT, width));
+            let elapsed_ms = turn_started
+                .map(|started| now.saturating_duration_since(started).as_millis() as u64)
+                .unwrap_or(0);
+            upper.push(native::activity_line(
+                &label,
+                self.spinner_frame,
+                elapsed_ms,
+                width,
+                self.transcript_style.gutter,
+            ));
         }
         if !self.status.is_empty() {
-            upper.extend(self.wrap_role(&self.status, tokens::TEXT_SECONDARY, width));
+            let gutter = self.transcript_style.gutter;
+            upper.extend(
+                self.wrap_role(
+                    &self.status,
+                    tokens::TEXT_SECONDARY,
+                    width.saturating_sub(gutter).max(1),
+                )
+                .into_iter()
+                .map(|mut line| {
+                    line.spans
+                        .insert(0, Span::new(" ".repeat(gutter), Token::default()));
+                    line
+                }),
+            );
         }
         let streaming = self.markdown_live.clone();
         if let Some(tool) = &self.provisional_tool {
             let tool: String = tool.replace('\n', " ").chars().take(100).collect();
             let line = StyledLine::new(vec![
-                Span::new("⚙ ", Token::new(tokens::TOOL_RUNNING)),
+                Span::new(" · ", Token::new(tokens::TOOL_RUNNING)),
                 Span::new(tool, Token::new(tokens::TOOL_RUNNING)),
             ]);
             upper.extend(styled::wrap_styled_line(&line, width));
         }
         if !self.external_tools {
             for call in &self.calls {
-                upper.extend(styled::wrap_styled_line(&render_call_styled(call), width));
+                for row in render_call_rows(call) {
+                    upper.extend(styled::wrap_styled_line(&row, width));
+                }
             }
         }
         if !self.external_widgets {
-            for (index, pending) in self.pending_input.iter().enumerate() {
-                upper.extend(self.wrap_role(
-                    &format!("⧗ {}. {}", index + 1, pending.replace('\n', " ")),
-                    tokens::WARNING,
-                    width,
-                ));
-            }
+            upper.extend(native::queue_lines(
+                &self.pending_input,
+                width,
+                self.transcript_style.gutter,
+            ));
         }
         let height = (self.height as usize)
             .saturating_sub(self.footer_height)
@@ -3964,9 +3482,24 @@ impl TerminalCore {
                 }
             }
         } else {
-            match &self.composer_style {
-                Some(ComposerStyle::Structured(presentation)) => {
-                    let configured_gap = presentation.gap_above.min(input_budget.saturating_sub(1));
+            // The default composer is structured too, so it takes the same gap
+            // above the transcript as a plugin composer.
+            let default_presentation = native::default_composer_presentation(width);
+            let structured = match &self.composer_style {
+                Some(ComposerStyle::Structured(presentation)) => Some(presentation),
+                Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => None,
+                _ if self.collecting.is_none() => Some(&default_presentation),
+                _ => None,
+            };
+            match structured {
+                Some(presentation) => {
+                    let transcript_gap = self.transcript_style.gap;
+                    let configured_gap = if presentation.gap_above_from_transcript {
+                        transcript_gap
+                    } else {
+                        presentation.gap_above
+                    }
+                    .min(input_budget.saturating_sub(1));
                     let has_upper_activity = !upper.is_empty();
                     let has_above_activity = !self.above_composer_styled.is_empty();
                     let active_activity =
@@ -4017,16 +3550,18 @@ impl TerminalCore {
                     );
                     lines
                 }
-                Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
-                _ => {
-                    let prompt = self.prompt_line();
-                    let prompt_lines = wrap_line(&prompt, width);
-                    let menu_budget = input_budget.saturating_sub(prompt_lines.len());
-                    let menu_lines = self.menu_lines(width, menu_budget);
-                    let mut lines = legacy_prompt(prompt_lines);
-                    lines.extend(legacy_menu(menu_lines, false));
-                    lines
-                }
+                None => match &self.composer_style {
+                    Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
+                    _ => {
+                        let prompt = self.prompt_line();
+                        let prompt_lines = wrap_line(&prompt, width);
+                        let menu_budget = input_budget.saturating_sub(prompt_lines.len());
+                        let menu_lines = self.menu_lines(width, menu_budget);
+                        let mut lines = legacy_prompt(prompt_lines);
+                        lines.extend(legacy_menu(menu_lines, false));
+                        lines
+                    }
+                },
             }
         };
         let mut lower: Vec<StyledLine> = Vec::new();
@@ -4119,12 +3654,12 @@ impl TerminalCore {
         rendered.push_str(&prefix);
         for (index, c) in chars.iter().enumerate() {
             if index == cursor {
-                rendered.push('▌');
+                rendered.push('▏');
             }
             rendered.push(*c);
         }
         if cursor == chars.len() {
-            rendered.push('▌');
+            rendered.push('▏');
         }
         rendered
     }
@@ -4188,10 +3723,7 @@ mod tests {
         }
     }
 
-    const TOOL_CHILD_LINES: [&str; 2] = [
-        "  ↳ r1 · read · in c1 · rejected",
-        "  ↳ r2 · edit · in c1 · succeeded",
-    ];
+    const TOOL_CHILD_LINES: [&str; 2] = ["   × read  denied", "   • edit"];
 
     fn idle_snapshot(through: Pos) -> Snapshot {
         Snapshot {
@@ -4260,7 +3792,7 @@ mod tests {
                 next: None,
             }),
         );
-        assert_eq!(commits(&effects), vec!["› hello", "hi there"]);
+        assert_eq!(commits(&effects), vec!["", " hello", "", "", " hi there"]);
         assert_eq!(core.printed_through(&Some("s1".to_string())), 2);
     }
 
@@ -4287,7 +3819,10 @@ mod tests {
                 next: None,
             }),
         );
-        assert_eq!(commits(&effects), vec!["› one", "› two", "› third"]);
+        assert_eq!(
+            commits(&effects),
+            vec!["", " one", "", "", "", " two", "", "", "", " third", ""]
+        );
         // A duplicate delivery of 3 (page/subscription overlap) is dropped.
         let effects = core.on_live(LiveEvent::Accepted {
             turn: 1,
@@ -4320,7 +3855,7 @@ mod tests {
             preview: Preview::Text(text.to_string()),
         };
         let e1 = core.on_live(preview("First block.\n\nSecond block is ope"));
-        assert_eq!(commits(&e1), vec!["First block."]);
+        assert_eq!(commits(&e1), vec!["", " First block."]);
         let e2 = core.on_live(preview("First block.\n\nSecond block is open"));
         assert!(commits(&e2).is_empty(), "stable block must not reprint");
         let e3 = core.on_live(LiveEvent::Accepted {
@@ -4344,7 +3879,7 @@ mod tests {
         });
         assert_eq!(
             commits(&e3),
-            vec!["", "Second block is open", "  → read {}"]
+            vec!["", " Second block is open", "", " · read"]
         );
         let e4 = core.on_live(LiveEvent::Completed {
             turn: 7,
@@ -4386,8 +3921,9 @@ mod tests {
             step: 1,
             attempt: 3,
         });
-        assert_eq!(commits(&effects).len(), 1);
-        assert!(commits(&effects)[0].contains("discarded"));
+        // Gap row, then the notice.
+        assert_eq!(commits(&effects).len(), 2);
+        assert!(commits(&effects)[1].contains("discarded"));
         assert!(!core.live_frame().iter().any(|l| l.contains("open tail")));
     }
 
@@ -4406,10 +3942,12 @@ mod tests {
             fault: Fault::Cancelled,
         });
         let committed = commits(&effects);
-        assert_eq!(committed.len(), 1);
-        assert!(committed[0].contains("interrupted"));
+        assert_eq!(committed.len(), 2);
+        assert!(committed[1].contains("interrupted"));
         assert!(!core.live_frame().iter().any(|l| l.contains("unfinished")));
-        assert!(!core.wants_tick());
+        // The native default composer blinks, so the only idle tick left is
+        // its cursor; no working or activity tick remains.
+        assert!(core.wants_tick());
         // Interrupted handler (Phase 3B event) behaves the same way.
         let _ = core.on_live(LiveEvent::Preview {
             turn: 5,
@@ -4418,7 +3956,11 @@ mod tests {
             preview: Preview::Text("more\n\ntail".to_string()),
         });
         let effects = core.on_interrupted(5, 9);
-        assert!(commits(&effects)[0].contains("interrupted"));
+        assert!(
+            commits(&effects)
+                .iter()
+                .any(|line| line.contains("interrupted"))
+        );
         assert!(core.live_frame().iter().any(|l| l.contains("interrupted")));
     }
 
@@ -4433,7 +3975,7 @@ mod tests {
             preview: Preview::Text(text.to_string()),
         };
         let e = core.on_live(preview("stable\n\none two three four five six seven"));
-        assert_eq!(commits(&e), vec!["stable"]);
+        assert_eq!(commits(&e), vec![" stable"]);
         let effects = core.on_input(InputEvent::Resize {
             width: 12,
             height: 12,
@@ -4649,7 +4191,11 @@ mod tests {
         let mut snap2 = idle_snapshot(5);
         snap2.session = Some("s2".to_string());
         let effects = core.on_attached(snap2);
-        assert!(commits(&effects)[0].contains("session s2"));
+        assert!(
+            commits(&effects)
+                .iter()
+                .any(|line| line.contains("session s2"))
+        );
         let requested = pages(&effects);
         assert_eq!(requested[0].cursor, 1);
         assert_eq!(requested[0].session, Some("s2".to_string()));
@@ -4682,52 +4228,46 @@ mod tests {
         assert_eq!(
             commits(&effects),
             vec![
-                "✓ review complete",
+                " • tool",
                 TOOL_CHILD_LINES[0],
                 TOOL_CHILD_LINES[1],
+                "   review complete",
             ]
         );
     }
 
     #[test]
-    fn viewer_page_renders_persisted_children() {
-        let mut core = TerminalCore::new(120, 12);
-        let _ = core.on_attached(idle_snapshot(1));
-        let token = PageToken {
-            purpose: PagePurpose::CatchUp,
-            session: Some("s1".to_string()),
-            through: 1,
-            cursor: 1,
-        };
-        let _ = core.on_page(
-            token,
-            Ok(Page {
-                records: vec![tool_record(1)],
-                next: None,
-            }),
-        );
-        let effects = core.on_input(InputEvent::OpenViewer);
-        assert!(effects.contains(&Effect::EnterViewer));
-        let viewer_token = pages(&effects).into_iter().next().unwrap();
-        let effects = core.on_page(
-            viewer_token,
-            Ok(Page {
-                records: vec![tool_record(1)],
-                next: None,
-            }),
-        );
-        let lines = effects.iter().find_map(|effect| match effect {
-            Effect::Viewer(lines) => Some(lines.clone()),
-            _ => None,
+    fn no_plugin_running_turn_shows_activity_and_queue_rows() {
+        let mut core = TerminalCore::new(80, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Call {
+            turn: 1,
+            step: 1,
+            attempt: 1,
+            call: CallActivity {
+                id: "c1".to_string(),
+                name: "shell".to_string(),
+                parent: None,
+                state: CallState::Accepted,
+                preview: None,
+                outcome: None,
+            },
         });
-        let lines = lines.expect("viewer page reply renders lines");
+        let _ = core.on_live(LiveEvent::PendingInput {
+            pending_input: vec!["after this".to_string()],
+        });
+        let frame = core.live_frame();
         assert!(
-            lines.iter().any(|line| line == TOOL_CHILD_LINES[0]),
-            "{lines:?}"
+            frame.iter().any(|line| line.starts_with(" · ")),
+            "activity row above the composer: {frame:?}"
         );
         assert!(
-            lines.iter().any(|line| line == TOOL_CHILD_LINES[1]),
-            "{lines:?}"
+            frame.iter().any(|line| line == " ↳ 1. after this"),
+            "queued message row: {frame:?}"
+        );
+        assert!(
+            frame.iter().any(|line| line.contains("▏ Write a message")),
+            "native composer placeholder: {frame:?}"
         );
     }
 
@@ -4756,80 +4296,11 @@ mod tests {
         assert!(commits(&effects).is_empty(), "live calls never commit");
         let frame = core.live_frame();
         assert!(
-            frame.iter().any(|line| line
-                == "✓ review: review complete [children: r1 · read · in c1 · rejected; r2 · edit · in c1 · succeeded]"),
+            frame.iter().any(|line| line == " • review")
+                && frame.iter().any(|line| line == "   × read  denied")
+                && frame.iter().any(|line| line == "   • edit"),
             "{frame:?}"
         );
-    }
-
-    #[test]
-    fn viewer_scopes_replies_discards_stale_and_retries_after_error() {
-        let mut core = TerminalCore::new(60, 14);
-        let _ = core.on_attached(idle_snapshot(2));
-        let token = PageToken {
-            purpose: PagePurpose::CatchUp,
-            session: Some("s1".to_string()),
-            through: 2,
-            cursor: 1,
-        };
-        let _ = core.on_page(
-            token,
-            Ok(Page {
-                records: vec![user(1, "one"), assistant(2, "two")],
-                next: None,
-            }),
-        );
-        let effects = core.on_input(InputEvent::OpenViewer);
-        assert!(effects.contains(&Effect::EnterViewer));
-        let viewer_token = pages(&effects).into_iter().next().unwrap();
-        // Stale reply (wrong boundary) is discarded.
-        let mut stale = viewer_token.clone();
-        stale.through = 99;
-        let effects = core.on_page(
-            stale,
-            Ok(Page {
-                records: vec![user(1, "stale")],
-                next: None,
-            }),
-        );
-        assert!(effects.is_empty());
-        assert!(core.viewer().unwrap().records.is_empty());
-        // Good reply renders; an error keeps the page and offers retry.
-        let effects = core.on_page(
-            viewer_token.clone(),
-            Ok(Page {
-                records: vec![user(1, "one")],
-                next: None,
-            }),
-        );
-        assert!(effects.iter().any(
-            |e| matches!(e, Effect::Viewer(lines) if lines.iter().any(|l| l.contains("one")))
-        ));
-        let retry_token = PageToken {
-            purpose: PagePurpose::Viewer {
-                id: viewer_token_purpose_id(&viewer_token),
-            },
-            session: viewer_token.session.clone(),
-            through: viewer_token.through,
-            cursor: viewer_token.cursor,
-        };
-        let effects = core.on_page(retry_token, Err(Fault::Read("boom".to_string())));
-        assert_eq!(
-            core.viewer().unwrap().records.len(),
-            1,
-            "page kept on failure"
-        );
-        assert!(effects.iter().any(
-            |e| matches!(e, Effect::Viewer(lines) if lines.iter().any(|l| l.contains("retry")))
-        ));
-        // `r` reissues the same scoped request.
-        let effects = core.on_input(InputEvent::Char('r'));
-        assert_eq!(pages(&effects).len(), 1);
-        // Closing emits no new commits.
-        let effects = core.on_input(InputEvent::Escape);
-        assert!(effects.contains(&Effect::ExitViewer));
-        assert!(commits(&effects).is_empty());
-        assert!(core.viewer().is_none());
     }
 
     fn definition(name: &str, target: CommandTarget, required_args: usize) -> CommandDefinition {
@@ -4858,7 +4329,7 @@ mod tests {
         let effects = core.on_definitions(Ok(vec![
             definition("view", CommandTarget::Frontend, 0),
             definition("goal", CommandTarget::Session, 1),
-            definition("viewer", CommandTarget::Session, 0),
+            definition("editor", CommandTarget::Session, 0),
         ]));
         assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
         // Frontend target: UiCommand with the submitted draft.
@@ -4877,13 +4348,17 @@ mod tests {
             e,
             Effect::Invoke { name, args } if name == "goal" && args == &["fix tests".to_string()]
         )));
-        // A registered "viewer" shadows the local /viewer shortcut.
-        let effects = type_text(&mut core, "/viewer");
+        // A registered "editor" shadows the local /editor shortcut.
+        let effects = type_text(&mut core, "/editor");
         assert!(effects.iter().any(|e| matches!(
             e,
-            Effect::Invoke { name, .. } if name == "viewer"
+            Effect::Invoke { name, .. } if name == "editor"
         )));
-        assert!(core.viewer().is_none());
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::OpenExternalEditor))
+        );
         // /commands lists the selected registrations.
         let effects = type_text(&mut core, "/commands");
         let listed = commits(&effects).join("\n");
@@ -5000,7 +4475,7 @@ mod tests {
         });
         assert_eq!(
             commits(&effects),
-            vec!["short"],
+            vec![" short"],
             "accepted reply prints in full exactly once"
         );
         let effects = core.on_live(LiveEvent::Completed {
@@ -5030,7 +4505,7 @@ mod tests {
         });
         assert_eq!(
             commits(&effects),
-            vec!["", "open"],
+            vec!["", " open"],
             "only the unprinted suffix"
         );
         // A fresh preview in the same turn starts a new attempt.
@@ -5046,7 +4521,7 @@ mod tests {
         });
         assert_eq!(
             commits(&effects),
-            vec!["second reply"],
+            vec![" second reply"],
             "second reply is not sliced by the first attempt's offset"
         );
     }
@@ -5084,7 +4559,7 @@ mod tests {
             }),
         );
         printed.extend(commits(&effects));
-        assert_eq!(printed, vec!["› q", "hist"]);
+        assert_eq!(printed, vec!["", " q", "", "", " hist"]);
         let effects = core.on_live(LiveEvent::Accepted {
             turn: 5,
             record: assistant(3, "block one\n\nblock two\n\n"),
@@ -5093,12 +4568,12 @@ mod tests {
         assert_eq!(
             printed
                 .iter()
-                .filter(|line| line.as_str() == "block one")
+                .filter(|line| line.trim() == "block one")
                 .count(),
             1,
             "accepted preview text prints once, after history: {printed:?}"
         );
-        assert!(printed.iter().any(|line| line == "block two"));
+        assert!(printed.iter().any(|line| line.trim() == "block two"));
     }
 
     #[test]
@@ -5117,8 +4592,8 @@ mod tests {
             },
         });
         assert!(
-            !commits(&effects).is_empty(),
-            "extension entry still prints"
+            commits(&effects).is_empty(),
+            "extension entry prints no row"
         );
         // Idle Ctrl-C quits; an active turn would emit Interrupt instead.
         let effects = core.on_input(InputEvent::InterruptKey);
@@ -5183,7 +4658,7 @@ mod tests {
             preview: Preview::Text("Result:\n\n| Name | Done |\n| ---".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["Result:"]);
+        assert_eq!(committed, vec![" Result:"]);
         // Delimiter completes and rows widen both columns.
         let full = "Result:\n\n| Name | Done |\n|---|---|\n| a | yes |\n| longername | no longer |\n\nDone.\n\nopen";
         let effects = core.on_live(LiveEvent::Preview {
@@ -5196,7 +4671,7 @@ mod tests {
             ),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["Result:"], "open table stays live");
+        assert_eq!(committed, vec![" Result:"], "open table stays live");
         let frame = core.live_frame();
         assert!(frame.iter().any(|l| l.contains("longername")));
         assert!(frame.iter().any(|l| l.contains("no longer")));
@@ -5213,17 +4688,26 @@ mod tests {
             record: assistant(1, full),
         });
         committed.extend(commits(&effects));
-        let expected = crate::terminal::frontend::styled::to_plain_lines(&render(
+        let expected: Vec<String> = crate::terminal::frontend::styled::to_plain_lines(&render(
             full,
             40,
             &MarkdownStyle::default(),
-        ));
+        ))
+        .into_iter()
+        .map(|line| {
+            if line.is_empty() {
+                line
+            } else {
+                format!(" {line}")
+            }
+        })
+        .collect();
         assert_eq!(
             committed, expected,
             "streamed commits match the accepted Markdown layout exactly once"
         );
         assert_eq!(
-            committed.iter().filter(|l| l.as_str() == "Result:").count(),
+            committed.iter().filter(|l| l.trim() == "Result:").count(),
             1
         );
     }
@@ -5242,7 +4726,7 @@ mod tests {
             preview: Preview::Text("Intro\n\n| Name | Done |\n|---|---|\n| a | yes |".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["Intro"]);
+        assert_eq!(committed, vec![" Intro"]);
         // Resize narrower before the table closes: no recommit,
         // live table rewraps to the new width.
         let effects = core.on_input(InputEvent::Resize {
@@ -5268,11 +4752,21 @@ mod tests {
             record: assistant(1, full),
         });
         committed.extend(commits(&effects));
-        let expected = crate::terminal::frontend::styled::to_plain_lines(&render(
+        // Rust-drawn prose carries the default one-column gutter.
+        let expected: Vec<String> = crate::terminal::frontend::styled::to_plain_lines(&render(
             full,
             20,
             &MarkdownStyle::default(),
-        ));
+        ))
+        .into_iter()
+        .map(|line| {
+            if line.is_empty() {
+                line
+            } else {
+                format!(" {line}")
+            }
+        })
+        .collect();
         assert_eq!(committed, expected);
     }
 
@@ -5288,7 +4782,7 @@ mod tests {
             preview: Preview::Text("block one\n\nopen tail".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["block one"]);
+        assert_eq!(committed, vec![" block one"]);
         let effects = core.on_live(LiveEvent::Overflow);
         assert_eq!(effects, vec![Effect::Attach]);
         // Fresh snapshot mid-attempt with the actual 1-based
@@ -5302,7 +4796,7 @@ mod tests {
         snap.partial_reply = "block one\n\nopen tail".to_string();
         let effects = core.on_attached(snap);
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["block one"]);
+        assert_eq!(committed, vec![" block one"]);
         assert!(core.live_frame().iter().any(|l| l.contains("open tail")));
         // The attempt continues; only the new suffix ever commits.
         let effects = core.on_live(LiveEvent::Preview {
@@ -5317,7 +4811,7 @@ mod tests {
             record: assistant(1, "block one\n\nopen tail more"),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["block one", "", "open tail more"]);
+        assert_eq!(committed, vec![" block one", "", " open tail more"]);
     }
 
     #[test]
@@ -5378,11 +4872,13 @@ mod tests {
         assert_eq!(
             committed,
             vec![
-                "hello",
-                "⟳ attempt 1 discarded below this line; retrying",
-                "hello",
+                " hello",
                 "",
-                "world again more"
+                " ⟳ attempt 1 discarded below this line; retrying",
+                "",
+                " hello",
+                "",
+                " world again more"
             ]
         );
     }
@@ -5404,7 +4900,7 @@ mod tests {
             preview: Preview::Text("same text\n\ntail two".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["same text"]);
+        assert_eq!(committed, vec![" same text"]);
         let mut snap = idle_snapshot(0);
         snap.turn = Some(5);
         snap.phase = Phase::Executing;
@@ -5424,7 +4920,7 @@ mod tests {
             preview: Preview::Text("same text\n\ntail two".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["same text", "same text", "same text"]);
+        assert_eq!(committed, vec![" same text", " same text", " same text"]);
     }
 
     #[test]
@@ -5448,7 +4944,7 @@ mod tests {
             }),
         );
         let mut committed = commits(&effects);
-        assert_eq!(committed, vec!["› question"]);
+        assert_eq!(committed, vec!["", " question", ""]);
         let effects = core.on_live(LiveEvent::Preview {
             turn: 5,
             step: 1,
@@ -5456,7 +4952,7 @@ mod tests {
             preview: Preview::Text("final answer\n\nopen tail".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["› question", "final answer"]);
+        assert_eq!(committed, vec!["", " question", "", "", " final answer"]);
         // Accepted entered history at pos 3 (an unrelated user
         // record at pos 2 came first) but was never read live.
         assert_eq!(
@@ -5488,7 +4984,19 @@ mod tests {
         committed.extend(commits(&effects));
         assert_eq!(
             committed,
-            vec!["› question", "final answer", "› another", "", "open tail"]
+            vec![
+                "",
+                " question",
+                "",
+                "",
+                " final answer",
+                "",
+                "",
+                " another",
+                "",
+                "",
+                " open tail"
+            ]
         );
         // The retained prefix is spent: a later identical reply
         // prints in full.
@@ -5500,14 +5008,20 @@ mod tests {
         assert_eq!(
             committed,
             vec![
-                "› question",
-                "final answer",
-                "› another",
                 "",
-                "open tail",
-                "final answer",
+                " question",
                 "",
-                "open tail"
+                "",
+                " final answer",
+                "",
+                "",
+                " another",
+                "",
+                "",
+                " open tail",
+                " final answer",
+                "",
+                " open tail"
             ]
         );
     }
@@ -5535,7 +5049,7 @@ mod tests {
             preview: Preview::Text("final answer\n\nopen tail".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["› question", "final answer"]);
+        assert_eq!(committed, vec!["", " question", "", "", " final answer"]);
         assert_eq!(
             commits(&core.on_live(LiveEvent::Overflow)),
             Vec::<String>::new()
@@ -5580,7 +5094,7 @@ mod tests {
             None,
         );
         let committed = commits(&effects);
-        assert_eq!(committed, vec!["", "open tail"]);
+        assert_eq!(committed, vec!["", " open tail"]);
         assert!(
             !committed
                 .iter()
@@ -5639,7 +5153,7 @@ mod tests {
             preview: Preview::Text("turn five\n\nopen tail".to_string()),
         });
         committed.extend(commits(&effects));
-        assert_eq!(committed, vec!["› question", "turn five"]);
+        assert_eq!(committed, vec!["", " question", "", "", " turn five"]);
         let _ = core.on_live(LiveEvent::Overflow);
         let mut snap = idle_snapshot(3);
         snap.turn = Some(6);
@@ -5676,7 +5190,19 @@ mod tests {
         committed.extend(commits(&effects));
         assert_eq!(
             committed,
-            vec!["› question", "turn five", "", "open tail", "› follow-up"]
+            vec![
+                "",
+                " question",
+                "",
+                "",
+                " turn five",
+                "",
+                " open tail",
+                "",
+                "",
+                " follow-up",
+                ""
+            ]
         );
         assert!(
             core.live_frame()
@@ -5693,7 +5219,7 @@ mod tests {
         committed.extend(commits(&effects));
         assert_eq!(
             committed.last().map(String::as_str),
-            Some("next preview done")
+            Some(" next preview done")
         );
     }
 
@@ -5714,11 +5240,11 @@ mod tests {
         let frame = core.live_frame();
         assert!(frame.len() <= 4, "frame fits the height: {frame:?}");
         assert!(
-            frame.iter().any(|line| line == "> /▌"),
+            frame.iter().any(|line| line == "/▏"),
             "draft and cursor stay visible under a large menu: {frame:?}"
         );
         assert!(
-            frame.iter().any(|line| line == "▌ cmd15"),
+            frame.iter().any(|line| line.starts_with("▌ cmd15")),
             "selected suggestion stays visible: {frame:?}"
         );
     }
@@ -5953,12 +5479,46 @@ mod tests {
     }
 
     #[test]
-    fn default_and_legacy_composers_do_not_blink_or_request_idle_ticks() {
+    fn native_default_composer_blinks_and_redraws_only_on_phase_change() {
         let clock = Arc::new(ManualClock::new());
         let mut core = TerminalCore::new(40, 10);
         core.set_clock(clock.clone());
-        assert!(!core.wants_tick());
-        assert!(core.on_input(InputEvent::Tick).is_empty());
+        assert!(core.wants_tick(), "the native default cursor blinks");
+        let first = core.live_frame();
+        assert!(first.iter().any(|line| line.contains("▏ Write a message")));
+        assert!(
+            core.on_input(InputEvent::Tick).is_empty(),
+            "same phase, no redraw"
+        );
+
+        clock.advance(Duration::from_millis(500));
+        let hidden = live_lines(&core.on_input(InputEvent::Tick)).expect("phase change redraws");
+        assert!(!hidden.iter().any(|line| line.contains('▏')), "{hidden:?}");
+        assert!(
+            hidden.iter().any(|line| line.contains("Write a message")),
+            "hiding the cursor never shifts the placeholder text: {hidden:?}"
+        );
+
+        clock.advance(Duration::from_millis(500));
+        let shown = live_lines(&core.on_input(InputEvent::Tick)).expect("blink shows again");
+        assert!(shown.iter().any(|line| line.contains("▏ Write a message")));
+
+        clock.advance(Duration::from_millis(500));
+        let _ = core.on_input(InputEvent::Tick);
+        let typed = core.on_input(InputEvent::Char('a'));
+        let edited = live_lines(&typed).expect("typing redraws live");
+        assert!(edited.iter().any(|line| line.contains("a▏")), "{edited:?}");
+        assert!(
+            core.on_input(InputEvent::Tick).is_empty(),
+            "typing restarts the blink"
+        );
+    }
+
+    #[test]
+    fn explicit_structured_and_legacy_composers_do_not_blink_or_request_idle_ticks() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(40, 10);
+        core.set_clock(clock.clone());
 
         core.set_composer_style(Some(ComposerStyle::Structured(
             ComposerPresentation::default(),
@@ -5978,13 +5538,6 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("legacy composer"))
         );
-    }
-
-    fn viewer_token_purpose_id(token: &PageToken) -> u64 {
-        match token.purpose {
-            PagePurpose::Viewer { id } => id,
-            PagePurpose::CatchUp => 0,
-        }
     }
 }
 
@@ -6051,6 +5604,100 @@ mod effort_surface_tests {
     }
 
     #[test]
+    fn ctrl_o_toggles_expansion_twice_back_to_start_and_keeps_draft_and_cursor() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState::default()));
+        for c in "half typed".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let _ = core.on_input(InputEvent::Left);
+        let cursor = core.composer.cursor();
+        assert!(!core.expanded());
+
+        let effects = core.on_input(InputEvent::Key(KeyStroke::named("ctrl+o", None)));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReplayView))
+        );
+        assert!(core.expanded());
+        assert_eq!(core.draft(), "half typed");
+        assert_eq!(core.composer.cursor(), cursor);
+
+        let effects = core.on_input(InputEvent::Key(KeyStroke::named("ctrl+o", None)));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReplayView))
+        );
+        assert!(!core.expanded());
+        assert_eq!(core.replay_view(), ReplayView::default());
+        assert_eq!(core.draft(), "half typed");
+        assert_eq!(core.composer.cursor(), cursor);
+    }
+
+    #[test]
+    fn expanded_replay_uses_larger_row_and_byte_budgets_and_collapsed_keeps_today() {
+        let collapsed = ReplayView::default().budget();
+        assert_eq!(collapsed.rows, TRANSCRIPT_ROW_BUDGET);
+        assert_eq!(collapsed.source_bytes, TRANSCRIPT_SOURCE_BYTE_BUDGET);
+        let expanded = ReplayView {
+            expanded: true,
+            history: HistoryDepth::Newest,
+        }
+        .budget();
+        assert_eq!(expanded.rows, 4000);
+        assert_eq!(expanded.source_bytes, 2 * 1024 * 1024);
+        assert_eq!(expanded.records, usize::MAX);
+    }
+
+    #[test]
+    fn history_command_sets_depth_and_rejects_bad_arguments_without_replay() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState::default()));
+        let effects = core.submit_history(&["12".to_string()]);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReplayView))
+        );
+        assert_eq!(core.replay_view().history, HistoryDepth::Records(12));
+        let effects = core.submit_history(&["all".to_string()]);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReplayView))
+        );
+        assert_eq!(core.replay_view().history, HistoryDepth::All);
+        for bad in [
+            vec![],
+            vec!["0".to_string()],
+            vec!["x".to_string()],
+            vec!["all".to_string(), "x".to_string()],
+        ] {
+            let effects = core.submit_history(&bad);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::ReplayView))
+            );
+            assert_eq!(
+                core.replay_view().history,
+                HistoryDepth::All,
+                "bad argument keeps the depth"
+            );
+            assert!(core.status.starts_with("usage: /history"));
+        }
+        let effects = core.submit_history(&["999999".to_string()]);
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReplayView))
+        );
+        assert!(core.status.contains("capped at"));
+    }
+
+    #[test]
     fn badge_is_absent_until_route_capability_is_known() {
         let mut core = TerminalCore::new(80, 24);
         let _ = core.on_attached(snapshot(EffortState {
@@ -6074,6 +5721,27 @@ mod effort_surface_tests {
         assert_eq!(display.requested.as_deref(), Some("medium"));
         assert_eq!(display.effective.as_deref(), Some("medium"));
         assert_eq!(display.next, None);
+    }
+
+    #[test]
+    fn unknown_route_support_shows_no_badge_text() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState {
+            selected: level(EffortLevel::Medium),
+            pending: None,
+            active: None,
+        }));
+        let _ = core.on_effort_status(Ok(EffortStatus {
+            state: EffortState::default(),
+            support: EffortSupport::Unknown,
+            next: resolved(EffortLevel::Medium),
+        }));
+        let display = core.effort_display();
+        assert_eq!(
+            display.badge, None,
+            "no 'unknown' words in the default footer"
+        );
+        assert_eq!(display.requested.as_deref(), Some("medium"));
     }
 
     #[test]

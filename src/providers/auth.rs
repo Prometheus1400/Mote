@@ -1153,8 +1153,7 @@ impl ModelDiscovery for FakeModelDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::Limits;
-    use crate::providers::catalog::{CHATGPT_CONNECTION_ID, ConfiguredCatalog};
+    use crate::providers::catalog::CHATGPT_CONNECTION_ID;
 
     const CHAT: &str = CHATGPT_CONNECTION_ID;
 
@@ -1421,10 +1420,8 @@ mod tests {
 
     #[tokio::test]
     async fn chatgpt_limit_failure_never_touches_api_key_route() {
-        // Limit isolation at the credential layer (the streamed limit
-        // after an edit preview is exercised end-to-end in 4E): a
-        // ChatGPT failure leaves the selected connection unchanged
-        // and the API-key lookup untouched.
+        // A ChatGPT plan limit must not fall back to the billed API key,
+        // so the API-key source is never even consulted.
         let accounts = Arc::new(FakeAccountSource::new(vec![AccountRecord::signed_in(
             "acct-a",
         )]));
@@ -1435,10 +1432,10 @@ mod tests {
                 FakeTokenRefresher::new().failing(AuthFailure::denied("usage_limit", "plan limit")),
             ),
         );
-        let api = ApiKeyCredentialSource::explicit_key("api-key", "sk-x");
+        let api = Arc::new(ApiKeyCredentialSource::explicit_key("api-key", "sk-x"));
         let routed = RoutedCredentialSource::new(vec![])
             .with_route(CHAT, Arc::new(chat))
-            .with_route("api-key", Arc::new(api));
+            .with_route("api-key", api.clone());
 
         let error = routed
             .credential(CHAT, CancelToken::new())
@@ -1457,35 +1454,15 @@ mod tests {
                 connection_id: "unconfigured".to_string()
             }
         );
-    }
-
-    #[tokio::test]
-    async fn discovery_builds_a_catalog_for_the_account() {
-        let discovery = FakeModelDiscovery::new()
-            .with_models("acct-a", vec!["gpt-a".to_string(), "gpt-b".to_string()]);
-        let models = discovery
-            .models("acct-a", CancelToken::new())
-            .await
-            .unwrap();
-        let catalog = ConfiguredCatalog::from_discovered(
-            CHAT,
-            ConnectionKind::ChatGptSubscription,
-            &models,
-            Limits {
-                window: 1000,
-                reserve: 100,
-                framing: 10,
-            },
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            <ConfiguredCatalog as crate::providers::AliasResolver>::resolve(&catalog, "gpt-b")
-                .unwrap()
-                .connection_id,
-            CHAT
+        assert_eq!(api.calls(), 0);
+        // The API-key route itself works when it is the one selected.
+        assert!(
+            routed
+                .credential("api-key", CancelToken::new())
+                .await
+                .is_ok()
         );
-        assert_eq!(discovery.calls(), 1);
+        assert_eq!(api.calls(), 1);
     }
 
     #[test]
@@ -1500,20 +1477,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_backend_constructs_offline_over_private_files() {
-        // Construction only: no sign-in, no network, no credentials.
+    async fn siwc_sign_out_reuses_client_and_classifies_unknown_account() {
         let dir = tempfile::tempdir().unwrap();
         let store_dir = dir.path().join("siwc");
         let backend = SiwcBackend::private_files("Mote", &store_dir).unwrap();
         let accounts = backend.accounts(CancelToken::new()).await.unwrap();
         assert!(accounts.is_empty());
-    }
-
-    #[tokio::test]
-    async fn siwc_sign_out_reuses_client_and_classifies_unknown_account() {
-        let dir = tempfile::tempdir().unwrap();
-        let store_dir = dir.path().join("siwc");
-        let backend = SiwcBackend::private_files("Mote", &store_dir).unwrap();
         let failure = backend
             .sign_out("acct-missing", CancelToken::new())
             .await

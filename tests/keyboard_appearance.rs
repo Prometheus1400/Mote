@@ -5,16 +5,12 @@
 //! views, menus and ties), and CR/LF handling. No provider or network
 //! is involved.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mote::contracts::{
-    ControlReply, Entry, Fault, LiveEvent, Page, Pending, Phase, Pos, Record, ResultOf, Snapshot,
-    TurnId,
+    ControlReply, Fault, LiveEvent, Page, Pending, Phase, Pos, Record, ResultOf, Snapshot, TurnId,
 };
 
 use mote::commands::{
@@ -29,11 +25,11 @@ use mote::terminal::frontend::composer::{
     Composer, DefaultAction, KeyStroke, MenuAction, RouteContext, RouteOutcome, ShortcutResolution,
     ShortcutStage, ViewFocus,
 };
-use mote::terminal::frontend::input::{InputEvent, InputSource, NEWLINE_KEY, QueueInput};
+use mote::terminal::frontend::input::{InputEvent, NEWLINE_KEY, QueueInput};
 use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::{
-    Attached, CaptureSink, DefaultPalette, Effect, LiveSource, LoopConfig, ManualClock,
-    SessionPort, TerminalCore, TypedLine, WriteKind, layout_styled_lines, run_terminal,
+    Attached, CaptureSink, Effect, LiveSource, LoopConfig, ManualClock, SessionPort, TerminalCore,
+    WriteKind, run_terminal,
 };
 
 const PLUGIN_OWNER: &str = "keyboard-fixture";
@@ -169,21 +165,13 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
             .contains("keyboard-fixture.other [view other_view] — local, not active on this focus")
     );
 
-    // Viewer and picker help describes their own direct controls.
-    let viewer = registry
-        .help_report(&actions, HelpFocus::Viewer)
-        .lines()
-        .join("\n");
-    assert!(viewer.contains("focus: viewer"));
-    assert!(viewer.contains("escape — close the transcript viewer"));
-    assert!(viewer.contains("j — scroll forward one row"));
-    assert!(viewer.contains("r — reload the current page"));
-    assert!(viewer.contains("keyboard-fixture.interrupt — global, not active on this focus"));
+    // Picker help describes its own direct controls.
     let theme = registry
         .help_report(&actions, HelpFocus::ThemePicker)
         .lines()
         .join("\n");
     assert!(theme.contains("focus: theme picker"));
+    assert!(theme.contains("keyboard-fixture.interrupt — global, not active on this focus"));
     assert!(theme.contains("enter — save the selected theme"));
     assert!(theme.contains("escape — cancel preview and restore the prior theme"));
     let model = registry
@@ -435,13 +423,6 @@ return { setup = function()
 end }
 "#;
 
-fn user_record(pos: Pos, text: &str) -> Record {
-    Record {
-        pos,
-        entry: Entry::User(text.to_string()),
-    }
-}
-
 fn command_registry(loaded: &Arc<Loaded>) -> Arc<CommandRegistry> {
     let host = loaded.host.clone();
     let services = Arc::new(move || {
@@ -628,56 +609,6 @@ impl SessionPort for LoopPort {
     }
 }
 
-#[derive(Clone)]
-struct ControlledInput {
-    events: Arc<Mutex<VecDeque<InputEvent>>>,
-    notify: Arc<tokio::sync::Notify>,
-    closed: Arc<AtomicBool>,
-}
-
-impl ControlledInput {
-    fn new() -> ControlledInput {
-        ControlledInput {
-            events: Arc::new(Mutex::new(VecDeque::new())),
-            notify: Arc::new(tokio::sync::Notify::new()),
-            closed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn push(&self, event: InputEvent) {
-        self.events.lock().unwrap().push_back(event);
-        self.notify.notify_one();
-    }
-
-    fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-}
-
-impl InputSource for ControlledInput {
-    fn next(&mut self) -> Pending<'_, Option<InputEvent>> {
-        let events = Arc::clone(&self.events);
-        let notify = Arc::clone(&self.notify);
-        let closed = Arc::clone(&self.closed);
-        Box::pin(async move {
-            loop {
-                let notified = notify.notified();
-                tokio::pin!(notified);
-                let _ = notified.as_mut().enable();
-                let event = events.lock().unwrap().pop_front();
-                if let Some(event) = event {
-                    return Some(event);
-                }
-                if closed.load(Ordering::SeqCst) {
-                    return None;
-                }
-                notified.await;
-            }
-        })
-    }
-}
-
 fn loop_config(width: u16, height: u16) -> LoopConfig {
     LoopConfig {
         width,
@@ -693,47 +624,6 @@ fn typed_plain(typed: &[mote::terminal::TypedTraceEntry]) -> String {
         .map(|line| line.plain_text())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn viewer_plain(typed: &[mote::terminal::TypedTraceEntry]) -> String {
-    typed
-        .iter()
-        .rev()
-        .find(|entry| entry.kind == WriteKind::Viewer)
-        .map(|entry| {
-            entry
-                .lines
-                .iter()
-                .map(|line| line.plain_text())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-fn viewer_frame_count(typed: &Arc<Mutex<Vec<mote::terminal::TypedTraceEntry>>>) -> usize {
-    typed
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|entry| entry.kind == WriteKind::Viewer)
-        .count()
-}
-
-async fn wait_for_condition(mut condition: impl FnMut() -> bool, label: &str) -> bool {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if condition() {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .is_ok()
-        || {
-            panic!("timed out waiting for {label}");
-        }
 }
 
 async fn run_port(
@@ -851,6 +741,53 @@ async fn actual_loop_explicit_builtin_command_does_not_invoke_plugin_replacement
 }
 
 #[tokio::test]
+async fn rebound_toggle_key_moves_expansion_and_the_default_keys_stop() {
+    // Registering `toggle-expanded` moves the binding: the new key expands
+    // the transcript and the default Ctrl+O, Ctrl+T and F2 keys do nothing.
+    let rebind = r#"return { setup = function()
+        mote.register_action("toggle-expanded", function() end, { scope = "global", shortcut = "ctrl+y" })
+    end }"#;
+    for (pressed, replays) in [
+        ("ctrl+y", true),
+        ("ctrl+o", false),
+        ("ctrl+t", false),
+        ("f2", false),
+    ] {
+        let loaded: Arc<Loaded> = host::load_with_home(
+            None,
+            vec![("keyboard-toggle".to_string(), rebind.to_string())],
+            None,
+        )
+        .await
+        .expect("rebind fixture loads offline")
+        .into();
+        let registry = command_registry(&loaded);
+        let mut port = LoopPort::new(loaded, registry);
+        port.snapshot_through = 1;
+        port.records = vec![Record {
+            pos: 1,
+            entry: mote::contracts::Entry::User("hello".to_string()),
+        }];
+        let typed = run_port(
+            port,
+            vec![InputEvent::Key(KeyStroke::named(pressed, None))],
+            80,
+            24,
+        )
+        .await;
+        let replaced = typed
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Replaced)
+            .count();
+        assert_eq!(
+            replaced > 0,
+            replays,
+            "{pressed}: {replaced} replacement(s)"
+        );
+    }
+}
+
+#[tokio::test]
 async fn actual_loop_escape_and_interrupt_route_through_host_actions() {
     let loaded = fixture_host().await;
     let registry = command_registry(&loaded);
@@ -883,165 +820,4 @@ async fn actual_loop_escape_and_interrupt_route_through_host_actions() {
         live.iter().all(|frame| !frame.contains("focus: composer")),
         "global_escape does not run hidden help"
     );
-}
-
-fn viewer_port(loaded: Arc<Loaded>, registry: Arc<CommandRegistry>) -> LoopPort {
-    let mut port = LoopPort::new(loaded, registry);
-    port.snapshot_through = 0;
-    port.page_size = 2;
-    port.records = vec![
-        user_record(1, "reply one"),
-        user_record(2, "reply two"),
-        user_record(3, "reply three"),
-        user_record(4, "reply four"),
-    ];
-    port
-}
-
-#[tokio::test]
-async fn actual_loop_viewer_pages_after_reply_and_page_up_returns() {
-    let loaded = fixture_host().await;
-    let registry = command_registry(&loaded);
-    let port = viewer_port(loaded, registry);
-    let requests = Arc::clone(&port.page_requests);
-    let clock = Arc::new(ManualClock::new());
-    let sink = CaptureSink::new(clock.clone());
-    let typed = sink.typed_trace_handle();
-    let input = ControlledInput::new();
-    let task = tokio::spawn(run_terminal(
-        Arc::new(port),
-        input.clone(),
-        sink,
-        clock,
-        loop_config(80, 12),
-    ));
-
-    input.push(InputEvent::OpenViewer);
-    assert!(
-        wait_for_condition(
-            || requests.lock().unwrap().as_slice() == [1] && viewer_frame_count(&typed) >= 2,
-            "first viewer page"
-        )
-        .await
-    );
-    assert!(
-        viewer_plain(&typed.lock().unwrap()).contains("reply one"),
-        "{}",
-        viewer_plain(&typed.lock().unwrap())
-    );
-
-    input.push(InputEvent::PageDown);
-    assert!(
-        wait_for_condition(
-            || requests.lock().unwrap().contains(&3)
-                && viewer_plain(&typed.lock().unwrap()).contains("reply three"),
-            "second viewer page"
-        )
-        .await
-    );
-    assert_eq!(*requests.lock().unwrap(), [1, 3]);
-
-    input.push(InputEvent::PageUp);
-    assert!(
-        wait_for_condition(
-            || viewer_plain(&typed.lock().unwrap()).contains("reply one")
-                && viewer_frame_count(&typed) >= 5,
-            "page up returns to first page"
-        )
-        .await
-    );
-    assert_eq!(*requests.lock().unwrap(), [1, 3, 1]);
-    input.close();
-    task.await
-        .expect("loop task joins")
-        .expect("loop exits cleanly");
-}
-
-#[tokio::test]
-async fn actual_loop_viewer_pagedown_before_reply_is_preserved() {
-    let loaded = fixture_host().await;
-    let registry = command_registry(&loaded);
-    let mut port = viewer_port(loaded, registry);
-    let gate = Arc::new(tokio::sync::Notify::new());
-    port.first_page_gate = Some(Arc::clone(&gate));
-    let requests = Arc::clone(&port.page_requests);
-    let clock = Arc::new(ManualClock::new());
-    let sink = CaptureSink::new(clock.clone());
-    let typed = sink.typed_trace_handle();
-    let input = ControlledInput::new();
-    let task = tokio::spawn(run_terminal(
-        Arc::new(port),
-        input.clone(),
-        sink,
-        clock,
-        loop_config(80, 12),
-    ));
-
-    input.push(InputEvent::OpenViewer);
-    input.push(InputEvent::PageDown);
-    assert!(
-        wait_for_condition(
-            || requests.lock().unwrap().as_slice() == [1] && viewer_frame_count(&typed) >= 2,
-            "page request while delayed and PageDown handled"
-        )
-        .await
-    );
-    gate.notify_one();
-    let next_requested = tokio::time::timeout(Duration::from_millis(500), async {
-        loop {
-            if requests.lock().unwrap().contains(&3) {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .is_ok();
-    input.close();
-    task.await
-        .expect("loop task joins")
-        .expect("loop exits cleanly");
-    assert!(
-        next_requested,
-        "PageDown pressed before page one arrived was lost; requests: {:?}",
-        requests.lock().unwrap()
-    );
-}
-
-#[tokio::test]
-async fn actual_loop_narrow_viewer_header_keeps_control_hints() {
-    let loaded = fixture_host().await;
-    let registry = command_registry(&loaded);
-    for width in [28, 44, 80] {
-        let mut port = LoopPort::new(Arc::clone(&loaded), registry.clone());
-        port.snapshot_through = 0;
-        let typed = run_port(port, vec![InputEvent::OpenViewer], width, 10).await;
-        let viewer = typed
-            .iter()
-            .rev()
-            .find(|entry| entry.kind == WriteKind::Viewer)
-            .expect("viewer frame emitted")
-            .lines
-            .clone();
-        let laid_out: Vec<TypedLine> =
-            layout_styled_lines(&viewer, usize::from(width), &DefaultPalette);
-        let text = laid_out
-            .iter()
-            .map(|line| line.text().trim_end().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("[viewer #1]"), "{width}: {text}");
-        assert!(
-            text.contains("PgUp"),
-            "{width} control hint clipped: {text}"
-        );
-        assert!(
-            text.contains("PgDn"),
-            "{width} control hint clipped: {text}"
-        );
-        assert!(
-            text.contains("pages"),
-            "{width} control hint clipped: {text}"
-        );
-    }
 }

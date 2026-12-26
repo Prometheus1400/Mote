@@ -616,6 +616,14 @@ local function append_record(record)
 	if not encoded_ok then
 		fail("cannot encode record: " .. tostring(encoded))
 	end
+	-- A second Mote on this session, or an earlier partial write, moved the
+	-- end of the file. Writing here would store a position twice and leave
+	-- the session impossible to open.
+	if mote.store.io.len(sess.handle) ~= sess.file_len then
+		sess.broken = true
+		fail("session " .. tostring(sess.id)
+			.. " changed on disk since it was opened; restart Mote and resume it")
+	end
 	local line = encoded .. "\n"
 	local record_offset = sess.file_len + #prefix
 	write_all(sess, prefix .. line)

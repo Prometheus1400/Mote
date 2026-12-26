@@ -42,6 +42,9 @@ use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient
 use mote::tools::{McpServerEntry, ToolOptions};
 
 mod launcher;
+#[cfg(test)]
+#[path = "launcher/tests.rs"]
+mod launcher_tests;
 
 const USAGE: &str = "\
 mote — persistent session client
@@ -1583,8 +1586,11 @@ mod tests {
             for path in [&store_root, &directory, &home] {
                 std::fs::create_dir_all(path).unwrap();
             }
+            // The opt-in quiet look is the chat UI these tests drive.
+            let init = tmp.path().join("init.lua");
+            std::fs::write(&init, "return { { name = 'mote.ui.quiet' } }").unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-                init: None,
+                init: Some(init),
                 home: Some(home),
                 store_root,
                 directory,
@@ -1913,33 +1919,6 @@ mod tests {
             assert!(discovery.dropped());
             assert_eq!(transport.requests(), 0);
             assert_eq!(refresher.calls(), 0);
-            assert_eq!(discovery.calls(), 1);
-        }
-
-        #[tokio::test]
-        async fn chatgpt_idle_quit_while_discovery_held_exits_then_cancels_background() {
-            let discovery = HeldDiscovery::success(&["gpt-a"]);
-            let h = build_harness(discovery, None).await;
-            let running = spawn_terminal(h.headless.clone());
-            h.discovery.wait_started().await;
-            wait_trace(&running.trace, |trace| {
-                trace.lock().unwrap().iter().any(|entry| {
-                    entry.kind == WriteKind::Live
-                        && entry.lines.iter().any(|line| is_idle_prompt(line))
-                })
-            })
-            .await;
-
-            running.input.push(InputEvent::InterruptKey);
-            finish_terminal(running).await;
-            assert!(!h.discovery.dropped());
-            assert_eq!(h.transport.requests(), 0);
-            assert_eq!(h.refresher.calls(), 0);
-            let transport = h.transport.clone();
-            let discovery = h.discovery.clone();
-            h.shutdown().await;
-            assert!(discovery.dropped());
-            assert_eq!(transport.requests(), 0);
             assert_eq!(discovery.calls(), 1);
         }
     }

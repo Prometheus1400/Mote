@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-25
 Decision maker: Kaleb (authorized implementation of the [proposed contract](../research/reasoning-effort.md))
 
+Pointer: the Shift+Tab binding is now the Default `mote.keys.effort` plugin under [0086](0086-required-components-and-plugins.md). The effort design is unchanged.
+
 ## Context
 
 Effort affects request encoding, output capacity and provider continuation. A shortcut that only changes a request field would disagree with direct requests, history restoration and retries. [Pi's implementation](../research/references/pi-effort.md) demonstrates the shared session concept; Mote needs ordered Rust ownership and replaceable Lua controls.

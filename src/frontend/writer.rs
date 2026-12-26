@@ -10,9 +10,7 @@
 //! The real sink is an inline crossterm/Ratatui renderer: committed
 //! history starts at the top, the live frame follows it immediately,
 //! and unused rows stay below. Committed rows enter native scrollback
-//! once; the viewer uses the full alternate screen. Commits issued
-//! while the viewer is open are buffered and flushed, in order, on
-//! return.
+//! once.
 //!
 //! Live-frame replacement is cursor-relative so native resize reflow
 //! and scrollback restoration are respected without rewriting
@@ -40,6 +38,7 @@ use crate::terminal::frontend::clock::Clock;
 use crate::terminal::frontend::styled::{
     self, Color, Palette, ResolvedStyle, StyledLine, sanitize_styled_lines,
 };
+use crate::terminal::frontend::terminal_modes::TerminalModes;
 
 mod diff;
 
@@ -52,10 +51,6 @@ pub enum WriteKind {
     Replaced,
     /// Lines drawn in the live region (redrawn freely).
     Live,
-    /// Lines drawn in the alternate-screen viewer.
-    Viewer,
-    EnterViewer,
-    ExitViewer,
     Resize {
         width: u16,
         height: u16,
@@ -82,10 +77,18 @@ pub struct TypedTraceEntry {
 pub trait OutputSink: Send {
     fn commit(&mut self, lines: &[String]) -> io::Result<()>;
     fn live(&mut self, lines: &[String]) -> io::Result<()>;
-    fn enter_viewer(&mut self) -> io::Result<()>;
-    fn viewer(&mut self, lines: &[String]) -> io::Result<()>;
-    fn exit_viewer(&mut self) -> io::Result<()>;
     fn resize(&mut self, width: u16, height: u16) -> io::Result<()>;
+    /// Give the terminal to another program: remove the live region and
+    /// leave every mode this sink owns. Until [`OutputSink::resume`], output
+    /// is kept rather than written until resume.
+    fn suspend(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Take the terminal back and write the kept output. The caller draws
+    /// the next live frame. Returns the terminal size when the sink knows it.
+    fn resume(&mut self) -> io::Result<Option<(u16, u16)>> {
+        Ok(None)
+    }
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -146,9 +149,6 @@ pub trait OutputSink: Send {
             self.commit_styled(commit)?;
         }
         self.live_styled(live)
-    }
-    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
-        self.viewer(&styled::to_plain_lines(lines))
     }
 }
 
@@ -230,15 +230,6 @@ impl CaptureSink {
             .unwrap_or_default()
     }
 
-    pub fn styled_viewer(&self) -> Vec<StyledLine> {
-        self.typed_trace()
-            .iter()
-            .rev()
-            .find(|entry| entry.kind == WriteKind::Viewer)
-            .map(|entry| entry.lines.clone())
-            .unwrap_or_default()
-    }
-
     pub fn committed(&self) -> Vec<String> {
         self.trace()
             .iter()
@@ -262,7 +253,7 @@ impl CaptureSink {
     }
 
     /// Resulting retained transcript after folding commits and explicit
-    /// replacements in write order. Live/viewer writes do not alter it.
+    /// replacements in write order. Live writes do not alter it.
     pub fn transcript(&self) -> Vec<String> {
         let mut rows = Vec::new();
         for entry in self.trace() {
@@ -378,25 +369,6 @@ impl OutputSink for CaptureSink {
 
     fn set_pointer_capture(&mut self, enabled: bool) -> io::Result<()> {
         self.pointer_capture_calls.lock().unwrap().push(enabled);
-        Ok(())
-    }
-
-    fn enter_viewer(&mut self) -> io::Result<()> {
-        self.record_styled(WriteKind::EnterViewer, &[]);
-        Ok(())
-    }
-
-    fn viewer(&mut self, lines: &[String]) -> io::Result<()> {
-        self.viewer_styled(&styled::from_plain_lines(lines))
-    }
-
-    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
-        self.record_styled(WriteKind::Viewer, lines);
-        Ok(())
-    }
-
-    fn exit_viewer(&mut self) -> io::Result<()> {
-        self.record(WriteKind::ExitViewer, &[]);
         Ok(())
     }
 
@@ -545,8 +517,7 @@ impl<W: Write> Write for BasicAnsiWriter<W> {
 /// rather than being erased with the visible screen. After the
 /// anchor, every answer comes from tracked state: every
 /// cursor-moving backend operation updates the tracked position,
-/// and alternate-screen entry/exit (which save and restore the
-/// cursor in the terminal) save and restore it here.
+/// and resize-free output keeps it current.
 
 pub struct TrackedBackend<W: Write> {
     inner: CrosstermBackend<BasicAnsiWriter<W>>,
@@ -554,10 +525,6 @@ pub struct TrackedBackend<W: Write> {
     /// Last known cursor position, established by the first
     /// clear+home anchor and updated by every move.
     cursor: Option<Position>,
-    /// `Some(saved)` while on the alternate screen, where `saved`
-    /// is the main-screen cursor the terminal will restore on exit
-    /// (`None` inside means it was unknown when entering).
-    alternate_saved: Option<Option<Position>>,
     /// Test seam: report this size instead of querying the terminal.
     size_override: Option<Size>,
 }
@@ -573,7 +540,6 @@ impl<W: Write> TrackedBackend<W> {
             }),
             basic_ansi,
             cursor: None,
-            alternate_saved: None,
             size_override: None,
         }
     }
@@ -590,23 +556,6 @@ impl<W: Write> TrackedBackend<W> {
     fn known_size(&self) -> Option<Size> {
         self.size_override
             .or_else(|| Backend::size(&self.inner).ok())
-    }
-
-    /// Enter the alternate screen, remembering the main-screen
-    /// cursor the terminal saves and restores around it.
-    pub fn enter_alternate_screen(&mut self) -> io::Result<()> {
-        queue!(self.inner, crossterm::terminal::EnterAlternateScreen)?;
-        self.alternate_saved = Some(self.cursor.take());
-        self.cursor = Some(Position { x: 0, y: 0 });
-        Ok(())
-    }
-
-    /// Leave the alternate screen, restoring the tracked
-    /// main-screen cursor.
-    pub fn leave_alternate_screen(&mut self) -> io::Result<()> {
-        queue!(self.inner, crossterm::terminal::LeaveAlternateScreen)?;
-        self.cursor = self.alternate_saved.take().unwrap_or(None);
-        Ok(())
     }
 
     /// Clear the visible screen and home the cursor to the
@@ -763,28 +712,30 @@ impl<W: Write> Backend for TrackedBackend<W> {
 /// resize model and scrollback fallback adapt openai/codex at
 /// 16dc7ef1e1e334790a685683969d64c4190d66e7
 /// (`codex-rs/tui/src/insert_history.rs`,
-/// `codex-rs/tui/src/tui/scrollback.rs`). The viewer uses the full
-/// alternate screen independently of the inline live frame.
+/// `codex-rs/tui/src/tui/scrollback.rs`).
 const COMMITTED_WIDTH_LIMIT: usize = u16::MAX as usize;
 
 pub struct RatatuiSink<W: Write> {
     backend: TrackedBackend<W>,
     live_lines: Vec<StyledLine>,
     pending_commits: Vec<StyledLine>,
-    /// Replacement requested while the alternate-screen viewer owns the
-    /// terminal. Applied once, after leaving the viewer. Commits queued
-    /// before the replacement are discarded rather than appended beside it.
+    /// Replacement requested while another program owns the terminal.
+    /// Applied once, after resume. Commits queued before the replacement
+    /// are discarded rather than appended beside it.
     pending_replacement: Option<Vec<StyledLine>>,
     palette: Box<dyn Palette + Send + Sync>,
     explicit_palette: bool,
-    in_viewer: bool,
-    viewer_lines: Vec<StyledLine>,
+    /// Another program owns the terminal, so nothing may be written.
+    suspended: bool,
+    /// Modes were restored (by `finish`, an error path, or `Drop`); later
+    /// restores write nothing.
+    restored: bool,
+    /// Input modes this sink hands over with the terminal. Fixtures that
+    /// only render have none.
+    modes: Option<TerminalModes>,
     prev_live: Option<Buffer>,
-    prev_viewer: Option<Buffer>,
     pointer_capture: bool,
     screen: Size,
-    /// Main-screen dimensions while the alternate viewer is active.
-    main_screen: Size,
     viewport: Rect,
     last_live: Option<(u16, usize, usize)>,
     /// Visible committed physical rows on the main screen, above live.
@@ -914,6 +865,13 @@ impl<W: Write> RatatuiSink<W> {
         self
     }
 
+    /// Let this sink leave and re-enter the terminal's input modes, which
+    /// must already be active.
+    pub fn with_terminal_modes(mut self, modes: TerminalModes) -> Self {
+        self.modes = Some(modes);
+        self
+    }
+
     /// Build a sink against a fixed terminal size. Used by offline render
     /// fixtures; the writer must implement `Write` (for example a buffer).
     pub fn new_with_size(
@@ -969,13 +927,12 @@ impl<W: Write> RatatuiSink<W> {
             pending_replacement: None,
             palette: Box::new(styled::DefaultPalette),
             explicit_palette: false,
-            in_viewer: false,
-            viewer_lines: Vec::new(),
+            suspended: false,
+            restored: false,
+            modes: None,
             prev_live: None,
-            prev_viewer: None,
             pointer_capture: false,
             screen,
-            main_screen: screen,
             viewport,
             last_live: None,
             history_rows: 0,
@@ -1014,7 +971,6 @@ impl<W: Write> RatatuiSink<W> {
     fn mark_failed(&mut self) {
         self.failed = true;
         self.prev_live = None;
-        self.prev_viewer = None;
         self.pending_commits.clear();
         self.pending_replacement = None;
     }
@@ -1106,17 +1062,6 @@ impl<W: Write> RatatuiSink<W> {
         Ok(())
     }
 
-    fn move_to(&mut self, x: u16, y: u16) -> io::Result<()> {
-        self.backend.set_cursor_position(Position { x, y })
-    }
-
-    fn clear_screen_all(&mut self) -> io::Result<()> {
-        self.reset_style()?;
-        self.move_to(0, 0)?;
-        queue!(self.backend, CtsClear(CtsClearType::All))?;
-        self.move_to(0, 0)
-    }
-
     fn render_rows_buffer(&self, area: Rect, rows: &[styled::TypedLine]) -> Buffer {
         let mut buffer = Buffer::empty(area);
         for (row_index, line) in rows.iter().take(area.height as usize).enumerate() {
@@ -1139,22 +1084,6 @@ impl<W: Write> RatatuiSink<W> {
             }
         }
         buffer
-    }
-
-    fn draw_diff(&mut self, previous: Option<&Buffer>, next: &Buffer) -> io::Result<()> {
-        let blank;
-        let base = match previous {
-            Some(previous) if previous.area == next.area => previous,
-            _ => {
-                blank = Buffer::empty(next.area);
-                &blank
-            }
-        };
-        let diffs = base.diff(next);
-        if !diffs.is_empty() {
-            self.backend.draw(diffs.into_iter())?;
-        }
-        Ok(())
     }
 
     /// Write one laid-out styled row starting at the current cursor
@@ -1405,20 +1334,6 @@ impl<W: Write> RatatuiSink<W> {
         self.backend.hide_cursor()
     }
 
-    fn draw_viewer(&mut self) -> io::Result<()> {
-        let width = self.screen.width.max(1);
-        let height = self.screen.height.max(1);
-        let planned =
-            styled::layout_styled_lines(&self.viewer_lines, width as usize, self.palette.as_ref());
-        let area = Rect::new(0, 0, width, height);
-        let next = self.render_rows_buffer(area, &planned);
-        let previous = self.prev_viewer.take();
-        self.draw_diff(previous.as_ref(), &next)?;
-        self.prev_viewer = Some(next);
-        self.backend.hide_cursor()?;
-        self.move_to(0, height.saturating_sub(1))
-    }
-
     fn live_planned(&self) -> (Vec<styled::TypedLine>, usize) {
         let width = self.screen.width.max(1) as usize;
         let screen_height = self.screen.height.max(1) as usize;
@@ -1561,20 +1476,6 @@ impl<W: Write> RatatuiSink<W> {
         Ok(())
     }
 
-    /// Update the committed-row model of a hidden main screen resized
-    /// while the alternate viewer is active. No bytes are sent to the
-    /// hidden screen; the cursor is left on its last committed row.
-    fn resize_hidden_main(&mut self, old_screen: Size, new_size: Size) {
-        self.apply_resize_model(old_screen, new_size, 0);
-        self.viewport = Rect::new(
-            0,
-            self.history_rows
-                .min(new_size.height.max(1).saturating_sub(1)),
-            new_size.width.max(1),
-            self.viewport.height.max(1),
-        );
-    }
-
     /// Replace the inline terminal with complete rows laid out at the
     /// current width. Adapted from openai/codex at
     /// 16dc7ef1e1e334790a685683969d64c4190d66e7
@@ -1623,47 +1524,43 @@ impl<W: Write> RatatuiSink<W> {
         self.history_rows = rows.len().min(screen_height as usize) as u16;
         self.pending_resize_push = 0;
         self.prev_live = None;
-        self.prev_viewer = None;
         self.last_live = None;
         let y = self.history_rows.min(screen_height.saturating_sub(1));
         self.viewport = Rect::new(0, y, width, 1);
         self.draw_live_action(Some(false))
     }
 
+    /// Whether output has to wait for the main screen to come back.
+    fn output_deferred(&self) -> bool {
+        self.suspended
+    }
+
     /// Leave every terminal mode this sink can own in a usable state after
     /// an exit or write error: main screen, pointer capture off, default
     /// style, visible cursor. Best-effort across independent failures.
     fn restore_terminal_modes(&mut self) -> io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+        self.restored = true;
         let mut first_error = None;
-        if self.in_viewer {
-            match self.backend.leave_alternate_screen() {
-                Ok(()) => {
-                    self.in_viewer = false;
-                    self.viewer_lines.clear();
-                    self.prev_viewer = None;
-                    self.screen = self.main_screen;
-                    self.backend.size_override = Some(self.screen);
-                }
-                Err(error) => first_error = Some(error),
-            }
+        // The cursor sits on the last row of the live frame. Move the shell
+        // prompt to column 0 of the row below it, once: this runs only on the
+        // first restore, so finish, drop and error exits do not repeat it.
+        if self.prev_live.is_some()
+            && let Err(error) = self.write_bytes(b"\r\n")
+            && first_error.is_none()
+        {
+            first_error = Some(error);
         }
-        if self.pointer_capture {
-            self.pointer_capture = false;
-            if let Err(error) = queue!(self.backend, crossterm::event::DisableMouseCapture) {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-        for result in [
-            self.reset_style(),
-            self.backend.show_cursor(),
-            self.backend.flush(),
-        ] {
-            if let Err(error) = result {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+        // Mouse, colours, cursor and synchronized update: the shared output
+        // restore. Input modes (paste, keyboard, raw) are the guard's.
+        let pointer_capture = std::mem::replace(&mut self.pointer_capture, false);
+        if let Err(error) =
+            crate::terminal::restore_terminal_output(&mut self.backend, pointer_capture)
+        {
+            if first_error.is_none() {
+                first_error = Some(error);
             }
         }
         self.backend.cursor = None;
@@ -1678,7 +1575,7 @@ impl<W: Write> RatatuiSink<W> {
         if lines.is_empty() {
             return Ok(());
         }
-        if self.in_viewer {
+        if self.output_deferred() {
             self.pending_commits.extend(lines.iter().cloned());
             return Ok(());
         }
@@ -1730,7 +1627,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             self.pending_commits.extend(commit.iter().cloned());
         }
         self.live_lines = live.to_vec();
-        if self.in_viewer {
+        if self.output_deferred() {
             return Ok(());
         }
         self.synchronized(|sink| {
@@ -1741,7 +1638,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
 
     fn replace_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.ensure_usable()?;
-        if self.in_viewer {
+        if self.output_deferred() {
             self.pending_commits.clear();
             self.pending_replacement = Some(lines.to_vec());
             return Ok(());
@@ -1767,7 +1664,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             return Ok(());
         }
         self.live_lines = lines.to_vec();
-        if self.in_viewer {
+        if self.output_deferred() {
             return Ok(());
         }
         self.draw_live()
@@ -1783,76 +1680,15 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             return Ok(());
         }
         self.pointer_capture = enabled;
+        if self.suspended {
+            return Ok(());
+        }
         if enabled {
             queue!(self.backend, crossterm::event::EnableMouseCapture)?;
         } else {
             queue!(self.backend, crossterm::event::DisableMouseCapture)?;
         }
         Ok(())
-    }
-
-    fn enter_viewer(&mut self) -> io::Result<()> {
-        self.ensure_usable()?;
-        // Remove the inline live frame before switching screens so a
-        // main-screen resize behind the alternate screen cannot reflow
-        // live rows into history. Leave the saved main cursor on the last
-        // committed row; the frame is redrawn from live_lines on exit.
-        self.synchronized(|sink| {
-            let had_live = sink.clear_old_live()?;
-            if had_live && sink.history_rows > 0 {
-                sink.move_cursor_up()?;
-            }
-            sink.prev_live = None;
-            sink.backend.enter_alternate_screen()?;
-            sink.in_viewer = true;
-            sink.main_screen = sink.screen;
-            sink.viewer_lines.clear();
-            sink.prev_viewer = None;
-            sink.clear_screen_all()
-        })
-    }
-
-    fn viewer(&mut self, lines: &[String]) -> io::Result<()> {
-        self.viewer_styled(&styled::from_plain_lines(lines))
-    }
-
-    fn viewer_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
-        self.ensure_usable()?;
-        if !self.in_viewer || self.viewer_lines == lines {
-            return Ok(());
-        }
-        self.viewer_lines = lines.to_vec();
-        self.synchronized(|sink| sink.draw_viewer())
-    }
-
-    fn exit_viewer(&mut self) -> io::Result<()> {
-        self.ensure_usable()?;
-        if !self.in_viewer {
-            return Ok(());
-        }
-        self.synchronized(|sink| {
-            if let Err(error) = sink.backend.leave_alternate_screen() {
-                let _ = sink.restore_terminal_modes();
-                return Err(error);
-            }
-            sink.in_viewer = false;
-            sink.viewer_lines.clear();
-            sink.prev_viewer = None;
-            sink.screen = sink.main_screen;
-            sink.backend.size_override = Some(sink.screen);
-            let result = if let Some(mut rows) = sink.pending_replacement.take() {
-                rows.append(&mut sink.pending_commits);
-                sink.replay_structured_lines(&rows)
-            } else {
-                sink.flush_commits_inner()?;
-                sink.draw_live_action(None)
-            };
-            if let Err(error) = result {
-                let _ = sink.restore_terminal_modes();
-                return Err(error);
-            }
-            Ok(())
-        })
     }
 
     fn resize(&mut self, width: u16, height: u16) -> io::Result<()> {
@@ -1863,40 +1699,95 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         if new_size == self.screen {
             return Ok(());
         }
-        if self.in_viewer {
-            self.synchronized(|sink| {
-                let old_main = sink.main_screen;
-                sink.resize_hidden_main(old_main, new_size);
-                sink.main_screen = new_size;
-                sink.screen = new_size;
-                sink.backend.size_override = Some(new_size);
-                sink.clear_screen_all()?;
-                sink.prev_viewer = None;
-                if !sink.viewer_lines.is_empty() {
-                    sink.draw_viewer()?;
-                }
-                Ok(())
-            })?;
-            return Ok(());
-        }
         self.synchronized(|sink| {
             let old_screen = sink.screen;
             sink.reconcile_main_resize(old_screen, new_size)?;
             sink.screen = new_size;
-            sink.main_screen = new_size;
             sink.backend.size_override = Some(new_size);
             let had_live = sink.clear_old_live()?;
             sink.draw_live_action(Some(had_live))
         })
     }
 
-    fn finish(&mut self) -> io::Result<()> {
-        let mut first_error = None;
-        if self.in_viewer && !self.failed {
-            if let Err(error) = self.exit_viewer() {
-                first_error = Some(error);
+    fn suspend(&mut self) -> io::Result<()> {
+        self.ensure_usable()?;
+        if self.output_deferred() {
+            return Err(io::Error::other("the main screen is not active"));
+        }
+        self.synchronized(|sink| {
+            // Leave the cursor on an empty row below the committed ones: a
+            // program that prints there must not overwrite history.
+            if !sink.clear_old_live()? && sink.history_rows > 0 {
+                sink.write_bytes(b"\r\n")?;
+                sink.history_rows = sink.history_rows.min(sink.screen.height.max(1) - 1);
+            }
+            sink.last_live = None;
+            sink.live_lines.clear();
+            Ok(())
+        })?;
+        self.suspended = true;
+        if self.pointer_capture {
+            queue!(self.backend, crossterm::event::DisableMouseCapture)?;
+        }
+        self.reset_style()?;
+        self.backend.show_cursor()?;
+        match self.modes.as_mut() {
+            Some(modes) => modes.leave(&mut self.backend),
+            None => self.backend.flush(),
+        }
+    }
+
+    fn resume(&mut self) -> io::Result<Option<(u16, u16)>> {
+        self.ensure_usable()?;
+        if !self.suspended {
+            return Ok(None);
+        }
+        let mut size = None;
+        if let Some(modes) = self.modes.as_mut() {
+            modes.enter(&mut self.backend)?;
+            size = modes.size();
+        }
+        if let Some((width, height)) = size {
+            let old = self.screen;
+            let new = Size {
+                width: width.max(1),
+                height: height.max(1),
+            };
+            if new != old {
+                // One row below history: the empty one `suspend` left.
+                self.apply_resize_model(old, new, 1);
+                self.screen = new;
+                self.backend.size_override = Some(new);
             }
         }
+        if self.pointer_capture {
+            queue!(self.backend, crossterm::event::EnableMouseCapture)?;
+        }
+        self.suspended = false;
+        // Frames kept meanwhile may be laid out for another width.
+        self.live_lines.clear();
+        self.synchronized(|sink| {
+            sink.reset_style()?;
+            sink.backend.hide_cursor()?;
+            // Return to the last committed row, where commits and live
+            // frames start. The cursor is on the row `suspend` left, or
+            // below whatever the program printed there.
+            sink.write_bytes(b"\r\x1b[J")?;
+            if sink.history_rows > 0 {
+                sink.move_cursor_up()?;
+            }
+            if let Some(mut rows) = sink.pending_replacement.take() {
+                rows.append(&mut sink.pending_commits);
+                sink.replay_structured_lines(&rows)
+            } else {
+                sink.flush_commits_inner()
+            }
+        })?;
+        Ok(size)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        let mut first_error = None;
         if let Err(error) = self.restore_terminal_modes() {
             if first_error.is_none() {
                 first_error = Some(error);
@@ -1905,6 +1796,17 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+}
+
+impl<W: Write> Drop for RatatuiSink<W> {
+    /// Runs on error `?`, unwind, or a caller that drops the sink without
+    /// `finish`. Restores once; a suspended sink has already left the modes
+    /// and is restored by the guard. The restore is idempotent.
+    fn drop(&mut self) {
+        if !self.suspended {
+            let _ = self.restore_terminal_modes();
         }
     }
 }
@@ -1948,15 +1850,6 @@ mod tests {
                 Ok(())
             }
             fn live(&mut self, _lines: &[String]) -> io::Result<()> {
-                Ok(())
-            }
-            fn enter_viewer(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-            fn viewer(&mut self, _lines: &[String]) -> io::Result<()> {
-                Ok(())
-            }
-            fn exit_viewer(&mut self) -> io::Result<()> {
                 Ok(())
             }
             fn resize(&mut self, _width: u16, _height: u16) -> io::Result<()> {
@@ -2147,27 +2040,6 @@ mod tests {
             backend.get_cursor_position().unwrap(),
             Position { x: 79, y: 6 }
         );
-    }
-
-    #[test]
-    fn tracked_cursor_survives_alternate_screen_round_trip() {
-        let (mut backend, written) = tracked_backend();
-        assert_eq!(backend.get_cursor_position().unwrap().y, 0);
-        backend
-            .set_cursor_position(Position { x: 4, y: 9 })
-            .unwrap();
-        backend.enter_alternate_screen().unwrap();
-        backend
-            .set_cursor_position(Position { x: 1, y: 2 })
-            .unwrap();
-        backend.leave_alternate_screen().unwrap();
-        assert_eq!(
-            backend.get_cursor_position().unwrap(),
-            Position { x: 4, y: 9 }
-        );
-        let bytes = written_bytes(&written);
-        assert!(bytes.windows(8).any(|w| w == b"\x1b[?1049h"));
-        assert!(bytes.windows(8).any(|w| w == b"\x1b[?1049l"));
     }
 
     #[test]

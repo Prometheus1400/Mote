@@ -1,5 +1,5 @@
 //! Phase 8A terminal appearance foundation: typed semantic spans carried
-//! through live frames, committed history, the viewer, the real Ratatui
+//! through live frames, committed history, the expanded replay, the real Ratatui
 //! renderer, and the capturing test sink. All runs are offline and use
 //! scripted ports plus JSON fixtures; no provider or model is involved.
 
@@ -24,6 +24,7 @@ use mote::contracts::{
     ResultOf, Snapshot, Status,
 };
 use mote::extensions::host;
+use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::input::{PointerInput, PointerKind};
 use mote::terminal::{
     Alignment, Attached, Attributes, Border, CaptureSink, Color, InputEvent, LoopConfig,
@@ -585,7 +586,7 @@ fn wrapped_semantics_preserve_indentation_spaces_urls_and_padding() {
 }
 
 #[tokio::test]
-async fn semantic_spans_flow_through_live_commits_and_viewer() {
+async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
     let port = ScriptPort {
         host: None,
         records: sample_records(),
@@ -657,30 +658,31 @@ async fn semantic_spans_flow_through_live_commits_and_viewer() {
     );
     assert!(has_token(&live_typed, tokens::COMPOSER_PROMPT));
 
-    // Viewer path renders the same structured records on the alternate
-    // screen, with roles preserved and plain compatibility intact.
-    let viewer_port = ScriptPort {
-        host: None,
-        records: sample_records(),
-        events: Vec::new(),
-    };
-    let viewer_run = run_capture(
-        viewer_port,
-        vec![InputEvent::OpenViewer],
+    // Ctrl+O redraws the same structured records in place, with roles
+    // preserved and plain compatibility intact.
+    let expanded_run = run_capture(
+        ScriptPort {
+            host: None,
+            records: sample_records(),
+            events: Vec::new(),
+        },
+        vec![InputEvent::Key(KeyStroke::named("ctrl+o", None))],
         test_config(DEFAULT_CONFIG_WIDTH, DEFAULT_CONFIG_HEIGHT),
     )
     .await;
-    let viewer_typed: Vec<StyledLine> = viewer_run
+    let expanded_typed: Vec<StyledLine> = expanded_run
         .typed
         .iter()
-        .filter(|entry| entry.kind == WriteKind::Viewer)
+        .filter(|entry| entry.kind == WriteKind::Replaced)
         .flat_map(|entry| entry.lines.clone())
         .collect();
-    assert!(!viewer_typed.is_empty(), "viewer frame reached the sink");
-    assert!(has_token(&viewer_typed, tokens::MESSAGE_USER));
-    assert!(has_token(&viewer_typed, tokens::MESSAGE_ASSISTANT));
-    assert!(has_token(&viewer_typed, tokens::TOOL_SUCCESS));
-    assert!(has_token(&viewer_typed, tokens::MESSAGE_USER));
+    assert!(
+        !expanded_typed.is_empty(),
+        "expanded replay reached the sink"
+    );
+    assert!(has_token(&expanded_typed, tokens::MESSAGE_USER));
+    assert!(has_token(&expanded_typed, tokens::MESSAGE_ASSISTANT));
+    assert!(has_token(&expanded_typed, tokens::TOOL_SUCCESS));
 }
 
 #[tokio::test]
@@ -852,6 +854,17 @@ async fn fixture_scenes_render_semantic_spans_through_capture_and_ratatui() {
     );
 }
 
+/// Sanitising removes whole escape sequences, so `safe ESC[31mRED ESC[2J`
+/// becomes visible `safeRED`: the words stay and the sequence residue
+/// (`[31m`, `[2J`) must not.
+fn shows_visible_words_without_residue(line: &str) -> bool {
+    line.contains("safe")
+        && line.contains("RED")
+        && line.contains("DONE")
+        && !line.contains("[31m")
+        && !line.contains("[2J")
+}
+
 #[tokio::test]
 async fn every_output_path_sanitizes_terminal_controls() {
     let malicious = "safe\u{1b}[31mRED\u{1b}[2J\u{7}\u{9b}31mDONE";
@@ -885,14 +898,14 @@ async fn every_output_path_sanitizes_terminal_controls() {
         },
     ];
 
-    // Scripted live/committed/viewer paths through the capture sink.
+    // Scripted live/committed/expanded paths through the capture sink.
     let run = run_capture(
         ScriptPort {
             host: None,
             records: records.clone(),
             events,
         },
-        vec![InputEvent::OpenViewer],
+        vec![InputEvent::Key(KeyStroke::named("ctrl+o", None))],
         test_config(DEFAULT_CONFIG_WIDTH, DEFAULT_CONFIG_HEIGHT),
     )
     .await;
@@ -918,7 +931,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
             .iter()
             .filter(|entry| entry.kind == WriteKind::Committed)
             .flat_map(|entry| entry.lines.iter())
-            .any(|line| line.contains("safe [31mRED [2J") && line.contains("31mDONE")),
+            .any(|line| shows_visible_words_without_residue(line)),
         "committed history text was sanitized: {:?}",
         run.plain
     );
@@ -927,17 +940,17 @@ async fn every_output_path_sanitizes_terminal_controls() {
             .iter()
             .filter(|entry| entry.kind == WriteKind::Live)
             .flat_map(|entry| entry.lines.iter())
-            .any(|line| line.contains("safe [31mRED")),
+            .any(|line| shows_visible_words_without_residue(line)),
         "live preview text was sanitized: {:?}",
         run.plain
     );
     assert!(
         run.plain
             .iter()
-            .filter(|entry| entry.kind == WriteKind::Viewer)
+            .filter(|entry| entry.kind == WriteKind::Replaced)
             .flat_map(|entry| entry.lines.iter())
-            .any(|line| line.contains("safe [31mRED [2J") && line.contains("31mDONE")),
-        "viewer records were sanitized: {:?}",
+            .any(|line| shows_visible_words_without_residue(line)),
+        "expanded replay records were sanitized: {:?}",
         run.plain
     );
 
@@ -953,11 +966,14 @@ async fn every_output_path_sanitizes_terminal_controls() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        text.contains("structured [31mview "),
+        text.contains("structured") && text.contains("view") && !text.contains("[31m"),
         "structured control sanitized: {text}"
     );
     assert!(
-        text.contains("legacy [2Jstring 31m"),
+        text.contains("legacy")
+            && text.contains("string")
+            && !text.contains("[2J")
+            && !text.contains("31m"),
         "legacy control sanitized: {text}"
     );
 
@@ -989,11 +1005,11 @@ async fn every_output_path_sanitizes_terminal_controls() {
     let bytes = bytes.lock().unwrap().clone();
     let output = String::from_utf8_lossy(&bytes);
     assert!(
-        output.contains("structured [31mview"),
+        output.contains("structuredview") && !output.contains("[31mview"),
         "sanitized structured span rendered: {output:?}"
     );
     assert!(
-        output.contains("legacy") && output.contains("[2Jstring") && output.contains("31m"),
+        output.contains("legacystring"),
         "sanitized plain extension line rendered: {output:?}"
     );
     assert!(
@@ -1010,7 +1026,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
     );
 
     // The real backend sanitizes committed history, live previews, and
-    // the alternate-screen viewer just as the capture sink does.
+    // the Ctrl+O expanded redraw just as the capture sink does.
     let writer = SharedWriter::default();
     let bytes = Arc::clone(&writer.0);
     let sink = RatatuiSink::new_with_size(
@@ -1037,7 +1053,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
                 },
             ],
         }),
-        QueueInput::new(vec![InputEvent::OpenViewer]),
+        QueueInput::new(vec![InputEvent::Key(KeyStroke::named("ctrl+o", None))]),
         sink,
         Arc::new(ManualClock::new()),
         test_config(DEFAULT_CONFIG_WIDTH, DEFAULT_CONFIG_HEIGHT),
@@ -1047,12 +1063,8 @@ async fn every_output_path_sanitizes_terminal_controls() {
     let bytes = bytes.lock().unwrap().clone();
     let output = String::from_utf8_lossy(&bytes);
     assert!(
-        output.contains("safe [31mRED [2J"),
-        "sanitized committed/live/viewer text reached backend: {output:?}"
-    );
-    assert!(
-        output.contains("[viewer") && output.contains("#1]") && output.contains("loading…"),
-        "viewer rendered through real backend: {output:?}"
+        output.contains("safeRED") && output.contains("DONE") && !output.contains("[31mRED"),
+        "sanitized committed/live/expanded text reached backend: {output:?}"
     );
     for raw in [
         "safe\u{1b}[31m",
@@ -1150,11 +1162,15 @@ async fn pointer_geometry_maps_multispan_wrapped_rows_to_semantic_targets() {
     // Cursor geometry: the prompt row is still last and carries the
     // composer cursor marker.
     let last_live = lives.last().expect("last live");
+    // At 24 columns and up the composer's tinted band adds one blank row
+    // below the prompt row; narrower bands have no vertical padding.
     assert!(
         last_live
             .lines
-            .last()
-            .is_some_and(|line| line.contains('▌')),
+            .iter()
+            .rev()
+            .take(2)
+            .any(|line| line.contains('▏')),
         "composer cursor remains on the final prompt row: {:?}",
         last_live.lines
     );

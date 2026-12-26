@@ -845,67 +845,6 @@ fn live_height_shrink_does_not_leave_gap_in_history() {
 }
 
 #[test]
-fn viewer_is_full_screen_and_survives_resize_while_commits_wait() {
-    let writer = SharedWriter::default();
-    let mut term = Terminal::new(30, 8);
-    let mut seen = 0;
-    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8).unwrap();
-    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
-        .unwrap();
-    sink.commit(&["MAIN-HISTORY".to_string()]).unwrap();
-    pump(&mut term, &writer, &mut seen);
-    sink.enter_viewer().unwrap();
-    let viewer_lines: Vec<String> = (0..12).map(|i| format!("VIEW-{i:02}")).collect();
-    sink.viewer(&viewer_lines).unwrap();
-    pump(&mut term, &writer, &mut seen);
-    assert!(term.alt.is_some());
-    {
-        let alt = term.active();
-        assert_eq!(alt.rows, 8);
-        assert_eq!(alt.text_rows()[0].trim(), "VIEW-00");
-        assert_eq!(alt.text_rows()[7].trim(), "VIEW-07");
-        assert!(!alt.text_rows().iter().any(|row| row.contains("LIVE-")));
-    }
-    let hidden_main = term.main.text_rows();
-    assert_eq!(hidden_main[0].trim(), "MAIN-HISTORY");
-    assert!(hidden_main[1..].iter().all(|row| row.trim().is_empty()));
-
-    term.resize(30, 5);
-    sink.resize(30, 5).unwrap();
-    pump(&mut term, &writer, &mut seen);
-    {
-        let alt = term.active();
-        assert_eq!(alt.rows, 5);
-        assert_eq!(alt.text_rows()[0].trim(), "VIEW-00");
-        assert_eq!(alt.text_rows()[4].trim(), "VIEW-04");
-    }
-
-    sink.commit(&["QUEUED-WHILE-VIEWER".to_string()]).unwrap();
-    pump(&mut term, &writer, &mut seen);
-    assert!(
-        !term.main_text().contains("QUEUED-WHILE-VIEWER"),
-        "commits wait while the viewer owns the alternate screen"
-    );
-
-    sink.exit_viewer().unwrap();
-    pump(&mut term, &writer, &mut seen);
-    assert!(term.alt.is_none());
-    let main_rows = term.main.text_rows();
-    assert_eq!(main_rows.len(), 5);
-    assert_eq!(main_rows[0].trim(), "MAIN-HISTORY");
-    assert_eq!(main_rows[1].trim(), "QUEUED-WHILE-VIEWER");
-    assert_eq!(main_rows[2].trim(), "LIVE-A");
-    assert_eq!(main_rows[3].trim(), "LIVE-B");
-    assert!(main_rows[4].trim().is_empty());
-    let main_text = term.main_text();
-    assert_eq!(occurrences(&main_text, "QUEUED-WHILE-VIEWER"), 1);
-    assert_eq!(occurrences(&main_text, "MAIN-HISTORY"), 1);
-    assert_eq!(occurrences(&main_text, "LIVE-A"), 1);
-    assert_eq!(occurrences(&main_text, "LIVE-B"), 1);
-    assert!(!term.saw_purge_scrollback);
-}
-
-#[test]
 fn short_height_shrink_preserves_top_history_with_free_trailing_rows() {
     let writer = SharedWriter::default();
     let mut term = Terminal::new(30, 10);
@@ -1349,104 +1288,6 @@ fn replay_write_failure_restores_terminal_modes_without_querying_cursor() {
     assert!(!term.synchronized_open);
     assert!(!term.synchronized_unbalanced);
     assert!(!String::from_utf8_lossy(&written.bytes()).contains("\x1b[6n"));
-}
-
-#[test]
-fn replay_returning_from_viewer_replaces_stale_commits_and_rebuilds_live() {
-    let writer = SharedWriter::default();
-    let mut term = Terminal::new(32, 6);
-    term.scrollback.push("SHELL-SAVED-0".to_string());
-    term.feed(b"SHELL-VISIBLE-0\r\nSHELL-VISIBLE-1");
-    let mut seen = 0;
-    let mut sink = RatatuiSink::new_with_size(writer.clone(), 6, 32, 6).unwrap();
-    sink.commit(&["H0".to_string()]).unwrap();
-    sink.commit(&["H1".to_string()]).unwrap();
-    sink.live(&["LIVE-OLD-A".to_string(), "LIVE-OLD-B".to_string()])
-        .unwrap();
-    pump(&mut term, &writer, &mut seen);
-
-    sink.enter_viewer().unwrap();
-    sink.viewer(&["VIEW-ONLY".to_string()]).unwrap();
-    pump(&mut term, &writer, &mut seen);
-    assert!(term.alt.is_some());
-    term.resize(24, 6);
-    sink.resize(24, 6).unwrap();
-    pump(&mut term, &writer, &mut seen);
-
-    sink.commit(&["STALE-WHILE-VIEWER".to_string()]).unwrap();
-    sink.live(&[
-        "LIVE-NEW-0".to_string(),
-        "LIVE-NEW-1".to_string(),
-        "LIVE-NEW-2".to_string(),
-    ])
-    .unwrap();
-    let replacement = [
-        StyledLine::plain("M-REPLAY-00"),
-        StyledLine::plain("M-REPLAY-01"),
-        StyledLine::plain("M-REPLAY-02"),
-    ];
-    let before_replace = writer.bytes().len();
-    sink.replace_styled(&replacement).unwrap();
-    assert_eq!(
-        writer.bytes().len(),
-        before_replace,
-        "replacement waits while the alternate viewer owns the terminal"
-    );
-    assert_eq!(replay_clear_count(&writer.bytes()[before_replace..]), 0);
-    assert!(term.active().text_rows()[0].contains("VIEW-ONLY"));
-    sink.commit(&["AFTER-REPLACE".to_string()]).unwrap();
-    assert_eq!(writer.bytes().len(), before_replace);
-
-    let before_exit = writer.bytes().len();
-    sink.exit_viewer().unwrap();
-    pump(&mut term, &writer, &mut seen);
-    let exit_bytes = writer.bytes()[before_exit..].to_vec();
-    assert!(term.alt.is_none());
-    assert_eq!(replay_clear_count(&exit_bytes), 1);
-    let exit_text = String::from_utf8_lossy(&exit_bytes);
-    assert!(exit_text.contains("\x1b[?2026h"));
-    assert!(exit_text.contains("\x1b[?2026l"));
-    assert!(!exit_text.contains("SHELL"));
-    assert!(exit_text.contains("M-REPLAY-00"));
-
-    assert_eq!(term.scrollback, vec!["M-REPLAY-00".to_string()]);
-    let text = term.main_text();
-    assert_once_in_order(
-        &text,
-        &[
-            "M-REPLAY-00",
-            "M-REPLAY-01",
-            "M-REPLAY-02",
-            "AFTER-REPLACE",
-            "LIVE-NEW-0",
-            "LIVE-NEW-1",
-            "LIVE-NEW-2",
-        ],
-    );
-    for stale in [
-        "SHELL-SAVED",
-        "SHELL-VISIBLE",
-        "H0",
-        "H1",
-        "LIVE-OLD-A",
-        "LIVE-OLD-B",
-        "STALE-WHILE-VIEWER",
-        "VIEW-ONLY",
-    ] {
-        assert_eq!(occurrences(&text, stale), 0, "{stale} leaked: {text:?}");
-    }
-    let rows = term.main.text_rows();
-    assert_eq!(rows[0].trim(), "M-REPLAY-01");
-    assert_eq!(rows[1].trim(), "M-REPLAY-02");
-    assert_eq!(rows[2].trim(), "AFTER-REPLACE");
-    assert_eq!(rows[3].trim(), "LIVE-NEW-0");
-    assert_eq!(rows[4].trim(), "LIVE-NEW-1");
-    assert_eq!(rows[5].trim(), "LIVE-NEW-2");
-    sink.finish().unwrap();
-    term.feed(&writer.bytes()[seen..]);
-    assert!(!term.synchronized_open);
-    assert!(!term.synchronized_unbalanced);
-    assert!(!String::from_utf8_lossy(&writer.bytes()).contains("\x1b[6n"));
 }
 
 #[test]
@@ -1974,11 +1815,6 @@ fn failed_mid_diff_sync_closes_sink_and_rejects_same_content_or_same_size_retrie
         sink.replace_styled(&[StyledLine::plain("NO-REPLAY")])
             .is_err()
     );
-    assert!(sink.enter_viewer().is_err());
-    assert!(
-        sink.viewer_styled(&[StyledLine::plain("NO-VIEWER")])
-            .is_err()
-    );
     assert!(sink.set_pointer_capture(false).is_err());
     assert_eq!(
         written.bytes().len(),
@@ -2171,56 +2007,536 @@ fn synchronized_flush_failure_closes_sink_and_rejects_retries() {
     assert!(!term.synchronized_unbalanced);
 }
 
+// Restoration on every exit: sink Drop without finish, idempotent finish,
+// injected failures through the output seam, and a failed attach.
+
+use std::time::Duration;
+
+use mote::commands::CommandDefinition;
+use mote::contracts::{
+    ControlReply, Fault, InvokeOutcome, Page, Pending, Pos, ResultOf, SessionId, TurnId,
+};
+use mote::terminal::{
+    Attached, ColorCapability, LoopConfig, ManualClock, QueueInput, SessionPort,
+    run_terminal_with_theme,
+};
+
+const SHOW_CURSOR: &str = "\x1b[?25h";
+const MOUSE_ON: &str = "\x1b[?1000h";
+const MOUSE_OFF: &str = "\x1b[?1000l";
+const SYNC_BEGIN: &str = "\x1b[?2026h";
+const SYNC_END: &str = "\x1b[?2026l";
+
+fn count_in(bytes: &[u8], needle: &str) -> usize {
+    occurrences(&String::from_utf8_lossy(bytes), needle)
+}
+
 #[test]
-fn failed_viewer_sync_rejects_same_content_and_same_size_and_finish_restores_alt() {
-    let written = SharedWriter::default();
-    let (failing, needle) = FailOnSequenceWriter::new(written.clone());
-    let mut term = Terminal::new(28, 8);
-    let mut seen = 0;
-    let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
-    let viewer = |label: &str| {
-        vec![
-            StyledLine::plain("VIEWER-HEADER"),
-            StyledLine::plain(format!("VIEWER-{label}")),
-        ]
-    };
-    sink.live(&["MAIN-LIVE".to_string()]).unwrap();
-    sink.enter_viewer().unwrap();
-    sink.viewer_styled(&viewer("A")).unwrap();
-    pump(&mut term, &written, &mut seen);
+fn drop_without_finish_restores_mouse_cursor_colours_and_balances_sync() {
+    let writer = SharedWriter::default();
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 40, 12).unwrap();
+    sink.set_pointer_capture(true).unwrap();
+    sink.live(&["live frame".to_string()]).unwrap();
+    drop(sink);
 
-    let before_failure = written.bytes().len();
-    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
-    let error = sink.viewer_styled(&viewer("B")).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
-    assert!(
-        failed_segment.len() > "\x1b[?2026h\x1b[?2026l".len(),
-        "partial viewer diff reached the terminal: {failed_segment:?}"
+    let bytes = writer.bytes();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    assert_eq!(count_in(&bytes, MOUSE_ON), 1, "pointer capture was enabled");
+    assert_eq!(
+        count_in(&bytes, MOUSE_OFF),
+        1,
+        "pointer capture restored on drop"
     );
-    assert!(failed_segment.contains("\x1b[?2026h"));
-    assert!(failed_segment.contains("\x1b[?2026l"));
-    pump(&mut term, &written, &mut seen);
+    let begins = count_in(&bytes, SYNC_BEGIN);
+    assert!(begins > 0, "a synchronized update was opened");
+    assert_eq!(
+        begins,
+        count_in(&bytes, SYNC_END),
+        "synchronized updates balanced"
+    );
+    let tail = &text[text.rfind(MOUSE_OFF).unwrap()..];
+    assert!(
+        tail.contains("\x1b[0m"),
+        "colours reset after mouse off: {tail:?}"
+    );
+    assert!(
+        tail.contains(SHOW_CURSOR),
+        "cursor shown after mouse off: {tail:?}"
+    );
+}
 
-    let before_retries = written.bytes().len();
-    assert!(
-        sink.viewer_styled(&viewer("B")).is_err(),
-        "identical viewer content must not take the no-op shortcut after failure"
-    );
-    assert!(sink.viewer_styled(&viewer("A")).is_err());
-    assert!(sink.resize(28, 8).is_err(), "same-size resize must fail");
-    assert!(sink.exit_viewer().is_err());
-    assert!(sink.live(&["NO-LIVE".to_string()]).is_err());
-    assert!(sink.commit(&["NO-COMMIT".to_string()]).is_err());
-    assert_eq!(written.bytes().len(), before_retries);
+#[test]
+fn finish_then_drop_writes_restore_bytes_once() {
+    let writer = SharedWriter::default();
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 40, 12).unwrap();
+    sink.set_pointer_capture(true).unwrap();
+    sink.live(&["live frame".to_string()]).unwrap();
+    sink.finish().unwrap();
+    let after_finish = writer.bytes();
+    assert_eq!(count_in(&after_finish, MOUSE_OFF), 1);
+    assert_eq!(count_in(&after_finish, SHOW_CURSOR), 1);
 
     sink.finish().unwrap();
-    pump(&mut term, &written, &mut seen);
-    let cleanup = String::from_utf8_lossy(&written.bytes()[before_retries..]).to_string();
-    assert!(cleanup.contains("\x1b[?25h"));
-    assert!(!cleanup.contains("VIEWER-HEADER"));
-    assert!(!cleanup.contains("NO-LIVE"));
-    assert!(term.alt.is_none(), "finish leaves the alternate screen");
-    assert!(!term.synchronized_open);
-    assert!(!term.synchronized_unbalanced);
+    drop(sink);
+    assert_eq!(
+        writer.bytes(),
+        after_finish,
+        "a second finish and a drop after finish write nothing"
+    );
+}
+
+/// Quitting leaves the shell prompt on column 0 of a new row below the final
+/// live frame, once: the last composer row is not where the prompt lands.
+#[test]
+fn finish_leaves_the_cursor_on_a_new_row_below_the_frame_once() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(40, 12);
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 40, 12).unwrap();
+    sink.commit(&["history row".to_string()]).unwrap();
+    sink.live(&["live row".to_string(), "> composer".to_string()])
+        .unwrap();
+    sink.finish().unwrap();
+    term.feed(&writer.bytes());
+
+    let rows = term.main.text_rows();
+    let composer = rows
+        .iter()
+        .position(|row| row.contains("> composer"))
+        .expect("composer row drawn");
+    assert_eq!((term.main.x, term.main.y), (0, composer + 1), "{rows:?}");
+    assert_eq!(
+        row_trim(&term.main.grid[composer + 1]),
+        "",
+        "new row is empty"
+    );
+
+    let after_finish = writer.bytes();
+    sink.finish().unwrap();
+    drop(sink);
+    assert_eq!(
+        writer.bytes(),
+        after_finish,
+        "a second finish writes nothing"
+    );
+}
+
+/// The same after an error: the sink is dropped without `finish`, and the
+/// prompt still lands below the frame, once.
+#[test]
+fn dropping_after_an_error_leaves_the_cursor_below_the_frame_once() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(40, 12);
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 4, 40, 12).unwrap();
+    sink.live(&["live row".to_string(), "> composer".to_string()])
+        .unwrap();
+    drop(sink);
+    term.feed(&writer.bytes());
+
+    let rows = term.main.text_rows();
+    let composer = rows
+        .iter()
+        .position(|row| row.contains("> composer"))
+        .expect("composer row drawn");
+    assert_eq!((term.main.x, term.main.y), (0, composer + 1), "{rows:?}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FailOn {
+    Live,
+    Commit,
+    Resize,
+    PointerCapture,
+}
+
+/// Delegates to a real sink but fails one operation without touching it.
+struct FailingSink {
+    inner: RatatuiSink<SharedWriter>,
+    fail: FailOn,
+}
+
+impl FailingSink {
+    fn check(&self, op: FailOn) -> io::Result<()> {
+        if self.fail == op {
+            Err(io::Error::other(format!("injected {op:?}")))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl OutputSink for FailingSink {
+    fn commit(&mut self, lines: &[String]) -> io::Result<()> {
+        self.check(FailOn::Commit)?;
+        self.inner.commit(lines)
+    }
+    fn live(&mut self, lines: &[String]) -> io::Result<()> {
+        self.check(FailOn::Live)?;
+        self.inner.live(lines)
+    }
+    fn resize(&mut self, width: u16, height: u16) -> io::Result<()> {
+        self.check(FailOn::Resize)?;
+        self.inner.resize(width, height)
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        self.inner.finish()
+    }
+    fn last_live_area(&self) -> Option<(u16, usize, usize)> {
+        self.inner.last_live_area()
+    }
+    fn set_pointer_capture(&mut self, enabled: bool) -> io::Result<()> {
+        self.check(FailOn::PointerCapture)?;
+        self.inner.set_pointer_capture(enabled)
+    }
+    fn set_palette(&mut self, palette: Box<dyn Palette + Send + Sync>) -> bool {
+        self.inner.set_palette(palette)
+    }
+    fn set_color_capability(&mut self, capability: ColorCapability) {
+        self.inner.set_color_capability(capability)
+    }
+    fn commit_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.check(FailOn::Commit)?;
+        self.inner.commit_styled(lines)
+    }
+    fn replace_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.inner.replace_styled(lines)
+    }
+    fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
+        self.check(FailOn::Live)?;
+        self.inner.live_styled(lines)
+    }
+    fn commit_styled_with_live(
+        &mut self,
+        commits: &[Vec<StyledLine>],
+        live: &[StyledLine],
+    ) -> io::Result<()> {
+        if !commits.is_empty() {
+            self.check(FailOn::Commit)?;
+        }
+        self.check(FailOn::Live)?;
+        self.inner.commit_styled_with_live(commits, live)
+    }
+}
+
+fn drive(sink: &mut FailingSink) -> io::Result<()> {
+    sink.commit(&["history".to_string()])?;
+    sink.live(&["live frame".to_string()])?;
+    sink.set_pointer_capture(true)?;
+    sink.resize(50, 12)?;
+    sink.finish()
+}
+
+#[test]
+fn failing_operation_returns_error_and_restores_exactly_once() {
+    for fail in [
+        FailOn::Live,
+        FailOn::Commit,
+        FailOn::Resize,
+        FailOn::PointerCapture,
+    ] {
+        let writer = SharedWriter::default();
+        let mut sink = FailingSink {
+            inner: RatatuiSink::new_with_size(writer.clone(), 4, 40, 12).unwrap(),
+            fail,
+        };
+        let error = drive(&mut sink).expect_err("the injected operation must fail");
+        assert!(
+            error.to_string().contains(&format!("{fail:?}")),
+            "{fail:?}: {error}"
+        );
+        drop(sink);
+        assert_eq!(
+            count_in(&writer.bytes(), SHOW_CURSOR),
+            1,
+            "{fail:?}: restoration ran exactly once"
+        );
+    }
+}
+
+struct RefusingPort;
+
+fn refused<T: Send + 'static>() -> Pending<'static, ResultOf<T>> {
+    Box::pin(async { Err(Fault::Read("port refused".to_string())) })
+}
+
+impl SessionPort for RefusingPort {
+    fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
+        refused()
+    }
+    fn page(
+        &self,
+        _session: Option<SessionId>,
+        _through: Pos,
+        _cursor: Pos,
+        _limit: usize,
+    ) -> Pending<'_, ResultOf<Page>> {
+        refused()
+    }
+    fn invoke(&self, _name: &str, _arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
+        refused()
+    }
+    fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
+        refused()
+    }
+    fn complete_argument(
+        &self,
+        _name: &str,
+        _prefix: &str,
+        _preceding: Vec<String>,
+    ) -> Pending<'_, ResultOf<Vec<String>>> {
+        refused()
+    }
+    fn ui_command(
+        &self,
+        _name: &str,
+        _arguments: Vec<String>,
+        _draft: String,
+    ) -> Pending<'_, ResultOf<Option<String>>> {
+        refused()
+    }
+    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn steer(&self, _turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn interrupt(&self, _turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
+        refused()
+    }
+    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+        refused()
+    }
+}
+
+#[tokio::test]
+async fn failed_attach_returns_error_and_restores_exactly_once() {
+    let writer = SharedWriter::default();
+    let sink = RatatuiSink::new_with_size(writer.clone(), 4, 60, 12).unwrap();
+    let config = LoopConfig {
+        width: 60,
+        height: 12,
+        tick_interval: Duration::from_millis(5),
+    };
+    let result = run_terminal_with_theme(
+        Arc::new(RefusingPort),
+        QueueInput::new([]),
+        sink,
+        Arc::new(ManualClock::new()),
+        config,
+        None,
+        ColorCapability::Ansi256,
+    )
+    .await;
+    assert!(result.is_err(), "attach failure is returned");
+    assert_eq!(
+        count_in(&writer.bytes(), SHOW_CURSOR),
+        1,
+        "restoration ran exactly once"
+    );
+}
+
+#[test]
+fn unwinding_past_a_sink_with_pointer_capture_restores_once() {
+    let writer = SharedWriter::default();
+    let captured = writer.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut sink = RatatuiSink::new_with_size(captured, 4, 40, 12).unwrap();
+        sink.set_pointer_capture(true).unwrap();
+        sink.live(&["live frame".to_string()]).unwrap();
+        panic!("simulated failure");
+    }));
+    assert!(result.is_err());
+    let bytes = writer.bytes();
+    assert_eq!(count_in(&bytes, MOUSE_OFF), 1);
+    assert_eq!(count_in(&bytes, SHOW_CURSOR), 1);
+}
+
+/// Serves a fixed record list and no live events to a real loop run.
+struct RecordsPort(Vec<mote::contracts::Record>);
+
+struct NoLive;
+
+impl mote::terminal::frontend::session_port::LiveSource for NoLive {
+    fn recv(&mut self) -> Pending<'_, Option<mote::contracts::LiveEvent>> {
+        Box::pin(async { None })
+    }
+}
+
+impl SessionPort for RecordsPort {
+    fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
+        let through = self.0.last().map_or(0, |record| record.pos);
+        let snapshot = mote::contracts::Snapshot {
+            session: Some("vt-expanded".to_string()),
+            turn: None,
+            phase: mote::contracts::Phase::Idle,
+            step: 0,
+            attempt: 0,
+            through,
+            confirmed_through: through,
+            pending_input: Vec::new(),
+            partial_reply: String::new(),
+            provisional_tool: None,
+            calls: Vec::new(),
+            effort: Default::default(),
+        };
+        Box::pin(async move {
+            Ok(Attached {
+                snapshot,
+                source: Box::new(NoLive),
+            })
+        })
+    }
+    fn page(
+        &self,
+        _session: Option<SessionId>,
+        through: Pos,
+        cursor: Pos,
+        _limit: usize,
+    ) -> Pending<'_, ResultOf<Page>> {
+        let records = self
+            .0
+            .iter()
+            .filter(|record| record.pos >= cursor && record.pos <= through)
+            .cloned()
+            .collect();
+        Box::pin(async move {
+            Ok(Page {
+                records,
+                next: None,
+            })
+        })
+    }
+    fn invoke(&self, _name: &str, _arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
+        refused()
+    }
+    fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
+        refused()
+    }
+    fn complete_argument(
+        &self,
+        _name: &str,
+        _prefix: &str,
+        _preceding: Vec<String>,
+    ) -> Pending<'_, ResultOf<Vec<String>>> {
+        refused()
+    }
+    fn ui_command(
+        &self,
+        _name: &str,
+        _arguments: Vec<String>,
+        _draft: String,
+    ) -> Pending<'_, ResultOf<Option<String>>> {
+        refused()
+    }
+    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn steer(&self, _turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn interrupt(&self, _turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
+        refused()
+    }
+    fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
+        refused()
+    }
+    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+        refused()
+    }
+}
+
+/// A turn with a 30-line shell result, then a final answer.
+fn shell_records() -> Vec<mote::contracts::Record> {
+    use mote::contracts::{Call, Entry, Outcome, Record, Reply, Status};
+    let output: String = (1..=30)
+        .map(|line| format!("shell-line-{line}\n"))
+        .collect();
+    let call = Call {
+        id: "shell-1".to_string(),
+        name: "shell".to_string(),
+        args: r#"{"command":"seq 1 30"}"#.to_string(),
+    };
+    vec![
+        Record {
+            pos: 1,
+            entry: Entry::User("run the shell".to_string()),
+        },
+        Record {
+            pos: 2,
+            entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+                usage: None,
+                metadata: None,
+                text: String::new(),
+                calls: vec![call],
+            }),
+        },
+        Record {
+            pos: 3,
+            entry: Entry::Tool(Outcome::new("shell-1", Status::Succeeded, output)),
+        },
+        Record {
+            pos: 4,
+            entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+                usage: None,
+                metadata: None,
+                text: "final answer after the shell".to_string(),
+                calls: Vec::new(),
+            }),
+        },
+    ]
+}
+
+/// Run the real loop with `inputs` over a scripted record list, feed every
+/// emitted byte through the VT emulator, and return its visible text.
+async fn emulated_transcript(inputs: Vec<mote::terminal::InputEvent>) -> String {
+    let writer = SharedWriter::default();
+    let sink = RatatuiSink::new_with_size(writer.clone(), 4, 60, 12).unwrap();
+    let result = run_terminal_with_theme(
+        Arc::new(RecordsPort(shell_records())),
+        QueueInput::new(inputs),
+        sink,
+        Arc::new(ManualClock::new()),
+        LoopConfig {
+            width: 60,
+            height: 12,
+            tick_interval: Duration::from_millis(5),
+        },
+        None,
+        mote::terminal::frontend::theme::ColorCapability::Ansi256,
+    )
+    .await;
+    assert!(result.is_ok(), "loop completes: {result:?}");
+    let mut term = Terminal::new(60, 12);
+    term.feed(&writer.bytes());
+    term.main_text()
+}
+
+fn ctrl_o() -> mote::terminal::InputEvent {
+    mote::terminal::InputEvent::Key(mote::terminal::frontend::composer::KeyStroke::named(
+        "ctrl+o", None,
+    ))
+}
+
+#[tokio::test]
+async fn toggling_expansion_twice_leaves_the_emulated_screen_equal_to_a_fresh_render() {
+    let fresh = emulated_transcript(Vec::new()).await;
+    assert!(
+        fresh.contains("ctrl+o to expand"),
+        "collapsed render folds the shell output: {fresh}"
+    );
+    let toggled = emulated_transcript(vec![ctrl_o(), ctrl_o()]).await;
+    assert_eq!(toggled, fresh, "two toggles equal a fresh collapsed render");
+    assert_eq!(occurrences(&toggled, "final answer after the shell"), 1);
 }

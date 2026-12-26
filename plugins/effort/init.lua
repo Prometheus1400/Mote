@@ -1,4 +1,4 @@
--- Bundled reasoning-effort control (owner bundled.effort).
+-- Bundled reasoning-effort control (owner mote.keys.effort).
 --
 -- Shift+Tab cycles the session's supported effort levels. It is an ordinary
 -- global action registered through the public API, so a local shortcut, a

@@ -25,19 +25,12 @@
 mod jsonl;
 
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{
-    CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
-    ResultOf,
-};
+use mote::contracts::{Limits, Model, ModelAddress, ModelResolver, ResultOf};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
@@ -45,25 +38,10 @@ use mote::terminal::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::Notify;
 
-const DEADLOCK: Duration = Duration::from_secs(120);
-
-async fn within<F: std::future::Future>(future: F) -> F::Output {
-    tokio::time::timeout(DEADLOCK, future)
-        .await
-        .expect("deadlock guard expired")
-}
-
-/// Poll an observable barrier without sleeping.
-async fn wait_for<F: Fn() -> bool>(condition: F) {
-    within(async move {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
+#[path = "support/wait.rs"]
+mod wait;
+use wait::{wait_for, within};
 
 // ---------------------------------------------------------------------
 // Seeded histories (same shape as release_probe.py: header + one
@@ -123,72 +101,9 @@ end }"#;
 // Held scripted model: one gated attempt, panics on any extra.
 // ---------------------------------------------------------------------
 
-struct Gate {
-    started: AtomicBool,
-    released: AtomicBool,
-    notify: Notify,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            started: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            notify: Notify::new(),
-        })
-    }
-
-    async fn wait(&self) {
-        self.started.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        while !self.released.load(Ordering::SeqCst) {
-            self.notify.notified().await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-}
-
-struct HeldModel {
-    gate: Arc<Gate>,
-    replies: Mutex<VecDeque<Reply>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl HeldModel {
-    fn new(gate: Arc<Gate>, reply: Reply) -> Arc<HeldModel> {
-        Arc::new(HeldModel {
-            gate,
-            replies: Mutex::new(VecDeque::from([reply])),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-}
-
-impl Model for HeldModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let reply = self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        let gate = Arc::clone(&self.gate);
-        Box::pin(async move {
-            gate.wait().await;
-            Ok(reply)
-        })
-    }
-}
+#[path = "support/scripted.rs"]
+mod scripted;
+use scripted::{Gate, QueueModel};
 
 struct TestResolver;
 
@@ -252,10 +167,8 @@ fn latest_live_frame(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Option<Vec<String>>
 /// Braille spinner sequence shared by the core (`SPINNER` in
 /// `src/frontend/core.rs`) and the bundled status widget; a tick
 /// advances it by one frame.
-const SPINNER_GLYPHS: [char; 10] = [
-    '\u{280b}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}', '\u{2827}',
-    '\u{2807}', '\u{280f}',
-];
+// Native activity mote frames (docs/design/visual-language.md).
+const SPINNER_GLYPHS: [char; 3] = ['·', '•', '∙'];
 
 fn spinner_glyph_in_frame(frame: &[String]) -> Option<char> {
     frame
@@ -317,7 +230,7 @@ impl Fixture {
         }
     }
 
-    fn headless(&self, model: Arc<HeldModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
         let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
         Arc::new(PersistentHeadless::new(PersistentConfig {
             init: Some(jsonl::init(&self.store_root, Some(self.init.clone()))),
@@ -340,17 +253,8 @@ impl Fixture {
 async fn run_history(entries: usize) {
     let fx = Fixture::new(entries);
     let gate = Gate::new();
-    let model = HeldModel::new(
-        Arc::clone(&gate),
-        Reply {
-            effort: None,
-            replay: None,
-            usage: None,
-            metadata: None,
-            text: "trace reply".to_string(),
-            calls: Vec::new(),
-        },
-    );
+    let model = QueueModel::gated_every(Arc::clone(&gate));
+    model.reply("trace reply", Vec::new());
     let hl = fx.headless(model.clone());
     within(hl.resume("s1")).await.unwrap();
 

@@ -6,10 +6,11 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::contracts::{CallActivity, ChildCallRecord, Entry, Fault, Record, Status};
+use crate::contracts::{CallActivity, Entry, Fault, Record};
 use crate::terminal::frontend::styled::{
-    Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
+    Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
+use crate::terminal::frontend::tool_presentation::ToolPresentation;
 
 pub mod markdown;
 
@@ -334,10 +335,7 @@ pub struct MessagePrefixes {
 impl Default for MessagePrefixes {
     fn default() -> MessagePrefixes {
         MessagePrefixes {
-            user: vec![StyledLine::new(vec![Span::new(
-                "› ",
-                Token::new(tokens::MESSAGE_USER),
-            )])],
+            user: super::native::user_message_prefix(),
             assistant: Vec::new(),
         }
     }
@@ -478,8 +476,14 @@ pub fn render_user_message(text: &str, width: usize, prefix: &[StyledLine]) -> V
         }
         line.padding = Padding::horizontal(left, right);
     }
-    let top = padding.top.min(MAX_VERTICAL_ROWS);
-    let bottom = padding.bottom.min(MAX_VERTICAL_ROWS);
+    // Below the band's minimum width the band loses its vertical padding.
+    let vertical = if width < super::native::BAND_VERTICAL_MIN_WIDTH {
+        0
+    } else {
+        MAX_VERTICAL_ROWS
+    };
+    let top = padding.top.min(vertical);
+    let bottom = padding.bottom.min(vertical);
     if top == 0 && bottom == 0 {
         return lines;
     }
@@ -494,24 +498,10 @@ pub fn render_user_message(text: &str, width: usize, prefix: &[StyledLine]) -> V
 }
 
 fn assistant_call_lines(calls: &[crate::contracts::Call], width: usize) -> Vec<StyledLine> {
-    let mut lines = Vec::new();
-    for call in calls {
-        let args: String = call
-            .args
-            .chars()
-            .take(80)
-            .collect::<String>()
-            .replace('\n', " ");
-        let line = StyledLine::new(vec![
-            styled_span("  → ", tokens::TOOL_RUNNING),
-            Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
-                .with_attributes(Attributes::bold()),
-            styled_span(" ", tokens::TOOL_ARGUMENT),
-            styled_span(args, tokens::TOOL_ARGUMENT),
-        ]);
-        lines.extend(wrap_styled_line(&line, width));
-    }
-    lines
+    calls
+        .iter()
+        .flat_map(|call| super::native::call_rows(call, width))
+        .collect()
 }
 
 /// Render one accepted record independently with its Markdown style and
@@ -553,39 +543,20 @@ pub fn render_record(record: &Record, width: usize) -> Vec<String> {
         Entry::Assistant(reply) => {
             let mut lines = wrap_text(&reply.text, width);
             for call in &reply.calls {
-                let args: String = call
-                    .args
-                    .chars()
-                    .take(80)
-                    .collect::<String>()
-                    .replace('\n', " ");
-                lines.extend(wrap_line(&format!("  → {} {}", call.name, args), width));
+                lines.extend(
+                    super::native::call_rows(call, width)
+                        .iter()
+                        .flat_map(|row| wrap_line(&row.plain_text(), width)),
+                );
             }
             lines
         }
-        Entry::Tool(outcome) => {
-            let word = match outcome.status {
-                Status::Succeeded => "✓",
-                Status::Rejected => "⊘",
-                Status::Failed => "✗",
-                Status::Cancelled => "✗",
-                Status::Unresolved => "?",
-            };
-            let content = outcome.content.replace('\n', " ");
-            let content: String = content.chars().take(160).collect();
-            let mut lines = wrap_prefixed(word, &content, width);
-            for child in &outcome.children {
-                lines.extend(wrap_line(&child_line(child), width));
-            }
-            lines
-        }
-        Entry::Extension(ext)
-            if ext.owner == crate::contracts::MODEL_OWNER
-                || ext.owner == crate::contracts::EFFORT_OWNER =>
-        {
-            Vec::new()
-        }
-        Entry::Extension(ext) => wrap_line(&format!("· {}:{}", ext.owner, ext.kind), width),
+        Entry::Tool(outcome) => super::native::outcome_rows(outcome, width)
+            .iter()
+            .flat_map(|row| wrap_line(&row.plain_text(), width))
+            .collect(),
+        // Saved extension state is not transcript text: no row, no gap.
+        Entry::Extension(_) => Vec::new(),
     }
 }
 
@@ -617,15 +588,6 @@ pub fn wrap_styled_text(text: &str, width: usize, token: &Token) -> Vec<StyledLi
 
 fn styled_span(text: impl Into<String>, token: &str) -> Span {
     Span::new(text, Token::new(token))
-}
-
-fn status_token(status: &Status) -> &'static str {
-    match status {
-        Status::Succeeded => tokens::TOOL_SUCCESS,
-        Status::Rejected => tokens::WARNING,
-        Status::Failed | Status::Cancelled => tokens::TOOL_ERROR,
-        Status::Unresolved => tokens::TEXT_MUTED,
-    }
 }
 
 fn wrap_styled_prefixed(
@@ -672,176 +634,48 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
             let mut lines =
                 wrap_styled_text(&reply.text, width, &Token::new(tokens::MESSAGE_ASSISTANT));
             for call in &reply.calls {
-                let args: String = call
-                    .args
-                    .chars()
-                    .take(80)
-                    .collect::<String>()
-                    .replace('\n', " ");
-                let line = StyledLine::new(vec![
-                    styled_span("  → ", tokens::TOOL_RUNNING),
-                    Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
-                        .with_attributes(Attributes::bold()),
-                    styled_span(" ", tokens::TOOL_ARGUMENT),
-                    styled_span(args, tokens::TOOL_ARGUMENT),
-                ]);
-                lines.extend(wrap_styled_line(&line, width));
+                lines.extend(super::native::call_rows(call, width));
             }
             lines
         }
-        Entry::Tool(outcome) => {
-            let word = match outcome.status {
-                Status::Succeeded => "✓",
-                Status::Rejected => "⊘",
-                Status::Failed => "✗",
-                Status::Cancelled => "✗",
-                Status::Unresolved => "?",
-            };
-            let content = outcome.content.replace('\n', " ");
-            let content: String = content.chars().take(160).collect();
-            let mut lines = wrap_styled_prefixed(
-                word,
-                &content,
-                width,
-                status_token(&outcome.status),
-                tokens::TEXT_PRIMARY,
-            );
-            for child in &outcome.children {
-                lines.extend(wrap_styled_prefixed(
-                    "  ↳",
-                    &child_summary(child),
-                    width,
-                    tokens::TEXT_MUTED,
-                    tokens::TOOL_NAME,
-                ));
-            }
-            lines
-        }
-        Entry::Extension(ext)
-            if ext.owner == crate::contracts::MODEL_OWNER
-                || ext.owner == crate::contracts::EFFORT_OWNER =>
-        {
-            Vec::new()
-        }
-        Entry::Extension(ext) => {
-            let line = StyledLine::new(vec![styled_span(
-                format!("· {}:{}", ext.owner, ext.kind),
-                tokens::TEXT_MUTED,
-            )]);
-            wrap_styled_line(&line, width)
-        }
+        Entry::Tool(outcome) => super::native::outcome_rows(outcome, width),
+        // Saved extension state is not transcript text: no row, no gap.
+        Entry::Extension(_) => Vec::new(),
     }
 }
 
-/// Structured one-line call rendering. The visible text matches
-/// [`render_call`].
+/// The recorded call a live activity stands for, with its outcome if known.
+/// Only a preview that is a JSON object is used as arguments.
+fn activity_presentation(call: &CallActivity) -> ToolPresentation {
+    let args = call
+        .preview
+        .clone()
+        .filter(|preview| {
+            serde_json::from_str::<serde_json::Value>(preview).is_ok_and(|value| value.is_object())
+        })
+        .unwrap_or_default();
+    let recorded = crate::contracts::Call {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        args,
+    };
+    ToolPresentation::from_recorded(&recorded, call.outcome.as_ref())
+}
+
+/// Structured one-row call rendering in the native look. Not clipped; callers
+/// wrap it to their width.
 pub fn render_call_styled(call: &CallActivity) -> StyledLine {
-    let (state, state_token) = match call.state {
-        crate::contracts::CallState::Provisional => ("…", tokens::TOOL_RUNNING),
-        crate::contracts::CallState::Accepted => ("→", tokens::ACCENT),
-        crate::contracts::CallState::Settled => ("✓", tokens::TOOL_SUCCESS),
-    };
-    let mut spans = vec![
-        styled_span(format!("{state} "), state_token),
-        Span::new(call.name.clone(), Token::new(tokens::TOOL_NAME))
-            .with_attributes(Attributes::bold()),
-    ];
-    if let Some(parent) = &call.parent {
-        spans.push(styled_span(format!(" (in {parent})"), tokens::TEXT_MUTED));
-    }
-    match &call.outcome {
-        Some(outcome) => {
-            let content: String = outcome
-                .content
-                .replace('\n', " ")
-                .chars()
-                .take(80)
-                .collect();
-            spans.push(Span::new(
-                format!(": {content}"),
-                Token::new(status_token(&outcome.status)),
-            ));
-            if !outcome.children.is_empty() {
-                let children: Vec<String> = outcome.children.iter().map(child_summary).collect();
-                spans.push(styled_span(
-                    format!(" [children: {}]", children.join("; ")),
-                    tokens::TEXT_MUTED,
-                ));
-            }
-        }
-        None => {
-            if let Some(preview) = &call.preview {
-                let preview: String = preview.replace('\n', " ").chars().take(80).collect();
-                spans.push(styled_span(format!(" {preview}"), tokens::TOOL_ARGUMENT));
-            }
-        }
-    }
-    StyledLine::new(spans)
+    super::native::call_header(&activity_presentation(call), usize::MAX)
 }
 
-/// Human-readable status word for a compact child record.
-fn status_word(status: &Status) -> &'static str {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Rejected => "rejected",
-        Status::Failed => "failed",
-        Status::Cancelled => "cancelled",
-        Status::Unresolved => "unresolved",
-    }
+/// The live call header followed by its child calls, in the native look.
+pub fn render_call_rows(call: &CallActivity) -> Vec<StyledLine> {
+    super::native::call_header_rows(&activity_presentation(call), usize::MAX)
 }
 
-/// Compact summary of one nested call: id, name, parent, and status
-/// only (Decision 0038). Child records carry no args or output, so
-/// rendering them never dumps intermediate content.
-fn child_summary(child: &ChildCallRecord) -> String {
-    format!(
-        "{} · {} · in {} · {}",
-        child.id,
-        child.name,
-        child.parent,
-        status_word(&child.status)
-    )
-}
-
-fn child_line(child: &ChildCallRecord) -> String {
-    format!("  ↳ {}", child_summary(child))
-}
-
-/// One-line rendering of a call for the live area.
+/// One-line rendering of a call for the live area, in the native look.
 pub fn render_call(call: &CallActivity) -> String {
-    let state = match call.state {
-        crate::contracts::CallState::Provisional => "…",
-        crate::contracts::CallState::Accepted => "→",
-        crate::contracts::CallState::Settled => "✓",
-    };
-    let parent = match &call.parent {
-        Some(parent) => format!(" (in {parent})"),
-        None => String::new(),
-    };
-    let outcome = match &call.outcome {
-        Some(outcome) => {
-            let content: String = outcome
-                .content
-                .replace('\n', " ")
-                .chars()
-                .take(80)
-                .collect();
-            if outcome.children.is_empty() {
-                format!(": {content}")
-            } else {
-                let children: Vec<String> = outcome.children.iter().map(child_summary).collect();
-                format!(": {content} [children: {}]", children.join("; "))
-            }
-        }
-        None => match &call.preview {
-            Some(preview) => {
-                let preview: String = preview.replace('\n', " ").chars().take(80).collect();
-                format!(" {preview}")
-            }
-            None => String::new(),
-        },
-    };
-    format!("{state} {}{parent}{outcome}", call.name)
+    render_call_styled(call).plain_text()
 }
 
 /// Short human label for a fault, used in status and markers.
@@ -876,6 +710,7 @@ pub fn fault_label(fault: &Fault) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{ChildCallRecord, Status};
 
     #[test]
     fn wrap_breaks_on_words_and_hard_breaks_long_words() {
@@ -967,15 +802,16 @@ mod tests {
         assert_eq!(
             render_record(&tool_record_with_children(), 120),
             vec![
-                "✓ review complete",
-                "  ↳ r1 · read · in c1 · rejected",
-                "  ↳ r2 · edit · in c1 · succeeded",
+                " • tool",
+                "   × read  denied",
+                "   • edit",
+                "   review complete",
             ]
         );
     }
 
     #[test]
-    fn tool_record_without_children_is_unchanged() {
+    fn tool_record_without_children_renders_one_call() {
         let record = Record {
             pos: 1,
             entry: Entry::Tool(crate::contracts::Outcome::new(
@@ -984,7 +820,10 @@ mod tests {
                 "review complete",
             )),
         };
-        assert_eq!(render_record(&record, 120), vec!["✓ review complete"]);
+        assert_eq!(
+            render_record(&record, 120),
+            vec![" • tool", "   review complete"]
+        );
     }
 
     #[test]
@@ -1000,9 +839,13 @@ mod tests {
             preview: None,
             outcome: Some(outcome),
         };
+        assert_eq!(render_call(&call), " • review");
         assert_eq!(
-            render_call(&call),
-            "✓ review: review complete [children: r1 · read · in c1 · rejected]"
+            render_call_rows(&call)
+                .iter()
+                .map(StyledLine::plain_text)
+                .collect::<Vec<_>>(),
+            vec![" • review", "   × read  denied"]
         );
     }
 
@@ -1029,21 +872,29 @@ mod tests {
     }
 
     #[test]
-    fn host_control_records_render_no_rows() {
-        let record = |owner: &str| Record {
+    fn extension_records_render_no_rows_for_any_owner() {
+        let record = |owner: &str, kind: &str| Record {
             pos: crate::contracts::Pos::default(),
             entry: Entry::Extension(crate::contracts::ExtensionEntry {
                 owner: owner.to_string(),
-                kind: "selected".to_string(),
+                kind: kind.to_string(),
                 payload: serde_json::json!({"requested": "high"}),
             }),
         };
-        assert!(render_record(&record(crate::contracts::EFFORT_OWNER), 40).is_empty());
-        assert!(render_record_styled(&record(crate::contracts::EFFORT_OWNER), 40).is_empty());
-        assert!(render_record(&record(crate::contracts::MODEL_OWNER), 40).is_empty());
-        assert_eq!(
-            render_record(&record("ext.plugin"), 40),
-            vec!["· ext.plugin:selected"]
-        );
+        for (owner, kind) in [
+            (crate::contracts::EFFORT_OWNER, "selected"),
+            (crate::contracts::MODEL_OWNER, "selected"),
+            ("ext.plugin", "selected"),
+            ("bundled.memory", "policy"),
+        ] {
+            assert!(
+                render_record(&record(owner, kind), 40).is_empty(),
+                "{owner}:{kind} plain"
+            );
+            assert!(
+                render_record_styled(&record(owner, kind), 40).is_empty(),
+                "{owner}:{kind} styled"
+            );
+        }
     }
 }

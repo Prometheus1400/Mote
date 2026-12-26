@@ -18,6 +18,7 @@ use mote::contracts::{
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::providers::catalog::management::{ModelEntry, ModelKey};
+use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::theme::{
     BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeSession,
 };
@@ -29,13 +30,18 @@ use mote::terminal::{
 
 use super::fixtures::{SnapshotCell, snapshot_cells};
 
+fn ctrl_o() -> InputEvent {
+    InputEvent::Key(KeyStroke::named("ctrl+o", None))
+}
+
 const SCENARIO_COUNT: usize = 14;
 const COMMITTED_SAMPLE_ROWS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameKind {
     Live,
-    Viewer,
+    /// The Ctrl+O expanded replay of the committed transcript.
+    Expanded,
 }
 
 struct Scenario {
@@ -198,7 +204,7 @@ fn all_scenarios() -> Vec<Scenario> {
 
     scenarios.push(Scenario {
         name: "markdown_document",
-        note: "OpenViewer on Markdown assistant document",
+        note: "Ctrl+O expanded replay of Markdown assistant document",
         fresh: false,
         records: vec![
             user(1, "show markdown"),
@@ -209,8 +215,8 @@ fn all_scenarios() -> Vec<Scenario> {
             ),
         ],
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
         expected: &["Appearance", "bold", "item two"],
         absent: &[],
         expected_tokens: &[tokens::MARKDOWN_HEADING],
@@ -218,7 +224,7 @@ fn all_scenarios() -> Vec<Scenario> {
 
     scenarios.push(Scenario {
         name: "successful_edits",
-        note: "OpenViewer on assistant edit call and successful tool result",
+        note: "Ctrl+O expanded replay of assistant edit call and successful tool result",
         fresh: false,
         records: vec![
             user(1, "edit the file"),
@@ -237,8 +243,8 @@ fn all_scenarios() -> Vec<Scenario> {
             ),
         ],
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
         expected: &["▸ edit src/lib.rs", "edited src/lib.rs"],
         absent: &[],
         expected_tokens: &[tokens::TEXT_MUTED, tokens::DIFF_ADDED, tokens::DIFF_REMOVED],
@@ -246,7 +252,7 @@ fn all_scenarios() -> Vec<Scenario> {
 
     scenarios.push(Scenario {
         name: "failed_shell",
-        note: "OpenViewer on assistant shell call and failed tool result",
+        note: "Ctrl+O expanded replay of assistant shell call and failed tool result",
         fresh: false,
         records: vec![
             user(1, "run the tests"),
@@ -265,8 +271,8 @@ fn all_scenarios() -> Vec<Scenario> {
             ),
         ],
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
         expected: &["✗ shell cargo test", "exit status 1: stderr line"],
         absent: &[],
         expected_tokens: &[tokens::TOOL_ERROR],
@@ -274,7 +280,7 @@ fn all_scenarios() -> Vec<Scenario> {
 
     scenarios.push(Scenario {
         name: "nested_execution",
-        note: "OpenViewer on parent tool outcome with nested child records",
+        note: "Ctrl+O expanded replay of parent tool outcome with nested child records",
         fresh: false,
         records: vec![
             user(1, "nested calls"),
@@ -301,9 +307,9 @@ fn all_scenarios() -> Vec<Scenario> {
             ),
         ],
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
-        expected: &["parent finished", "↳ k1 · read", "↳ k2 · grep"],
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
+        expected: &["parent finished", "• read k1", "× grep k2"],
         absent: &[],
         expected_tokens: &[tokens::TOOL_NAME],
     });
@@ -319,15 +325,15 @@ fn all_scenarios() -> Vec<Scenario> {
     }
     scenarios.push(Scenario {
         name: "long_history",
-        note: "OpenViewer over 80 committed history records",
+        note: "Ctrl+O expanded replay of over 80 committed history records",
         fresh: false,
         records: history,
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
-        expected: &["[viewer", "history message"],
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
+        expected: &["history message"],
         absent: &[],
-        expected_tokens: &[tokens::TEXT_SECONDARY, tokens::MESSAGE_USER],
+        expected_tokens: &[tokens::MESSAGE_USER],
     });
 
     let mut theme_inputs = keys("/theme");
@@ -396,7 +402,7 @@ fn all_scenarios() -> Vec<Scenario> {
 
     scenarios.push(Scenario {
         name: "compaction",
-        note: "OpenViewer on committed context summary extension entry",
+        note: "Ctrl+O expanded replay around a committed context summary extension entry",
         fresh: false,
         records: vec![
             user(1, "before compaction"),
@@ -412,11 +418,12 @@ fn all_scenarios() -> Vec<Scenario> {
             user(4, "after compaction"),
         ],
         events: Vec::new(),
-        inputs: vec![InputEvent::OpenViewer],
-        kind: FrameKind::Viewer,
-        expected: &["context:summary", "after compaction"],
-        absent: &[],
-        expected_tokens: &[tokens::TEXT_MUTED],
+        inputs: vec![ctrl_o()],
+        kind: FrameKind::Expanded,
+        // The summary record leaves no row, not even the old `owner:kind` label.
+        expected: &["after compaction"],
+        absent: &["context:summary"],
+        expected_tokens: &[tokens::MESSAGE_USER],
     });
 
     scenarios.push(Scenario {
@@ -610,10 +617,10 @@ async fn load_appearance_host() -> Arc<Loaded> {
         .specs()
         .into_iter()
         .filter(|(owner, _)| {
-            owner == "bundled.status"
-                || owner == "bundled.preset.default"
-                || owner.starts_with("bundled.theme.")
-                || mote::extensions::assets::BUNDLED_PRESET_MODULES
+            owner == "mote.ui.status"
+                || owner == "mote.ui.quiet"
+                || owner.starts_with("mote.theme.")
+                || mote::extensions::assets::EMBEDDED_MODULES
                     .iter()
                     .any(|module| owner == module.owner)
         })
@@ -678,12 +685,24 @@ async fn run_scenario(
     let typed = typed_handle.lock().unwrap().clone();
     let kind = match scenario.kind {
         FrameKind::Live => WriteKind::Live,
-        FrameKind::Viewer => WriteKind::Viewer,
+        FrameKind::Expanded => WriteKind::Replaced,
     };
+    // A toggle that lands before the initial history commit is folded into
+    // that commit, so the expanded view arrives as a committed frame.
     let frame = typed
         .iter()
         .rev()
         .find(|entry| entry.kind == kind)
+        .or_else(|| {
+            (scenario.kind == FrameKind::Expanded)
+                .then(|| {
+                    typed
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.kind == WriteKind::Committed)
+                })
+                .flatten()
+        })
         .map(|entry| entry.lines.clone())
         .unwrap_or_else(|| panic!("scenario {} produced no {kind:?} frame", scenario.name));
     let committed: Vec<StyledLine> = typed
@@ -988,8 +1007,10 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
                 width,
                 height
             );
+            // An expanded replay is scrollback: the whole transcript is
+            // redrawn, so only live frames are bounded by the screen height.
             assert!(
-                run.frame.len() <= height as usize,
+                scenario.kind == FrameKind::Expanded || run.frame.len() <= height as usize,
                 "{}/{}x{}: frame rows {} fit height {}",
                 scenario.name,
                 width,

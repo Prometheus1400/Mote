@@ -22,12 +22,11 @@ use mote::terminal::frontend::session_port::SessionPort;
 use mote::terminal::frontend::styled::StyledLine;
 use mote::terminal::{Effect, PagePurpose};
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -414,68 +413,65 @@ async fn replay_renders_grouped_tools_through_current_hooks() {
 }
 
 #[tokio::test]
-async fn replay_is_bounded_by_rows_pages_and_keeps_history_notice() {
-    let records: Vec<Record> = (1..=1300)
-        .map(|pos| assistant(pos, format!("row {pos}"), Vec::new()))
-        .collect();
-    let (port, pages) = ReplayPort::new(records);
-    let snap = snapshot(1300);
-    let mut core = TerminalCore::new(60, 24);
-    let _ = core.on_attached_replaying(snap);
-    let replay = core
-        .prepare_replay(port, None)
-        .await
-        .expect("bounded replay succeeds");
-    let body = joined(&replay.rows);
-    assert_eq!(replay.stats.pages_read, pages.load(Ordering::SeqCst));
-    assert!(
-        replay.stats.pages_read <= 17,
-        "pages={}",
-        replay.stats.pages_read
-    );
-    assert!(
-        replay.rows.len() <= TRANSCRIPT_ROW_BUDGET,
-        "rows={}",
-        replay.rows.len()
-    );
-    assert!(replay.stats.truncated);
-    assert!(body.contains("Earlier messages are available"), "{body}");
-    assert!(
-        body.contains("row 1300"),
-        "newest record must be retained: {body}"
-    );
-    assert!(
-        !body.contains("row 1\n"),
-        "oldest record not expected in cap test: {body}"
-    );
-    assert!(replay.stats.retained_source_bytes <= TRANSCRIPT_SOURCE_BYTE_BUDGET);
-}
-
-#[tokio::test]
-async fn exact_row_cap_omits_notice_and_one_over_adds_it() {
-    let exact: Vec<Record> = (1..=1000)
-        .map(|pos| assistant(pos, format!("line {pos}"), Vec::new()))
-        .collect();
-    let mut core = TerminalCore::new(80, 24);
-    let _ = core.on_attached_replaying(snapshot(1000));
-    let (port, _) = ReplayPort::new(exact);
-    let replay = core.prepare_replay(port, None).await.expect("exact cap");
-    assert_eq!(replay.rows.len(), TRANSCRIPT_ROW_BUDGET);
-    assert!(!replay.stats.truncated);
-    assert!(!joined(&replay.rows).contains("Earlier messages are available"));
-
-    let over: Vec<Record> = (1..=1001)
-        .map(|pos| assistant(pos, format!("line {pos}"), Vec::new()))
-        .collect();
-    let mut core = TerminalCore::new(80, 24);
-    let _ = core.on_attached_replaying(snapshot(1001));
-    let (port, _) = ReplayPort::new(over);
-    let replay = core.prepare_replay(port, None).await.expect("over cap");
-    assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET);
-    assert!(replay.stats.truncated);
-    let body = joined(&replay.rows);
-    assert!(body.contains("Earlier messages are available"));
-    assert!(body.contains("line 1001"));
+async fn replay_row_cap_is_exact_at_budget_and_bounds_long_histories() {
+    // (records, expect truncation). Each record is one row at width 80.
+    for (count, truncated) in [
+        (10usize, false),
+        (TRANSCRIPT_ROW_BUDGET, false),
+        (TRANSCRIPT_ROW_BUDGET + 1, true),
+        (1300, true),
+        (10_000, true),
+    ] {
+        let records: Vec<Record> = (1..=count as Pos)
+            .map(|pos| assistant(pos, format!("stat {pos}"), Vec::new()))
+            .collect();
+        let (port, pages) = ReplayPort::new(records);
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached_replaying(snapshot(count as Pos));
+        let replay = core
+            .prepare_replay(port, None)
+            .await
+            .unwrap_or_else(|error| panic!("count={count} replay succeeds: {error:?}"));
+        let stats = &replay.stats;
+        let body = joined(&replay.rows);
+        assert_eq!(
+            stats.pages_read,
+            pages.load(Ordering::SeqCst),
+            "count={count}"
+        );
+        assert!(stats.pages_read <= 17, "count={count} stats={stats:?}");
+        assert!(stats.records_read <= 17 * MAX_PAGE_ENTRIES, "count={count}");
+        assert!(
+            stats.retained_records <= 17 * MAX_PAGE_ENTRIES,
+            "count={count}"
+        );
+        assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET, "count={count}");
+        assert_eq!(stats.rendered_rows, replay.rows.len(), "count={count}");
+        assert!(stats.peak_retained_bytes >= stats.retained_source_bytes);
+        assert!(stats.retained_source_bytes <= TRANSCRIPT_SOURCE_BYTE_BUDGET);
+        assert!(stats.elapsed_nanos > 0, "replay timing missing: {stats:?}");
+        assert_eq!(stats.truncated, truncated, "count={count}");
+        assert_eq!(
+            body.contains("older messages hidden"),
+            truncated,
+            "history notice iff truncated (count={count})"
+        );
+        if truncated {
+            assert!(
+                body.contains(&format!("stat {count}")),
+                "newest record retained (count={count})"
+            );
+            assert!(
+                !body.contains("stat 1\n"),
+                "oldest record not expected in cap test (count={count})"
+            );
+        } else {
+            assert_eq!(replay.rows.len(), count, "count={count}");
+            if count == 10 {
+                assert_eq!(stats.pages_read, 1, "short history reads one page");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -505,7 +501,7 @@ async fn oversized_source_keeps_newest_bounded_suffix() {
         replay.rows.len(),
         body.len()
     );
-    assert!(body.contains("Earlier messages are available"));
+    assert!(body.contains("older messages hidden"));
 }
 
 #[tokio::test]
@@ -566,44 +562,9 @@ async fn page_cap_exhaustion_retains_bounded_tail_with_notice() {
     assert!(pages.load(Ordering::SeqCst) <= 17);
     assert!(replay.stats.truncated);
     let body = joined(&replay.rows);
-    assert!(body.contains("Earlier messages are available"));
+    assert!(body.contains("older messages hidden"));
     assert!(body.contains("step 40"), "newest record missing: {body}");
     assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET);
-}
-
-#[tokio::test]
-async fn replay_stats_report_small_and_long_histories() {
-    for count in [10usize, 10_000usize] {
-        let records: Vec<Record> = (1..=count as Pos)
-            .map(|pos| assistant(pos, format!("stat {pos}"), Vec::new()))
-            .collect();
-        let (port, pages) = ReplayPort::new(records);
-        let mut core = TerminalCore::new(80, 24);
-        let _ = core.on_attached_replaying(snapshot(count as Pos));
-        let replay = core
-            .prepare_replay(port, None)
-            .await
-            .expect("stats replay succeeds");
-        let stats = &replay.stats;
-        eprintln!("replay stats count={count} {stats:?}");
-        assert_eq!(stats.pages_read, pages.load(Ordering::SeqCst));
-        assert!(stats.pages_read <= 17, "count={count} stats={stats:?}");
-        assert!(stats.records_read <= 17 * MAX_PAGE_ENTRIES);
-        assert!(stats.retained_records <= 17 * MAX_PAGE_ENTRIES);
-        assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET);
-        assert!(stats.rendered_rows == replay.rows.len());
-        assert!(stats.peak_retained_bytes >= stats.retained_source_bytes);
-        assert!(stats.retained_source_bytes <= TRANSCRIPT_SOURCE_BYTE_BUDGET);
-        assert!(stats.elapsed_nanos > 0, "replay timing missing: {stats:?}");
-        if count == 10 {
-            assert_eq!(stats.pages_read, 1);
-            assert_eq!(replay.rows.len(), 10);
-            assert!(!stats.truncated);
-        } else {
-            assert_eq!(replay.rows.len(), TRANSCRIPT_ROW_BUDGET);
-            assert!(stats.truncated);
-        }
-    }
 }
 
 #[tokio::test]
@@ -751,7 +712,7 @@ async fn repeated_retries_bound_notices_and_stream_bytes() {
         replay.stats
     );
     let body = joined(&replay.rows);
-    assert!(body.contains("Earlier messages are available"));
+    assert!(body.contains("older messages hidden"));
     assert!(body.matches("discarded below").count() <= TRANSCRIPT_ROW_BUDGET);
     assert!(
         body.contains("000") || body.contains("attempt block"),

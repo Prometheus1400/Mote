@@ -811,7 +811,7 @@ impl Model for GatedModel {
 fn gated_headless(fx: &Fixture, model: Arc<GatedModel>) -> Arc<PersistentHeadless> {
     let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
     Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: Some(super::jsonl::init(&fx.store_root, None)),
+        init: Some(super::jsonl::init_quiet(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
@@ -1244,7 +1244,7 @@ async fn terminal_reopen_after_true_shutdown_recovers_missing_saved_result_witho
 }
 
 // ---------------------------------------------------------------------------
-// Overflow, stale pages, viewer resize: real TerminalCore sequences.
+// Overflow, stale pages, expanded resize: real TerminalCore sequences.
 // ---------------------------------------------------------------------------
 
 fn snapshot(session: &str, through: u64) -> Snapshot {
@@ -1353,106 +1353,4 @@ fn overflow_reattach_discards_stale_catchup_and_prints_only_unseen() {
         "already-printed rows are never committed again: {printed:?}"
     );
     assert_eq!(core.printed_through(&Some("s1".to_string())), 5);
-}
-
-#[test]
-fn stale_viewer_page_after_paging_is_discarded_and_resize_never_commits() {
-    let mut core = TerminalCore::new(80, 24);
-    let effects = core.on_attached(snapshot("s1", 4));
-    let catchup = first_page(&effects);
-    let _ = core.on_page(
-        catchup,
-        Ok(Page {
-            records: vec![
-                user_record(1, "one"),
-                user_record(2, "two"),
-                user_record(3, "three"),
-                user_record(4, "four"),
-            ],
-            next: None,
-        }),
-    );
-
-    let effects = core.on_input(InputEvent::OpenViewer);
-    assert!(effects.contains(&Effect::EnterViewer));
-    let first_token = first_page(&effects);
-    assert!(matches!(first_token.purpose, PagePurpose::Viewer { .. }));
-    let _ = core.on_page(
-        first_token.clone(),
-        Ok(Page {
-            records: vec![user_record(1, "one"), user_record(2, "two")],
-            next: Some(3),
-        }),
-    );
-    assert_eq!(
-        core.viewer().unwrap().records.len(),
-        2,
-        "first viewer page installed"
-    );
-
-    // Page forward, then a late duplicate of the first page reply
-    // arrives: its cursor no longer matches the viewer, so it is
-    // discarded without touching the current page.
-    let effects = core.on_input(InputEvent::PageDown);
-    let second_token = first_page(&effects);
-    assert_eq!(second_token.cursor, 3);
-    let effects = core.on_page(
-        first_token,
-        Ok(Page {
-            records: vec![user_record(1, "STALE")],
-            next: None,
-        }),
-    );
-    assert!(effects.is_empty(), "stale viewer page produces no effects");
-    let positions: Vec<u64> = core
-        .viewer()
-        .unwrap()
-        .records
-        .iter()
-        .map(|record| record.pos)
-        .collect();
-    assert_eq!(positions, [1, 2], "current viewer page untouched");
-
-    let _ = core.on_page(
-        second_token,
-        Ok(Page {
-            records: vec![user_record(3, "three"), user_record(4, "four")],
-            next: None,
-        }),
-    );
-    let positions: Vec<u64> = core
-        .viewer()
-        .unwrap()
-        .records
-        .iter()
-        .map(|record| record.pos)
-        .collect();
-    assert_eq!(positions, [3, 4], "second viewer page installed");
-
-    // Resize while viewing redraws the viewer only; committed
-    // scrollback is outside the redraw and gains no rows.
-    let effects = core.on_input(InputEvent::Resize {
-        width: 24,
-        height: 10,
-    });
-    assert!(
-        effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Resize {
-                width: 24,
-                height: 10
-            }
-        )),
-        "resize reaches the sink: {effects:?}"
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Viewer(_))),
-        "viewer redraws at the new size: {effects:?}"
-    );
-    assert!(
-        commit_lines(&effects).is_empty(),
-        "resize never recommits scrollback: {effects:?}"
-    );
 }

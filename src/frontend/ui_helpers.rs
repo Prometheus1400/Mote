@@ -498,53 +498,10 @@ pub fn preview(spec: &Value, width: usize) -> Vec<Vec<Span>> {
     output
 }
 
-/// Remove terminal CSI/OSC and other escape sequences without removing newlines.
+/// Remove terminal escape sequences without removing newlines. Carriage
+/// returns are dropped. Uses the same sequence rules as the display path.
 pub fn strip_ansi(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            if i + 1 == bytes.len() {
-                i += 1;
-                continue;
-            }
-            match bytes[i + 1] {
-                b'[' => {
-                    i += 2;
-                    while i < bytes.len() {
-                        let b = bytes[i];
-                        i += 1;
-                        if (0x40..=0x7e).contains(&b) {
-                            break;
-                        }
-                    }
-                }
-                b']' => {
-                    i += 2;
-                    while i < bytes.len() {
-                        if bytes[i] == 7 {
-                            i += 1;
-                            break;
-                        }
-                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
-            }
-        } else {
-            let ch = text[i..].chars().next().expect("valid UTF-8 boundary");
-            if ch != '\r' {
-                out.push(ch);
-            }
-            i += ch.len_utf8();
-        }
-    }
-    out
+    super::styled::strip_escape_sequences(text).replace('\r', "")
 }
 
 /// Split spans at line boundaries, preserving style and expanding tabs.
@@ -654,7 +611,7 @@ mod tests {
         let hidden = preview(
             &serde_json::json!({
                 "show_omitted": false,
-                "body": [{"type":"text", "text":"a\\nb\\nc", "max_rows":1, "truncated":true, "total_lines":9, "omitted_bytes":4}]
+                "body": [{"type":"text", "text":"a\nb\nc", "max_rows":1, "truncated":true, "total_lines":9, "omitted_bytes":4}]
             }),
             80,
         );

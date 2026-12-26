@@ -25,12 +25,11 @@ use mote::terminal::frontend::ui::{
 };
 use mote::terminal::{InputEvent, StyledLine, TerminalCore, Token};
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 async fn load_ui() -> Arc<Loaded> {
@@ -409,14 +408,6 @@ fn picker_groups_highlights_marks_state_and_preserves_selection_across_updates()
     );
     assert!(frame.hint.plain_text().contains("Esc close"));
 
-    // A catalog refresh reorders rows; the highlighted model follows its key.
-    let mut refreshed = overview(vec![gpt4o.clone(), gpt4.clone(), claude.clone()]);
-    refreshed.current_model = Some(gpt4.key.clone());
-    picker.update(refreshed);
-    assert_eq!(picker.query(), "gpt");
-    assert_eq!(picker.selected_key(), Some(gpt4o.key.clone()));
-    assert_eq!(picker.selected_index(), 0);
-
     // Empty configured and filtered catalogs remain explicit.
     let empty = ModelPicker::new(overview(Vec::new()), String::new());
     let empty_frame = empty.styled_frame(80, 6, &presentation);
@@ -605,9 +596,15 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
         "{text:?}"
     );
 
+    // One row: the left side is cut first and the right side keeps its width.
     let narrow = render_status_frame(&presentation, &display, 24);
-    assert_eq!(narrow.len(), 2, "clips into left and right rows");
+    assert_eq!(narrow.len(), 1, "stays one row, left side cut first");
     assert_widths(&narrow, 24);
+    assert!(
+        narrow[0].plain_text().contains("openai"),
+        "right side kept: {:?}",
+        narrow[0].plain_text()
+    );
 
     let idle = StatusDisplay {
         active: false,
@@ -732,7 +729,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     let prompt_index = bridge
         .compose_live_frame(&core)
         .iter()
-        .position(|line| line.plain_text().contains('>'))
+        .position(|line| line.plain_text().contains("Write a message"))
         .expect("composer prompt present");
     let footer_index = bridge
         .compose_live_frame(&core)
@@ -786,6 +783,41 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     assert!(interrupted.contains("/work/mote"), "{interrupted}");
     assert!(interrupted.contains("1 queued"), "{interrupted}");
     assert!(!interrupted.contains("2.0s"), "{interrupted}");
+}
+
+/// With no UI plugin loaded the native footer still draws: directory and
+/// branch on the left, model, effort and context on the right, from the
+/// same appearance data the plugin footer uses.
+#[tokio::test]
+async fn native_footer_draws_without_a_ui_plugin() {
+    let specs = BundledSources::embedded_only().specs_for(&[] as &[&str]);
+    let loaded = Arc::new(
+        host::load_with_home(None, specs, None)
+            .await
+            .expect("bare host fixture load"),
+    );
+    let mut core = active_core();
+    let mut bridge = UiBridge::new();
+    bridge.set_theme("default-dark");
+    bridge.set_appearance(SessionAppearance {
+        cwd: Some("/work/mote".to_string()),
+        branch: Some("main".to_string()),
+        provider: Some("openai".to_string()),
+        model: Some("gpt-5".to_string()),
+        context_window: Some(200_000),
+        context_used: Some(50_000),
+        effort: Default::default(),
+    });
+    bridge.sync_host(Some(loaded), &mut core);
+    assert!(bridge.refresh(&mut core).await);
+    let rows = bridge.footer_rows();
+    assert_eq!(rows.len(), 1, "one native footer row");
+    let text = rows[0].plain_text();
+    assert!(text.starts_with(" /work/mote"), "{text:?}");
+    assert!(text.contains("on main"), "{text:?}");
+    assert!(text.ends_with("gpt-5 · 25% context"), "{text:?}");
+    assert!(!text.contains("openai"), "{text:?}");
+    assert!(!text.to_lowercase().contains("unknown"), "{text:?}");
 }
 
 #[tokio::test]

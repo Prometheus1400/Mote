@@ -1,10 +1,12 @@
 # Terminal appearance: presets and themes
 
-**Implemented design · 2026-12-23** · [Frontend](frontend.md#what-a-view-returns) · [Phase 8 work orders](../implementation/terminal-appearance.md)
+**Implemented design · 2026-12-26** (presets are opt-in, see [0086](../decisions/0086-required-components-and-plugins.md)) · [Frontend](frontend.md#what-a-view-returns) · [Phase 8 work orders](../implementation/terminal-appearance.md)
 
-A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote loads [the default plugin](../../bundled/ui/presets/default/init.lua) automatically. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 bundled color themes without changing the layout.
+A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/ui/quiet`](../../plugins/ui/quiet/init.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
-## The default preset
+## The quiet preset
+
+This is the design of `mote.ui.quiet`, which has been opt-in since [decision 0086](../decisions/0086-required-components-and-plugins.md).
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
@@ -76,7 +78,7 @@ flowchart TD
     D --> E[Rust terminal renderer]
     F[Selected theme] --> E
     E --> G[Native scrollback]
-    E --> H[Live region and history viewer]
+    E --> H[Live region and transcript replay]
 ```
 
 Rust owns terminal lifecycle and writes, input routing, cursor position, measurement, wrapping, clipping, layout primitives, Markdown parsing, syntax highlighting, color resolution and caching. Lua 5.4 chooses content, composition, spacing, symbols and semantic roles. Pass whole components or lines across the boundary, not a callback per character, syntax token or cell.
@@ -91,7 +93,7 @@ The Rust implementation adapts parts of [Codex’s TUI](https://github.com/opena
 
 ## Detailed tool rendering
 
-**Implemented · 2026-12-24.** Tools and UI extensions can render the body of a recorded tool in the transcript viewer without replacing its execution handler. The compact transcript uses the `mote.register_ui_tool_group` registration; `mote.register_ui_tools` supplies individual tool headers.
+**Implemented · 2026-12-24.** Tools and UI extensions can render the body of a recorded tool in the expanded transcript (Ctrl+O) without replacing its execution handler. The compact transcript uses the `mote.register_ui_tool_group` registration; `mote.register_ui_tools` supplies individual tool headers.
 
 A tool plugin registers its default body alongside its execution handler:
 
@@ -119,19 +121,14 @@ flowchart LR
     B --> E[Validated body]
     C --> E
     D --> E
-    E --> F[Rust wrapping and viewer layout]
+    E --> F[Rust wrapping and layout]
 ```
 
-An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal bundled/plugin/user priority. The bundled preset registers native detail bodies through this same API. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
+An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal first-party, plugin and user priority. The quiet preset registers native detail bodies through this same API. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
 
-### Viewer controls
+### Expansion controls
 
-Open the alternate-screen viewer with **F2** or **Ctrl-T**. Mote scrolls the viewer itself; it does not append viewer rows to native terminal scrollback. Closing it restores the inline conversation.
-
-- **v** switches between custom detail rendering and raw recorded arguments/results. Raw mode bypasses custom headers and bodies.
-- **j/k**, arrow keys and the mouse wheel scroll; **Home/End** reach the loaded page's ends. **PgUp/PgDn** scroll within the page, then request adjacent history pages at the boundary.
-- **/** enters a case-insensitive search of the loaded page's rendered body; **Enter** applies it, **n/N** navigate matches, and **Esc** cancels search entry. Search does not scan unloaded session history.
-- **q/Esc** closes the viewer; **r** retries the current page read.
+**Ctrl+O**, **Ctrl+T** and **F2** switch the transcript between collapsed and expanded, in place ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers `toggle-expanded` replaces those keys. The alternate-screen viewer, its paging, search and raw mode are removed; detail hooks run in both modes.
 
 Interactive expansion inside the main transcript is outside this contract.
 
@@ -189,13 +186,15 @@ syntax.keyword     syntax.string      syntax.comment   syntax.function   syntax.
 
 `markdown.inlineCode` colors backtick spans inside prose; `markdown.code` supplies the code-block base color beneath syntax highlighting. Themes without `markdown.inlineCode` fall back to `markdown.code`.
 
-The structured composer accepts `gap_above` for unpainted separation after visible transcript or before running activity, and `cursor_blink` for a blinking themed caret. Both default to off/zero for custom components; the bundled composer enables one separator row and a 500ms blink half-period. An empty transcript has no leading separator.
+`mote.register_ui_transcript({ gap = 1, gutter = 1 })` sets transcript spacing. Rust owns the blank rows between blocks: `gap` rows (0-3) separate a user message, a run of assistant prose, a tool group, a notice (adjacent notices are one block) and an extension row. Live commits, replay and resume share one placement rule in `src/frontend/spacing.rs`. Blank rows a hook returns at the start or end of a block are trimmed; tinted rows stay. `gutter` (0-8) indents Rust-drawn prose and notice rows. Prose is not indented again when the `messages` hook already supplies an assistant prefix. Activity, queue and status rows are not yet covered by the gutter.
+
+The structured composer accepts `gap_above` for unpainted separation after visible transcript or before running activity, and `cursor_blink` for a blinking themed caret. Both default to off/zero for custom components; the bundled composer enables one separator row and a 500ms blink half-period. The native default composer uses the same thin `▏` caret and blink. An empty transcript has no leading separator.
 
 The renderer supports terminal-default colors, truecolor, 256 colors, basic ANSI and no color, plus bold, italic, underline and dim. In `/theme`, move the highlight to preview a palette. Escape restores the prior choice. Enter saves the selection in `theme.json` in the application settings directory. Escape never requests a transcript rebuild.
 
 ## Startup dashboard
 
-The `mote.register_ui_startup` registration supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The bundled version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
+The `mote.register_ui_startup` registration supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The quiet version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
 
 The dashboard is display-only, not a saved message. First submission or active work dismisses it for that session. Resize, reload and overflow reattachment do not restore it. Resumed and forked sessions omit it; a newly created session is eligible. Small panes clip dashboard rows before sacrificing the composer.
 
@@ -203,7 +202,7 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The default plugin registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown` through the root `mote.register_ui_*` functions. To show just the model in the footer, override `status` in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown` through the root `mote.register_ui_*` functions. To show just the model in the footer, override `status` in `init.lua`:
 
 ```lua
 mote.register_ui_status(function(ctx)
@@ -211,17 +210,17 @@ mote.register_ui_status(function(ctx)
 end)
 ```
 
-To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Keep the default enabled to fill in untouched surfaces, or disable it for a complete replacement:
+To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Name `mote.ui.quiet` to fill in untouched surfaces, or leave it out for a complete replacement:
 
 ```lua
--- init.lua
+-- init.lua: quiet fills in untouched surfaces, minimal overrides some
 return {
-    { "bundled.preset.default", enabled = false },
+    "mote.ui.quiet",
     { "./presets/minimal.lua" },
 }
 ```
 
-Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over bundled plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
+Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over first-party plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 

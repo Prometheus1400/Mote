@@ -1,3 +1,5 @@
+#[path = "support/prepare.rs"]
+mod local;
 #[allow(dead_code)]
 mod support;
 
@@ -16,11 +18,11 @@ use mote::{
         Preview, Record, Reply, Request, ResultOf, Services, Status, Stop, Tools, TurnId,
     },
     headless,
-    prepare::StepBuilder,
     tools::NativeTools,
 };
 use tokio::sync::mpsc;
 
+use local::local_prepare;
 use support::{ControlledStore, ExpectedAttempt, Gate, ScriptedModel, call, gate};
 
 const PROMPT: &str = "Fix the typo in README and tell me what changed.";
@@ -232,15 +234,14 @@ async fn successful_turn(drop_preview: bool) {
     let (read_gate, read_opener) = gate();
     let (edit_gate, edit_opener) = gate();
     let tools = Arc::new(CountingTools::new(native, read_gate, edit_gate));
-    let builder = Arc::new(StepBuilder::new(
-        "scripted".to_owned(),
-        "scripted".to_owned(),
+    let builder = local_prepare(
+        "scripted",
         Limits {
             window: 1000,
             reserve: 200,
             framing: 20,
         },
-    ));
+    );
 
     let (step1_gate, step1_opener) = gate();
     let (step2_gate, step2_opener) = gate();
@@ -434,15 +435,14 @@ async fn save_failure_while_response_held() {
 
     let native = NativeTools::new(dir.path().to_path_buf());
     let definitions = native.definitions();
-    let builder = Arc::new(StepBuilder::new(
-        "scripted".to_owned(),
-        "scripted".to_owned(),
+    let builder = local_prepare(
+        "scripted",
         Limits {
             window: 1000,
             reserve: 200,
             framing: 20,
         },
-    ));
+    );
 
     let user_entry = Entry::User(PROMPT.to_owned());
     let request1 = expected_request(&definitions, std::slice::from_ref(&user_entry));

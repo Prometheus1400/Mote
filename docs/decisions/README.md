@@ -22,7 +22,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0016. Continue loading extensions and block sessions missing a required component](0016-extension-load-failures.md) | Accepted |
 | [0017. Let Luau callbacks yield while waiting for Rust](0017-cooperative-luau-callbacks.md) | Accepted; language contract partially superseded by [0082](0082-lua54-extension-runtime.md) |
 | [0018. Give Rust responsibility for turn cancellation](0018-rust-owned-cancellation.md) | Accepted |
-| [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Partially superseded by [0081](0081-rebuildable-terminal-output.md) |
+| [0019. Leave native scrollback intact and open details in a separate viewer](0019-immutable-scrollback-and-transcript-viewer.md) | Partially superseded by [0081](0081-rebuildable-terminal-output.md); the viewer route is superseded by [0088](0088-in-place-expansion.md) |
 | [0020. Keep tool groups live across model responses](0020-live-tool-groups.md) | Accepted |
 | [0021. Combine built-in components with custom styled lines](0021-components-and-styled-lines.md) | Accepted |
 | [0022. Scope UI actions to the focused component by default](0022-scoped-ui-actions.md) | Accepted |
@@ -89,6 +89,9 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0083. Bundle SQLite as the default session store](0083-bundled-sqlite-session-store.md) | Accepted |
 | [0084. Keep conversation model selection host-owned](0084-host-owned-model-selection.md) | Accepted |
 | [0085. Make reasoning effort confirmed session state](0085-first-class-effort.md) | Accepted |
+| [0086. Keep required components in bundled and move first-party plugins to plugins](0086-required-components-and-plugins.md) | Accepted; partly supersedes [0025](0025-working-and-queue-widgets.md), [0056](0056-bundled-defaults.md) and [0057](0057-embedded-luau-defaults.md) |
+| [0087. Add newline keys, line editing and an external editor](0087-composer-editor-and-newline.md) | Accepted |
+| [0088. Expand tool output in place instead of in an alternate-screen viewer](0088-in-place-expansion.md) | Accepted; viewer removed; supersedes the viewer route in [0019](0019-immutable-scrollback-and-transcript-viewer.md) and [0081](0081-rebuildable-terminal-output.md) |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

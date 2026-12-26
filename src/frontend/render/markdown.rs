@@ -137,8 +137,7 @@ impl WorkStats {
     }
 }
 
-/// Render a complete Markdown document for the transcript viewer or
-/// another independent surface.
+/// Render a complete Markdown document for an independent surface.
 pub fn render_markdown(
     source: &str,
     width: usize,

@@ -6,7 +6,7 @@
 //!   events arriving meanwhile buffer in the bounded channel.
 //! - History pages run concurrently as futures tagged with their
 //!   [`PageToken`]; replies are fed back to the core, which scopes
-//!   viewer replies and buffers live records behind catch-up pages.
+//!   page replies and buffers live records behind catch-up pages.
 //! - Control and invoke calls are awaited inline (they are
 //!   acknowledgements, not turn execution); an error reply restores
 //!   the draft in the core.
@@ -35,9 +35,10 @@ use crate::terminal::frontend::clock::{
 };
 use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
-    Effect, PagePurpose, PageToken, TerminalCore, TranscriptBoundary, TranscriptReplay,
+    Effect, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary, TranscriptReplay,
     is_provider_global_shortcut,
 };
+use crate::terminal::frontend::external_editor::ExternalEditor;
 use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::picker::{
     PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
@@ -45,11 +46,12 @@ use crate::terminal::frontend::picker::{
 use crate::terminal::frontend::render::MessagePrefixes;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
+use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, parse_transcript_style};
 use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
 use crate::terminal::frontend::theme::{
     ColorCapability, ThemeSession, load_preference, save_preference,
 };
-use crate::terminal::frontend::tool_presentation::{ToolHistorySummaryState, ToolHistoryViewer};
+use crate::terminal::frontend::tool_presentation::ToolHistorySummaryState;
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
@@ -58,6 +60,7 @@ pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
 
 type PageReply = Pending<'static, (PageToken, ResultOf<crate::contracts::Page>)>;
+type EditorJob = Pending<'static, Result<String, String>>;
 type OverviewReply = Pending<'static, ResultOf<ProviderOverview>>;
 
 enum ProviderJobReply {
@@ -84,6 +87,7 @@ struct ReplayCapture {
     theme: String,
     geometry: TranscriptGeometry,
     replace_existing: bool,
+    view: ReplayView,
 }
 
 struct ReplayCheck {
@@ -95,6 +99,7 @@ struct ReplayCheck {
     mode_ok: bool,
     result_ok: bool,
     same_session: bool,
+    view_ok: bool,
 }
 
 impl ReplayCheck {
@@ -106,6 +111,7 @@ impl ReplayCheck {
             && !self.blocked
             && self.mode_ok
             && self.result_ok
+            && self.view_ok
     }
 }
 
@@ -156,11 +162,7 @@ fn replay_check(
         boundary_ok,
         theme_ok: active_theme == capture.theme,
         geometry_ok: geometry == capture.geometry,
-        // Opening the viewer defers inline replacement work until it closes;
-        // an initial history read already in flight may finish because it
-        // was not caused by the viewer and replaces no visible transcript.
-        blocked: core.provider_modal_active()
-            || (core.viewer().is_some() && capture.kind == ReplayKind::Replace),
+        blocked: core.provider_modal_active(),
         mode_ok: match capture.kind {
             ReplayKind::Initial => initial_resume_pending && !initial_resume_error,
             ReplayKind::Replace => !initial_resume_pending && core.paging_done(),
@@ -170,6 +172,7 @@ fn replay_check(
             Err(_) => true,
         }),
         same_session: current_boundary.session == capture.boundary.session,
+        view_ok: core.replay_view() == capture.view,
     }
 }
 
@@ -350,6 +353,23 @@ async fn load_ui_markdown_style(host: &Loaded) -> Result<Option<MarkdownStyle>, 
         .map_err(|error| invalid_ui_output("markdown", owner.as_deref(), error))
 }
 
+async fn load_ui_transcript_style(host: &Loaded) -> Result<Option<TranscriptStyle>, UiHookFailure> {
+    let Some(component) = host.ui_component("transcript") else {
+        return Ok(None);
+    };
+    let owner = component.owner().map(str::to_string);
+    let value = invoke_ui_callback(
+        host,
+        "transcript",
+        &component,
+        vec![serde_json::json!({ "surface": "transcript" })],
+    )
+    .await?;
+    parse_transcript_style(&value)
+        .map(Some)
+        .map_err(|error| invalid_ui_output("transcript", owner.as_deref(), error))
+}
+
 async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixes>, UiHookFailure> {
     let Some(component) = host.ui_component("messages") else {
         return Ok(None);
@@ -422,11 +442,6 @@ async fn resolve_live_frame<S: OutputSink>(
     pointer_capture: &mut bool,
     lines: &[String],
 ) -> Result<Vec<StyledLine>, Fault> {
-    if core.viewer().is_some() {
-        return Ok(core
-            .take_styled_live()
-            .unwrap_or_else(|| crate::terminal::frontend::styled::from_plain_lines(lines)));
-    }
     if bridge.has_host() {
         // Refresh only when dirty (or, inside `refresh`, when a turn
         // drives the spinner); then render the core frame with bridge
@@ -494,12 +509,52 @@ where
 /// temporary root and choose truecolor/256/basic/no-color directly.
 pub async fn run_terminal_with_theme<P, I, S>(
     port: Arc<P>,
+    input: I,
+    sink: S,
+    clock: Arc<dyn Clock>,
+    config: LoopConfig,
+    settings_root: Option<PathBuf>,
+    capability: ColorCapability,
+) -> ResultOf<()>
+where
+    P: SessionPort + 'static,
+    I: InputSource,
+    S: OutputSink,
+{
+    run_terminal_with_editor(
+        port,
+        input,
+        sink,
+        clock,
+        config,
+        settings_root,
+        capability,
+        ExternalEditor::from_env(),
+    )
+    .await
+}
+
+/// Leaving the loop while the editor still runs would put two programs on
+/// one terminal: wait for it, then take the terminal back.
+async fn finish_editor(editor_job: &mut Option<EditorJob>, sink: &mut impl OutputSink) {
+    if let Some(job) = editor_job.take() {
+        let _ = job.await;
+        let _ = sink.resume();
+    }
+}
+
+/// [`run_terminal_with_theme`] with an explicit external editor, so tests
+/// can run a scripted one without changing the environment.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_terminal_with_editor<P, I, S>(
+    port: Arc<P>,
     mut input: I,
     mut sink: S,
     clock: Arc<dyn Clock>,
     config: LoopConfig,
     settings_root: Option<PathBuf>,
     capability: ColorCapability,
+    editor: ExternalEditor,
 ) -> ResultOf<()>
 where
     P: SessionPort + 'static,
@@ -550,14 +605,12 @@ where
     // here so enable/disable is issued only on change, and so
     // every exit path can turn it back off.
     let mut pointer_capture = false;
-    let mut viewer_saved_pointer_capture: Option<bool> = None;
     // Session identity of the last attach, to reset view/tool
     // state on a switch (the first attach is `None` here).
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
     let mut ui_hooks_loaded = false;
     let mut ui_hooks_key: Option<u64> = None;
-    let mut history_summary = ToolHistorySummaryState::new();
-    let mut history_viewer = ToolHistoryViewer::new();
+    let mut history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
     let mut history_catchup_active = false;
 
     let mut source: Option<Box<dyn crate::terminal::frontend::session_port::LiveSource>> = None;
@@ -580,6 +633,8 @@ where
     let mut initial_reflow_until: Option<Instant> = None;
     let mut reload_attach_pending = false;
     let mut theme_rebuild_pending = false;
+    // Ctrl+O or `/history` asked for a redraw in the current view.
+    let mut view_replay_pending = false;
     let mut replace_retry_immediate = false;
     // One pinned sleep for the whole run: input and live events do
     // not restart the spinner cadence; only a fired tick rearms it.
@@ -597,8 +652,26 @@ where
     let mut input_done = false;
     let mut source_done = false;
     let mut eof_drain = false;
+    // While the external editor runs, the sink keeps output and input is
+    // not read. Everything else goes on: live events are applied as they
+    // arrive, so a long edit cannot overflow the receiver.
+    let mut editor_job: Option<EditorJob> = None;
+    let mut editor_result: Option<Result<String, String>> = None;
 
     loop {
+        if let Some(result) = editor_result.take() {
+            let size = sink
+                .resume()
+                .map_err(|error| Fault::Read(error.to_string()))?;
+            input.resume();
+            bridge.mark_dirty();
+            if let Some((width, height)) = size
+                && (width as usize, height as usize) != (core.width(), core.height())
+            {
+                pending_effects.extend(core.on_input(InputEvent::Resize { width, height }));
+            }
+            pending_effects.extend(core.on_external_editor(result));
+        }
         // Adopt a retired/replaced host promptly: a fresh `Arc`
         // identity invalidates cached views and the open menu
         // (the draft survives). Cheap pointer comparison when
@@ -635,43 +708,66 @@ where
         }
         let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
         if !ui_hooks_loaded || ui_hooks_key != current_ui_key {
-            let (style, prefixes, composer_style, picker_style, warnings) = if let Some(loaded) =
-                current_host.as_deref()
-            {
-                let mut warnings = Vec::new();
-                let style = apply_ui_load(
-                    loaded,
-                    load_ui_markdown_style(loaded).await,
-                    MarkdownStyle::default(),
-                    &mut warnings,
-                );
-                let prefixes = apply_ui_load(
-                    loaded,
-                    load_ui_message_prefixes(loaded).await,
-                    MessagePrefixes::default(),
-                    &mut warnings,
-                );
-                let composer_style =
-                    apply_ui_option(loaded, load_ui_composer_style(loaded).await, &mut warnings);
-                let picker_style =
-                    apply_ui_option(loaded, load_ui_picker_style(loaded).await, &mut warnings);
-                (style, prefixes, composer_style, picker_style, warnings)
-            } else {
-                (
-                    MarkdownStyle::default(),
-                    MessagePrefixes::default(),
-                    None,
-                    None,
-                    Vec::new(),
-                )
-            };
+            let (style, prefixes, composer_style, picker_style, transcript_style, warnings) =
+                if let Some(loaded) = current_host.as_deref() {
+                    let mut warnings = Vec::new();
+                    let transcript_style = apply_ui_load(
+                        loaded,
+                        load_ui_transcript_style(loaded).await,
+                        TranscriptStyle::default(),
+                        &mut warnings,
+                    );
+                    let style = apply_ui_load(
+                        loaded,
+                        load_ui_markdown_style(loaded).await,
+                        MarkdownStyle::default(),
+                        &mut warnings,
+                    );
+                    let prefixes = apply_ui_load(
+                        loaded,
+                        load_ui_message_prefixes(loaded).await,
+                        MessagePrefixes::default(),
+                        &mut warnings,
+                    );
+                    let composer_style = apply_ui_option(
+                        loaded,
+                        load_ui_composer_style(loaded).await,
+                        &mut warnings,
+                    );
+                    let picker_style =
+                        apply_ui_option(loaded, load_ui_picker_style(loaded).await, &mut warnings);
+                    (
+                        style,
+                        prefixes,
+                        composer_style,
+                        picker_style,
+                        transcript_style,
+                        warnings,
+                    )
+                } else {
+                    (
+                        MarkdownStyle::default(),
+                        MessagePrefixes::default(),
+                        None,
+                        None,
+                        TranscriptStyle::default(),
+                        Vec::new(),
+                    )
+                };
             ui_hooks_loaded = true;
             ui_hooks_key = current_ui_key;
             let style_changed = core.set_markdown_style(style);
             let prefix_changed = core.set_message_prefixes(prefixes);
             let composer_changed = core.set_composer_style(composer_style);
             let picker_changed = core.set_picker_style(picker_style);
-            if style_changed || prefix_changed || composer_changed || picker_changed {
+            let transcript_changed = core.set_transcript_style(transcript_style);
+            history_summary.set_gap(transcript_style.gap);
+            if style_changed
+                || prefix_changed
+                || composer_changed
+                || picker_changed
+                || transcript_changed
+            {
                 pending_effects.push(core.render_live());
             }
             if !warnings.is_empty() {
@@ -735,8 +831,8 @@ where
                                 if switched {
                                     bridge.reset_views();
                                 }
-                                history_summary = ToolHistorySummaryState::new();
-                                history_viewer = ToolHistoryViewer::new();
+                                history_summary = ToolHistorySummaryState::new()
+                                    .with_gap(core.transcript_style().gap);
                                 history_catchup_active = false;
                                 attached_session = Some(snapshot.session.clone());
                                 let open_calls: Vec<_> = if bridge.has_host() {
@@ -809,13 +905,12 @@ where
                                 }
                             }
                             Err(fault) => {
+                                finish_editor(&mut editor_job, &mut sink).await;
                                 if pointer_capture {
                                     let _ = sink.set_pointer_capture(false);
                                 }
-                                let _ = sink.live(&[
-                                    format!("attach failed: {fault:?}"),
-                                    "> ▌".to_string(),
-                                ]);
+                                let _ = sink
+                                    .live(&[format!("attach failed: {fault:?}"), "▏".to_string()]);
                                 return Err(fault);
                             }
                         }
@@ -1074,54 +1169,29 @@ where
                         // guessed from frame lengths.
                         bridge.note_drawn(sink.last_live_area());
                     }
-                    Effect::EnterViewer => {
-                        viewer_saved_pointer_capture = Some(pointer_capture);
-                        if !pointer_capture {
-                            sink.set_pointer_capture(true)
-                                .map_err(|error| Fault::Read(error.to_string()))?;
-                            pointer_capture = true;
-                        }
-                        sink.enter_viewer()
-                            .map_err(|error| Fault::Read(error.to_string()))?;
-                    }
-                    Effect::Viewer(lines) => {
-                        let loaded = bridge.host().cloned();
-                        let styled = match (loaded, core.viewer()) {
-                            (Some(loaded), Some(viewer)) => {
-                                let records = viewer.records.clone();
-                                history_viewer.set_raw(viewer.raw);
-                                let blocks = history_viewer
-                                    .render_page_styled(
-                                        &loaded,
-                                        &records,
-                                        core.width(),
-                                        core.markdown_style(),
-                                        core.message_prefixes(),
-                                    )
-                                    .await;
-                                let body: Vec<StyledLine> =
-                                    blocks.into_iter().flat_map(|block| block.rows).collect();
-                                Some(core.viewer_frame_styled(&body))
-                            }
-                            _ => None,
-                        };
-                        if let Some(styled) = styled {
-                            sink.viewer_styled(&styled)
-                        } else if let Some(styled) = core.take_styled_viewer() {
-                            sink.viewer_styled(&styled)
+                    Effect::ReplayView => {
+                        // A replay in flight holds the old view: drop it and
+                        // redraw once. A pending resize is covered by the
+                        // same replacement, so it is cleared too.
+                        replay_future = None;
+                        replay_capture = None;
+                        bridge.set_expanded(core.expanded());
+                        if initial_resume_pending {
+                            initial_reflow_until = Some(clock.now());
                         } else {
-                            sink.viewer(&lines)
+                            view_replay_pending = true;
+                            reflow.clear_pending_reflow();
                         }
-                        .map_err(|error| Fault::Read(error.to_string()))?;
                     }
-                    Effect::ExitViewer => {
-                        sink.exit_viewer()
-                            .map_err(|error| Fault::Read(error.to_string()))?;
-                        let restore = viewer_saved_pointer_capture.take().unwrap_or(false);
-                        if pointer_capture != restore {
-                            sink.set_pointer_capture(restore)
-                                .map_err(|error| Fault::Read(error.to_string()))?;
-                            pointer_capture = restore;
+                    Effect::OpenExternalEditor => {
+                        if editor_job.is_none() {
+                            input.suspend();
+                            match sink.suspend() {
+                                Ok(()) => editor_job = Some(editor.edit(core.draft())),
+                                Err(error) => {
+                                    editor_result = Some(Err(error.to_string()));
+                                }
+                            }
                         }
                     }
                     Effect::Resize { width, height } => sink
@@ -1139,6 +1209,7 @@ where
                         // Clean terminal exit with the session error
                         // (e.g. `Fault::Save`): finish the sink, then
                         // propagate instead of hanging or reporting Ok.
+                        finish_editor(&mut editor_job, &mut sink).await;
                         if pointer_capture {
                             let _ = sink.set_pointer_capture(false);
                         }
@@ -1210,8 +1281,7 @@ where
             }
         }
 
-        let blocked =
-            core.provider_modal_active() || (core.viewer().is_some() && !initial_resume_pending);
+        let blocked = core.provider_modal_active();
         if replay_future.is_none() && !blocked {
             let start_kind = if initial_resume_pending && !initial_resume_error {
                 if initial_reflow_until.is_none_or(|deadline| now >= deadline) {
@@ -1224,8 +1294,10 @@ where
                     None
                 }
             } else if !initial_resume_pending && core.paging_done() {
-                let explicit = theme_rebuild_pending || replace_retry_immediate;
+                let explicit =
+                    theme_rebuild_pending || replace_retry_immediate || view_replay_pending;
                 if explicit {
+                    view_replay_pending = false;
                     theme_rebuild_pending = false;
                     replace_retry_immediate = false;
                     reflow.clear_pending_reflow();
@@ -1249,6 +1321,7 @@ where
                     theme: theme.active().to_string(),
                     geometry,
                     replace_existing: initial_resume_replace,
+                    view: core.replay_view(),
                 };
                 let future = core.prepare_replay(Arc::clone(&port), current_host);
                 replay_capture = Some(capture);
@@ -1312,6 +1385,15 @@ where
         tokio::select! {
             biased;
             result = async {
+                match editor_job.as_mut() {
+                    Some(job) => job.await,
+                    None => std::future::pending().await,
+                }
+            }, if editor_job.is_some() => {
+                editor_job = None;
+                editor_result = Some(result);
+            }
+            result = async {
                 match replay_future.as_mut() {
                     Some(future) => future.await,
                     None => std::future::pending().await,
@@ -1335,7 +1417,7 @@ where
                     let mut styled = false;
                     if let (Some(loaded), Ok(page)) = (bridge.host().cloned(), &reply) {
                         if !history_catchup_active {
-                            history_summary = ToolHistorySummaryState::new();
+                            history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
                             history_catchup_active = true;
                         }
                         let blocks = history_summary
@@ -1414,7 +1496,7 @@ where
                             }
                         }
                         history_catchup_active = false;
-                        history_summary = ToolHistorySummaryState::new();
+                        history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
                     }
                     if styled {
                         pending_effects.extend(core.on_page_styled(
@@ -1479,7 +1561,7 @@ where
                                         .on_assistant_text_styled_loaded(loaded, text)
                                         .await;
                                     if !closing.is_empty() {
-                                        pending_closing_commits.push(closing);
+                                        pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                     }
                                     false
                                 }
@@ -1493,7 +1575,7 @@ where
                                                 )
                                                 .await;
                                             if !closing.is_empty() {
-                                                pending_closing_commits.push(closing);
+                                                pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                             }
                                         }
                                     }
@@ -1506,7 +1588,7 @@ where
                                         .on_turn_end_styled_loaded(loaded)
                                         .await;
                                     if !closing.is_empty() {
-                                        pending_closing_commits.push(closing);
+                                        pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                     }
                                     false
                                 }
@@ -1522,14 +1604,14 @@ where
                     None => source_done = true,
                 }
             }
-            input = &mut input_future, if !input_done => {
+            input = &mut input_future, if !input_done && editor_job.is_none() => {
                 match input {
                     Some(event) => {
                         bridge.mark_dirty();
                         // The bridge routes through editor / menu /
                         // shortcut stages when a host is present;
-                        // `None` (no host, viewer, or an explicit
-                        // fall-through) keeps the legacy core
+                        // `None` (no host, or an explicit fall-through)
+                        // keeps the legacy core
                         // interpretation of the same event.
                         let theme_command_submit = matches!(&event, InputEvent::Enter)
                             && core
@@ -1538,8 +1620,7 @@ where
                                 .strip_prefix('/')
                                 .and_then(|rest| rest.split_whitespace().next())
                                 == Some("theme");
-                        let effects = if core.viewer().is_some()
-                            || core.provider_modal_active()
+                        let effects = if core.provider_modal_active()
                             || is_provider_global_shortcut(&event)
                             || theme_command_submit
                         {
@@ -1555,12 +1636,7 @@ where
                     None => input_done = true,
                 }
             }
-            // Disabled while the viewer is open: the bridge does
-            // not refresh (and so does not drain) behind it, and an
-            // undrained request would otherwise return `true` on
-            // every pass and spin. The wake fires again after the
-            // viewer closes and the next mark-dirty refresh drains.
-            ready = &mut refresh_wait, if bridge.has_host() && !eof_drain && core.viewer().is_none() => {
+            ready = &mut refresh_wait, if bridge.has_host() && !eof_drain => {
                 if ready {
                     bridge.mark_dirty();
                     pending_effects.push(core.render_live());
@@ -1569,7 +1645,10 @@ where
                 }
             }
             _ = &mut replay_timer, if replay_deadline.is_some() => {}
-            _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done) && replay_future.is_none() => {
+            _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done)
+                && replay_future.is_none()
+                && editor_job.is_none() =>
+            {
                 // Nothing queued was ready in this pass: the drain
                 // is complete. Effects produced by the last drained
                 // events are processed at the top of the loop
@@ -1613,6 +1692,7 @@ where
                                 sink.commit_styled(&replay.rows)
                             }
                             .map_err(|error| Fault::Read(error.to_string()))?;
+                            core.set_last_block(replay.last_block);
                             let effects = core.adopt_replayed_transcript(&replay.boundary);
                             pending_effects.extend(effects);
                             let open_calls = core.open_calls();
@@ -1640,6 +1720,16 @@ where
                             theme_rebuild_pending = false;
                             replace_retry_immediate = false;
                             reflow.clear_pending_reflow();
+                            // The replacement already prints every resolved call
+                            // through the boundary. Restart the tool tracker so
+                            // its open group cannot commit those calls again when
+                            // the turn settles, and track only the calls still
+                            // open, as the initial replay does.
+                            bridge.reset_views();
+                            let open_calls = core.open_calls();
+                            if !open_calls.is_empty() {
+                                bridge.seed_tool_calls(&open_calls);
+                            }
                             pending_effects.push(core.render_live());
                         }
                         (ReplayKind::Replace, Err(fault)) => {
@@ -1922,10 +2012,13 @@ mod tests {
         assert_eq!(
             committed,
             vec![
-                "› question".to_string(),
-                "Answer block.".to_string(),
                 "".to_string(),
-                "tail end".to_string()
+                " question".to_string(),
+                "".to_string(),
+                "".to_string(),
+                " Answer block.".to_string(),
+                "".to_string(),
+                " tail end".to_string()
             ]
         );
         // Spinner/live redraws never added committed writes: exactly
@@ -2045,7 +2138,7 @@ mod tests {
             .find(|entry| entry.kind == WriteKind::Live)
             .expect("live frame after resize");
         assert!(
-            last_live.lines.iter().any(|l| l.contains('▌')),
+            last_live.lines.iter().any(|l| l.contains('▏')),
             "composer stays visible after a tall resize: {:?}",
             last_live.lines
         );
@@ -2142,7 +2235,7 @@ mod tests {
         result.unwrap();
         assert_eq!(
             committed_lines(&trace.lock().unwrap()),
-            vec!["answer block", "", "tail"]
+            vec![" answer block", "", " tail"]
         );
     }
 
@@ -2282,7 +2375,7 @@ mod tests {
             .find(|entry| entry.kind == WriteKind::Live)
             .expect("a live frame was rendered");
         assert!(
-            last_live.lines.iter().any(|line| line == "> h▌"),
+            last_live.lines.iter().any(|line| line == "h▏"),
             "Escape left insert mode and normal-mode x deleted 'i': {:?}",
             last_live.lines
         );
@@ -2359,7 +2452,7 @@ mod tests {
             .find(|entry| is_live(entry))
             .expect("a live frame precedes the interrupt");
         assert!(
-            before_stop.lines.iter().any(|line| line == "> a▌"),
+            before_stop.lines.iter().any(|line| line == "a▏"),
             "Escape kept the draft: {:?}",
             before_stop.lines
         );
@@ -2457,17 +2550,13 @@ mod tests {
         let headers: Vec<usize> = committed
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.contains("2 tool calls"))
+            .filter(|(_, line)| line.contains("read"))
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(
-            headers.len(),
-            1,
-            "group header committed once: {committed:?}"
-        );
+        assert_eq!(headers.len(), 1, "first call committed once: {committed:?}");
         let answer = committed
             .iter()
-            .position(|line| line == "answer")
+            .position(|line| line.trim() == "answer")
             .expect("answer text committed");
         assert!(
             headers[0] < answer,
@@ -2487,8 +2576,8 @@ mod tests {
         initial.pending_input = vec!["queued one".to_string()];
         initial.host = Some(
             load_host(&[(
-                "bundled.status",
-                include_str!("../../bundled/ui/status.lua"),
+                "mote.ui.status",
+                include_str!("../../plugins/ui/status/init.lua"),
             )])
             .await,
         );
@@ -2652,10 +2741,13 @@ mod tests {
             committed.iter().any(|line| line.contains("histread")),
             "historical page calls are never suppressed: {committed:?}"
         );
-        assert!(committed.iter().any(|line| line == "done"), "{committed:?}");
+        assert!(
+            committed.iter().any(|line| line == " done"),
+            "{committed:?}"
+        );
         let live_out: Vec<_> = committed
             .iter()
-            .filter(|line| line.contains("live-out"))
+            .filter(|line| line.contains("live.rs"))
             .collect();
         assert_eq!(
             live_out.len(),
@@ -2693,52 +2785,6 @@ mod tests {
             return last
         end, { view = "dock" })
     end }"#;
-
-    #[tokio::test]
-    async fn loop_viewer_captures_mouse_restores_policy_and_never_commits_viewer_rows() {
-        async fn run(host: Option<Arc<crate::extensions::host::Loaded>>) -> Vec<bool> {
-            let sink = CaptureSink::new(Arc::new(ManualClock::new()));
-            let capture = sink.pointer_capture_handle();
-            let trace = sink.trace_handle();
-            let mut initial = FakeState::default();
-            initial.host = host;
-            let state = Arc::new(StdMutex::new(initial));
-            let port = Arc::new(fake_port(&state, Vec::new()));
-            run_terminal(
-                port,
-                QueueInput::new([InputEvent::OpenViewer, InputEvent::Escape]),
-                sink,
-                Arc::new(ManualClock::new()),
-                LoopConfig::default(),
-            )
-            .await
-            .unwrap();
-            assert!(
-                trace
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|entry| entry.kind != WriteKind::Committed),
-                "opening and closing viewer must not write native scrollback"
-            );
-            capture.lock().unwrap().clone()
-        }
-
-        let calls = run(None).await;
-        assert_eq!(
-            calls,
-            [true, false],
-            "viewer captures and restores uncaptured state: {calls:?}"
-        );
-
-        let host = load_host(&[("capture.dock", CLICK_DOCK_SOURCE)]).await;
-        let calls = run(Some(host)).await;
-        assert_eq!(
-            calls,
-            [true, false],
-            "viewer preserves prior capture through close and terminal cleanup: {calls:?}"
-        );
-    }
 
     #[tokio::test]
     async fn loop_click_dispatches_pointer_target_at_nonzero_row() {

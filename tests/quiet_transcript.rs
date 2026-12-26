@@ -7,20 +7,12 @@
 mod jsonl;
 
 use std::{
-    collections::VecDeque,
-    future::Future,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{
-    Call, CancelToken, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending,
-    Preview, Reply, Request, ResultOf, TurnId,
-};
+use mote::contracts::{Call, Event, Limits, Model, ModelAddress, ModelResolver, ResultOf, TurnId};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::theme::ColorCapability;
 use mote::terminal::{
@@ -30,130 +22,18 @@ use mote::terminal::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const DEADLOCK: Duration = Duration::from_secs(20);
 const NARROW: u16 = 40;
 const WIDE: u16 = 100;
 const PROSE_ONE: &str = "QUIET_PROSE_ALPHA kept intact.";
 const PROSE_TWO: &str = "QUIET_PROSE_BETA also intact.";
 
-async fn within<F: Future>(future: F) -> F::Output {
-    tokio::time::timeout(DEADLOCK, future)
-        .await
-        .expect("deadlock guard expired")
-}
+#[path = "support/wait.rs"]
+mod wait;
+use wait::{wait_for, within};
 
-async fn wait_for<F: Fn() -> bool>(condition: F) {
-    within(async move {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
-
-struct Gate {
-    started: AtomicBool,
-    released: AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            started: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-        })
-    }
-
-    async fn wait(&self) {
-        self.started.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        while !self.released.load(Ordering::SeqCst) {
-            self.notify.notified().await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-}
-
-struct QueueModel {
-    queue: Mutex<VecDeque<Reply>>,
-    captured: Mutex<Vec<Request>>,
-    attempts: AtomicUsize,
-    gate: Option<(usize, Arc<Gate>)>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Self::with_gate(None)
-    }
-
-    fn gated(gate: Arc<Gate>, hold_attempt: usize) -> Arc<QueueModel> {
-        Self::with_gate(Some((hold_attempt, gate)))
-    }
-
-    fn with_gate(gate: Option<(usize, Arc<Gate>)>) -> Arc<QueueModel> {
-        Arc::new(QueueModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-            attempts: AtomicUsize::new(0),
-            gate,
-        })
-    }
-
-    fn reply(&self, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(Reply {
-            effort: None,
-            replay: None,
-            usage: None,
-            metadata: None,
-            text: text.to_string(),
-            calls,
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
-        let reply = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        let gate = self
-            .gate
-            .as_ref()
-            .filter(|(held, _)| *held == attempt)
-            .map(|(_, gate)| Arc::clone(gate));
-        Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.wait().await;
-            }
-            Ok(reply)
-        })
-    }
-}
+#[path = "support/scripted.rs"]
+mod scripted;
+use scripted::{Gate, QueueModel};
 
 struct TestResolver;
 
@@ -210,7 +90,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&self.store_root, init)),
+            init: Some(jsonl::init_quiet(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

@@ -28,8 +28,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const DEADLOCK: Duration = Duration::from_secs(20);
-const EARLIER_NOTICE: &str =
-    "Earlier messages are available — press Ctrl-T to view the full transcript";
+const EARLIER_NOTICE: &str = "older messages hidden · /history <n> or /history all";
 
 async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(DEADLOCK, future)
@@ -728,7 +727,7 @@ async fn bounded_replay_reports_older_history_and_keeps_the_newest_rows() {
     let rows = transcript(&term.trace);
     assert!(
         rows.iter().any(|line| line.contains(EARLIER_NOTICE)),
-        "bounded fallback points to the viewer: {rows:?}"
+        "bounded fallback points to /history: {rows:?}"
     );
     assert!(
         !rows.iter().any(|line| line.contains("question 00")),

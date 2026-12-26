@@ -1,6 +1,8 @@
 # 0019. Leave native scrollback intact and open details in a separate viewer
 
 Status: Partially superseded by [0081](0081-rebuildable-terminal-output.md) on 2026-12-23. The viewer decision stands; the prohibition on rebuilding committed rows does not.
+
+Note (2026-12-26): the viewer as the route to full tool output is superseded by [0088](0088-in-place-expansion.md); Ctrl+O expands in place.
 Date: 2026-12-17
 Decision maker: Kaleb
 

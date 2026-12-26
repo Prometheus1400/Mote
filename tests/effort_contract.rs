@@ -1,6 +1,6 @@
 use mote::contracts::{Call, ProviderReplay, Reply, ReplyData};
 use mote::effort::{
-    EffortChoice, EffortLevel, EffortResolveError, EffortSupport, SupportedEfforts,
+    EffortChoice, EffortLevel, EffortResolveError, EffortSupport, NativeEffort, SupportedEfforts,
     SupportedEffortsError, resolve_explicit, resolve_restored,
 };
 use serde_json::json;
@@ -62,6 +62,15 @@ fn explicit_resolution_is_strict_and_restoration_falls_up_then_down() {
             .effective,
         Some(EffortLevel::High)
     );
+    // A route with unknown support keeps the saved choice but sends nothing for it.
+    let unknown = resolve_restored(
+        EffortChoice::Level(EffortLevel::High),
+        &EffortSupport::Unknown,
+    )
+    .unwrap();
+    assert_eq!(unknown.requested, EffortChoice::Level(EffortLevel::High));
+    assert_eq!(unknown.native, NativeEffort::Omitted);
+    assert!(unknown.adjustment.is_some());
     assert_eq!(
         resolve_explicit(
             EffortChoice::Level(EffortLevel::Low),

@@ -29,6 +29,10 @@ Phases 1–9 contain 47 worker assignments. Each row links to the proposed files
 
 [Decision 0085](decisions/0085-first-class-effort.md) accepts model-aware Shift+Tab cycling, confirmed session state, frozen per-step settings and provider continuation. The [delivery plan](implementation/reasoning-effort.md) has landed offline on `feat/reasoning-effort` (work orders A–E, 2026-12-26), with Luna workers explicitly requested by Kaleb for this delivery; live provider compatibility is unverified. [Research](research/reasoning-effort.md) records the rationale. This work does not change Phase 10's status.
 
+## UX gaps
+
+**Proposed.** [Ten plans](implementation/ux/README.md) cover the serious [gaps against Pi, Codex and Claude Code](research/ux-gaps.md), in dependency order. None has started.
+
 ## Who does what
 
 **Astra 6.3** owns architecture, task boundaries, shared interfaces and acceptance criteria. It reviews patches and independently runs the combined checks. Bring changes to accepted product behavior back to Kaleb.

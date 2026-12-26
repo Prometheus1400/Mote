@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-17
 Decision maker: Kaleb
 
+Clarified by [0086](0086-required-components-and-plugins.md): that record defines which components are Required. This rule is unchanged.
+
 ## Context
 
 A syntax error in a review plugin should leave unrelated tools usable. If the failed plugin supplies the store for an existing session, switching to a default store could make its history appear empty.

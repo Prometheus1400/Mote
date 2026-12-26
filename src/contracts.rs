@@ -2190,20 +2190,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancel_token_reports_and_waits() {
-        let token = CancelToken::new();
-        assert_eq!(token.check(), Ok(()));
-        token.cancel();
-        assert_eq!(token.check(), Err(Fault::Cancelled));
-        let waited = token.clone();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async move { waited.cancelled().await });
-    }
-
     #[tokio::test]
     async fn read_page_and_latest_defaults() {
         let records = vec![
@@ -2236,31 +2222,32 @@ mod tests {
         assert_eq!(view.latest("nobody", "v").await.unwrap(), None);
     }
 
-    #[test]
-    fn outcome_children_serde_default_and_lua_dto_drops_children() {
-        // Pre-existing persisted rows have no `children` field.
-        let legacy: Outcome =
-            serde_json::from_str(r#"{"id":"p1","status":"succeeded","content":"done"}"#).unwrap();
-        assert!(legacy.children.is_empty());
-        // Empty children are omitted on the wire (shape unchanged).
-        let wire = serde_json::to_string(&legacy).unwrap();
-        assert!(!wire.contains("children"), "{wire}");
-        // Populated children persist on the parent outcome...
-        let mut parent = legacy.clone();
-        parent.children.push(ChildCallRecord::new(
-            "p1:1",
-            "read",
-            "p1",
-            Status::Succeeded,
-        ));
-        let wire = serde_json::to_string(&parent).unwrap();
-        assert!(wire.contains("p1:1"), "{wire}");
-        let round_trip: Outcome = serde_json::from_str(&wire).unwrap();
-        assert_eq!(round_trip.children.len(), 1);
-        // ...but never reach the Lua/model DTO.
-        let data = OutcomeData::from(&parent);
-        let dto = serde_json::to_string(&data).unwrap();
-        assert!(!dto.contains("children") && !dto.contains("p1:1"), "{dto}");
+    #[tokio::test]
+    async fn linked_token_wakes_for_any_ancestor_and_never_cancels_upwards() {
+        let root = CancelToken::new();
+        let turn = CancelToken::linked([root.clone()]);
+        let call = CancelToken::linked([CancelToken::new(), turn.clone()]);
+        // Spawned, so that only a real wakeup can finish it.
+        let waiting = tokio::spawn({
+            let call = call.clone();
+            async move { call.cancelled().await }
+        });
+        tokio::task::yield_now().await;
+
+        let sibling = CancelToken::linked([turn.clone()]);
+        sibling.cancel();
+        sibling.cancelled().await;
+        assert_eq!(sibling.check(), Err(Fault::Cancelled));
+        assert_eq!(turn.check(), Ok(()));
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+
+        root.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("an ancestor two levels up wakes the waiter")
+            .unwrap();
+        assert_eq!(call.check(), Err(Fault::Cancelled));
     }
 
     #[test]
@@ -2304,10 +2291,13 @@ mod tests {
         // Legacy rows without the sibling field deserialize empty.
         let legacy = r#"{"pos":7,"entry":{"kind":"tool","outcome":{"id":"p1","status":"succeeded","content":"done"}}}"#;
         let restored: Record = serde_json::from_str::<RecordData>(legacy).unwrap().into();
-        match restored.entry {
+        match &restored.entry {
             Entry::Tool(outcome) => assert!(outcome.children.is_empty()),
             other => panic!("expected tool entry, got {other:?}"),
         }
+        // ...and a call without children is written without the field.
+        let wire = serde_json::to_string(&RecordData::from(&restored)).unwrap();
+        assert!(!wire.contains("children"), "{wire}");
     }
 
     #[test]

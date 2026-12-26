@@ -3,30 +3,26 @@
 //! bundled Lua UI, scripted session events, and an in-memory terminal writer;
 //! no provider or model is involved.
 
-use std::{
-    io::{self, Write},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
-use mote::contracts::{
-    Call, Entry, InvokeOutcome, LiveEvent, Outcome, Page, Phase, Pos, Preview, Record, Reply,
-    ResultOf, Snapshot, Status,
-};
+use mote::contracts::{Call, Entry, LiveEvent, Outcome, Pos, Preview, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::{
-    Attached, LiveSource, LoopConfig, ManualClock, QueueInput, RatatuiSink, SessionPort,
-    run_terminal,
-};
+use mote::extensions::host;
+use mote::terminal::{LoopConfig, ManualClock, QueueInput, RatatuiSink, run_terminal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+#[path = "support/port.rs"]
+mod port;
+use port::ScriptPort;
+#[path = "support/writer.rs"]
+mod writer;
+use writer::SharedWriter;
+
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 const WIDTH: u16 = 40;
@@ -36,168 +32,6 @@ const HISTORY_MARKER: &str = "HISTORYPOSITIONMARKER";
 
 fn bundled_ui() -> Vec<(String, String)> {
     BundledSources::embedded_only().specs_for(&UI_OWNERS)
-}
-
-fn idle_snapshot() -> Snapshot {
-    Snapshot {
-        session: Some("stream-position".to_string()),
-        turn: None,
-        phase: Phase::Idle,
-        step: 0,
-        attempt: 0,
-        through: 0,
-        confirmed_through: 0,
-        pending_input: Vec::new(),
-        partial_reply: String::new(),
-        provisional_tool: None,
-        calls: Vec::new(),
-        effort: Default::default(),
-    }
-}
-
-#[derive(Clone, Default)]
-struct SharedWriter(Arc<Mutex<Vec<u8>>>);
-
-impl SharedWriter {
-    fn bytes(&self) -> Vec<u8> {
-        self.0.lock().unwrap().clone()
-    }
-
-    fn clear(&self) {
-        self.0.lock().unwrap().clear();
-    }
-}
-
-impl Write for SharedWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct ChannelSource {
-    events: UnboundedReceiver<LiveEvent>,
-}
-
-impl LiveSource for ChannelSource {
-    fn recv(&mut self) -> mote::contracts::Pending<'_, Option<LiveEvent>> {
-        Box::pin(self.events.recv())
-    }
-}
-
-struct ScriptPort {
-    host: Arc<Loaded>,
-    events: Mutex<Option<UnboundedReceiver<LiveEvent>>>,
-}
-
-impl SessionPort for ScriptPort {
-    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
-        let snapshot = idle_snapshot();
-        let events = self
-            .events
-            .lock()
-            .unwrap()
-            .take()
-            .expect("attach requested once");
-        Box::pin(async move {
-            Ok(Attached {
-                snapshot,
-                source: Box::new(ChannelSource { events }),
-            })
-        })
-    }
-
-    fn page(
-        &self,
-        _session: Option<mote::contracts::SessionId>,
-        _through: Pos,
-        _cursor: Pos,
-        _limit: usize,
-    ) -> mote::contracts::Pending<'_, ResultOf<Page>> {
-        Box::pin(async move {
-            Ok(Page {
-                records: Vec::new(),
-                next: None,
-            })
-        })
-    }
-
-    fn invoke(
-        &self,
-        _name: &str,
-        _arguments: Vec<String>,
-    ) -> mote::contracts::Pending<'_, ResultOf<InvokeOutcome>> {
-        Box::pin(async move { Ok(InvokeOutcome::Handled) })
-    }
-
-    fn command_definitions(
-        &self,
-    ) -> mote::contracts::Pending<'_, ResultOf<Vec<mote::commands::CommandDefinition>>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn complete_argument(
-        &self,
-        _name: &str,
-        _prefix: &str,
-        _preceding: Vec<String>,
-    ) -> mote::contracts::Pending<'_, ResultOf<Vec<String>>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn ui_command(
-        &self,
-        _name: &str,
-        _arguments: Vec<String>,
-        _draft: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<Option<String>>> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn prompt(
-        &self,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Started(1)) })
-    }
-
-    fn steer(
-        &self,
-        _turn: mote::contracts::TurnId,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Queued(1)) })
-    }
-
-    fn followup(
-        &self,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::QueuedForLater) })
-    }
-
-    fn interrupt(
-        &self,
-        _turn: mote::contracts::TurnId,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Stopping(1)) })
-    }
-
-    fn ui_host(&self) -> Option<Arc<Loaded>> {
-        Some(self.host.clone())
-    }
-
-    fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
-        Box::pin(async move { Ok(()) })
-    }
-
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
-    }
 }
 
 fn preview_text() -> String {
@@ -289,10 +123,11 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
             .expect("bundled Lua UI loads offline"),
     );
     let (tx, rx): (UnboundedSender<LiveEvent>, UnboundedReceiver<LiveEvent>) = unbounded_channel();
-    let port = Arc::new(ScriptPort {
-        host: loaded,
-        events: Mutex::new(Some(rx)),
-    });
+    let port = Arc::new(
+        ScriptPort::new(Some(loaded))
+            .session("stream-position")
+            .channel(rx),
+    );
     let writer = SharedWriter::default();
     let bytes = writer.0.clone();
     let sink = RatatuiSink::new_with_size(writer.clone(), HEIGHT, WIDTH, HEIGHT)
@@ -379,7 +214,7 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[tokio::test]
-async fn final_promotion_replaces_streaming_preview_without_repainting_stale_live_rows() {
+async fn final_promotion_commits_the_preview_once_without_clearing_or_repainting() {
     for prior_pairs in [0usize, 7] {
         let (before_promotion, after_promotion) = promote_after_preview(prior_pairs).await;
         assert!(
@@ -387,9 +222,10 @@ async fn final_promotion_replaces_streaming_preview_without_repainting_stale_liv
             "streamed preview must reach the real sink (prior pairs {prior_pairs})"
         );
         if prior_pairs == 0 {
-            assert!(
-                contains(&before_promotion, HISTORY_MARKER),
-                "accepted history must be written before the preview"
+            assert_eq!(
+                occurrences(&before_promotion, HISTORY_MARKER),
+                1,
+                "short accepted history reaches the screen once, before promotion"
             );
         }
         assert_eq!(
@@ -397,30 +233,11 @@ async fn final_promotion_replaces_streaming_preview_without_repainting_stale_liv
             1,
             "accepted response marker must be committed once without a stale live repaint (prior pairs {prior_pairs})"
         );
+        assert!(
+            !after_promotion
+                .windows(4)
+                .any(|window| window == b"\x1b[2J" || window == b"\x1b[3J"),
+            "promotion must not clear or purge the screen (prior pairs {prior_pairs})"
+        );
     }
-}
-
-#[tokio::test]
-async fn short_history_stays_committed_when_final_response_fits() {
-    let (before_promotion, after_promotion) = promote_after_preview(0).await;
-    assert!(
-        contains(&before_promotion, HISTORY_MARKER),
-        "short accepted history reaches the screen before promotion"
-    );
-    assert_eq!(
-        occurrences(&before_promotion, HISTORY_MARKER),
-        1,
-        "accepted history is not duplicated while streaming the preview"
-    );
-    assert!(
-        !after_promotion
-            .windows(4)
-            .any(|window| window == b"\x1b[2J" || window == b"\x1b[3J"),
-        "promotion must not clear or purge the screen"
-    );
-    assert_eq!(
-        occurrences(&after_promotion, PREVIEW_MARKER),
-        1,
-        "promotion commits the accepted reply once"
-    );
 }

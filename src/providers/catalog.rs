@@ -609,18 +609,6 @@ mod tests {
                 .alias,
             "chat-deep"
         );
-    }
-
-    #[test]
-    fn multiple_models_on_one_connection_resolve_by_address() {
-        let catalog = catalog();
-        assert_eq!(
-            catalog
-                .by_address(CHATGPT_CONNECTION_ID, "gpt-deep")
-                .unwrap()
-                .alias,
-            "chat-deep"
-        );
         assert_eq!(
             catalog.aliases(),
             vec!["chat-fast", "chat-deep", "api-fast"]

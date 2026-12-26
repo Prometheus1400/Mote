@@ -42,7 +42,7 @@ On submission the terminal separates the command name and arguments. In the [Lua
 
 - **Reopen tomorrow.** The [selected store](../decisions/0074-session-storage.md) reopens the session using its own backend. The bundled default is SQLite ([Decision 0083](../decisions/0083-bundled-sqlite-session-store.md)). A saved request with no outcome has an unknown result. Do not show it as running or rerun it. The old queue expired with the process.
 - **Join a running session.** Use the handoff above. An active Code Mode call can already have a completed read and another still running. The UI can show both, then match them to the [parent’s compact records](../decisions/0038-nested-tool-visibility.md).
-- **Open the transcript viewer.** Keep the existing subscription. The viewer requests recorded entries while the frontend continues tracking inline updates. On return, emit only new stable output in order unless a [rebuild](../decisions/0081-rebuildable-terminal-output.md) is pending. In that case, include those updates once in the replacement.
+- **Expand the transcript.** Ctrl+O requests the recorded entries for an in-place redraw while the frontend continues tracking live updates. On collapse, emit only new stable output in order unless a [rebuild](../decisions/0081-rebuildable-terminal-output.md) is pending. In that case, include those updates once in the replacement.
 
 Scope pages to the active viewer, session and requested boundary. Discard stale replies. Keep the current page on read failure and offer retry. Print a boundary on session switches and track the last printed entry per session. Never use a late page from a previous session to rebuild the current one.
 
@@ -60,7 +60,7 @@ The frontend owns its draft, focus, live groups and record of what it already pr
 | --- | --- |
 | Session | Report text and the end of each attempt in order. Distinguish attempts within the same step so a retry starts a fresh preview. |
 | Rust frontend | Close any [live tool group](../decisions/0020-live-tool-groups.md) before showing assistant text. Keep the current block editable and print finished blocks in order. Track how far the source has been printed independently of terminal width. |
-| Transcript viewer | Lay out the accepted message from history at the viewer’s width. Opening the viewer never changes printed rows. |
+| Expanded replay | Lay out the accepted message from history at the current width. Expanding redraws the transcript in place. |
 
 During a rebuild, lay out stable blocks and the unfinished preview separately at the new width. A line that wrapped to three rows before a resize may occupy two afterward. Using the old row count to skip text could lose the next line. Keep a position in the original source and enough formatting state to continue an open code fence. The [Rust source notes](../research/references/streaming-markdown.md#what-to-adapt-in-rust) identify reusable logic and tests.
 
@@ -177,6 +177,33 @@ Ordinary submission comes last. If Vim consumes Enter after a pending `d`, the p
 In the [Escape example](../research/input-routing.md), Vim ends Insert mode and requests dismissal in one handled input. Rust keeps the typed draft. Dispatch ends there. Only an explicit interrupt action sends `Cancel(turn)` to the session.
 
 An editor can also defer Escape to dismiss only the menu. If Escape is bound to [Interrupt](../decisions/0051-interrupt-shortcut.md), that global binding follows the usual shortcut rules. A local binding can override it. Mote reserves no backup key. The default Interrupt binding remains open.
+
+### Default editing keys
+
+[Decision 0087](../decisions/0087-composer-editor-and-newline.md) adds these to the last stage. Editors, menus and shortcuts can take any of them first. `/help` lists them.
+
+| Keys | Default |
+| --- | --- |
+| Enter, Alt+Enter | Submit, or submit as a follow-up |
+| Shift+Enter, Ctrl+J, `\` then Enter | Insert a newline. Shift+Enter needs a terminal that reports it |
+| Ctrl+A or Home, Ctrl+E or End | Start or end of the line |
+| Alt/Ctrl+Left or Alt+B, Alt/Ctrl+Right or Alt+F | Back or forward one word |
+| Ctrl+W or Alt+Backspace, Alt+D or Alt+Delete | Delete a word back or forward |
+| Ctrl+U, Ctrl+K | Delete to the start or end of the line. At that edge, join the lines |
+| Ctrl+Y | Insert the last deleted word or line |
+| Ctrl+- or Ctrl+_ | Undo |
+| Ctrl+G | Edit the draft in `$VISUAL` or `$EDITOR` |
+
+Rebind the external editor by registering a global action with its name. The callback runs first. Ctrl+G is then free.
+
+```lua
+mote.register_action("external-editor", function() end, {
+    scope = "global",
+    shortcut = "ctrl+x",
+})
+```
+
+While the editor is open the session keeps running. The frontend applies live events but holds its output until the terminal is back, then prints each row once.
 
 ## Checks for implementation
 

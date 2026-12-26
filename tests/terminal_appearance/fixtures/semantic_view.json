@@ -1,7 +1,7 @@
 {
   "name": "semantic_view",
   "width": 28,
-  "height": 6,
+  "height": 8,
   "view_id": "semantic",
   "focusable": false,
   "tree": {

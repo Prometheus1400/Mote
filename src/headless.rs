@@ -2990,38 +2990,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn alias_model_preserves_none_without_configured_alias() {
-        let recording = Arc::new(RecordingDirectModel {
-            seen: Mutex::new(None),
-        });
-        let model = ConversationAliasModel {
-            inner: Arc::clone(&recording) as Arc<dyn DirectModel>,
-            alias: None,
-        };
-        model
-            .request(direct_request(), CancelToken::new())
-            .await
-            .unwrap();
-        assert_eq!(*recording.seen.lock().unwrap(), Some(None));
-    }
-
-    #[tokio::test]
-    async fn alias_model_applies_configured_alias() {
-        let recording = Arc::new(RecordingDirectModel {
-            seen: Mutex::new(None),
-        });
-        let model = ConversationAliasModel {
-            inner: Arc::clone(&recording) as Arc<dyn DirectModel>,
-            alias: Some("conversation".to_string()),
-        };
-        model
-            .request(direct_request(), CancelToken::new())
-            .await
-            .unwrap();
-        assert_eq!(
-            *recording.seen.lock().unwrap(),
-            Some(Some("conversation".to_string()))
-        );
+    async fn direct_requests_without_a_model_use_the_conversation_alias_if_any() {
+        for alias in [None, Some("conversation".to_string())] {
+            let recording = Arc::new(RecordingDirectModel {
+                seen: Mutex::new(None),
+            });
+            let model = ConversationAliasModel {
+                inner: Arc::clone(&recording) as Arc<dyn DirectModel>,
+                alias: alias.clone(),
+            };
+            model
+                .request(direct_request(), CancelToken::new())
+                .await
+                .unwrap();
+            assert_eq!(*recording.seen.lock().unwrap(), Some(alias));
+        }
     }
 
     /// Scripted model capturing every request's debug text.

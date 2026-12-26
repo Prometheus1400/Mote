@@ -88,13 +88,13 @@ Keep three representations distinct:
 
 - **Session history/state:** what happened and what the active session knows, coordinated by the runtime and persisted by a replaceable store.
 - **Model context:** the input selected or derived for a particular model request, including external context representations.
-- **Rendered transcript.** The frontend provides a compact inline view and a separate detailed viewer over the same conversation.
+- **Rendered transcript.** The frontend provides one inline view. Ctrl+O redraws the same conversation in expanded form, in place.
 
 [Decision 0019](../decisions/0019-immutable-scrollback-and-transcript-viewer.md) keeps active tools, unfinished text, the composer and widgets live. Once stable rows enter native scrollback, their components leave routine rendering. A spinner tick should visit no committed entries. [Decision 0081](../decisions/0081-rebuildable-terminal-output.md) allows the frontend to rebuild retained output on resize, successful reload or theme confirmation. [Phase 9](../implementation/terminal-reflow.md) keeps that work out of the session runtime and tests the effects of clearing native scrollback.
 
 Under [Decision 0047](../decisions/0047-streaming-markdown.md), the [frontend](frontend.md#streaming-a-reply) prints stable blocks while later text remains live. A paragraph can enter scrollback while a table below it is still growing. If [generation fails during the table](frontend.md#streaming-a-reply), the paragraph stays visible with an interruption notice. The session records only the successful response.
 
-The [transcript viewer](../research/terminal-rendering.md#what-stays-live) opens on the alternate screen. It lays out recorded entries on demand for search, navigation and expansion. Returning to the inline view shows new output without replaying earlier rows or executing tools again.
+Expansion ([decision 0088](../decisions/0088-in-place-expansion.md)) lays out recorded entries again on demand, in place, without executing tools. Collapsing again redraws the compact view.
 
 Compaction changes model context independently of session history. Session identity belongs to the runtime. Replacing the store does not guarantee that a new backend can open an [existing session](../decisions/0002-separate-context-and-storage.md).
 
@@ -176,7 +176,7 @@ The [layout proposal](../research/ui-layout.md) gives Rust control of the live t
 
 [Decision 0031](../decisions/0031-autocomplete-ranking.md) lets several extensions [contribute, filter or annotate suggestions](../research/composer.md#autocomplete-hooks). One Lua 5.4 extension orders the remaining suggestions. Mote supplies a default, so an issue plugin can return matches for `#42` without configuring ranking. Rust displays the menu and applies the original edit for the selected match.
 
-[Decision 0050](../decisions/0050-composer-menu-input.md) lets the selected editor handle a key using menu state or defer to Rust’s menu controls. A locally handled Escape cannot also interrupt the turn.
+[Decision 0050](../decisions/0050-composer-menu-input.md) lets the selected editor handle a key using menu state or defer to Rust’s menu controls. A locally handled Escape cannot also interrupt the turn. [Decision 0087](../decisions/0087-composer-editor-and-newline.md) adds newline and line-editing defaults, extended keyboard reporting and an external editor that takes the terminal while the session keeps running.
 
 ## Where Rust and Lua 5.4 fit
 

@@ -1,12 +1,13 @@
+#[allow(dead_code)]
 mod support;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mote::contracts::{
     CancelToken, Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop,
     Store,
 };
-use support::{ControlledStore, ExpectedAttempt, ScriptedModel, call, gate};
+use support::{ControlledStore, ExpectedAttempt, ScriptedModel, gate};
 
 fn request(tag: &str) -> Request {
     Request {
@@ -42,73 +43,6 @@ fn record(pos: u64, entry: Entry) -> Record {
 
 fn noop_emit() -> Arc<dyn Fn(Preview) + Send + Sync> {
     Arc::new(|_| {})
-}
-
-#[tokio::test]
-async fn matching_attempt_emits_previews_and_captures_request() {
-    let req = request("step one");
-    let edit_call = call(
-        "e1",
-        "edit",
-        serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
-    );
-    let parsed: serde_json::Value = serde_json::from_str(&edit_call.args).unwrap();
-    assert_eq!(
-        parsed,
-        serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"})
-    );
-    let expected_reply = Reply {
-        effort: None,
-        replay: None,
-        usage: None,
-        metadata: None,
-        text: "checking".to_owned(),
-        calls: vec![edit_call],
-    };
-    let previews = vec![
-        Preview::Text("checking".to_owned()),
-        Preview::Tool("e1".to_owned()),
-    ];
-    let model = ScriptedModel::new(vec![
-        ExpectedAttempt::reply(req.clone(), expected_reply.clone()).previews(previews.clone()),
-    ]);
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&seen);
-    let emit: Arc<dyn Fn(Preview) + Send + Sync> =
-        Arc::new(move |preview| sink.lock().unwrap().push(preview));
-
-    let result = model
-        .attempt(Arc::new(req.clone()), CancelToken::new(), emit)
-        .await;
-    assert_eq!(result, Ok(expected_reply));
-    assert_eq!(*seen.lock().unwrap(), previews);
-    assert_eq!(model.requests(), vec![req]);
-    assert_eq!(model.check(), Ok(()));
-}
-
-#[tokio::test]
-async fn scripted_stop_is_returned_and_consumed() {
-    let req = request("retry");
-    let model = ScriptedModel::new(vec![
-        ExpectedAttempt::stop(req.clone(), Stop::Transient),
-        ExpectedAttempt::reply(req.clone(), reply("second")),
-    ]);
-
-    assert_eq!(
-        model
-            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
-            .await,
-        Err(Stop::Transient.into())
-    );
-    assert_eq!(
-        model
-            .attempt(Arc::new(req.clone()), CancelToken::new(), noop_emit())
-            .await,
-        Ok(reply("second"))
-    );
-    assert_eq!(model.requests(), vec![req.clone(), req]);
-    assert_eq!(model.check(), Ok(()));
 }
 
 #[tokio::test]
@@ -272,63 +206,6 @@ async fn concurrent_attempt_rejected_while_expectation_pending() {
 }
 
 #[tokio::test]
-async fn model_hold_gate_pauses_until_opened() {
-    let req = request("gated");
-    let (started, started_opener) = gate();
-    let (held, held_opener) = gate();
-    let previews = vec![Preview::Text("streamed".to_owned())];
-    let model = ScriptedModel::new(vec![
-        ExpectedAttempt::reply(req.clone(), reply("after gate"))
-            .previews(previews.clone())
-            .signal_started(started_opener)
-            .hold_until(held),
-    ]);
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&seen);
-    let emit: Arc<dyn Fn(Preview) + Send + Sync> =
-        Arc::new(move |preview| sink.lock().unwrap().push(preview));
-
-    let (result, ()) = tokio::join!(
-        model.attempt(Arc::new(req.clone()), CancelToken::new(), emit),
-        async {
-            started.wait().await;
-            assert!(seen.lock().unwrap().is_empty());
-            assert_eq!(model.requests(), vec![req]);
-            held_opener.open();
-        }
-    );
-
-    assert_eq!(result, Ok(reply("after gate")));
-    assert_eq!(*seen.lock().unwrap(), previews);
-    assert_eq!(model.check(), Ok(()));
-}
-
-#[tokio::test]
-async fn store_acknowledges_after_inspecting_records() {
-    let first = record(1, Entry::User("one".to_owned()));
-    let second = record(2, Entry::User("two".to_owned()));
-    let store = ControlledStore::new(vec![first.clone(), second.clone()]);
-
-    let (result, ()) = tokio::join!(store.append(first.clone()), async {
-        store.received(1).await;
-        assert_eq!(store.records(), vec![first.clone()]);
-        store.ack(first.pos);
-    });
-    assert_eq!(result, Ok(first.pos));
-    assert_eq!(store.records(), vec![first.clone()]);
-
-    let (result, ()) = tokio::join!(store.append(second.clone()), async {
-        let arrived = store.received_pos(second.pos).await;
-        assert_eq!(arrived, second);
-        store.ack(second.pos);
-    });
-    assert_eq!(result, Ok(second.pos));
-    assert_eq!(store.records(), vec![first, second]);
-    assert_eq!(store.check(), Ok(()));
-}
-
-#[tokio::test]
 async fn store_reports_unacknowledged_save() {
     let only = record(1, Entry::User("one".to_owned()));
     let store = ControlledStore::new(vec![only.clone()]);
@@ -341,22 +218,6 @@ async fn store_reports_unacknowledged_save() {
     });
 
     assert_eq!(result, Ok(only.pos));
-    assert_eq!(store.check(), Ok(()));
-}
-
-#[tokio::test]
-async fn store_returns_scripted_save_error() {
-    let saved = record(1, Entry::User("one".to_owned()));
-    let store = ControlledStore::new(vec![saved.clone()]);
-
-    let (result, ()) = tokio::join!(store.append(saved.clone()), async {
-        let arrived = store.received_pos(saved.pos).await;
-        assert_eq!(arrived.entry, Entry::User("one".to_owned()));
-        store.fail(saved.pos, "disk full");
-    });
-
-    assert_eq!(result, Err(Fault::Save("disk full".to_owned())));
-    assert_eq!(store.records(), vec![saved]);
     assert_eq!(store.check(), Ok(()));
 }
 

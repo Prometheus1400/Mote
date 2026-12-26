@@ -319,3 +319,207 @@ async fn enter_accepts_an_active_argument_completion_instead_of_submitting() {
     assert_eq!(composer.draft(), "/deploy staging");
     assert!(!composer.menu().open);
 }
+
+fn press(composer: &mut Composer, key: &str) -> DefaultAction {
+    composer.apply_default_key(&KeyStroke::named(key, None))
+}
+
+fn at(draft: &str, cursor: usize) -> Composer {
+    let mut composer = Composer::new();
+    composer.load_draft(draft, cursor);
+    composer
+}
+
+#[test]
+fn backslash_enter_continues_the_line_in_one_undo_step() {
+    // Draft, cursor and the draft and cursor after Enter.
+    for (draft, cursor, after, cursor_after) in [
+        ("one\\", 4, "one\n", 4),
+        ("\\", 1, "\n", 1),
+        // The last of an odd run is unescaped.
+        ("one\\\\\\", 6, "one\\\\\n", 6),
+        // Mid-line, only the backslash before the cursor matters.
+        ("one\\two", 4, "one\ntwo", 4),
+        ("/steer go\\", 10, "/steer go\n", 10),
+    ] {
+        let mut composer = at(draft, cursor);
+        assert_eq!(press(&mut composer, "enter"), DefaultAction::Edited);
+        assert_eq!(composer.draft(), after, "{draft}");
+        assert_eq!(composer.cursor(), cursor_after, "{draft}");
+        press(&mut composer, "ctrl+-");
+        assert_eq!(composer.draft(), draft);
+        assert_eq!(composer.cursor(), cursor);
+        assert!(!composer.undo(), "{draft}: more than one undo step");
+    }
+}
+
+#[test]
+fn enter_submits_unless_an_unescaped_backslash_is_before_the_cursor() {
+    for (draft, cursor) in [
+        ("one", 3),
+        ("one\\\\", 5),
+        ("\\\\\\\\", 4),
+        ("one\\ ", 5),
+        ("one\\\n", 5),
+        ("one\\two", 7),
+        ("one\\", 3),
+        ("\\one", 0),
+    ] {
+        let mut composer = at(draft, cursor);
+        assert_eq!(press(&mut composer, "enter"), DefaultAction::Submit);
+        assert_eq!(composer.draft(), draft);
+    }
+    // A selection is not a continuation, wherever its head is.
+    let mut composer = at("one\\", 4);
+    composer.set_selection(0, 4);
+    assert_eq!(press(&mut composer, "enter"), DefaultAction::Submit);
+    assert_eq!(composer.draft(), "one\\");
+    // Follow-up submission is explicit.
+    assert_eq!(
+        press(&mut at("one\\", 4), "alt+enter"),
+        DefaultAction::Submit
+    );
+}
+
+#[test]
+fn pasted_backslashes_and_newlines_stay_literal() {
+    let mut composer = Composer::new();
+    let paste = KeyStroke::named("paste", Some("make \\\n  all\\".to_string()));
+    composer.apply_default_key(&paste);
+    assert_eq!(composer.draft(), "make \\\n  all\\");
+}
+
+#[test]
+fn shift_enter_joins_the_typing_run() {
+    let mut composer = Composer::new();
+    composer.apply_default_key(&KeyStroke::character('a'));
+    assert_eq!(press(&mut composer, "shift+enter"), DefaultAction::Edited);
+    composer.apply_default_key(&KeyStroke::character('b'));
+    assert_eq!(composer.draft(), "a\nb");
+    press(&mut composer, "ctrl+_");
+    assert_eq!(composer.draft(), "");
+
+    let mut composer = at("replace me", 0);
+    composer.set_selection(0, 10);
+    press(&mut composer, "shift+enter");
+    assert_eq!(composer.draft(), "\n");
+}
+
+#[tokio::test]
+async fn menu_and_selected_editor_take_enter_before_the_continuation() {
+    let ctx = RouteContext::composer();
+    let enter = KeyStroke::named("enter", None);
+    let mut composer = at("@src\\", 5);
+    composer.set_suggestions(vec![Suggestion::new("src\\lib.rs", "files")], true);
+    assert_eq!(
+        composer.route_key(&empty_host().await, &enter, &ctx).await,
+        RouteOutcome::MenuHandled(MenuAction::Accept)
+    );
+    // An open menu without a selected match defers.
+    let mut composer = at("@src\\", 5);
+    composer.set_suggestions(vec![Suggestion::new("src\\lib.rs", "files")], false);
+    assert_eq!(
+        composer.route_key(&empty_host().await, &enter, &ctx).await,
+        RouteOutcome::DefaultEdited
+    );
+    assert_eq!(composer.draft(), "@src\n");
+
+    let source = r#"return { setup = function()
+        mote.register_editor(function(ctx)
+            if ctx.key == "enter" then return { handled = true, submit = true } end
+            return { handled = false }
+        end)
+    end }"#;
+    let editor = host::load_with_home(None, vec![("editor".into(), source.into())], None)
+        .await
+        .expect("editor fixture loads");
+    let mut composer = at("one\\", 4);
+    assert_eq!(
+        composer.route_key(&editor, &enter, &ctx).await,
+        RouteOutcome::Submit
+    );
+    assert_eq!(composer.draft(), "one\\");
+}
+
+#[test]
+fn word_and_line_keys_move_by_grapheme() {
+    // `foo_1`, `.`, `bär`, a thumbs-up with a skin tone, then `two`.
+    let draft = "foo_1.bär 👍🏽 two\nend";
+    for (key, stops) in [
+        ("alt+left", vec![17, 13, 10, 6, 5, 0, 0]),
+        ("alt+right", vec![5, 6, 9, 12, 16, 20, 20]),
+    ] {
+        let start = if key == "alt+left" { 20 } else { 0 };
+        let mut composer = at(draft, start);
+        for stop in stops {
+            assert_eq!(press(&mut composer, key), DefaultAction::Edited);
+            assert_eq!(composer.cursor(), stop, "{key}");
+        }
+    }
+    for (key, from, to) in [
+        ("ctrl+left", 20, 17),
+        ("alt+b", 20, 17),
+        ("ctrl+right", 0, 5),
+        ("alt+f", 0, 5),
+        ("ctrl+a", 19, 17),
+        ("ctrl+e", 2, 16),
+    ] {
+        let mut composer = at(draft, from);
+        assert_eq!(press(&mut composer, key), DefaultAction::Edited);
+        assert_eq!(composer.cursor(), to, "{key}");
+        assert_eq!(composer.draft(), draft);
+    }
+}
+
+#[test]
+fn kill_keys_delete_words_and_lines_for_yank() {
+    for (key, draft, cursor, after, killed) in [
+        ("ctrl+w", "one two  ", 9, "one ", "two  "),
+        ("alt+backspace", "a.b", 3, "a.", "b"),
+        ("ctrl+backspace", "hi 👍🏽", 5, "hi ", "👍🏽"),
+        ("alt+d", "one two", 3, "one", " two"),
+        ("alt+delete", "one two", 0, " two", "one"),
+        ("ctrl+delete", "👍🏽 x", 0, " x", "👍🏽"),
+        ("ctrl+u", "one\ntwo", 6, "one\no", "tw"),
+        ("ctrl+k", "one\ntwo", 1, "o\ntwo", "ne"),
+        // At a line edge every one of them joins the lines, no more.
+        ("ctrl+w", "one\ntwo", 4, "onetwo", "\n"),
+        ("ctrl+u", "one\ntwo", 4, "onetwo", "\n"),
+        ("alt+d", "one\ntwo", 3, "onetwo", "\n"),
+        ("ctrl+k", "one\ntwo", 3, "onetwo", "\n"),
+    ] {
+        let mut composer = at(draft, cursor);
+        assert_eq!(press(&mut composer, key), DefaultAction::Edited);
+        assert_eq!(composer.draft(), after, "{key}: {draft:?}");
+        composer.load_draft("", 0);
+        press(&mut composer, "ctrl+y");
+        assert_eq!(composer.draft(), killed, "{key}: {draft:?}");
+    }
+    // Deleting nothing keeps the last kill; a selection wins over motion.
+    let mut composer = at("one two", 7);
+    composer.set_selection(0, 3);
+    press(&mut composer, "ctrl+w");
+    assert_eq!(composer.draft(), " two");
+    press(&mut composer, "ctrl+u");
+    press(&mut composer, "ctrl+y");
+    assert_eq!(composer.draft(), "one two");
+    press(&mut composer, "ctrl+-");
+    assert_eq!(composer.draft(), " two");
+    press(&mut composer, "ctrl+7");
+    assert_eq!(composer.draft(), "one two");
+}
+
+#[test]
+fn replacing_the_draft_is_one_undo_step() {
+    let mut composer = Composer::new();
+    composer.apply_default_key(&KeyStroke::character('a'));
+    assert!(composer.replace_draft("x\r\ny"));
+    assert_eq!((composer.draft(), composer.cursor()), ("x\ny", 3));
+    composer.undo();
+    assert_eq!(composer.draft(), "a");
+    // Nothing to undo when the text comes back unchanged.
+    let depth = composer.undo_depth();
+    composer.set_cursor(0);
+    assert!(!composer.replace_draft("a"));
+    assert_eq!((composer.cursor(), composer.undo_depth()), (1, depth));
+}

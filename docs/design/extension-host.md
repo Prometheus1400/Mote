@@ -67,7 +67,7 @@ Without `--init`, the CLI loads the config root's `init.lua` when present. A mis
 | Bundled extensions and their helpers | Read the source embedded in the executable. | Read the repository’s `.lua` files. |
 | User configuration and extensions | Read the configured files from disk. | Read the configured files from disk. |
 
-For example, edit the bundled queue preview and run `/reload` while idle. The development build picks up the edit. A release build reloads its embedded copy and reads any user changes from disk.
+For example, edit the queue preview in `plugins/ui/status/` and run `/reload` while idle. It is opt-in, so name `mote.ui.status` in `init.lua` first ([0086](../decisions/0086-required-components-and-plugins.md)). The development build picks up the edit. A release build reloads its embedded copy and reads any user changes from disk.
 
 ## How extensions enter the loaded set
 

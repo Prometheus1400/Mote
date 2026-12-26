@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-20
 Decision maker: Kaleb
 
+Partly superseded by [0086](0086-required-components-and-plugins.md): a fresh start loads Required and Default entries. OptIn entries, including the quiet preset, start only when `init.lua` names them.
+
 ## Context
 
 A user creates `init.luau` to add a shortcut or load a Vim extension. If that file took ownership of the entire extension list, the user would also have to configure the session store, context manager and other defaults just to keep working. The [startup comparison](../research/bundled-defaults.md) weighs that control against ease of customization.

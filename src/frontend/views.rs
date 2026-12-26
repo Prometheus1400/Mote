@@ -57,13 +57,15 @@ use super::clock::Clock;
 use super::composer::{
     ShortcutResolution, ViewFocus, resolve_global_shortcut, resolve_local_shortcut,
 };
-use super::render::{render_call, render_call_styled, wrap_line};
+use super::native;
+use super::render::{render_call, wrap_line};
+use super::spacing::DEFAULT_GAP;
 use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
 use super::tool_presentation::{
     PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
-    ToolStyleCache, render_timed_tool_group,
+    ToolStyleCache, render_timed_tool_group, tools_hook_registered,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
@@ -146,6 +148,9 @@ impl FocusOwner {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewFrameInput {
     pub width: usize,
+    /// Blank rows between blocks and inside a native tool group, from the
+    /// configured transcript style.
+    pub gap: usize,
     /// Row cap per view; `None` = unbounded (inside the live area the
     /// loop may still drop older rows to fit the terminal height).
     pub max_height: Option<usize>,
@@ -159,6 +164,7 @@ impl ViewFrameInput {
     pub fn new(width: usize) -> ViewFrameInput {
         ViewFrameInput {
             width: width.max(1),
+            gap: DEFAULT_GAP,
             max_height: None,
             theme: String::new(),
             data: BTreeMap::new(),
@@ -307,85 +313,42 @@ impl ToolGroup {
         self.calls.iter().map(|call| &call.call).collect()
     }
 
-    /// Wrapped lines for this group at `width` (header when grouped).
+    /// Wrapped plain lines for this group at `width`, in the native look.
     pub fn rows(&self, width: usize) -> Vec<String> {
-        let width = width.max(1);
-        let mut logical: Vec<String> = Vec::new();
-        if self.calls.len() > 1 {
-            logical.push(format!("⚙ {} tool calls", self.calls.len()));
-        }
-        for entry in &self.calls {
-            logical.push(render_call(&entry.call));
-            let activity_ids: BTreeSet<&str> = entry
-                .children
-                .iter()
-                .map(|child| child.id.as_str())
-                .collect();
-            for child in &entry.children {
-                logical.push(format!("  {}", render_call(child)));
-            }
-            if let Some(outcome) = &entry.call.outcome {
-                for record in &outcome.children {
-                    if !activity_ids.contains(record.id.as_str()) {
-                        logical.push(format!(
-                            "  ↳ {} · {} · {:?}",
-                            record.id, record.name, record.status
-                        ));
-                    }
-                }
-            }
-        }
-        logical
+        self.styled_rows(width)
             .iter()
-            .flat_map(|line| wrap_line(line, width))
+            .map(StyledLine::plain_text)
             .collect()
     }
 
-    /// Structured counterpart of [`Self::rows`].
+    /// Structured counterpart of [`Self::rows`]: the native group look.
     pub fn styled_rows(&self, width: usize) -> Vec<StyledLine> {
-        let width = width.max(1);
-        let mut logical: Vec<StyledLine> = Vec::new();
-        if self.calls.len() > 1 {
-            logical.push(StyledLine::new(vec![Span::new(
-                format!("⚙ {} tool calls", self.calls.len()),
-                Token::new(tokens::ACCENT),
-            )]));
-        }
-        for entry in &self.calls {
-            logical.push(render_call_styled(&entry.call));
-            let activity_ids: BTreeSet<&str> = entry
-                .children
-                .iter()
-                .map(|child| child.id.as_str())
-                .collect();
-            for child in &entry.children {
-                let mut line =
-                    StyledLine::new(vec![Span::new("  ", Token::new(tokens::TEXT_MUTED))]);
-                line.spans.extend(render_call_styled(child).spans);
-                logical.push(line);
-            }
-            if let Some(outcome) = &entry.call.outcome {
-                for record in &outcome.children {
-                    if !activity_ids.contains(record.id.as_str()) {
-                        logical.push(StyledLine::new(vec![Span::new(
-                            format!("  ↳ {} · {} · {:?}", record.id, record.name, record.status),
-                            Token::new(tokens::TEXT_MUTED),
-                        )]));
-                    }
-                }
-            }
-        }
-        logical
+        self.styled_rows_with_gap(width, DEFAULT_GAP)
+    }
+
+    /// Structured rows with the configured gap inside the group.
+    pub fn styled_rows_with_gap(&self, width: usize, gap: usize) -> Vec<StyledLine> {
+        self.styled_rows_in_mode(width, gap, false)
+    }
+
+    /// Native rows in the transcript's current mode (Ctrl+O).
+    pub fn styled_rows_in_mode(&self, width: usize, gap: usize, expanded: bool) -> Vec<StyledLine> {
+        let presentations: Vec<ToolPresentation> = self
+            .calls
             .iter()
-            .flat_map(|line| wrap_styled_line(line, width))
-            .collect()
+            .map(|entry| entry.presentation.clone())
+            .collect();
+        native::render_tool_group_with_gap(
+            &presentations,
+            &HashMap::new(),
+            width.max(1),
+            expanded,
+            gap,
+        )
     }
 }
 
 struct OpenGroup {
-    /// Render a leading separator when visible assistant prose precedes
-    /// this group in the live transcript.
-    preceded_by_prose: bool,
     /// Every activity in arrival order, children included.
     calls: Vec<CallActivity>,
     /// Accepted assistant calls by ID (recorded arguments only).
@@ -403,9 +366,8 @@ struct OpenGroup {
 }
 
 impl OpenGroup {
-    fn new(preceded_by_prose: bool) -> OpenGroup {
+    fn new() -> OpenGroup {
         OpenGroup {
-            preceded_by_prose,
             calls: Vec::new(),
             accepted_calls: HashMap::new(),
             outcomes: HashMap::new(),
@@ -578,8 +540,9 @@ impl OpenGroup {
         self.snapshot(false).rows(width)
     }
 
-    fn styled_rows(&self, width: usize) -> Vec<StyledLine> {
-        self.snapshot(false).styled_rows(width)
+    fn styled_rows(&self, width: usize, gap: usize, expanded: bool) -> Vec<StyledLine> {
+        self.snapshot(false)
+            .styled_rows_in_mode(width, gap, expanded)
     }
 
     async fn render_styled(
@@ -587,24 +550,64 @@ impl OpenGroup {
         loaded: &Loaded,
         cache: &mut ToolStyleCache,
         width: usize,
+        gap: usize,
+        expanded: bool,
     ) -> Vec<StyledLine> {
         let width = width.max(1);
         let snapshot = self.snapshot(false);
+        // Expanded calls with a registered detail renderer show that
+        // renderer's full detail, as replayed rows do.
+        if expanded
+            && snapshot.calls.iter().any(|entry| {
+                !loaded
+                    .tool_detail_components(&entry.presentation.name)
+                    .is_empty()
+            })
+        {
+            let mut rows = Vec::new();
+            for entry in &snapshot.calls {
+                rows.extend(
+                    cache
+                        .render_tool_mode(
+                            loaded,
+                            &entry.presentation,
+                            ToolDetailLevel::Full,
+                            width,
+                            &PresentationLimits::default(),
+                            false,
+                        )
+                        .await,
+                );
+            }
+            return rows;
+        }
         let calls: Vec<&ToolPresentation> = snapshot
             .calls
             .iter()
             .map(|entry| &entry.presentation)
             .collect();
-        if let Some(lines) = render_timed_tool_group(
-            loaded,
-            &calls,
-            width,
-            &self.elapsed_ms,
-            self.preceded_by_prose,
-        )
-        .await
+        if let Some(lines) =
+            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await
         {
             return lines;
+        }
+        if !tools_hook_registered(loaded) {
+            let presentations: Vec<ToolPresentation> = snapshot
+                .calls
+                .iter()
+                .map(|entry| {
+                    entry
+                        .presentation
+                        .with_display(loaded.tool_display(&entry.presentation.name))
+                })
+                .collect();
+            return native::render_tool_group_with_gap(
+                &presentations,
+                &self.elapsed_ms,
+                width,
+                expanded,
+                gap,
+            );
         }
         let mut out = Vec::new();
         if snapshot.calls.len() > 1 {
@@ -640,24 +643,35 @@ impl OpenGroup {
 #[derive(Default)]
 pub struct ToolGroupTracker {
     width: usize,
+    gap: usize,
     open: Option<OpenGroup>,
     closed: Vec<OpenGroup>,
     style_cache: ToolStyleCache,
     cached_open: Option<Vec<StyledLine>>,
     clock: Option<Arc<dyn Clock>>,
-    preceding_prose: bool,
+    /// Ctrl+O: the open group renders with full detail.
+    expanded: bool,
 }
 
 impl ToolGroupTracker {
     pub fn new(width: usize) -> ToolGroupTracker {
         ToolGroupTracker {
             width: width.max(1),
+            gap: DEFAULT_GAP,
             open: None,
             closed: Vec::new(),
             style_cache: ToolStyleCache::default(),
             cached_open: None,
             clock: None,
-            preceding_prose: false,
+            expanded: false,
+        }
+    }
+
+    /// Follow the transcript's mode: a change re-renders the open group.
+    pub fn set_expanded(&mut self, expanded: bool) {
+        if self.expanded != expanded {
+            self.expanded = expanded;
+            self.reset_style_cache();
         }
     }
 
@@ -675,6 +689,14 @@ impl ToolGroupTracker {
         }
     }
 
+    /// Blank rows inside a native group, from the configured transcript gap.
+    pub fn set_gap(&mut self, gap: usize) {
+        if self.gap != gap {
+            self.gap = gap;
+            self.cached_open = None;
+        }
+    }
+
     /// Drop hook-derived header and live caches while retaining active
     /// recorded calls and groups. Call after swapping or reloading the host.
     pub fn reset_style_cache(&mut self) {
@@ -687,9 +709,8 @@ impl ToolGroupTracker {
     /// separately — use [`Self::on_separate_call`] for that).
     pub fn on_call(&mut self, call: CallActivity) -> Vec<String> {
         let now = self.clock.as_ref().map(|clock| clock.now());
-        let preceded_by_prose = self.preceding_prose;
         self.open
-            .get_or_insert_with(|| OpenGroup::new(preceded_by_prose))
+            .get_or_insert_with(OpenGroup::new)
             .upsert_live(call, now);
         self.cached_open = None;
         Vec::new()
@@ -705,7 +726,7 @@ impl ToolGroupTracker {
         if calls.is_empty() {
             return;
         }
-        let open = self.open.get_or_insert_with(|| OpenGroup::new(false));
+        let open = self.open.get_or_insert_with(OpenGroup::new);
         for call in calls {
             open.upsert_seeded(call.clone());
         }
@@ -720,7 +741,6 @@ impl ToolGroupTracker {
         let now = self.clock.as_ref().map(|clock| clock.now());
         match &record.entry {
             Entry::User(_) => {
-                self.preceding_prose = false;
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
@@ -731,19 +751,8 @@ impl ToolGroupTracker {
                 changed
             }
             Entry::Assistant(reply) if !reply.calls.is_empty() => {
-                let visible_text = !reply.text.trim().is_empty();
-                let preceded_by_prose = self.preceding_prose || visible_text;
-                let open = self
-                    .open
-                    .get_or_insert_with(|| OpenGroup::new(preceded_by_prose));
-                let mut changed = open.feed_record(record, now);
-                if visible_text && !open.preceded_by_prose {
-                    open.preceded_by_prose = true;
-                    changed = true;
-                }
-                if visible_text {
-                    self.preceding_prose = true;
-                }
+                let open = self.open.get_or_insert_with(OpenGroup::new);
+                let changed = open.feed_record(record, now);
                 if changed {
                     self.cached_open = None;
                 }
@@ -777,7 +786,13 @@ impl ToolGroupTracker {
         }
         let open = self.open.as_ref().expect("checked open above");
         let rows = open
-            .render_styled(loaded, &mut self.style_cache, self.width)
+            .render_styled(
+                loaded,
+                &mut self.style_cache,
+                self.width,
+                self.gap,
+                self.expanded,
+            )
             .await;
         self.cached_open = Some(rows);
     }
@@ -792,12 +807,10 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        self.preceding_prose = true;
         self.close_open_loaded(loaded).await
     }
 
     pub async fn on_turn_end_styled_loaded(&mut self, loaded: &Loaded) -> Vec<StyledLine> {
-        self.preceding_prose = false;
         self.close_open_loaded(loaded).await
     }
 
@@ -839,7 +852,6 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        self.preceding_prose = true;
         self.close_open()
     }
 
@@ -847,17 +859,14 @@ impl ToolGroupTracker {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        self.preceding_prose = true;
         self.close_open_styled()
     }
 
     pub fn on_turn_end(&mut self) -> Vec<String> {
-        self.preceding_prose = false;
         self.close_open()
     }
 
     pub fn on_turn_end_styled(&mut self) -> Vec<StyledLine> {
-        self.preceding_prose = false;
         self.close_open_styled()
     }
 
@@ -876,7 +885,8 @@ impl ToolGroupTracker {
         let cached = self.cached_open.take();
         match self.open.take() {
             Some(group) if !group.calls.is_empty() => {
-                let rows = cached.unwrap_or_else(|| group.styled_rows(self.width));
+                let rows = cached
+                    .unwrap_or_else(|| group.styled_rows(self.width, self.gap, self.expanded));
                 self.closed.push(group);
                 rows
             }
@@ -893,7 +903,13 @@ impl ToolGroupTracker {
             return Vec::new();
         }
         let rows = group
-            .render_styled(loaded, &mut self.style_cache, self.width)
+            .render_styled(
+                loaded,
+                &mut self.style_cache,
+                self.width,
+                self.gap,
+                self.expanded,
+            )
             .await;
         let call_ids = group.calls.iter().map(|call| call.id.clone());
         self.style_cache.discard_calls(call_ids);
@@ -914,7 +930,7 @@ impl ToolGroupTracker {
         }
         self.open
             .as_ref()
-            .map(|group| group.styled_rows(self.width))
+            .map(|group| group.styled_rows(self.width, self.gap, self.expanded))
             .unwrap_or_default()
     }
 
@@ -1765,6 +1781,7 @@ impl ViewManager {
     /// and returns live rows for the real frontend.
     pub async fn update(&mut self, loaded: &Loaded, input: &ViewFrameInput) -> ViewFrame {
         self.tools.set_width(input.width);
+        self.tools.set_gap(input.gap);
         self.tools.refresh_style(loaded).await;
         self.sync_registrations(&loaded.view_registrations());
         let forced: BTreeSet<ViewKey> = loaded
@@ -2132,6 +2149,12 @@ impl ViewManager {
 
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
         self.tools.set_clock(clock);
+    }
+
+    /// Ctrl+O: the open tool group and later live output follow the mode.
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.tools.set_expanded(expanded);
+        self.invalidate_all();
     }
 
     /// Retain active calls/groups but discard hook headers for a changed host.
@@ -2707,8 +2730,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_cycles_exactly_once_through_the_global_action_path() {
-        let source = include_str!("../../bundled/effort/cycle.lua");
-        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
+        let source = include_str!("../../plugins/effort/init.lua");
+        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
             .await
             .unwrap();
         let fake = Arc::new(FakeEffort {
@@ -2731,7 +2754,7 @@ mod tests {
             .filter(|action| action.shortcut.as_deref() == Some("shift+tab"))
             .collect();
         assert_eq!(shift_tab.len(), 1, "one bundled Shift+Tab binding");
-        assert_eq!(shift_tab[0].owner, "bundled.effort");
+        assert_eq!(shift_tab[0].owner, "mote.keys.effort");
         assert_eq!(shift_tab[0].scope, ActionScope::Global);
 
         let manager = ViewManager::new();
@@ -2750,8 +2773,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_explains_a_fixed_route_and_changes_nothing() {
-        let source = include_str!("../../bundled/effort/cycle.lua");
-        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
+        let source = include_str!("../../plugins/effort/init.lua");
+        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
             .await
             .unwrap();
         struct Fixed;
@@ -2836,7 +2859,10 @@ mod tests {
         assert!(manager.on_tool_call(second).is_empty());
         assert!(manager.on_tool_call(child).is_empty());
         let live = manager.tool_live_rows();
-        assert!(live[0].contains("2 tool calls"), "{live:?}");
+        assert!(
+            !live.iter().any(|r| r.contains("tool calls")),
+            "native look has no group header: {live:?}"
+        );
         assert!(live.iter().any(|r| r.contains("read")), "{live:?}");
         assert!(
             live.iter().any(|r| r.contains("grep")),
@@ -2850,7 +2876,7 @@ mod tests {
         // Visible text closes before the text: returned rows are the
         // single committed summary, live group is gone.
         let committed = manager.on_assistant_text("Here is the explanation.");
-        assert!(committed[0].contains("2 tool calls"), "{committed:?}");
+        assert!(committed[0].contains(" • read"), "{committed:?}");
         assert!(committed.iter().any(|r| r.contains("read")));
         assert!(manager.tool_live_rows().is_empty());
         let groups = manager.tool_groups();
@@ -2885,8 +2911,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_status_widget_renders_spinner_and_queue_from_data() {
-        let source = include_str!("../../bundled/ui/status.lua");
-        let loaded = load(None, vec![("bundled.status".into(), source.to_string())])
+        let source = include_str!("../../plugins/ui/status/init.lua");
+        let loaded = load(None, vec![("mote.ui.status".into(), source.to_string())])
             .await
             .unwrap();
         let registrations = loaded.view_registrations();
@@ -2894,14 +2920,14 @@ mod tests {
         assert!(
             registrations
                 .iter()
-                .all(|r| r.owner == "bundled.status" && r.area == "above-composer")
+                .all(|r| r.owner == "mote.ui.status" && r.area == "above-composer")
         );
         assert!(registrations.iter().any(|r| r.view_id == "spinner"));
         assert!(registrations.iter().any(|r| r.view_id == "queue"));
 
         let mut manager = ViewManager::new();
-        let spinner = key("bundled.status", "spinner");
-        let queue = key("bundled.status", "queue");
+        let spinner = key("mote.ui.status", "spinner");
+        let queue = key("mote.ui.status", "queue");
         let inp = input(80)
             .with_data(
                 spinner.clone(),
@@ -3092,7 +3118,7 @@ mod tests {
             outcome: None,
         });
         let rows = tracker.drain_live_rows_styled(&fallback).await;
-        assert_eq!(rows[0].plain_text(), "read");
+        assert_eq!(rows[0].plain_text(), " · read");
     }
 
     #[tokio::test]
@@ -3134,14 +3160,14 @@ mod tests {
         };
 
         let rows = tracker.drain_live_rows_styled(&loaded).await;
-        assert_eq!(rows[0].plain_text(), "read src/a.rs");
+        assert_eq!(rows[0].plain_text(), " · read src/a.rs");
         let first = snapshots(&tracker);
         assert_eq!(first, 1);
 
         for _ in 0..4 {
             assert_eq!(
                 tracker.drain_live_rows_styled(&loaded).await[0].plain_text(),
-                "read src/a.rs"
+                " · read src/a.rs"
             );
         }
         assert_eq!(
@@ -3209,8 +3235,9 @@ mod tests {
         assert_eq!(activity.state, CallState::Settled);
         assert_eq!(activity.outcome.as_ref().unwrap().status, Status::Cancelled);
         let rows = tracker.live_rows();
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(rows[0].contains("skipped"), "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].contains("cancelled"), "{rows:?}");
+        assert!(rows[1].contains("skipped"), "{rows:?}");
 
         let mut tracker = ToolGroupTracker::new(80);
         tracker.on_call(CallActivity {
@@ -3232,7 +3259,7 @@ mod tests {
             tracker
                 .live_rows()
                 .iter()
-                .filter(|row| row.contains("done"))
+                .filter(|row| row.contains("read"))
                 .count(),
             1
         );

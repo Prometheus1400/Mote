@@ -105,7 +105,19 @@ return function(mote, options, helpers)
         local out, seen = {}, {}
         for _, call in ipairs(calls) do
             local spans
-            if kind == "shell" and type(call.command_spans) == "table" and #call.command_spans > 0 then
+            local loose = call.kind == "generic" or call.kind == "mcp" or string.sub(call.name or "", 1, 5) == "mcp__"
+            if loose then
+                -- Unknown and MCP tools: identifying argument, then the
+                -- summary, then the remaining arguments. Details are dropped
+                -- from the end when the row is tight, so `arguments` goes first.
+                for _, piece in ipairs({
+                    { text = helpers.one_line(call.argument or ""), token = "tool.argument" },
+                    { text = helpers.one_line(call.summary or ""), token = "text.secondary" },
+                    { text = helpers.one_line(call.arguments or ""), token = "text.muted" },
+                }) do
+                    if piece.text ~= "" then out[#out + 1] = { helpers.sp(piece.text, piece.token) } end
+                end
+            elseif kind == "shell" and type(call.command_spans) == "table" and #call.command_spans > 0 then
                 spans = mote.ui.split_span_lines(call.command_spans)[1]
             elseif kind == "codemode" and type(call.code_spans) == "table" and #call.code_spans > 0 then
                 for _, row in ipairs(mote.ui.split_span_lines(call.code_spans)) do
@@ -114,11 +126,13 @@ return function(mote, options, helpers)
                     if helpers.one_line(plain) ~= "" then spans = row; break end
                 end
             end
-            if not spans or #spans == 0 then
+            if loose then
+                spans = nil
+            elseif not spans or #spans == 0 then
                 local text = helpers.one_line(call.summary or call.argument or (kind == "shell" and call.command) or (kind == "codemode" and call.code) or "")
                 if text ~= "" then spans = { helpers.sp(text, "text.secondary") } end
             end
-            if spans and #spans > 0 then
+            if spans and #spans > 0 and not loose then
                 local key = ""
                 for _, span in ipairs(spans) do key = key .. (span.text or "") end
                 key = mote.ui.strip_ansi(key)
@@ -227,6 +241,16 @@ return function(mote, options, helpers)
         local summary, parts = model(calls), {}
         for _, group in ipairs(summary.groups) do
             local part = chip(group, policy_for)
+            local only = group.calls[1]
+            if #group.calls == 1 and only ~= nil and (only.kind == "generic" or only.kind == "mcp") then
+                -- One unknown or MCP call: its identifying argument, then the
+                -- rest. A row that is too wide falls back to the expanded form,
+                -- which drops `arguments` first.
+                local argument = helpers.one_line(only.argument or "")
+                if argument ~= "" then part[#part + 1] = helpers.sp(" " .. argument, "tool.argument") end
+                local rest = helpers.one_line(only.arguments or "")
+                if rest ~= "" then part[#part + 1] = helpers.sp(" " .. rest, "text.muted", helpers.dim) end
+            end
             if group.kind == "read" then
                 local names, seen = {}, {}
                 for _, call in ipairs(group.calls) do

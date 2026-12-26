@@ -29,12 +29,11 @@ use mote::terminal::frontend::tool_presentation::{
 use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -877,7 +876,13 @@ fn mcp_preserves_qualified_identity_and_bounds_result_excerpt() {
         ..PresentationLimits::default()
     });
     assert_eq!(context.name, "docs__search");
-    assert_eq!(context.argument, "docs/search");
+    assert_eq!(context.label, "search");
+    assert_eq!(context.argument, "tool presentation");
+    assert!(
+        !header_json(&context)
+            .to_string()
+            .contains("secret-must-not")
+    );
     assert_eq!(context.summary, "first result");
     assert!(!context.nested);
 
@@ -1023,7 +1028,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
 }
 
 #[test]
-fn header_context_contains_exactly_five_bounded_display_fields() {
+fn header_context_contains_exactly_six_bounded_display_fields() {
     let long_path = format!("src/{}/file.rs", "segment".repeat(30));
     let call = Call {
         id: "ctx-1".into(),
@@ -1040,6 +1045,7 @@ fn header_context_contains_exactly_five_bounded_display_fields() {
         header_json(&context),
         json!({
             "name": "read",
+            "label": "read",
             "status": "running",
             "argument": "src/segme…",
             "summary": "",
@@ -1048,8 +1054,8 @@ fn header_context_contains_exactly_five_bounded_display_fields() {
     );
     let object = header_json(&context);
     let keys: Vec<_> = object.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys.len(), 5);
-    for key in ["name", "status", "argument", "summary", "nested"] {
+    assert_eq!(keys.len(), 6);
+    for key in ["name", "label", "status", "argument", "summary", "nested"] {
         assert!(object.get(key).is_some(), "missing {key}");
     }
     assert!(!object.to_string().contains("not-for-context"));
@@ -1528,13 +1534,13 @@ async fn switching_to_a_host_without_ui_hooks_clears_cached_styled_headers() {
         "bundled group accent marks the summary: {styled_rows:?}"
     );
     let plain_rows = tracker.drain_live_rows_styled(&plain).await;
-    assert_eq!(plain_rows[0].plain_text(), "read src/a.rs");
+    assert_eq!(plain_rows[0].plain_text(), " · read src/a.rs");
     assert!(!plain_rows[0].plain_text().contains('⠹'));
     assert_eq!(tracker.groups()[0].calls[0].call.id, "plain-1");
 }
 
 #[tokio::test]
-async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes() {
+async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcomes() {
     let loaded = load_tools_ui(None).await;
     let read_body = (1..=80)
         .map(|number| format!("recorded read line {number}\n"))
@@ -1666,7 +1672,7 @@ async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes
     assert!(joined.contains("recorded read line 80"), "{joined}");
     assert!(joined.contains("recorded read line 1"), "{joined}");
     assert!(
-        joined.contains("1 -old") && joined.contains("1 +new"),
+        joined.contains("1 - old") && joined.contains("1 + new"),
         "{joined}"
     );
     assert!(joined.contains("+written body"), "{joined}");
@@ -1677,10 +1683,10 @@ async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes
     assert!(joined.contains("recorded generic result"), "{joined}");
     assert!(text.concat().contains(&shell_body), "{joined}");
     assert!(
-        joined.contains("shell-child") && joined.contains("shell-child · grep · error"),
+        joined.contains("shell-child") && joined.contains("× grep shell-child  failed"),
         "{joined}"
     );
-    assert!(joined.contains("ghost · error"), "{joined}");
+    assert!(joined.contains("× tool"), "{joined}");
     assert!(joined.contains("ghost recorded output"), "{joined}");
     assert!(
         joined.contains("one.rs") && joined.contains("two.rs"),
@@ -1690,7 +1696,7 @@ async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes
 
     let removed = rows
         .iter()
-        .find(|line| line.plain_text() == "1 -old")
+        .find(|line| line.plain_text() == "1 - old")
         .expect("history keeps structured diff rows");
     assert_eq!(
         removed.background.as_ref().unwrap().as_str(),
@@ -1698,7 +1704,7 @@ async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes
     );
     let added = rows
         .iter()
-        .find(|line| line.plain_text() == "1 +new")
+        .find(|line| line.plain_text() == "1 + new")
         .expect("history keeps structured additions");
     assert_eq!(
         added.background.as_ref().unwrap().as_str(),
@@ -1706,9 +1712,9 @@ async fn history_viewer_keeps_full_recorded_details_children_and_orphan_outcomes
     );
     let child = rows
         .iter()
-        .find(|line| line.plain_text() == "  ↳ shell-child · grep · error")
-        .expect("full viewer keeps child identity");
-    assert_eq!(child.spans[0].token.as_str(), tokens::TOOL_ERROR);
+        .find(|line| line.plain_text() == "   × grep shell-child  failed")
+        .expect("expanded history keeps child identity");
+    assert_eq!(child.spans[1].token.as_str(), tokens::TOOL_ERROR);
 }
 
 #[tokio::test]
@@ -1739,7 +1745,7 @@ async fn ui_bridge_forwarders_and_host_switch_reset_keep_active_tool_groups() {
 }
 
 #[tokio::test]
-async fn history_viewer_pairs_inside_page_and_keeps_boundary_split_readable() {
+async fn expanded_history_pairs_inside_page_and_keeps_boundary_split_readable() {
     let loaded = load_tools_ui(None).await;
     let style = MarkdownStyle::default();
     let prefixes = MessagePrefixes::default();
@@ -1777,11 +1783,11 @@ async fn history_viewer_pairs_inside_page_and_keeps_boundary_split_readable() {
         "a page-bounded call without an outcome still shows recorded arguments: {call_rows:?}"
     );
     assert!(
-        call_rows.iter().any(|row| row.contains("1 -before")),
+        call_rows.iter().any(|row| row.contains("1 - before")),
         "{call_rows:?}"
     );
     assert!(
-        call_rows.iter().any(|row| row.contains("1 +after")),
+        call_rows.iter().any(|row| row.contains("1 + after")),
         "{call_rows:?}"
     );
 
@@ -1800,9 +1806,7 @@ async fn history_viewer_pairs_inside_page_and_keeps_boundary_split_readable() {
         .flat_map(|block| block.rows.iter().map(|line| line.plain_text()))
         .collect();
     assert!(
-        outcome_rows
-            .iter()
-            .any(|row| row.contains("split-call") && row.contains("success")),
+        outcome_rows.iter().any(|row| row.contains("• tool")),
         "an outcome whose earlier-page call is unknown remains readable: {outcome_rows:?}"
     );
     assert!(
@@ -1814,7 +1818,7 @@ async fn history_viewer_pairs_inside_page_and_keeps_boundary_split_readable() {
 }
 
 #[tokio::test]
-async fn history_viewer_pairs_outcome_on_later_record_and_keeps_mixed_prose() {
+async fn expanded_history_pairs_outcome_on_later_record_and_keeps_mixed_prose() {
     let loaded = load_tools_ui(None).await;
     let style = MarkdownStyle::default();
     let prefixes = MessagePrefixes::default();
@@ -1874,7 +1878,7 @@ async fn history_viewer_pairs_outcome_on_later_record_and_keeps_mixed_prose() {
 }
 
 #[tokio::test]
-async fn history_viewer_keeps_orphan_position_and_resets_same_id_across_turns() {
+async fn expanded_history_keeps_orphan_position_and_resets_same_id_across_turns() {
     let loaded = load_tools_ui(None).await;
     let style = MarkdownStyle::default();
     let prefixes = MessagePrefixes::default();
@@ -1936,8 +1940,8 @@ async fn history_viewer_keeps_orphan_position_and_resets_same_id_across_turns() 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert!(rows_at(2).contains("z-orphan"));
-    assert!(rows_at(4).contains("a-orphan"));
+    assert!(rows_at(2).contains("× tool"));
+    assert!(rows_at(4).contains("× tool"));
     assert!(rows_at(2).contains("z first position"));
     assert!(rows_at(4).contains("a second position"));
     assert!(rows_at(3).contains("first.rs"));
@@ -2047,7 +2051,7 @@ async fn catchup_summaries_hold_call_args_across_page_boundary_at_outcome() {
         .flat_map(|block| block.rows.iter().map(|line| line.plain_text()))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(huge_text.contains("[truncated 288 bytes]"), "{huge_text}");
+    assert!(huge_text.contains("(ctrl+o to expand)"), "{huge_text}");
 }
 
 #[tokio::test]
@@ -2118,87 +2122,6 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
         .map(|line| line.plain_text())
         .collect();
     assert!(empty.is_empty(), "finish consumes pending calls once");
-}
-
-#[tokio::test]
-async fn history_viewer_cache_reuses_current_page_and_bounds_replacement() {
-    let loaded = load_counting_tools("view").await;
-    let style = MarkdownStyle::default();
-    let prefixes = MessagePrefixes::default();
-    let mut viewer = mote::terminal::frontend::tool_presentation::ToolHistoryViewer::new();
-    let first_page = vec![assistant_record(
-        1,
-        vec![call("view-first", "read", json!({"path":"one.rs"}))],
-    )];
-    let render =
-        |blocks: &[mote::terminal::frontend::tool_presentation::ToolHistoryRecordRows]| {
-            blocks
-                .iter()
-                .flat_map(|block| block.rows.iter().map(|line| line.plain_text()))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-    let initial = viewer
-        .render_page_styled(&loaded, &first_page, 80, &style, &prefixes)
-        .await;
-    let initial_text = render(&initial);
-    assert!(initial_text.contains("view:1 read"), "{initial_text}");
-    let refreshed = viewer
-        .render_page_styled(&loaded, &first_page, 80, &style, &prefixes)
-        .await;
-    assert_eq!(initial, refreshed);
-    let resized = viewer
-        .render_page_styled(&loaded, &first_page, 40, &style, &prefixes)
-        .await;
-    let resized_text = render(&resized);
-    assert!(
-        resized_text.contains("view:1 read"),
-        "resize reuses the cached header callback: {resized_text}"
-    );
-    assert!(
-        resized
-            .iter()
-            .flat_map(|block| &block.rows)
-            .all(|line| line.plain_text().chars().count() <= 40)
-    );
-
-    let next_page = vec![record(
-        2,
-        Entry::Tool(outcome(
-            "prior-page-call",
-            Status::Succeeded,
-            "previous page outcome",
-        )),
-    )];
-    let replaced = viewer
-        .render_page_styled(&loaded, &next_page, 80, &style, &prefixes)
-        .await;
-    let replaced_text = render(&replaced);
-    assert!(replaced_text.contains("prior-page-call"));
-    assert!(replaced_text.contains("previous page outcome"));
-    assert!(
-        !replaced_text.contains("one.rs"),
-        "PgDn replaces the page instead of accumulating earlier pages: {replaced_text}"
-    );
-
-    let returned = viewer
-        .render_page_styled(&loaded, &first_page, 80, &style, &prefixes)
-        .await;
-    let returned_text = render(&returned);
-    assert!(
-        returned_text.contains("view:2 read"),
-        "replacing the page discards the old page's header cache: {returned_text}"
-    );
-
-    let fresh_call_page = vec![assistant_record(
-        3,
-        vec![call("view-second", "read", json!({"path":"two.rs"}))],
-    )];
-    let fresh = viewer
-        .render_page_styled(&loaded, &fresh_call_page, 80, &style, &prefixes)
-        .await;
-    let fresh_text = render(&fresh);
-    assert!(fresh_text.contains("view:3 read"), "{fresh_text}");
 }
 
 #[tokio::test]
@@ -2317,7 +2240,7 @@ async fn live_ui_bridge_forwards_group_outcome_interruption_and_commits_once() {
             "live body",
             "live:4 shell interrupted",
             "cancelled",
-            "  ↳ live-child · grep · error",
+            "   × grep live-child  failed",
         ]
     );
 

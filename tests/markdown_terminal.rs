@@ -1,12 +1,10 @@
 //! Phase 8E terminal integration checks: style choices, styled streaming
-//! commits, accepted suffix rendering, and viewer replay through the real
+//! commits, accepted suffix rendering, and expanded replay through the real
 //! terminal core and loop. The run is fully scripted and offline.
 
-use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use mote::contracts::{
-    Call, Entry, LiveEvent, Page, Phase, Pos, Preview, Record, Reply, ResultOf, Snapshot,
-};
+use mote::contracts::{Call, Entry, LiveEvent, Phase, Pos, Preview, Record, Reply, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::render::markdown::{MarkdownStyle, parse_style_choices};
@@ -18,18 +16,20 @@ use mote::terminal::frontend::styled::{
     Token,
 };
 use mote::terminal::{
-    Attached, CaptureSink, InputEvent, LiveSource, LoopConfig, ManualClock, QueueInput,
-    SessionPort, StyledLine, TerminalCore, TraceEntry, TypedTraceEntry, WriteKind, run_terminal,
-    tokens,
+    CaptureSink, LoopConfig, ManualClock, QueueInput, StyledLine, TerminalCore, TraceEntry,
+    TypedTraceEntry, WriteKind, run_terminal, tokens,
 };
 use serde_json::json;
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+#[path = "support/port.rs"]
+mod port;
+use port::ScriptPort;
+
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -59,131 +59,6 @@ fn idle_snapshot(through: Pos) -> Snapshot {
         calls: Vec::new(),
         effort: Default::default(),
     }
-}
-
-struct ScriptSource {
-    events: VecDeque<LiveEvent>,
-}
-
-impl LiveSource for ScriptSource {
-    fn recv(&mut self) -> mote::contracts::Pending<'_, Option<LiveEvent>> {
-        if let Some(event) = self.events.pop_front() {
-            return Box::pin(async move { Some(event) });
-        }
-        Box::pin(async move { None })
-    }
-}
-
-struct ScriptPort {
-    host: Option<Arc<Loaded>>,
-    events: Vec<LiveEvent>,
-}
-
-impl SessionPort for ScriptPort {
-    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
-        let snapshot = idle_snapshot(0);
-        let source = ScriptSource {
-            events: self.events.iter().cloned().collect(),
-        };
-        Box::pin(async move {
-            Ok(Attached {
-                snapshot,
-                source: Box::new(source),
-            })
-        })
-    }
-
-    fn page(
-        &self,
-        _session: Option<mote::contracts::SessionId>,
-        _through: Pos,
-        _cursor: Pos,
-        _limit: usize,
-    ) -> mote::contracts::Pending<'_, ResultOf<Page>> {
-        Box::pin(async move {
-            Ok(Page {
-                records: Vec::new(),
-                next: None,
-            })
-        })
-    }
-
-    fn invoke(
-        &self,
-        _name: &str,
-        _arguments: Vec<String>,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::InvokeOutcome>> {
-        Box::pin(async move { Ok(mote::contracts::InvokeOutcome::Handled) })
-    }
-
-    fn command_definitions(
-        &self,
-    ) -> mote::contracts::Pending<'_, ResultOf<Vec<mote::commands::CommandDefinition>>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn complete_argument(
-        &self,
-        _name: &str,
-        _prefix: &str,
-        _preceding: Vec<String>,
-    ) -> mote::contracts::Pending<'_, ResultOf<Vec<String>>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn ui_command(
-        &self,
-        _name: &str,
-        _arguments: Vec<String>,
-        _draft: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<Option<String>>> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn prompt(
-        &self,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Started(1)) })
-    }
-
-    fn steer(
-        &self,
-        _turn: mote::contracts::TurnId,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Queued(timeout_turn())) })
-    }
-
-    fn followup(
-        &self,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::QueuedForLater) })
-    }
-
-    fn interrupt(
-        &self,
-        _turn: mote::contracts::TurnId,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
-        Box::pin(async move { Ok(mote::contracts::ControlReply::Stopping(1)) })
-    }
-
-    fn ui_host(&self) -> Option<Arc<Loaded>> {
-        self.host.clone()
-    }
-
-    fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
-        Box::pin(async move { Ok(()) })
-    }
-
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
-    }
-}
-
-fn timeout_turn() -> mote::contracts::TurnId {
-    1
 }
 
 struct CaptureRun {
@@ -282,9 +157,9 @@ end)
     let first = "# Heading\n\n> quote\n\n- item\n\nText **bold** and `inline` and [link](https://example.com).\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\nOpen tail".to_string();
     let second = format!("{first} still open");
     let accepted = format!("{first} still open.\n");
-    let port = ScriptPort {
-        host: Some(host),
-        events: vec![
+    let port = ScriptPort::new(Some(host))
+        .session("markdown-terminal")
+        .events(vec![
             LiveEvent::Preview {
                 turn: 1,
                 step: 1,
@@ -319,8 +194,7 @@ end)
                 turn: 1,
                 through: 1,
             },
-        ],
-    };
+        ]);
     let run = run_capture(port).await;
     assert_eq!(run.plain.len(), run.typed.len());
 
@@ -400,8 +274,11 @@ end)
     );
 }
 
-#[test]
-fn viewer_renders_accepted_markdown_independently_with_active_style() {
+#[path = "support/replay.rs"]
+mod replay;
+
+#[tokio::test(flavor = "current_thread")]
+async fn expanded_replay_renders_accepted_markdown_independently_with_active_style() {
     let mut core = TerminalCore::new(40, 12);
     let mut style = MarkdownStyle::default();
     style.heading_marker = "@@".to_string();
@@ -409,12 +286,13 @@ fn viewer_renders_accepted_markdown_independently_with_active_style() {
     assert!(core.set_markdown_style(style));
     let _ = core.on_attached(idle_snapshot(0));
 
+    let text = "# Viewer heading\n\nParagraph **bold**.".to_string();
     let accepted = Reply {
         effort: None,
         replay: None,
         usage: None,
         metadata: None,
-        text: "# Viewer heading\n\nParagraph **bold**.".to_string(),
+        text: text.clone(),
         calls: Vec::new(),
     };
     let _ = core.on_live(LiveEvent::Accepted {
@@ -425,11 +303,11 @@ fn viewer_renders_accepted_markdown_independently_with_active_style() {
         },
     });
     let committed = core.take_styled_commit().expect("accepted reply committed");
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.plain_text().starts_with("@@ Viewer heading"))
-    );
+    assert!(committed.iter().any(|line| {
+        line.plain_text()
+            .trim_start()
+            .starts_with("@@ Viewer heading")
+    }));
     assert!(has_token(&committed, tokens::ACCENT, "Viewer heading"));
     assert!(has_token(&committed, tokens::MESSAGE_ASSISTANT, "bold"));
     assert!(committed.iter().any(|line| {
@@ -438,110 +316,30 @@ fn viewer_renders_accepted_markdown_independently_with_active_style() {
             .any(|span| span.text.contains("bold") && span.attributes.bold)
     }));
 
-    let effects = core.on_input(InputEvent::OpenViewer);
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, mote::terminal::Effect::EnterViewer))
-    );
-    let viewer_token = effects
-        .iter()
-        .find_map(|effect| match effect {
-            mote::terminal::Effect::Page(token) => Some(token.clone()),
-            _ => None,
-        })
-        .expect("viewer requests persisted records");
-    let page = Page {
-        records: vec![Record {
-            pos: 1,
-            entry: Entry::Assistant(Reply {
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: "# Viewer heading\n\nParagraph **bold**.".to_string(),
-                calls: Vec::new(),
-            }),
-        }],
-        next: None,
-    };
-    let _ = core.on_page(viewer_token, Ok(page));
-    let mut viewer = core
-        .take_styled_viewer()
-        .expect("styled viewer frame emitted");
-    while let Some(next) = core.take_styled_viewer() {
-        viewer = next;
-    }
-    assert!(
-        viewer
-            .iter()
-            .any(|line| line.plain_text().starts_with("@@ Viewer heading"))
-    );
-    assert!(has_token(&viewer, tokens::ACCENT, "Viewer heading"));
-}
-
-#[test]
-fn retry_discards_unprinted_live_markdown_and_starts_fresh() {
-    let mut core = TerminalCore::new(40, 12);
-    let mut style = MarkdownStyle::default();
-    style.heading_marker = "@".to_string();
-    core.set_markdown_style(style);
-    let _ = core.on_attached(idle_snapshot(0));
-
-    let _ = core.on_live(LiveEvent::Preview {
-        turn: 1,
-        step: 1,
-        attempt: 1,
-        preview: Preview::Text("# Stable\n\nUnprinted tail".to_string()),
-    });
-    let committed = core.take_styled_commit().expect("stable heading committed");
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.plain_text().starts_with("@ Stable"))
-    );
-
-    let _ = core.on_live(LiveEvent::Retrying {
-        turn: 1,
-        step: 1,
-        attempt: 2,
-    });
-    let warning = core.take_styled_commit().expect("retry marker committed");
-    assert!(
-        warning
-            .iter()
-            .any(|line| line.plain_text().contains("discarded below this line"))
-    );
-
-    let _ = core.on_live(LiveEvent::Preview {
-        turn: 1,
-        step: 1,
-        attempt: 2,
-        preview: Preview::Text("# Fresh\n\nNew tail".to_string()),
-    });
-    let fresh_commit = core
-        .take_styled_commit()
-        .expect("fresh stable heading committed");
-    assert!(
-        fresh_commit
-            .iter()
-            .any(|line| line.plain_text().starts_with("@ Fresh"))
-    );
-    assert!(
-        !fresh_commit
-            .iter()
-            .any(|line| line.plain_text().contains("Unprinted"))
-    );
-    let live = core.take_styled_live().unwrap_or_default();
-    assert!(
-        live.iter()
-            .any(|line| line.plain_text().contains("New tail"))
-    );
-    assert!(
-        !live
-            .iter()
-            .any(|line| line.plain_text().contains("Unprinted"))
-    );
+    // Ctrl+O redraws the accepted record in place; the redraw renders the
+    // same Markdown with the same active style.
+    let _ = core.toggle_expanded();
+    let (port, _) = replay::ReplayPort::new(vec![Record {
+        pos: 1,
+        entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+            usage: None,
+            metadata: None,
+            text,
+            calls: Vec::new(),
+        }),
+    }]);
+    let redraw = core
+        .prepare_replay(port, None)
+        .await
+        .expect("expanded replay");
+    assert!(redraw.rows.iter().any(|line| {
+        line.plain_text()
+            .trim_start()
+            .starts_with("@@ Viewer heading")
+    }));
+    assert!(has_token(&redraw.rows, tokens::ACCENT, "Viewer heading"));
 }
 
 #[test]
@@ -632,7 +430,9 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
     let first = core
         .take_styled_commit()
         .expect("assistant stable committed");
-    assert_eq!(first[0].plain_text(), "A> Stable");
+    // The gap row separates the assistant block from the user message.
+    assert_eq!(first[0].plain_text(), "");
+    assert_eq!(first[1].plain_text(), "A> Stable");
     let live = core.take_styled_live().unwrap_or_default();
     assert!(
         live.iter().any(|line| line.plain_text() == "   Tail"),
@@ -690,9 +490,9 @@ end)
     )
     .unwrap();
     let host = load_probe_host(&init).await;
-    let port = ScriptPort {
-        host: Some(host),
-        events: vec![
+    let port = ScriptPort::new(Some(host))
+        .session("markdown-terminal")
+        .events(vec![
             LiveEvent::Accepted {
                 turn: 0,
                 record: Record {
@@ -724,8 +524,7 @@ end)
                 turn: 1,
                 through: 2,
             },
-        ],
-    };
+        ]);
     let run = run_capture(port).await;
     let committed: Vec<String> = run
         .typed
@@ -776,13 +575,23 @@ fn styled_user_message_tints_padded_wrapped_rows_without_truncating() {
     let text = "alpha beta gamma delta";
     let lines = render_user_message(text, width, &prefix);
     let plain: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
-    assert_eq!(plain.len(), 6, "{plain:?}");
-    assert_eq!(plain[0], "", "top padding row");
-    assert_eq!(plain[1], "› alpha");
-    assert_eq!(plain[2], "  beta");
-    assert_eq!(plain[3], "  gamma");
-    assert_eq!(plain[4], "  delta");
-    assert_eq!(plain[5], "", "bottom padding row");
+    // Below 24 columns the band keeps no vertical padding rows.
+    assert_eq!(plain.len(), 4, "{plain:?}");
+    assert_eq!(plain[0], "› alpha");
+    assert_eq!(plain[1], "  beta");
+    assert_eq!(plain[2], "  gamma");
+    assert_eq!(plain[3], "  delta");
+    let wide = render_user_message(text, 24, &prefix);
+    assert_eq!(
+        wide.first().map(StyledLine::plain_text).as_deref(),
+        Some(""),
+        "top padding row"
+    );
+    assert_eq!(
+        wide.last().map(StyledLine::plain_text).as_deref(),
+        Some(""),
+        "bottom padding row"
+    );
     for line in &lines {
         assert_eq!(
             line.background.as_ref().map(Token::as_str),
@@ -798,7 +607,7 @@ fn styled_user_message_tints_padded_wrapped_rows_without_truncating() {
             assert_eq!(cell.style.background, Color::Rgb(20, 40, 70));
         }
     }
-    let content: String = cells[1..=4]
+    let content: String = cells[0..=3]
         .iter()
         .map(|row| {
             row.cells
@@ -852,12 +661,19 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
 
     let default_lines = render_user_message("hello world", 8, &MessagePrefixes::default().user);
     let default_plain: Vec<String> = default_lines.iter().map(StyledLine::plain_text).collect();
-    assert_eq!(default_plain, vec!["› hello", "  world"]);
-    assert!(default_lines.iter().all(|line| line.background.is_none()));
+    // Width 8 is below 24 columns, so the band has no vertical padding rows.
+    assert_eq!(default_plain, vec![" hello", " world"]);
+    // The default prefix is the tinted band: one background, one column of
+    // padding on each side, and no box.
+    assert!(default_lines.iter().all(|line| {
+        line.background
+            .as_ref()
+            .is_some_and(|token| token.as_str() == "message.userBackground")
+    }));
     assert!(
         default_lines
             .iter()
-            .all(|line| line.padding == Padding::default())
+            .all(|line| line.padding == Padding::horizontal(1, 1))
     );
 }
 

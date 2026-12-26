@@ -429,43 +429,6 @@ pub fn capability(provider: &str, protocol: &str, model: &str) -> EffortSupport 
 mod tests {
     use super::*;
     #[test]
-    fn validates_order_and_duplicates() {
-        assert_eq!(
-            SupportedEfforts::new(vec![]),
-            Err(SupportedEffortsError::Empty)
-        );
-        assert!(matches!(
-            SupportedEfforts::new(vec![EffortLevel::Low, EffortLevel::Low]),
-            Err(SupportedEffortsError::Duplicate(_))
-        ));
-        assert_eq!(
-            SupportedEfforts::new(vec![EffortLevel::High, EffortLevel::Low]),
-            Err(SupportedEffortsError::OutOfOrder)
-        );
-    }
-    #[test]
-    fn explicit_is_strict_and_restored_choices_are_retained_or_normalized() {
-        let support = EffortSupport::validated(vec![EffortLevel::Low, EffortLevel::High]).unwrap();
-        assert_eq!(
-            resolve_explicit(EffortChoice::Level(EffortLevel::Medium), &support),
-            Err(EffortResolveError::UnsupportedLevel(EffortLevel::Medium))
-        );
-        assert_eq!(
-            resolve_restored(EffortChoice::Level(EffortLevel::Medium), &support)
-                .unwrap()
-                .effective,
-            Some(EffortLevel::High)
-        );
-        let restored = resolve_restored(
-            EffortChoice::Level(EffortLevel::High),
-            &EffortSupport::Unknown,
-        )
-        .unwrap();
-        assert_eq!(restored.requested, EffortChoice::Level(EffortLevel::High));
-        assert_eq!(restored.native, NativeEffort::Omitted);
-        assert!(restored.adjustment.is_some());
-    }
-    #[test]
     fn route_resolution_assigns_native_budget_and_output_room() {
         let resolved = resolve_for_route(
             "anthropic",

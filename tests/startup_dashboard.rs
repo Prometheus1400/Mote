@@ -5,21 +5,19 @@
 #[path = "support/jsonl.rs"]
 mod jsonl;
 
+#[path = "support/wait.rs"]
+mod wait;
+use wait::{DEADLOCK, wait_for, within};
+
 use std::{
-    collections::VecDeque,
-    future::Future,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
 use mote::contracts::{
     CallActivity, CallState, Entry, ExtensionEntry, InvokeOutcome, Limits, LiveEvent, Model,
-    ModelAddress, ModelError, ModelResolver, Pending, Phase, Preview, Record, Reply, Request,
-    ResultOf, Snapshot,
+    ModelAddress, ModelResolver, Phase, Record, ResultOf, Snapshot,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::core::TerminalCore;
@@ -33,8 +31,6 @@ use mote::terminal::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const DEADLOCK: Duration = Duration::from_secs(20);
-
 const FRESH_MARKERS: [&str; 4] = [
     "Mote ",
     "cwd ",
@@ -42,121 +38,9 @@ const FRESH_MARKERS: [&str; 4] = [
     "/model choose model   /help commands",
 ];
 
-async fn within<F: Future>(future: F) -> F::Output {
-    tokio::time::timeout(DEADLOCK, future)
-        .await
-        .expect("deadlock guard expired")
-}
-
-async fn wait_for<F: Fn() -> bool>(condition: F) {
-    within(async move {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
-
-struct Gate {
-    started: AtomicBool,
-    released: AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            started: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-        })
-    }
-
-    async fn wait(&self) {
-        self.started.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        while !self.released.load(Ordering::SeqCst) {
-            self.notify.notified().await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-}
-
-struct QueueModel {
-    queue: Mutex<VecDeque<Reply>>,
-    captured: Mutex<Vec<Request>>,
-    attempts: AtomicUsize,
-    gate: Option<Arc<Gate>>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Arc::new(Self {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-            attempts: AtomicUsize::new(0),
-            gate: None,
-        })
-    }
-
-    fn gated(gate: Arc<Gate>) -> Arc<QueueModel> {
-        Arc::new(Self {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-            attempts: AtomicUsize::new(0),
-            gate: Some(gate),
-        })
-    }
-
-    fn reply(&self, text: &str) {
-        self.queue.lock().unwrap().push_back(Reply {
-            effort: None,
-            replay: None,
-            usage: None,
-            metadata: None,
-            text: text.to_string(),
-            calls: Vec::new(),
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: mote::contracts::CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        self.attempts.fetch_add(1, Ordering::SeqCst);
-        let reply = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        let gate = self.gate.clone();
-        Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.wait().await;
-            }
-            Ok(reply)
-        })
-    }
-}
+#[path = "support/scripted.rs"]
+mod scripted;
+use scripted::{Gate, QueueModel};
 
 struct TestResolver;
 
@@ -206,7 +90,7 @@ impl Fixture {
         init: Option<PathBuf>,
     ) -> Arc<PersistentHeadless> {
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&self.store_root, init)),
+            init: Some(jsonl::init_quiet(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
@@ -465,7 +349,7 @@ fn fresh_snapshot() -> Snapshot {
 async fn fresh_bundled_startup_is_ephemeral_adaptive_and_keeps_full_composer_band() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    model.reply("STARTUP_PROMPT_ANSWER");
+    model.reply("STARTUP_PROMPT_ANSWER", vec![]);
     let hl = fx.headless(Arc::clone(&model));
     within(hl.create("s1")).await.unwrap();
     assert!(SessionPort::session_fresh(&*hl));
@@ -796,8 +680,8 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./startup.lua" }"#);
     let gate = Gate::new();
-    let model = QueueModel::gated(Arc::clone(&gate));
-    model.reply("CUSTOM_STARTUP_ANSWER");
+    let model = QueueModel::gated_every(Arc::clone(&gate));
+    model.reply("CUSTOM_STARTUP_ANSWER", vec![]);
     let hl = fx.headless_with_init(Arc::clone(&model), Some(init));
     within(hl.create("s1")).await.unwrap();
 
@@ -812,7 +696,8 @@ end }"#,
     let initial = terminal.latest_live();
     let rows = row_texts(&initial);
     assert!(
-        rows.iter().any(|row| row.contains("v=0.0.0")),
+        rows.iter()
+            .any(|row| row.contains(concat!("v=", env!("CARGO_PKG_VERSION")))),
         "public hook receives package version: {rows:?}"
     );
     assert!(

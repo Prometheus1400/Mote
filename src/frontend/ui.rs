@@ -25,9 +25,11 @@
 //!   and invokes nothing (decision 0023). An invoked action named
 //!   `interrupt` additionally cancels the active turn through the
 //!   core (decision 0051): the session accepts cancellation, Rust
-//!   carries it out. Anything the bridge does not handle returns
-//!   `None` so the loop applies the legacy core behavior (plain
-//!   editing keys, Tab completion, Ctrl-C semantics, submit).
+//!   carries it out. `external-editor` opens the external editor
+//!   the same way (decision 0087). Anything the bridge does not
+//!   handle returns `None` so the loop applies the legacy core
+//!   behavior (plain editing keys, Tab completion, Ctrl-C
+//!   semantics, submit).
 //! - **Pointer**: a press is mapped through the last rendered
 //!   live frame (above-composer rows first, prompt last) to a
 //!   displayed pointer target, re-validated by the manager;
@@ -45,7 +47,9 @@ use serde_json::json;
 use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
 use super::core::{Effect, TerminalCore};
-use super::input::{InputEvent, PointerInput, PointerKind};
+use super::input::{
+    EXTERNAL_EDITOR_KEY, InputEvent, PointerInput, PointerKind, TOGGLE_EXPANDED_KEYS,
+};
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
@@ -104,10 +108,31 @@ pub fn valid_semantic_token(token: &str) -> bool {
     )
 }
 
-/// Owner of the bundled working/queue widgets (decision 0025).
-const STATUS_OWNER: &str = "bundled.status";
-/// Owner of the bundled Shift+Tab effort action (`bundled/effort/cycle.lua`).
-const BUNDLED_EFFORT_OWNER: &str = "bundled.effort";
+/// View ids that receive activity data, whichever plugin registers them, and
+/// so take over the core's own working and queue rows (decision 0025).
+const SPINNER_VIEW: &str = "spinner";
+const QUEUE_VIEW: &str = "queue";
+/// Owner of the bundled Shift+Tab effort action (`plugins/effort/init.lua`).
+const BUNDLED_EFFORT_OWNER: &str = "mote.keys.effort";
+
+/// A global action with this name opens the external editor after its Lua
+/// callback, as `interrupt` cancels the turn (decisions 0051 and 0087).
+const EXTERNAL_EDITOR_ACTION: &str = "external-editor";
+
+fn is_external_editor_action(action: &ViewActionRegistration) -> bool {
+    action.action_name == EXTERNAL_EDITOR_ACTION
+        && action.scope == crate::contracts::ActionScope::Global
+}
+
+/// A global action with this name toggles the transcript between collapsed
+/// and expanded after its Lua callback (`ctrl+o` by default), as
+/// `external-editor` does for `ctrl+g`.
+const TOGGLE_EXPANDED_ACTION: &str = "toggle-expanded";
+
+fn is_toggle_expanded_action(action: &ViewActionRegistration) -> bool {
+    action.action_name == TOGGLE_EXPANDED_ACTION
+        && action.scope == crate::contracts::ActionScope::Global
+}
 
 /// Display-only facts available to the structured status/footer renderer.
 /// These never include prompt, reply or pending-input text.
@@ -244,6 +269,25 @@ impl Default for StatusPresentation {
                 StatusItem::new(StatusField::Context),
                 StatusItem::new(StatusField::Elapsed),
                 StatusItem::new(StatusField::Queued),
+            ],
+        }
+    }
+}
+
+impl StatusPresentation {
+    /// The native footer, drawn when no `status` hook is loaded: directory and
+    /// branch on the left, model, effort and context use on the right.
+    pub fn native() -> StatusPresentation {
+        StatusPresentation {
+            separator: " · ".to_string(),
+            left: vec![
+                StatusItem::new(StatusField::Cwd),
+                StatusItem::new(StatusField::Branch),
+            ],
+            right: vec![
+                StatusItem::new(StatusField::Model),
+                StatusItem::new(StatusField::Effort),
+                StatusItem::new(StatusField::Context),
             ],
         }
     }
@@ -509,39 +553,41 @@ pub fn render_status_frame(
             .map(|span| super::styled::display_width(&span.text))
             .sum()
     };
+    // Column 0 stays empty; content starts at column 1.
+    let inner = width.saturating_sub(1).max(1);
     let left_width = spans_width(&left);
     let right_width = spans_width(&right);
+    let mut spans = Vec::new();
     if left.is_empty() {
-        let pad = width.saturating_sub(right_width);
-        let mut spans = Vec::new();
+        let pad = inner.saturating_sub(right_width);
         if pad > 0 {
             spans.push(Span::new(" ".repeat(pad), Token::new("text.muted")));
         }
         spans.extend(right);
-        return vec![clip_footer_line(
-            StyledLine::new(spans).with_alignment(Alignment::Left),
-            width,
-        )];
-    }
-    if right.is_empty() || left_width + 1 + right_width > width {
-        let mut rows = vec![clip_footer_line(
-            StyledLine::new(left).with_alignment(Alignment::Left),
-            width,
-        )];
-        if !right.is_empty() {
-            rows.push(clip_footer_line(
-                StyledLine::new(right).with_alignment(Alignment::Left),
-                width,
-            ));
+    } else if right.is_empty() {
+        spans.extend(left);
+    } else if left_width + 1 + right_width <= inner {
+        spans.extend(left);
+        spans.push(Span::new(
+            " ".repeat(inner - left_width - right_width),
+            Token::new("text.muted"),
+        ));
+        spans.extend(right);
+    } else {
+        // One row: the left side is cut first, and the right side keeps its
+        // width so model, effort and context stay readable.
+        let room = inner.saturating_sub(right_width + 1);
+        if room > 0 {
+            let cut = clip_footer_line(StyledLine::new(left).with_alignment(Alignment::Left), room);
+            spans.extend(cut.spans);
+            spans.push(Span::new(" ", Token::new("text.muted")));
         }
-        return rows;
+        spans.extend(right);
     }
-    let gap = width.saturating_sub(left_width + right_width).max(1);
-    let mut spans = left;
-    spans.push(Span::new(" ".repeat(gap), Token::new("text.muted")));
-    spans.extend(right);
+    let mut out = vec![Span::new(" ", Token::new("text.muted"))];
+    out.extend(spans);
     vec![clip_footer_line(
-        StyledLine::new(spans).with_alignment(Alignment::Left),
+        StyledLine::new(out).with_alignment(Alignment::Left),
         width,
     )]
 }
@@ -590,7 +636,6 @@ struct UiStatusKey {
     phase: String,
     step: u64,
     attempt: u64,
-    viewer: bool,
     status_widgets: bool,
     appearance: SessionAppearance,
     queued_count: usize,
@@ -613,7 +658,6 @@ struct StyleStatusSnapshot {
     phase: String,
     step: u64,
     attempt: u64,
-    viewer: bool,
     appearance: SessionAppearance,
     queued_count: usize,
     elapsed_millis: u64,
@@ -645,6 +689,8 @@ enum CachedStatusOutput {
 
 pub struct UiBridge {
     views: ViewManager,
+    /// The transcript's expanded mode, kept across view resets.
+    expanded: bool,
     host: Option<Arc<Loaded>>,
     /// Theme identifier passed to view render callbacks and included in their
     /// cache key. Updated by the session's appearance selection.
@@ -685,6 +731,7 @@ impl UiBridge {
     pub fn new() -> UiBridge {
         UiBridge {
             views: ViewManager::new(),
+            expanded: false,
             host: None,
             theme: String::new(),
             ui_status: None,
@@ -829,6 +876,7 @@ impl UiBridge {
     /// back to the composer) and let the loop re-seed live calls.
     pub fn reset_views(&mut self) {
         self.views = ViewManager::new();
+        self.views.set_expanded(self.expanded);
         self.frame = ViewFrame::default();
         self.dirty = true;
     }
@@ -870,27 +918,6 @@ impl UiBridge {
             self.sync_above_rows(core);
             return false;
         }
-        let spinner_key = ViewKey::new(STATUS_OWNER, "spinner");
-        let queue_key = ViewKey::new(STATUS_OWNER, "queue");
-        let input = ViewFrameInput::new(core.width())
-            .with_data(
-                spinner_key,
-                json!({
-                    "active": core.active_turn().is_some(),
-                    "label": core.phase_label(),
-                    "frame": core.spinner_frame(),
-                    "step": core.step(),
-                    "attempt": core.attempt(),
-                }),
-            )
-            .with_data(queue_key, json!({ "pending_input": core.pending_input() }));
-        let mut input = input;
-        input.theme = self.theme.clone();
-        let frame = self.views.update(&loaded, &input).await;
-        let status_owned = frame
-            .views
-            .iter()
-            .any(|view| view.key.owner == STATUS_OWNER);
         let active = core.active_turn().is_some();
         let now = self.clock.now();
         if active {
@@ -910,6 +937,29 @@ impl UiBridge {
                     .min(u64::MAX as u128) as u64
             })
             .unwrap_or(0);
+        let mut input = ViewFrameInput::new(core.width());
+        input.gap = core.transcript_style().gap;
+        input.theme = self.theme.clone();
+        let registrations = loaded.view_registrations();
+        for registration in &registrations {
+            let data = match registration.view_id.as_str() {
+                SPINNER_VIEW => json!({
+                    "active": active,
+                    "label": core.phase_label(),
+                    "frame": core.spinner_frame(),
+                    "step": core.step(),
+                    "attempt": core.attempt(),
+                    "elapsed_ms": elapsed_millis,
+                }),
+                QUEUE_VIEW => json!({ "pending_input": core.pending_input() }),
+                _ => continue,
+            };
+            input = input.with_data(ViewKey::from_registration(registration), data);
+        }
+        let status_owned = registrations
+            .iter()
+            .any(|registration| registration.view_id == SPINNER_VIEW);
+        let frame = self.views.update(&loaded, &input).await;
         let snapshot = StyleStatusSnapshot {
             width: core.width(),
             height: core.height(),
@@ -917,7 +967,6 @@ impl UiBridge {
             phase: core.phase_label().to_string(),
             step: core.step(),
             attempt: core.attempt(),
-            viewer: core.viewer().is_some(),
             appearance: self.appearance.clone(),
             queued_count: core.pending_input().len(),
             elapsed_millis,
@@ -1037,7 +1086,9 @@ impl UiBridge {
 
     /// Invoke the independent `status` UI hook with structured read-only
     /// context and keep the typed styled lines as the live footer. Widgets and
-    /// editor state are untouched. Missing hooks leave the footer empty.
+    /// editor state are untouched. With no `status` hook the native footer
+    /// draws; a UI preset that owns the tool groups and has no status hook
+    /// leaves the footer empty.
     async fn refresh_ui_status(
         &mut self,
         loaded: &Loaded,
@@ -1054,9 +1105,19 @@ impl UiBridge {
             .as_ref()
             .and_then(|(_, component)| component.clone());
         let Some(component) = component else {
-            self.style_rows.clear();
+            // Without a status hook, the native footer draws from the same
+            // display data, unless a UI preset owns the look (and then the
+            // footer stays empty, as the preset chose).
+            let native = loaded.ui_component("tool_group").is_none();
             self.ui_status_key = None;
-            self.status_output = None;
+            self.status_output =
+                native.then(|| CachedStatusOutput::Structured(StatusPresentation::native()));
+            self.style_rows = match self.status_output.as_ref() {
+                Some(CachedStatusOutput::Structured(presentation)) => {
+                    render_status_frame(presentation, &snapshot.display(), snapshot.width)
+                }
+                _ => Vec::new(),
+            };
             return None;
         };
         let key = UiStatusKey {
@@ -1068,7 +1129,6 @@ impl UiBridge {
             phase: snapshot.phase.clone(),
             step: snapshot.step,
             attempt: snapshot.attempt,
-            viewer: snapshot.viewer,
             status_widgets: status_owned,
             appearance: snapshot.appearance.clone(),
             queued_count: snapshot.queued_count,
@@ -1087,7 +1147,6 @@ impl UiBridge {
                 "phase": key.phase,
                 "step": key.step,
                 "attempt": key.attempt,
-                "viewer": key.viewer,
                 "status_widgets": key.status_widgets,
                 "cwd": snapshot.appearance.cwd,
                 "branch": snapshot.appearance.branch,
@@ -1171,9 +1230,6 @@ impl UiBridge {
         event: &InputEvent,
     ) -> Option<Vec<Effect>> {
         let loaded = self.host.clone()?;
-        if core.viewer().is_some() {
-            return None;
-        }
         if let InputEvent::Pointer(pointer) = event {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }
@@ -1204,10 +1260,7 @@ impl UiBridge {
             // Submit through the core's Enter path (same composer
             // store) regardless of which key the editor chose to
             // submit on; Alt+Enter keeps follow-up semantics.
-            RouteOutcome::Submit => Some(core.on_input(match stroke.key.as_str() {
-                "alt+enter" => InputEvent::FollowUpSubmit,
-                _ => InputEvent::Enter,
-            })),
+            RouteOutcome::Submit => Some(core.submit_composer(stroke.key == "alt+enter")),
             RouteOutcome::ViewAction(registration) => {
                 match self
                     .views
@@ -1244,6 +1297,24 @@ impl UiBridge {
                     if core.composer().menu().is_open() {
                         return Some(vec![core.render_live()]);
                     }
+                }
+                // Registering the action moves its binding: the default
+                // key must not stay behind as a second one.
+                if stroke.key == EXTERNAL_EDITOR_KEY
+                    && loaded
+                        .action_registrations()
+                        .iter()
+                        .any(is_external_editor_action)
+                {
+                    return Some(Vec::new());
+                }
+                if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str())
+                    && loaded
+                        .action_registrations()
+                        .iter()
+                        .any(is_toggle_expanded_action)
+                {
+                    return Some(Vec::new());
                 }
                 None
             }
@@ -1328,6 +1399,12 @@ impl UiBridge {
             && action.scope == crate::contracts::ActionScope::Global
         {
             return core.interrupt_active();
+        }
+        if is_external_editor_action(action) {
+            return core.open_external_editor();
+        }
+        if is_toggle_expanded_action(action) {
+            return core.toggle_expanded();
         }
         vec![core.render_live()]
     }
@@ -1446,6 +1523,13 @@ impl UiBridge {
     /// Keep active tool groups while discarding cached hook headers.
     pub fn reset_tool_style_cache(&mut self) {
         self.views.reset_tool_style_cache();
+    }
+
+    /// The transcript's expanded mode changed: the live tool group follows.
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+        self.views.set_expanded(expanded);
+        self.dirty = true;
     }
 
     pub async fn refresh_tool_style(&mut self, loaded: &Loaded) {
@@ -1575,6 +1659,57 @@ mod tests {
             .flat_map(|line| line.spans.iter().map(|span| span.text.clone()))
             .collect();
         assert!(text.contains("m1 · high"), "{text}");
+    }
+
+    #[test]
+    fn default_footer_is_native_with_gutter_and_cuts_the_left_side_first() {
+        use super::super::session_port::EffortDisplay;
+        use super::{StatusDisplay, StatusPresentation, render_status_frame};
+        let display = StatusDisplay {
+            cwd: Some("/work/mote".to_string()),
+            branch: Some("main".to_string()),
+            provider: Some("openai".to_string()),
+            model: Some("gpt-5".to_string()),
+            context_window: Some(200_000),
+            context_used: Some(50_000),
+            queued_count: 1,
+            effort: EffortDisplay {
+                badge: Some("high".to_string()),
+                ..EffortDisplay::default()
+            },
+            ..StatusDisplay::default()
+        };
+        let wide = render_status_frame(&StatusPresentation::native(), &display, 80);
+        assert_eq!(wide.len(), 1, "one native footer row");
+        let text = wide[0].plain_text();
+        assert!(
+            text.starts_with(" /work/mote"),
+            "gutter, then directory: {text:?}"
+        );
+        assert!(
+            text.ends_with("gpt-5 · high · 25% context"),
+            "model, effort, context on the right: {text:?}"
+        );
+        assert!(
+            !text.contains("openai") && !text.contains("queued"),
+            "{text:?}"
+        );
+
+        let narrow = render_status_frame(&StatusPresentation::native(), &display, 30);
+        assert_eq!(narrow.len(), 1, "narrow footer stays one row");
+        let narrow_text = narrow[0].plain_text();
+        assert!(
+            super::super::styled::display_width(&narrow_text) <= 30,
+            "{narrow_text:?}"
+        );
+        assert!(
+            narrow_text.ends_with("gpt-5 · high · 25% context"),
+            "right side survives: {narrow_text:?}"
+        );
+
+        let blank =
+            render_status_frame(&StatusPresentation::native(), &StatusDisplay::default(), 80);
+        assert!(blank.is_empty(), "nothing known, nothing drawn");
     }
 
     #[test]

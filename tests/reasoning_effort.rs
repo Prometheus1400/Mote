@@ -1,6 +1,9 @@
 //! Offline session-level checks for confirmed reasoning-effort state.
 //! No model or provider is contacted: records are kept in memory.
 
+#[path = "support/prepare.rs"]
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use mote::{
@@ -186,23 +189,17 @@ async fn effort_records_are_never_model_input() {
             .iter()
             .any(|r| matches!(&r.entry, Entry::Extension(e) if e.owner == EFFORT_OWNER))
     );
-    let builder = mote::prepare::StepBuilder::new(
-        "fake".into(),
-        "fake".into(),
+    let builder = support::local_prepare(
+        "fake",
         mote::contracts::Limits {
             window: 10_000,
             reserve: 100,
             framing: 0,
         },
     );
-    let request = <mote::prepare::StepBuilder as mote::contracts::Prepare>::build(
-        &builder,
-        view,
-        pos,
-        Vec::new(),
-    )
-    .await
-    .unwrap();
+    let request = mote::contracts::Prepare::build(&*builder, view, pos, Vec::new())
+        .await
+        .unwrap();
     let leaked: Vec<_> = request
         .input
         .iter()
@@ -303,7 +300,6 @@ mod loop_boundary {
             ModelError, Pending, Pos, Preview, ProviderReplay, Reply, Request, Stop, Tools,
         },
         effort::{EffortChoice, EffortLevel},
-        prepare::StepBuilder,
         session::{self, Session},
         tools::NativeTools,
     };
@@ -461,15 +457,14 @@ mod loop_boundary {
             recorded: Mutex::new(None),
             active_during_hold: Mutex::new(None),
         });
-        let prepare = Arc::new(StepBuilder::new(
-            "fake".into(),
-            "fake".into(),
+        let prepare = super::support::local_prepare(
+            "fake",
             Limits {
                 window: 100_000,
                 reserve: 100,
                 framing: 0,
             },
-        ));
+        );
         let tools: Arc<dyn Tools> = Arc::new(NativeTools::new(dir.path().to_path_buf()));
 
         let (_turn, pos, handle) = session.submit("hello".into()).await.unwrap();
@@ -541,15 +536,14 @@ mod loop_boundary {
             session: Arc::clone(&session),
             change_to: high,
         });
-        let prepare = Arc::new(StepBuilder::new(
-            "fake".into(),
-            "fake".into(),
+        let prepare = super::support::local_prepare(
+            "fake",
             Limits {
                 window: 100_000,
                 reserve: 100,
                 framing: 0,
             },
-        ));
+        );
         let tools: Arc<dyn Tools> = Arc::new(NativeTools::new(dir.path().to_path_buf()));
 
         let (_turn, pos, handle) = session.submit("hello".into()).await.unwrap();

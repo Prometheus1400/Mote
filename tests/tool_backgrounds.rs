@@ -23,12 +23,11 @@ const TOOL_PENDING_BACKGROUND: &str = "tool.pendingBackground";
 const TOOL_SUCCESS_BACKGROUND: &str = "tool.successBackground";
 const TOOL_ERROR_BACKGROUND: &str = "tool.errorBackground";
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -212,7 +211,7 @@ async fn default_summary_and_full_view_render_compact_unboxed_tools() {
         summary
             .iter()
             .all(|line| !line.plain_text().contains("Replaced 1 occurrence")),
-        "compact summary leaves the full result detail to the history viewer"
+        "compact summary leaves the full result detail to the expanded transcript"
     );
     assert!(
         summary.iter().all(|line| !matches!(
@@ -222,17 +221,19 @@ async fn default_summary_and_full_view_render_compact_unboxed_tools() {
         "default summary never applies tool row background tokens"
     );
 
-    // The full history viewer keeps the recorded diff and result detail.
-    assert_eq!(full.len(), 5, "{full:?}");
+    // The expanded transcript keeps the recorded diff and result detail.
+    // The expanded group renders alone: blank rows between blocks come from
+    // the transcript spacing rule, and none belong at the start.
+    assert_eq!(full.len(), 4, "{full:?}");
     assert!(
         full.first()
-            .is_some_and(|line| line.plain_text().is_empty()),
-        "full viewer keeps its one leading separator"
+            .is_some_and(|line| !line.plain_text().is_empty()),
+        "expanded group has no leading separator: {full:?}"
     );
     assert!(
         full.last()
             .is_some_and(|line| !line.plain_text().is_empty()),
-        "full viewer has no bottom padding row"
+        "expanded group has no bottom padding row"
     );
     assert!(
         full.iter().all(|line| {
@@ -246,7 +247,7 @@ async fn default_summary_and_full_view_render_compact_unboxed_tools() {
     let full_header = full
         .iter()
         .find(|line| line.plain_text().starts_with("▸ edit src/lib.rs"))
-        .expect("full viewer header");
+        .expect("expanded group header");
     assert!(
         full_header.plain_text().contains("+1 -1"),
         "full header keeps compact counts: {:?}",
@@ -255,16 +256,16 @@ async fn default_summary_and_full_view_render_compact_unboxed_tools() {
     assert_eq!(background(full_header), None, "full header is unboxed");
     let full_removed = full
         .iter()
-        .find(|line| line.plain_text() == "1 -old")
+        .find(|line| line.plain_text() == "1 - old")
         .expect("full removed diff row");
     assert_eq!(
         background(full_removed),
         Some(tokens::DIFF_REMOVED_BACKGROUND),
-        "full viewer keeps recorded diff backgrounds"
+        "expanded group keeps recorded diff backgrounds"
     );
     let full_added = full
         .iter()
-        .find(|line| line.plain_text() == "1 +new")
+        .find(|line| line.plain_text() == "1 + new")
         .expect("full added diff row");
     assert_eq!(background(full_added), Some(tokens::DIFF_ADDED_BACKGROUND));
     let detail = full

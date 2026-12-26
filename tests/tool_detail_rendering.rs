@@ -6,14 +6,15 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::render::MessagePrefixes;
 use mote::terminal::frontend::render::markdown::MarkdownStyle;
 use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::tool_presentation::ToolHistoryViewer;
+use mote::terminal::frontend::tool_presentation::{
+    ToolHistoryRecordRows, render_tool_history_styled,
+};
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 async fn load(extras: &[(&str, &str)]) -> Arc<Loaded> {
@@ -65,7 +66,7 @@ fn records_with(name: &str, content: &str) -> Vec<Record> {
     ]
 }
 
-fn text(rows: &[mote::terminal::frontend::tool_presentation::ToolHistoryRecordRows]) -> String {
+fn text(rows: &[ToolHistoryRecordRows]) -> String {
     rows.iter()
         .flat_map(|block| block.rows.iter())
         .map(StyledLine::plain_text)
@@ -73,31 +74,25 @@ fn text(rows: &[mote::terminal::frontend::tool_presentation::ToolHistoryRecordRo
         .join("\n")
 }
 
-async fn render(viewer: &mut ToolHistoryViewer, loaded: &Loaded, records: &[Record]) -> String {
-    render_width(viewer, loaded, records, 80).await
+async fn render(loaded: &Loaded, records: &[Record]) -> String {
+    render_width(loaded, records, 80).await
 }
 
-async fn render_width(
-    viewer: &mut ToolHistoryViewer,
-    loaded: &Loaded,
-    records: &[Record],
-    width: usize,
-) -> String {
+async fn render_width(loaded: &Loaded, records: &[Record], width: usize) -> String {
     text(
-        &viewer
-            .render_page_styled(
-                loaded,
-                records,
-                width,
-                &MarkdownStyle::default(),
-                &MessagePrefixes::default(),
-            )
-            .await,
+        &render_tool_history_styled(
+            loaded,
+            records,
+            width,
+            &MarkdownStyle::default(),
+            &MessagePrefixes::default(),
+        )
+        .await,
     )
 }
 
 #[tokio::test]
-async fn detail_dispatch_prefers_ui_override_then_owner_default_and_raw_bypasses_hooks() {
+async fn detail_dispatch_prefers_ui_override_then_owner_default() {
     let owner = r#"return { setup = function() mote.register_tool("write", function() return "ok" end); mote.register_tool_detail("write", function(ctx) return { "OWNER:" .. ctx.result.content } end) end }"#;
     let other_owner = r#"return { setup = function() mote.register_tool_detail("write", function(ctx) return { "UNSELECTED:" .. ctx.result.content } end) end }"#;
     let ui = r#"return { setup = function() mote.register_ui_tools(function() return "CUSTOM-HEADER" end); mote.register_ui_tool_detail("write", function(ctx) return { "UI:" .. ctx.result.content } end) end }"#;
@@ -109,50 +104,24 @@ async fn detail_dispatch_prefers_ui_override_then_owner_default_and_raw_bypasses
     ])
     .await;
     let rows = records("write");
-    let mut viewer = ToolHistoryViewer::new();
-    let owner_output = render(&mut viewer, &owner_loaded, &rows).await;
+    let owner_output = render(&owner_loaded, &rows).await;
     assert!(
         owner_output.contains("OWNER:recorded result"),
         "{owner_output}"
     );
     assert!(!owner_output.contains("UNSELECTED:"), "{owner_output}");
-    let output = render(&mut viewer, &ui_loaded, &rows).await;
+    let output = render(&ui_loaded, &rows).await;
     assert!(output.contains("UI:recorded result"), "{output}");
-    assert_eq!(output.matches("↳ k1 · read").count(), 1, "{output}");
+    assert_eq!(output.matches("• read k1").count(), 1, "{output}");
     assert!(!output.contains("OWNER:"), "{output}");
     assert!(output.contains("CUSTOM-HEADER"), "{output}");
-
-    viewer.set_raw(true);
-    let raw_toggle = render(&mut viewer, &ui_loaded, &rows).await;
-    assert!(
-        !raw_toggle.contains("CUSTOM-HEADER") && !raw_toggle.contains("UI:"),
-        "{raw_toggle}"
-    );
-    viewer.set_raw(false);
-    let toggled_back = render(&mut viewer, &ui_loaded, &rows).await;
-    assert!(
-        toggled_back.contains("CUSTOM-HEADER") && toggled_back.contains("UI:"),
-        "{toggled_back}"
-    );
-
-    let mut raw_viewer = ToolHistoryViewer::new();
-    raw_viewer.set_raw(true);
-    let raw = render(&mut raw_viewer, &ui_loaded, &rows).await;
-    assert!(
-        !raw.contains("UI:") && !raw.contains("CUSTOM-HEADER"),
-        "{raw}"
-    );
-    assert!(raw.contains("Recorded arguments:"), "{raw}");
-    assert!(raw.contains("written body"), "{raw}");
-    assert!(raw.contains("Recorded result:"), "{raw}");
 }
 
 #[tokio::test]
 async fn invalid_detail_callback_falls_back_to_retained_rust_detail() {
     let plugin = r#"return { setup = function() mote.register_ui_tool_detail("read", function() return true end) end }"#;
     let loaded = load(&[("detail.invalid", plugin)]).await;
-    let mut viewer = ToolHistoryViewer::new();
-    let output = render(&mut viewer, &loaded, &records("read")).await;
+    let output = render(&loaded, &records("read")).await;
     assert!(output.contains("recorded result"), "{output}");
     assert!(
         loaded
@@ -180,7 +149,7 @@ async fn callback_errors_and_oversized_output_fall_through_to_generic_detail() {
             "return {{ setup = function() mote.register_ui_tool_detail(\"custom\", {callback}) end }}"
         );
         let loaded = load(&[(owner, &source)]).await;
-        let output = render(&mut ToolHistoryViewer::new(), &loaded, &records("custom")).await;
+        let output = render(&loaded, &records("custom")).await;
         assert!(
             output.contains("written body") && output.contains("recorded result"),
             "{output}"
@@ -197,12 +166,12 @@ async fn callback_errors_and_oversized_output_fall_through_to_generic_detail() {
 #[tokio::test]
 async fn bundled_edit_detail_uses_rust_diff_formatter() {
     let loaded = load(&[]).await;
-    let output = render(&mut ToolHistoryViewer::new(), &loaded, &records("edit")).await;
+    let output = render(&loaded, &records("edit")).await;
     assert!(
-        output.contains("1 -old") && output.contains("1 +new"),
+        output.contains("1 - old") && output.contains("1 + new"),
         "{output}"
     );
-    assert_eq!(output.matches("↳ k1 · read").count(), 1, "{output}");
+    assert_eq!(output.matches("• read k1").count(), 1, "{output}");
 }
 
 #[tokio::test]
@@ -221,7 +190,7 @@ async fn detailed_edit_keeps_long_diff_rows_at_narrow_width() {
         reply.calls[0].args = args.to_string();
     }
     let loaded = load(&[]).await;
-    let output = render_width(&mut ToolHistoryViewer::new(), &loaded, &recs, 18).await;
+    let output = render_width(&loaded, &recs, 18).await;
     let compact: String = output.chars().filter(|ch| !ch.is_whitespace()).collect();
     for i in 0..24 {
         assert!(
@@ -239,12 +208,7 @@ async fn detailed_edit_keeps_long_diff_rows_at_narrow_width() {
 async fn trailing_newlines_in_native_results_do_not_add_extra_rows() {
     let loaded = load(&[]).await;
     for name in ["read", "shell"] {
-        let output = render(
-            &mut ToolHistoryViewer::new(),
-            &loaded,
-            &records_with(name, "alpha\nbeta\n"),
-        )
-        .await;
+        let output = render(&loaded, &records_with(name, "alpha\nbeta\n")).await;
         assert!(
             output.contains("alpha") && output.contains("beta"),
             "{output}"
@@ -261,7 +225,7 @@ async fn write_detail_preserves_whitespace_only_lines() {
             serde_json::json!({"path":"x", "content":"first\n   \nlast"}).to_string();
     }
     let loaded = load(&[]).await;
-    let output = render(&mut ToolHistoryViewer::new(), &loaded, &recs).await;
+    let output = render(&loaded, &recs).await;
     assert!(output.contains("+first"), "{output}");
     assert!(output.contains("+   "), "{output}");
     assert!(output.contains("+last"), "{output}");
@@ -269,7 +233,7 @@ async fn write_detail_preserves_whitespace_only_lines() {
     if let Entry::Assistant(reply) = &mut recs[0].entry {
         reply.calls[0].args = serde_json::json!({"path":"x", "content":""}).to_string();
     }
-    let empty = render(&mut ToolHistoryViewer::new(), &loaded, &recs).await;
+    let empty = render(&loaded, &recs).await;
     assert!(!empty.contains("+"), "{empty}");
 }
 
@@ -277,12 +241,7 @@ async fn write_detail_preserves_whitespace_only_lines() {
 async fn full_multiline_result_and_generic_fallback_are_retained() {
     let content = format!("{}\n{}", "line one", "x".repeat(600));
     let loaded = load(&[]).await;
-    let output = render(
-        &mut ToolHistoryViewer::new(),
-        &loaded,
-        &records_with("custom", &content),
-    )
-    .await;
+    let output = render(&loaded, &records_with("custom", &content)).await;
     assert!(
         output.contains("line one") && output.replace('\n', "").contains(&"x".repeat(600)),
         "{output}"
@@ -291,23 +250,9 @@ async fn full_multiline_result_and_generic_fallback_are_retained() {
 }
 
 #[tokio::test]
-async fn nil_detail_callback_defers_and_page_cache_invalidates_when_raw_changes() {
+async fn nil_detail_callback_defers_to_the_recorded_detail() {
     let plugin = r#"return { setup = function() mote.register_ui_tool_detail("read", function() return nil end) end }"#;
     let loaded = load(&[("detail.nil", plugin)]).await;
     let records = records("read");
-    let mut viewer = ToolHistoryViewer::new();
-    assert!(
-        render(&mut viewer, &loaded, &records)
-            .await
-            .contains("recorded result")
-    );
-    viewer.set_raw(true);
-    let raw = render(&mut viewer, &loaded, &records).await;
-    assert!(raw.contains("Recorded arguments:"), "{raw}");
-    viewer.set_raw(false);
-    assert!(
-        render(&mut viewer, &loaded, &records)
-            .await
-            .contains("recorded result")
-    );
+    assert!(render(&loaded, &records).await.contains("recorded result"));
 }

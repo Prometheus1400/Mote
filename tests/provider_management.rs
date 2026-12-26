@@ -773,7 +773,12 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
         runtime.close().await;
 
         let restarted = make();
-        assert_eq!(restarted.launch_key(None).unwrap(), Some(go_default));
+        assert_eq!(
+            restarted.launch_key(None).unwrap(),
+            Some(go_default.clone())
+        );
+        assert_eq!(restarted.default_model().unwrap(), Some(go_default));
+        assert_eq!(restarted.session_model("s1").unwrap(), None);
         let error = restarted
             .prepare_route(&explicit)
             .await
@@ -1032,69 +1037,6 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
         );
         assert!(transport.captures().is_empty());
         runtime.close().await;
-    });
-}
-
-#[test]
-fn saved_default_survives_restart_and_explicit_override_does_not_rewrite_it() {
-    block_on(async {
-        let auth = FakeAuth::new(Vec::new());
-        let transport = TestTransport::new();
-        let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
-        let root = TempDir::new().unwrap();
-        let store = root.path().join("store");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let make = || {
-            Runtime::open(
-                store.clone(),
-                sessions.clone(),
-                "conv-precedence".to_string(),
-                true,
-                RuntimeDeps {
-                    accounts: auth.clone(),
-                    discovery: auth.clone(),
-                    sign_out: auth.clone(),
-                    refresher: auth.clone(),
-                    env: Arc::new({
-                        let env = env.clone();
-                        move |name| env.lock().unwrap().get(name).cloned()
-                    }),
-                    client: launcher::ClientDeps {
-                        transport: transport.clone(),
-                        decoder: Arc::new(OpenAiDecoder::new()),
-                    },
-                    anthropic_http: Arc::new(|| Err("offline test".to_string())),
-                    browser: auth.clone(),
-                },
-            )
-            .unwrap()
-        };
-        let saved_default = ModelKey::new(API_KEY, None, "gpt-default");
-        let runtime = make();
-        runtime.login(vec!["api-key".to_string()]).await.unwrap();
-        runtime.submit_secret("sk-key".to_string()).await.unwrap();
-        runtime.save_default(Some(&saved_default)).unwrap();
-        runtime.close().await;
-
-        let restarted = make();
-        assert_eq!(
-            restarted.default_model().unwrap(),
-            Some(saved_default.clone())
-        );
-        assert_eq!(restarted.session_model("s1").unwrap(), None);
-        assert_eq!(restarted.session_model("other").unwrap(), None);
-        assert_eq!(
-            restarted.default_model().unwrap(),
-            Some(saved_default.clone()),
-            "launch override never rewrites the saved default"
-        );
-        restarted.close().await;
-
-        let reopened = make();
-        assert_eq!(reopened.default_model().unwrap(), Some(saved_default));
-        assert_eq!(reopened.session_model("s1").unwrap(), None);
-        reopened.close().await;
     });
 }
 
@@ -1419,81 +1361,6 @@ fn cli_list_models_returns_before_creating_any_session_store() {
     assert!(
         !session_store.exists(),
         "--models must return before session store setup"
-    );
-}
-
-#[test]
-fn cli_list_models_test_is_isolated_from_hostile_ambient_xdg_dirs() {
-    let root = TempDir::new().unwrap();
-    let hostile = root.path().join("hostile");
-    let config = hostile.join("config");
-    let cache = hostile.join("cache");
-    let data = hostile.join("data");
-    let home = hostile.join("home");
-    for dir in [&config, &cache, &data, &home] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    let settings = config.join("mote/settings.json");
-    let models_cache = cache.join("mote/models-cache.json");
-    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(models_cache.parent().unwrap()).unwrap();
-    let settings_sentinel = b"{not json config sentinel";
-    let cache_sentinel = b"{not json cache sentinel";
-    let data_sentinel = b"hostile data sentinel";
-    std::fs::write(&settings, settings_sentinel).unwrap();
-    std::fs::write(&models_cache, cache_sentinel).unwrap();
-    let data_marker = data.join("sentinel");
-    std::fs::write(&data_marker, data_sentinel).unwrap();
-
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            "--exact",
-            "cli_list_models_returns_before_creating_any_session_store",
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .env_clear()
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &config)
-        .env("XDG_DATA_HOME", &data)
-        .env("XDG_CACHE_HOME", &cache);
-    for key in ["PATH", "TMPDIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    let output = command.output().expect("run isolated CLI test");
-    assert!(
-        output.status.success(),
-        "child test failed under hostile ambient XDG dirs:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        std::fs::read(&settings).unwrap(),
-        settings_sentinel,
-        "hostile ambient config sentinel changed"
-    );
-    assert_eq!(
-        std::fs::read(&models_cache).unwrap(),
-        cache_sentinel,
-        "hostile ambient cache sentinel changed"
-    );
-    assert_eq!(
-        std::fs::read(&data_marker).unwrap(),
-        data_sentinel,
-        "hostile ambient data sentinel changed"
-    );
-    assert!(
-        !data.join("mote").exists(),
-        "hostile ambient data root must not be used"
-    );
-    assert!(
-        !home.join(".config").exists()
-            && !home.join(".cache").exists()
-            && !home.join(".local").exists(),
-        "hostile ambient HOME must not be used"
     );
 }
 

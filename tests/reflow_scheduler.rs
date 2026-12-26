@@ -5,7 +5,7 @@
 //!
 //! Race cases are adapted from Codex's `codex-rs/tui/src/transcript_reflow.rs`
 //! and terminal tests (openai/codex commit 16dc7ef1e1e334790a685683969d64c4190d66e7),
-//! modified for Mote's SessionPort pages, deferred viewer, replay faults,
+//! modified for Mote's SessionPort pages, expanded-view replay merging, replay faults,
 //! live acceptance and reload/theme capture boundaries.
 
 use std::{
@@ -27,6 +27,7 @@ use mote::contracts::{
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
+use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::input::InputSource;
 use mote::terminal::frontend::session_port::LiveSource;
 use mote::terminal::frontend::theme::{ColorCapability, load_preference};
@@ -807,12 +808,12 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
 }
 
 const THEME_OWNERS: [&str; 6] = [
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.theme.catppuccin",
-    "bundled.theme.tokyo-night",
-    "bundled.theme.rose-pine",
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.theme.catppuccin",
+    "mote.theme.tokyo-night",
+    "mote.theme.rose-pine",
 ];
 
 async fn load_theme_host() -> Arc<Loaded> {
@@ -887,8 +888,8 @@ async fn changed_saved_theme_replays_once_while_preview_and_cancel_do_not() {
 }
 
 #[tokio::test]
-async fn viewer_defers_resize_replay_until_exit_and_merges_pending_geometry() {
-    let state = PortState::new("s1", vec![record(1, "viewer history")]);
+async fn expanded_resizes_merge_into_one_replay_at_the_final_geometry() {
+    let state = PortState::new("s1", vec![record(1, "expanded history")]);
     let port = FakePort {
         state: Arc::clone(&state),
         host: None,
@@ -909,73 +910,39 @@ async fn viewer_defers_resize_replay_until_exit_and_merges_pending_geometry() {
     })
     .await;
 
-    sender.push(InputEvent::OpenViewer);
-    wait_until("viewer entered", || {
-        trace(&trace_handle)
-            .iter()
-            .any(|entry| entry.kind == WriteKind::EnterViewer)
+    // Ctrl+O redraws the transcript in place: one replay, no alternate screen.
+    sender.push(InputEvent::Key(KeyStroke::named("ctrl+o", None)));
+    wait_until("expanded replay applied", || {
+        replaced_count(&trace(&trace_handle)) == 1
     })
     .await;
-    wait_until("viewer page rendered", || {
-        trace(&trace_handle)
-            .iter()
-            .any(|entry| entry.kind == WriteKind::Viewer)
-    })
-    .await;
-    let requests_after_open = state.requests().len();
-    assert_eq!(
-        replaced_count(&trace(&trace_handle)),
-        0,
-        "opening the viewer alone never triggers replay"
-    );
-    assert_eq!(
-        committed_count(&trace(&trace_handle)),
-        1,
-        "viewer open adds no inline history commit"
-    );
+    let requests_after_toggle = state.requests().len();
 
-    // Several sizes while the alternate screen is open only resize it in place.
+    // Several sizes while expanded merge into one replay at the final size.
     for (width, height) in [(50, 20), (62, 18)] {
         sender.push(InputEvent::Resize { width, height });
-        wait_until("viewer resized in place", || {
+        wait_until("resize observed", || {
             resize_widths(&trace(&trace_handle)).contains(&(width, height))
         })
         .await;
     }
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE);
     sender.push(InputEvent::Tick);
-    wait_until("tick while viewer open drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
-    assert_eq!(
-        state.requests().len(),
-        requests_after_open,
-        "inline replay waits behind the viewer"
-    );
-    assert_eq!(replaced_count(&trace(&trace_handle)), 0);
-    clock.advance(Duration::from_millis(1));
-    sender.push(InputEvent::Tick);
-    wait_until("tick while viewer still open drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
-    assert_eq!(state.requests().len(), requests_after_open);
-
-    // Returning merges both sizes into one replay at the final geometry.
-    sender.push(InputEvent::Escape);
-    wait_until("pending viewer exit replay applied once", || {
-        replaced_count(&trace(&trace_handle)) == 1
+    wait_until("merged resize replay applied", || {
+        replaced_count(&trace(&trace_handle)) == 2
     })
     .await;
-    wait_until("viewer exit replay read settled", || {
-        state.requests().len() == requests_after_open + 1
+    wait_until("merged resize replay read settled", || {
+        state.requests().len() == requests_after_toggle + 1
     })
     .await;
     let entries = trace(&trace_handle);
     assert_eq!(
         state.requests().len(),
-        requests_after_open + 1,
-        "two resizes merge into one post-viewer replay"
+        requests_after_toggle + 1,
+        "two resizes merge into one replay"
     );
-    assert_eq!(replaced_count(&entries), 1);
-    assert_eq!(committed_count(&entries), 1);
+    assert_eq!(committed_count(&entries), 1, "toggle adds no inline commit");
     assert_eq!(
         resize_widths(&entries)
             .iter()
@@ -988,23 +955,15 @@ async fn viewer_defers_resize_replay_until_exit_and_merges_pending_geometry() {
     let rows = transcript(&trace_handle);
     assert_eq!(
         rows.iter()
-            .filter(|row| row.contains("viewer history"))
+            .filter(|row| row.contains("expanded history"))
             .count(),
         1,
         "merged replay does not duplicate history: {rows:?}"
     );
 
-    for _ in 0..2 {
-        sender.push(InputEvent::Tick);
-    }
-    wait_until("post-exit ticks drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
-    assert_eq!(committed_count(&trace(&trace_handle)), 1);
-    assert_eq!(replaced_count(&trace(&trace_handle)), 1);
-
     sender.close();
     let result = within(run).await.expect("loop task joins");
-    assert!(result.is_ok(), "loop completes: {result:?}");
+    assert!(result.is_ok(), "loop result: {result:?}");
 }
 
 #[tokio::test]

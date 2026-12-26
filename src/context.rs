@@ -772,52 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn bundled_sources_cover_all_owners() {
-        let bundled = bundled();
-        let owners: Vec<&str> = bundled.iter().map(|(owner, _)| owner.as_str()).collect();
-        assert_eq!(
-            owners,
-            vec![
-                BUNDLED_CONTEXT_OWNER,
-                BUNDLED_PROMPT_OWNER,
-                BUNDLED_PROJECT_GUIDANCE_OWNER,
-                BUNDLED_SKILL_GUIDANCE_OWNER,
-                BUNDLED_MEMORY_OWNER,
-                "bundled.memory.blocks",
-                "bundled.memory.manager",
-                "bundled.memory.tools",
-                "bundled.memory.search",
-                "bundled.memory.presentation",
-                "bundled.memory.guidance",
-                "bundled.memory.projection",
-                "bundled.memory.policy",
-                "bundled.memory.ledger",
-            ]
-        );
-        let by_owner = |owner: &str| {
-            bundled
-                .iter()
-                .find(|(o, _)| o == owner)
-                .map(|(_, source)| source.as_str())
-                .unwrap()
-        };
-        assert!(by_owner(BUNDLED_CONTEXT_OWNER).contains("register_context"));
-        assert!(by_owner(BUNDLED_PROMPT_OWNER).contains("register_prompt_builder"));
-        assert!(
-            by_owner(BUNDLED_PROJECT_GUIDANCE_OWNER).contains("mote.register_prompt_contributor")
-        );
-        assert!(
-            by_owner(BUNDLED_SKILL_GUIDANCE_OWNER).contains("mote.register_prompt_contributor")
-        );
-        // Debug builds read the working-tree files.
-        let on_disk = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/context/manager.lua"),
-        )
-        .unwrap();
-        assert_eq!(by_owner(BUNDLED_CONTEXT_OWNER), on_disk);
-    }
-
-    #[test]
     fn discover_recomputes_fresh_and_parses_skills() {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -1790,42 +1744,29 @@ mod tests {
     }
 
     #[test]
-    fn lua_automatic_compaction_rejects_whitespace_summary() {
-        let h = harness(
-            vec![
-                user(1, &"a".repeat(80)),
-                user(2, &"b".repeat(80)),
-                user(3, &"c".repeat(80)),
-            ],
-            vec!["  \n\t  "],
-        );
-        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
-        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
-        assert!(h.recorded.lock().unwrap().is_empty());
-        assert_eq!(items.as_array().unwrap().len(), 4);
-        assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(80));
-    }
-
-    #[test]
-    fn lua_automatic_compaction_rejects_oversized_summary_before_persisting() {
-        let h = harness(
-            vec![
-                user(1, &"a".repeat(80)),
-                user(2, &"b".repeat(80)),
-                user(3, &"c".repeat(80)),
-            ],
-            vec![&"z".repeat(1000)],
-        );
-        load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
-        assert_eq!(h.boundary_calls.lock().unwrap().len(), 1);
-        assert_eq!(h.model_calls.lock().unwrap().len(), 1);
-        assert!(h.recorded.lock().unwrap().is_empty());
-        assert_eq!(items.as_array().unwrap().len(), 4);
-        assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(80));
-        assert_eq!(items[2]["message"]["entry"]["text"], "b".repeat(80));
-        assert_eq!(items[3]["message"]["entry"]["text"], "c".repeat(80));
+    fn unusable_automatic_summary_is_never_saved_and_history_stays_whole() {
+        for summary in ["  \n\t  ".to_string(), "z".repeat(1000)] {
+            let h = harness(
+                vec![
+                    user(1, &"a".repeat(80)),
+                    user(2, &"b".repeat(80)),
+                    user(3, &"c".repeat(80)),
+                ],
+                vec![&summary],
+            );
+            load_bundled(&h, BUNDLED_CONTEXT_OWNER);
+            let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
+            assert_eq!(h.boundary_calls.lock().unwrap().len(), 1);
+            assert_eq!(h.model_calls.lock().unwrap().len(), 1);
+            assert!(h.recorded.lock().unwrap().is_empty());
+            assert_eq!(items.as_array().unwrap().len(), 4);
+            for (index, letter) in ["a", "b", "c"].iter().enumerate() {
+                assert_eq!(
+                    items[index + 1]["message"]["entry"]["text"],
+                    letter.repeat(80)
+                );
+            }
+        }
     }
 
     #[test]
@@ -1896,47 +1837,5 @@ mod tests {
         assert!(text.contains("Tool guidance:"), "{text}");
         assert!(!text.contains("- read:"), "{text}");
         assert!(!text.contains("\"path\":\"string\""), "{text}");
-    }
-
-    #[tokio::test]
-    async fn turn_appender_records_through_turn() {
-        use crate::contracts::{ActiveTurn, Next, StepEnd};
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        struct FakeTurn {
-            entries: Arc<Mutex<Vec<Entry>>>,
-            next: AtomicU64,
-        }
-        impl ActiveTurn for FakeTurn {
-            fn view(&self, _through: Pos) -> Arc<dyn HistoryView> {
-                Arc::new(StaticView {
-                    records: Vec::new(),
-                    bound: 0,
-                })
-            }
-            fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
-                let entries = Arc::clone(&self.entries);
-                let pos = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-                entries.lock().unwrap().push(entry);
-                Box::pin(async move { Ok(pos) })
-            }
-            fn end_step(&self, _reason: StepEnd) -> Pending<'_, ResultOf<Next>> {
-                Box::pin(async move { Ok(Next::Closed) })
-            }
-            fn progress(&self, _preview: crate::contracts::Preview) {}
-            fn retrying(&self) {}
-            fn check_active(&self) -> Pending<'_, ResultOf<()>> {
-                Box::pin(async move { Ok(()) })
-            }
-        }
-        let entries = Arc::new(Mutex::new(Vec::new()));
-        let turn: Arc<dyn ActiveTurn> = Arc::new(FakeTurn {
-            entries: entries.clone(),
-            next: AtomicU64::new(0),
-        });
-        let appender = turn_appender(turn);
-        let pos = appender.append(Entry::User("hi".into())).await.unwrap();
-        assert_eq!(pos, 1);
-        assert_eq!(*entries.lock().unwrap(), vec![Entry::User("hi".into())]);
     }
 }

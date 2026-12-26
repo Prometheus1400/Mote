@@ -26,11 +26,12 @@ local function init()
 	local version = d:query_one('PRAGMA user_version').user_version
 	if version > 1 then error('sessions database version is newer than this Mote') end
 	if version == 0 then
+		-- Another Mote starting now may create the tables after this check.
 		d:transaction({
-			{sql=[[CREATE TABLE sessions(id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent TEXT, forked_through INTEGER, confirmed INTEGER NOT NULL DEFAULT 0)]]},
-			{sql=[[CREATE TABLE records(session_id TEXT NOT NULL, pos INTEGER NOT NULL, encoded TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(session_id,pos), FOREIGN KEY(session_id) REFERENCES sessions(id))]]},
-			{sql=[[CREATE TABLE extension_keys(session_id TEXT NOT NULL, pos INTEGER NOT NULL, owner TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(session_id,pos,owner,key), FOREIGN KEY(session_id,pos) REFERENCES records(session_id,pos))]]},
-			{sql='CREATE INDEX extension_keys_lookup ON extension_keys(session_id,owner,key,pos)'},
+			{sql=[[CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent TEXT, forked_through INTEGER, confirmed INTEGER NOT NULL DEFAULT 0)]]},
+			{sql=[[CREATE TABLE IF NOT EXISTS records(session_id TEXT NOT NULL, pos INTEGER NOT NULL, encoded TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(session_id,pos), FOREIGN KEY(session_id) REFERENCES sessions(id))]]},
+			{sql=[[CREATE TABLE IF NOT EXISTS extension_keys(session_id TEXT NOT NULL, pos INTEGER NOT NULL, owner TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(session_id,pos,owner,key), FOREIGN KEY(session_id,pos) REFERENCES records(session_id,pos))]]},
+			{sql='CREATE INDEX IF NOT EXISTS extension_keys_lookup ON extension_keys(session_id,owner,key,pos)'},
 			{sql='PRAGMA user_version=1'},
 		})
 	end

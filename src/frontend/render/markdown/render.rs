@@ -464,7 +464,7 @@ fn parse_inlines(
     inlines
 }
 
-/// Render a complete document independently (viewer/accepted surface).
+/// Render a complete document independently (accepted surface).
 pub fn render(source: &str, width: usize, style: &MarkdownStyle) -> Vec<StyledLine> {
     render_untracked(source, width, style)
 }

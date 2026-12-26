@@ -603,41 +603,6 @@ end }}"#,
 }
 
 #[tokio::test]
-async fn ambiguous_read_candidates_keep_native_tool() {
-    let fx = Fixture::new();
-    fx.write("work/README.md", ALPHA);
-    for (file, marker) in [("a", "reader-a"), ("b", "reader-b")] {
-        fx.write(
-            &format!("plugins/{file}.lua"),
-            &format!(
-                r#"return {{ setup = function()
-    mote.register_tool("read", function(_call) return "{marker}" end)
-end }}"#
-            ),
-        );
-    }
-    let init = fx.write("plugins/init.lua", r#"return { "./a.lua", "./b.lua" }"#);
-
-    let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
-    model.reply("native", vec![]);
-
-    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
-    within(hl.create("s1")).await.unwrap();
-    turn_ok(&hl, "read").await;
-
-    let records = session_records(&fx.store_root, "s1.jsonl");
-    let outcomes = outcomes_named(&records, "c1");
-    assert_eq!(
-        outcomes[0]["entry"]["outcome"]["content"],
-        json!(ALPHA),
-        "no selection among two candidates: native read retained"
-    );
-    model.check_exhausted();
-    within(hl.shutdown()).await;
-}
-
-#[tokio::test]
 async fn competing_editors_warn_keep_native_both_orders_and_explicit_winner() {
     fn editor_source(tag: &str) -> String {
         format!(

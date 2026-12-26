@@ -1,205 +1,215 @@
-//! Unified bundled-asset loading (Phase 6A, decision 0057).
+//! Embedded Lua sources: required components and first-party plugins
+//! (decisions 0057 and 0086).
 //!
-//! One table names every bundled Lua asset by its stable owner ID,
-//! its path relative to the `bundled/` root, and its embedded copy.
-//! [`BundledSources`] is the single loader all callers (`context`,
-//! `store`, `headless`) go through, so the source-selection rule
-//! exists in exactly one place:
+//! Two directories, two promises:
+//!
+//! - `bundled/` holds what a session cannot open without: the context
+//!   manager, the prompt pieces it feeds and the session store.
+//! - `plugins/` holds first-party plugins. They use the same public API as
+//!   any user plugin and nothing in the core depends on them. [`Load`]
+//!   says whether a fresh install starts one or a user has to name it.
+//!
+//! Both are embedded so one executable is enough. [`BundledSources`] is the
+//! single loader all callers (`context`, `store`, `headless`) go through:
 //!
 //! - release builds: [`AssetMode::EmbeddedOnly`] — the binary never
 //!   touches the source tree;
-//! - debug builds: [`AssetMode::DiskOnReload`] rooted at
-//!   `<manifest>/bundled` — each call re-reads the `.lua` files, so
-//!   an idle reload picks up edits without recompiling (an
-//!   unreadable file falls back to the embedded copy);
-//! - tests: [`BundledSources::with_disk_root`] points the same mode
-//!   at a temporary tree, exercising reload without altering the
-//!   repository.
+//! - debug builds: [`AssetMode::DiskOnReload`] rooted at the repository —
+//!   each call re-reads the `.lua` files, so an idle reload picks up edits
+//!   without recompiling (an unreadable file falls back to the embedded
+//!   copy);
+//! - tests: [`BundledSources::with_disk_root`] points the same mode at a
+//!   temporary tree, exercising reload without altering the repository.
 //!
 //! User plugins and `init.lua` are never part of this table: the
 //! host loader always reads them from disk (see `host::load_inner`).
 
 use std::path::{Path, PathBuf};
 
-/// One bundled asset: stable owner ID, path relative to the bundled
+/// When the host runs an embedded component's `setup`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// A session cannot open without this role. Users may still replace or
+    /// disable it; the load-failure rules in decision 0016 then apply.
+    Required,
+    /// A first-party plugin that a fresh install starts.
+    Default,
+    /// A first-party plugin that runs only when `init.lua` names it.
+    OptIn,
+}
+
+/// Plugins that each supply a complete look. Mote's own look is Rust and
+/// needs none of them; at most one runs.
+pub const UI_PRESETS: &[&str] = &[
+    ASSET_UI_QUIET.owner,
+    ASSET_UI_CODEX.owner,
+    ASSET_UI_CLAUDE_CODE.owner,
+];
+
+/// One embedded asset: stable owner ID, path relative to the repository
 /// root, and the source embedded at build time.
 pub struct BundledAsset {
     pub owner: &'static str,
     pub relative_path: &'static str,
     pub embedded: &'static str,
+    pub load: Load,
 }
 
-pub const ASSET_CONTEXT_MANAGER: BundledAsset = BundledAsset {
-    owner: "bundled.context",
-    relative_path: "context/manager.lua",
-    embedded: include_str!("../../bundled/context/manager.lua"),
-};
-pub const ASSET_PROMPT_BUILDER: BundledAsset = BundledAsset {
-    owner: "bundled.prompt",
-    relative_path: "context/prompt.lua",
-    embedded: include_str!("../../bundled/context/prompt.lua"),
-};
-pub const ASSET_PROJECT_GUIDANCE: BundledAsset = BundledAsset {
-    owner: "bundled.project-guidance",
-    relative_path: "context/project-guidance.lua",
-    embedded: include_str!("../../bundled/context/project-guidance.lua"),
-};
-pub const ASSET_SKILL_GUIDANCE: BundledAsset = BundledAsset {
-    owner: "bundled.skill-guidance",
-    relative_path: "context/skill-guidance.lua",
-    embedded: include_str!("../../bundled/context/skill-guidance.lua"),
-};
-pub const ASSET_SESSION_STORE: BundledAsset = BundledAsset {
-    owner: "bundled.store",
-    relative_path: "store/sqlite.lua",
-    embedded: include_str!("../../bundled/store/sqlite.lua"),
-};
-pub const ASSET_STATUS_VIEW: BundledAsset = BundledAsset {
-    owner: "bundled.status",
-    relative_path: "ui/status.lua",
-    embedded: include_str!("../../bundled/ui/status.lua"),
-};
-pub const ASSET_EFFORT_CYCLE: BundledAsset = BundledAsset {
-    owner: "bundled.effort",
-    relative_path: "effort/cycle.lua",
-    embedded: include_str!("../../bundled/effort/cycle.lua"),
-};
-pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = BundledAsset {
-    owner: "bundled.theme.default-dark",
-    relative_path: "ui/themes/default-dark.lua",
-    embedded: include_str!("../../bundled/ui/themes/default-dark.lua"),
-};
-pub const ASSET_THEME_DEFAULT_LIGHT: BundledAsset = BundledAsset {
-    owner: "bundled.theme.default-light",
-    relative_path: "ui/themes/default-light.lua",
-    embedded: include_str!("../../bundled/ui/themes/default-light.lua"),
-};
-pub const ASSET_THEME_TERMINAL: BundledAsset = BundledAsset {
-    owner: "bundled.theme.terminal",
-    relative_path: "ui/themes/terminal.lua",
-    embedded: include_str!("../../bundled/ui/themes/terminal.lua"),
-};
-pub const ASSET_THEME_CATPPUCCIN: BundledAsset = BundledAsset {
-    owner: "bundled.theme.catppuccin",
-    relative_path: "ui/themes/catppuccin.lua",
-    embedded: include_str!("../../bundled/ui/themes/catppuccin.lua"),
-};
-pub const ASSET_THEME_TOKYO_NIGHT: BundledAsset = BundledAsset {
-    owner: "bundled.theme.tokyo-night",
-    relative_path: "ui/themes/tokyo-night.lua",
-    embedded: include_str!("../../bundled/ui/themes/tokyo-night.lua"),
-};
-pub const ASSET_THEME_ROSE_PINE: BundledAsset = BundledAsset {
-    owner: "bundled.theme.rose-pine",
-    relative_path: "ui/themes/rose-pine.lua",
-    embedded: include_str!("../../bundled/ui/themes/rose-pine.lua"),
-};
-pub const ASSET_DEFAULT_PRESET: BundledAsset = BundledAsset {
-    owner: "bundled.preset.default",
-    relative_path: "ui/presets/default/init.lua",
-    embedded: include_str!("../../bundled/ui/presets/default/init.lua"),
-};
-pub const ASSET_MEMORY: BundledAsset = BundledAsset {
-    owner: "bundled.memory",
-    relative_path: "memory/init.lua",
-    embedded: include_str!("../../bundled/memory/init.lua"),
-};
+macro_rules! asset {
+    ($owner:literal, $path:literal, $load:ident) => {
+        BundledAsset {
+            owner: $owner,
+            relative_path: $path,
+            embedded: include_str!(concat!("../../", $path)),
+            load: Load::$load,
+        }
+    };
+}
 
-/// Modules used internally by bundled extensions. These are available to
-/// `require` but are not extension owners or independently registered specs.
-pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
-    BundledAsset {
-        owner: "bundled.preset.default.tools",
-        relative_path: "ui/presets/default/tools.lua",
-        embedded: include_str!("../../bundled/ui/presets/default/tools.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.preset.default.summaries",
-        relative_path: "ui/presets/default/summaries.lua",
-        embedded: include_str!("../../bundled/ui/presets/default/summaries.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.preset.default.previews",
-        relative_path: "ui/presets/default/previews.lua",
-        embedded: include_str!("../../bundled/ui/presets/default/previews.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.preset.default.startup",
-        relative_path: "ui/presets/default/startup.lua",
-        embedded: include_str!("../../bundled/ui/presets/default/startup.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.store.jsonl",
-        relative_path: "store/jsonl.lua",
-        embedded: include_str!("../../bundled/store/jsonl.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.blocks",
-        relative_path: "memory/blocks.lua",
-        embedded: include_str!("../../bundled/memory/blocks.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.manager",
-        relative_path: "memory/manager.lua",
-        embedded: include_str!("../../bundled/memory/manager.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.tools",
-        relative_path: "memory/tools.lua",
-        embedded: include_str!("../../bundled/memory/tools.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.search",
-        relative_path: "memory/search.lua",
-        embedded: include_str!("../../bundled/memory/search.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.presentation",
-        relative_path: "memory/presentation.lua",
-        embedded: include_str!("../../bundled/memory/presentation.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.guidance",
-        relative_path: "memory/guidance.lua",
-        embedded: include_str!("../../bundled/memory/guidance.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.projection",
-        relative_path: "memory/projection.lua",
-        embedded: include_str!("../../bundled/memory/projection.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.policy",
-        relative_path: "memory/policy.lua",
-        embedded: include_str!("../../bundled/memory/policy.lua"),
-    },
-    BundledAsset {
-        owner: "bundled.memory.ledger",
-        relative_path: "memory/ledger.lua",
-        embedded: include_str!("../../bundled/memory/ledger.lua"),
-    },
+pub const ASSET_CONTEXT_MANAGER: BundledAsset =
+    asset!("bundled.context", "bundled/context/manager.lua", Required);
+pub const ASSET_PROMPT_BUILDER: BundledAsset =
+    asset!("bundled.prompt", "bundled/context/prompt.lua", Required);
+pub const ASSET_PROJECT_GUIDANCE: BundledAsset = asset!(
+    "bundled.project-guidance",
+    "bundled/context/project-guidance.lua",
+    Required
+);
+pub const ASSET_SKILL_GUIDANCE: BundledAsset = asset!(
+    "bundled.skill-guidance",
+    "bundled/context/skill-guidance.lua",
+    Required
+);
+pub const ASSET_SESSION_STORE: BundledAsset =
+    asset!("bundled.store", "bundled/store/sqlite.lua", Required);
+pub const ASSET_MEMORY: BundledAsset = asset!("bundled.memory", "bundled/memory/init.lua", OptIn);
+pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = asset!(
+    "mote.theme.default-dark",
+    "plugins/themes/default-dark.lua",
+    Default
+);
+pub const ASSET_THEME_DEFAULT_LIGHT: BundledAsset = asset!(
+    "mote.theme.default-light",
+    "plugins/themes/default-light.lua",
+    Default
+);
+pub const ASSET_THEME_TERMINAL: BundledAsset = asset!(
+    "mote.theme.terminal",
+    "plugins/themes/terminal.lua",
+    Default
+);
+pub const ASSET_THEME_CATPPUCCIN: BundledAsset = asset!(
+    "mote.theme.catppuccin",
+    "plugins/themes/catppuccin.lua",
+    Default
+);
+pub const ASSET_THEME_TOKYO_NIGHT: BundledAsset = asset!(
+    "mote.theme.tokyo-night",
+    "plugins/themes/tokyo-night.lua",
+    Default
+);
+pub const ASSET_THEME_ROSE_PINE: BundledAsset = asset!(
+    "mote.theme.rose-pine",
+    "plugins/themes/rose-pine.lua",
+    Default
+);
+pub const ASSET_EFFORT_KEYS: BundledAsset =
+    asset!("mote.keys.effort", "plugins/effort/init.lua", Default);
+pub const ASSET_UI_STATUS: BundledAsset =
+    asset!("mote.ui.status", "plugins/ui/status/init.lua", OptIn);
+pub const ASSET_UI_QUIET: BundledAsset =
+    asset!("mote.ui.quiet", "plugins/ui/quiet/init.lua", OptIn);
+pub const ASSET_UI_CODEX: BundledAsset =
+    asset!("mote.ui.codex", "plugins/ui/codex/init.lua", OptIn);
+pub const ASSET_UI_CLAUDE_CODE: BundledAsset = asset!(
+    "mote.ui.claude-code",
+    "plugins/ui/claude-code/init.lua",
+    OptIn
+);
+
+/// Modules reachable through `require` from any extension. They are never
+/// extension owners and never run a `setup` of their own.
+pub const EMBEDDED_MODULES: &[BundledAsset] = &[
+    asset!("mote.ui.kit", "plugins/ui/kit.lua", OptIn),
+    asset!("mote.ui.quiet.tools", "plugins/ui/quiet/tools.lua", OptIn),
+    asset!(
+        "mote.ui.quiet.summaries",
+        "plugins/ui/quiet/summaries.lua",
+        OptIn
+    ),
+    asset!(
+        "mote.ui.quiet.previews",
+        "plugins/ui/quiet/previews.lua",
+        OptIn
+    ),
+    asset!(
+        "mote.ui.quiet.startup",
+        "plugins/ui/quiet/startup.lua",
+        OptIn
+    ),
+    asset!("bundled.store.jsonl", "bundled/store/jsonl.lua", OptIn),
+    asset!("bundled.memory.blocks", "bundled/memory/blocks.lua", OptIn),
+    asset!(
+        "bundled.memory.manager",
+        "bundled/memory/manager.lua",
+        OptIn
+    ),
+    asset!("bundled.memory.tools", "bundled/memory/tools.lua", OptIn),
+    asset!("bundled.memory.search", "bundled/memory/search.lua", OptIn),
+    asset!(
+        "bundled.memory.presentation",
+        "bundled/memory/presentation.lua",
+        OptIn
+    ),
+    asset!(
+        "bundled.memory.guidance",
+        "bundled/memory/guidance.lua",
+        OptIn
+    ),
+    asset!(
+        "bundled.memory.projection",
+        "bundled/memory/projection.lua",
+        OptIn
+    ),
+    asset!("bundled.memory.policy", "bundled/memory/policy.lua", OptIn),
+    asset!("bundled.memory.ledger", "bundled/memory/ledger.lua", OptIn),
 ];
 
-/// Every bundled asset. Context first, then the store, then UI defaults whose
-/// ordinary registration calls must run before user configuration selects a
-/// UI hook or theme.
+/// Every embedded extension. Order is setup order: context, store, themes,
+/// then presentation, all before user plugins and `init.lua`.
 pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_CONTEXT_MANAGER,
     ASSET_PROMPT_BUILDER,
     ASSET_PROJECT_GUIDANCE,
     ASSET_SKILL_GUIDANCE,
     ASSET_SESSION_STORE,
-    ASSET_STATUS_VIEW,
-    ASSET_EFFORT_CYCLE,
+    ASSET_MEMORY,
     ASSET_THEME_DEFAULT_DARK,
     ASSET_THEME_DEFAULT_LIGHT,
     ASSET_THEME_TERMINAL,
     ASSET_THEME_CATPPUCCIN,
     ASSET_THEME_TOKYO_NIGHT,
     ASSET_THEME_ROSE_PINE,
-    ASSET_DEFAULT_PRESET,
-    ASSET_MEMORY,
+    ASSET_EFFORT_KEYS,
+    ASSET_UI_STATUS,
+    ASSET_UI_QUIET,
+    ASSET_UI_CODEX,
+    ASSET_UI_CLAUDE_CODE,
 ];
+
+/// Whether `owner` names an embedded extension or module.
+pub fn is_embedded_owner(owner: &str) -> bool {
+    owner.starts_with("bundled.") || owner.starts_with("mote.")
+}
+
+/// Load policy of one embedded extension; `None` for modules and for owners
+/// that are not embedded.
+pub fn load_policy(owner: &str) -> Option<Load> {
+    BUNDLED_ASSETS
+        .iter()
+        .find(|asset| asset.owner == owner)
+        .map(|asset| asset.load)
+}
 
 /// Where bundled source comes from. The mode is fixed per
 /// [`BundledSources`]; a reload is a fresh [`BundledSources::specs`]
@@ -236,13 +246,14 @@ impl BundledSources {
         }
     }
 
-    /// Disk loader rooted at the repository `bundled/` directory.
+    /// Disk loader rooted at the repository.
     pub fn from_manifest() -> BundledSources {
-        BundledSources::with_disk_root(Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled"))
+        BundledSources::with_disk_root(Path::new(env!("CARGO_MANIFEST_DIR")))
     }
 
     /// Disk loader rooted at an arbitrary tree (tests point this at a
-    /// temporary directory shaped like `bundled/`).
+    /// temporary directory shaped like the repository, with `bundled/`
+    /// and `plugins/` below it).
     pub fn with_disk_root(root: impl Into<PathBuf>) -> BundledSources {
         BundledSources {
             mode: AssetMode::DiskOnReload { root: root.into() },
@@ -257,7 +268,7 @@ impl BundledSources {
     pub fn source_for(&self, owner: &str) -> Option<String> {
         let asset = BUNDLED_ASSETS
             .iter()
-            .chain(BUNDLED_PRESET_MODULES.iter())
+            .chain(EMBEDDED_MODULES.iter())
             .find(|asset| asset.owner == owner)?;
         Some(match &self.mode {
             AssetMode::EmbeddedOnly => asset.embedded.to_string(),
@@ -275,7 +286,7 @@ impl BundledSources {
     pub fn specs(&self) -> Vec<(String, String)> {
         BUNDLED_ASSETS
             .iter()
-            .chain(BUNDLED_PRESET_MODULES.iter())
+            .chain(EMBEDDED_MODULES.iter())
             .map(|asset| {
                 (
                     asset.owner.to_string(),
@@ -287,10 +298,10 @@ impl BundledSources {
     }
 
     /// [`BundledSources::specs`] restricted to `owners` (order follows
-    /// the argument, unknown owners are skipped). The default preset and
-    /// store selections include their internal `require` modules.
+    /// the argument, unknown owners are skipped). Selecting any owner also
+    /// supplies the `require` modules its family can reach.
     pub fn specs_for(&self, owners: &[&str]) -> Vec<(String, String)> {
-        let mut specs = Vec::new();
+        let mut specs: Vec<(String, String)> = Vec::new();
         for owner in owners {
             if specs.iter().any(|(included, _)| included == owner) {
                 continue;
@@ -299,34 +310,46 @@ impl BundledSources {
                 specs.push((owner.to_string(), source));
             }
         }
-        if owners.contains(&ASSET_DEFAULT_PRESET.owner)
-            || owners.contains(&ASSET_SESSION_STORE.owner)
-            || owners.contains(&ASSET_MEMORY.owner)
-        {
-            for module in BUNDLED_PRESET_MODULES.iter().filter(|module| {
-                if module.owner == "bundled.store.jsonl" {
-                    owners.contains(&ASSET_SESSION_STORE.owner)
-                } else if module.owner.starts_with("bundled.memory.") {
-                    owners.contains(&ASSET_MEMORY.owner)
-                } else {
-                    owners.contains(&ASSET_DEFAULT_PRESET.owner)
-                }
-            }) {
-                if !specs.iter().any(|(included, _)| included == module.owner) {
-                    specs.push((
-                        module.owner.to_string(),
-                        self.source_for(module.owner).unwrap(),
-                    ));
-                }
+        for module in EMBEDDED_MODULES {
+            let wanted = owners
+                .iter()
+                .any(|owner| module_family(owner) == module_family(module.owner));
+            if wanted && !specs.iter().any(|(included, _)| included == module.owner) {
+                specs.push((
+                    module.owner.to_string(),
+                    self.source_for(module.owner).expect("module table entry"),
+                ));
             }
+        }
+        // Presets reuse the activity widgets through `require`, so the
+        // source has to be reachable even though it is a plugin itself.
+        if owners.iter().any(|owner| UI_PRESETS.contains(owner))
+            && !specs
+                .iter()
+                .any(|(included, _)| included == ASSET_UI_STATUS.owner)
+        {
+            specs.push((
+                ASSET_UI_STATUS.owner.to_string(),
+                self.source_for(ASSET_UI_STATUS.owner)
+                    .expect("asset table entry"),
+            ));
         }
         specs
     }
 }
 
+/// `bundled.store.jsonl` belongs to `bundled.store`; every `mote.ui.*`
+/// module can be shared between presets.
+fn module_family(owner: &str) -> &str {
+    let mut dots = owner.match_indices('.').map(|(index, _)| index);
+    let _ = dots.next();
+    dots.next().map_or(owner, |end| &owner[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn write_asset(root: &Path, relative_path: &str, source: &str) {
         let path = root.join(relative_path);
@@ -334,175 +357,81 @@ mod tests {
         std::fs::write(path, source).unwrap();
     }
 
-    #[test]
-    fn embedded_mode_ignores_disk_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        write_asset(dir.path(), "context/manager.lua", "disk-edit");
-        let sources = BundledSources::embedded_only();
-        assert_eq!(
-            sources.source_for("bundled.context").unwrap(),
-            ASSET_CONTEXT_MANAGER.embedded
-        );
-        assert!(sources.is_embedded_only());
+    fn every_asset() -> impl Iterator<Item = &'static BundledAsset> {
+        BUNDLED_ASSETS.iter().chain(EMBEDDED_MODULES)
     }
 
     #[test]
-    fn disk_mode_reloads_temp_override_and_falls_back_to_embedded() {
+    fn disk_mode_rereads_edits_and_falls_back_to_embedded() {
         let dir = tempfile::tempdir().unwrap();
-        let sources = BundledSources::with_disk_root(dir.path());
-
-        // Missing file: embedded fallback, never an error.
-        assert_eq!(
-            sources.source_for("bundled.context").unwrap(),
-            ASSET_CONTEXT_MANAGER.embedded
-        );
-
-        // A fresh specs() call (the idle-reload shape) picks up the
-        // edit from the temporary tree without touching the repo.
-        write_asset(dir.path(), "context/manager.lua", "edited-once");
-        assert_eq!(
-            sources.source_for("bundled.context").unwrap(),
-            "edited-once"
-        );
-        write_asset(dir.path(), "context/manager.lua", "edited-twice");
-        let specs = sources.specs();
-        assert_eq!(specs[0], ("bundled.context".into(), "edited-twice".into()));
-        assert_eq!(
-            specs.len(),
-            BUNDLED_ASSETS.len() + BUNDLED_PRESET_MODULES.len()
-        );
-    }
-
-    #[test]
-    fn preset_modules_follow_embedded_and_disk_source_modes() {
+        let disk = BundledSources::with_disk_root(dir.path());
         let embedded = BundledSources::embedded_only();
-        for module in BUNDLED_PRESET_MODULES {
-            assert_eq!(embedded.source_for(module.owner).unwrap(), module.embedded);
+        for asset in every_asset() {
+            assert_eq!(
+                disk.source_for(asset.owner).unwrap(),
+                asset.embedded,
+                "missing file falls back: {}",
+                asset.owner
+            );
+            for edit in ["-- first", "-- second"] {
+                write_asset(dir.path(), asset.relative_path, edit);
+                assert_eq!(disk.source_for(asset.owner).unwrap(), edit);
+            }
+            assert_eq!(embedded.source_for(asset.owner).unwrap(), asset.embedded);
         }
-        assert_eq!(
-            embedded.source_for(ASSET_MEMORY.owner).unwrap(),
-            ASSET_MEMORY.embedded
-        );
-        for module in BUNDLED_PRESET_MODULES
-            .iter()
-            .filter(|module| module.owner.starts_with("bundled.memory."))
-        {
-            assert_eq!(embedded.source_for(module.owner).unwrap(), module.embedded);
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let sources = BundledSources::with_disk_root(dir.path());
-        let module = &BUNDLED_PRESET_MODULES[0];
-        assert_eq!(sources.source_for(module.owner).unwrap(), module.embedded);
-        write_asset(dir.path(), module.relative_path, "disk-tools");
-        assert_eq!(sources.source_for(module.owner).unwrap(), "disk-tools");
-        let selected = sources.specs_for(&[ASSET_DEFAULT_PRESET.owner]);
-        assert_eq!(
-            selected
-                .iter()
-                .find(|(owner, _)| owner == module.owner)
-                .map(|(_, source)| source.as_str()),
-            Some("disk-tools")
-        );
-        let memory_module = BUNDLED_PRESET_MODULES
-            .iter()
-            .find(|module| module.owner == "bundled.memory.manager")
-            .unwrap();
-        write_asset(
-            dir.path(),
-            memory_module.relative_path,
-            "disk-memory-manager",
-        );
-        let memory_specs = sources.specs_for(&[ASSET_MEMORY.owner]);
-        assert_eq!(
-            memory_specs.first().map(|(owner, _)| owner.as_str()),
-            Some(ASSET_MEMORY.owner)
-        );
-        assert_eq!(
-            memory_specs
-                .iter()
-                .find(|(owner, _)| owner == memory_module.owner)
-                .map(|(_, source)| source.as_str()),
-            Some("disk-memory-manager")
-        );
-        assert!(
-            memory_specs
-                .iter()
-                .any(|(owner, _)| owner == "bundled.memory.blocks")
-        );
+        assert!(disk.source_for("no-such-owner").is_none());
     }
 
     #[test]
-    fn specs_for_filters_in_argument_order_and_covers_every_owner() {
+    fn directory_matches_load_policy() {
+        let mut owners = BTreeSet::new();
+        for asset in every_asset() {
+            assert!(owners.insert(asset.owner), "duplicate {}", asset.owner);
+            assert!(is_embedded_owner(asset.owner), "{}", asset.owner);
+        }
+        for asset in BUNDLED_ASSETS {
+            let required = asset.load == Load::Required;
+            // The opt-in memory strategy keeps its `bundled.memory` ID: saved
+            // sessions name it as the owner of their context records.
+            let kept_in_bundled = required || asset.owner == ASSET_MEMORY.owner;
+            assert_eq!(
+                asset.relative_path.starts_with("bundled/"),
+                kept_in_bundled,
+                "{} lives in {}",
+                asset.owner,
+                asset.relative_path
+            );
+        }
+        for preset in UI_PRESETS {
+            assert_eq!(load_policy(preset), Some(Load::OptIn), "{preset}");
+        }
+    }
+
+    #[test]
+    fn restricted_specs_keep_argument_order_and_carry_their_modules() {
         let sources = BundledSources::embedded_only();
-        let store_only = sources.specs_for(&["bundled.store"]);
-        assert_eq!(store_only.len(), 2);
-        assert_eq!(store_only[0].0, "bundled.store");
-        assert_eq!(store_only[1].0, "bundled.store.jsonl");
-        let preset_and_module = sources.specs_for(&[
-            "bundled.preset.default",
-            "bundled.preset.default.tools",
-            "bundled.preset.default",
-        ]);
+        let owners = |requested: &[&str]| -> Vec<String> {
+            sources
+                .specs_for(requested)
+                .into_iter()
+                .map(|(owner, _)| owner)
+                .collect()
+        };
         assert_eq!(
-            preset_and_module
+            owners(&["bundled.store"]),
+            ["bundled.store", "bundled.store.jsonl"]
+        );
+        let quiet = owners(&["mote.ui.quiet", "bundled.prompt", "mote.ui.quiet"]);
+        assert_eq!(quiet[..2], ["mote.ui.quiet", "bundled.prompt"]);
+        for required in ["mote.ui.quiet.tools", "mote.ui.status"] {
+            assert_eq!(quiet.iter().filter(|owner| *owner == required).count(), 1);
+        }
+        assert!(
+            !quiet
                 .iter()
-                .map(|(owner, _)| owner.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "bundled.preset.default",
-                "bundled.preset.default.tools",
-                "bundled.preset.default.summaries",
-                "bundled.preset.default.previews",
-                "bundled.preset.default.startup",
-            ]
+                .any(|owner| owner.starts_with("bundled.memory"))
         );
-        assert_eq!(
-            store_only[0].1,
-            BundledAsset {
-                owner: "bundled.store",
-                relative_path: "store/sqlite.lua",
-                embedded: ASSET_SESSION_STORE.embedded,
-            }
-            .embedded
-        );
-        let all = sources.specs();
-        let owners: Vec<&str> = all.iter().map(|(owner, _)| owner.as_str()).collect();
-        assert_eq!(
-            owners,
-            vec![
-                "bundled.context",
-                "bundled.prompt",
-                "bundled.project-guidance",
-                "bundled.skill-guidance",
-                "bundled.store",
-                "bundled.status",
-                "bundled.effort",
-                "bundled.theme.default-dark",
-                "bundled.theme.default-light",
-                "bundled.theme.terminal",
-                "bundled.theme.catppuccin",
-                "bundled.theme.tokyo-night",
-                "bundled.theme.rose-pine",
-                "bundled.preset.default",
-                "bundled.memory",
-                "bundled.preset.default.tools",
-                "bundled.preset.default.summaries",
-                "bundled.preset.default.previews",
-                "bundled.preset.default.startup",
-                "bundled.store.jsonl",
-                "bundled.memory.blocks",
-                "bundled.memory.manager",
-                "bundled.memory.tools",
-                "bundled.memory.search",
-                "bundled.memory.presentation",
-                "bundled.memory.guidance",
-                "bundled.memory.projection",
-                "bundled.memory.policy",
-                "bundled.memory.ledger",
-            ]
-        );
-        assert!(sources.specs_for(&["no-such-owner"]).is_empty());
-        assert!(sources.source_for("no-such-owner").is_none());
+        assert!(owners(&["no-such-owner"]).is_empty());
+        assert_eq!(sources.specs().len(), every_asset().count());
     }
 }

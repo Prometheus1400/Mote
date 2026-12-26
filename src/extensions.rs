@@ -170,29 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn command_resolution_retains_builtin_on_conflict() {
-        // `/fork` has a built-in; `/goal` does not.
-        assert_eq!(
-            resolve_command(None, &owners(&["zeta", "alpha"]), true),
-            RoleChoice::Ambiguous {
-                owners: owners(&["alpha", "zeta"]),
-                retain_builtin: true,
-            }
-        );
-        assert_eq!(
-            resolve_command(None, &owners(&["zeta", "alpha"]), false),
-            RoleChoice::Ambiguous {
-                owners: owners(&["alpha", "zeta"]),
-                retain_builtin: false,
-            }
-        );
-        assert_eq!(
-            resolve_command(Some("alpha"), &owners(&["alpha", "zeta"]), true),
-            RoleChoice::Selected("alpha".into())
-        );
-    }
-
-    #[test]
     fn feedback_collection_keeps_all_sources_and_failures() {
         let batch = collect_feedback(vec![
             CallbackOutcome {

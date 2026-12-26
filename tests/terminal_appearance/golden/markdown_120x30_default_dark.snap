@@ -1,29 +1,27 @@
 row 00:
-  [fg=#bac2de bg=default attrs=-] "[viewer #1] session appearance-preview through 2 — q/Esc close, r retry, PgUp/PgDn pages, / page, n/N find, v custom"
-row 01:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
-row 02:
+row 01:
   [fg=default bg=#181825 attrs=-] " "
   [fg=#cdd6f4 bg=#181825 attrs=-] "show markdown"
   [fg=default bg=#181825 attrs=-] "                                                                                                          "
-row 03:
+row 02:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
-row 04: (blank)
-row 05:
+row 03: (blank)
+row 04:
   [fg=#cdd6f4 bg=default attrs=-] " "
   [fg=#cba6f7 bg=default attrs=bold] "# Appearance"
-row 06: (blank)
-row 07:
+row 05: (blank)
+row 06:
   [fg=#cdd6f4 bg=default attrs=-] " A "
   [fg=#cdd6f4 bg=default attrs=bold] "bold"
   [fg=#cdd6f4 bg=default attrs=-] " line with "
   [fg=#fab387 bg=default attrs=-] "code"
-row 08: (blank)
-row 09:
+row 07: (blank)
+row 08:
   [fg=#cdd6f4 bg=default attrs=-] " "
   [fg=#9399b2 bg=default attrs=-] "• "
   [fg=#cdd6f4 bg=default attrs=-] "item one"
-row 10:
+row 09:
   [fg=#cdd6f4 bg=default attrs=-] " "
   [fg=#9399b2 bg=default attrs=-] "• "
   [fg=#cdd6f4 bg=default attrs=-] "item two"

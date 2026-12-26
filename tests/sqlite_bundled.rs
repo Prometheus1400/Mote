@@ -229,6 +229,142 @@ async fn extension_index_failure_rolls_back_record_and_confirmation() {
     );
 }
 
+/// One Mote process: its own VM, store service and cached session state.
+struct Process {
+    _loaded: host::Loaded,
+    backend: LuaSessionBackend,
+}
+
+async fn process(temp: &Path, backend_name: &str) -> Process {
+    let init = temp.join(format!("{backend_name}.lua"));
+    std::fs::write(
+        &init,
+        format!("return {{{{name='bundled.store',opts={{backend='{backend_name}'}}}}}}"),
+    )
+    .unwrap();
+    let loaded = host::load(Some(&init), bundled()).await.unwrap();
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let io = Arc::new(FileByteStore::new(&temp.join("store")).unwrap());
+    let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER).with_store_io(io);
+    Process {
+        _loaded: loaded,
+        backend,
+    }
+}
+
+fn user(pos: u64, text: &str) -> Record {
+    Record {
+        pos,
+        entry: Entry::User(text.into()),
+    }
+}
+
+/// The same session resumed in two terminals. The second writer must get an
+/// error, not overwrite the first or leave a history that no longer opens.
+#[tokio::test]
+async fn second_process_cannot_overwrite_or_duplicate_a_record() {
+    for backend_name in ["sqlite", "jsonl"] {
+        let temp = TempDir::new().unwrap();
+        let first = process(temp.path(), backend_name).await;
+        first
+            .backend
+            .create("s1", Path::new("/work/project"))
+            .await
+            .unwrap();
+        first.backend.append(user(1, "shared")).await.unwrap();
+        let second = process(temp.path(), backend_name).await;
+        second.backend.open("s1").await.unwrap();
+
+        first.backend.append(user(2, "from first")).await.unwrap();
+        let refused = second.backend.append(user(2, "from second")).await;
+        assert!(refused.is_err(), "{backend_name}: {refused:?}");
+        // The refusal must not disturb the process that got there first.
+        first.backend.append(user(3, "still first")).await.unwrap();
+
+        let fresh = process(temp.path(), backend_name).await;
+        let opened = fresh.backend.open("s1").await.unwrap();
+        assert_eq!(opened.descriptor.confirmed, 3, "{backend_name}");
+        assert_eq!(
+            fresh.backend.read("s1", 1, 9).await.unwrap().records,
+            [
+                user(1, "shared"),
+                user(2, "from first"),
+                user(3, "still first")
+            ],
+            "{backend_name}"
+        );
+    }
+}
+
+/// Two first launches both see an empty database. Resetting `user_version`
+/// replays what the slower one does after the faster one made the tables.
+#[tokio::test]
+async fn first_launch_race_does_not_fail_on_existing_tables() {
+    let temp = TempDir::new().unwrap();
+    let winner = process(temp.path(), "sqlite").await;
+    winner
+        .backend
+        .create("s1", Path::new("/work/project"))
+        .await
+        .unwrap();
+    winner.backend.append(user(1, "kept")).await.unwrap();
+    rusqlite::Connection::open(temp.path().join("store/sessions.sqlite3"))
+        .unwrap()
+        .execute_batch("PRAGMA user_version=0")
+        .unwrap();
+
+    let loser = process(temp.path(), "sqlite").await;
+    loser
+        .backend
+        .create("s2", Path::new("/work/project"))
+        .await
+        .unwrap();
+    assert_eq!(
+        loser.backend.read("s1", 1, 9).await.unwrap().records,
+        [user(1, "kept")]
+    );
+}
+
+#[tokio::test]
+async fn unusable_database_is_reported_and_left_untouched() {
+    let newer = {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("newer.sqlite3");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE future(x); PRAGMA user_version=2")
+            .unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    for (contents, reason) in [
+        (newer, "newer than this Mote"),
+        (
+            b"not a database, but the user's file\n".repeat(40),
+            "not a database",
+        ),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let store = temp.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        let path = store.join("sessions.sqlite3");
+        std::fs::write(&path, &contents).unwrap();
+        let mote = process(temp.path(), "sqlite").await;
+        for error in [
+            format!("{:?}", mote.backend.list().await.unwrap_err()),
+            format!(
+                "{:?}",
+                mote.backend
+                    .create("s1", Path::new("/work/project"))
+                    .await
+                    .unwrap_err()
+            ),
+        ] {
+            assert!(error.contains(reason), "expected {reason:?} in {error}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), contents);
+    }
+}
+
 #[tokio::test]
 async fn unknown_backend_name_is_rejected() {
     let temp = TempDir::new().unwrap();

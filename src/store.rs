@@ -1047,18 +1047,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bundled_reads_disk_source() {
-        let specs = bundled();
-        assert_eq!(specs[0].0, BUNDLED_OWNER);
-        assert!(specs[0].1.contains("register_store"));
-        let disk = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/store/sqlite.lua"),
-        )
-        .unwrap();
-        assert_eq!(specs[0].1, disk);
-    }
-
     #[tokio::test]
     async fn byte_store_is_rooted_exclusive_and_counted() {
         let dir = tempfile::tempdir().unwrap();

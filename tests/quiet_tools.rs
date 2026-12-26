@@ -10,12 +10,11 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::styled::tokens;
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const UI_OWNERS: [&str; 5] = [
-    "bundled.status",
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.preset.default",
+const UI_OWNERS: [&str; 4] = [
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.ui.quiet",
 ];
 
 async fn load_preset() -> Arc<Loaded> {
@@ -158,9 +157,13 @@ async fn bundled_group_reports_failure_and_optional_elapsed() {
     let rows = tracker.drain_live_rows_styled(&loaded).await;
     let texts: Vec<String> = rows.iter().map(|line| line.plain_text()).collect();
     assert!(
+        texts.iter().any(|row| row.contains("1 failed")),
+        "group header counts the failure: {texts:?}"
+    );
+    assert!(
         texts
             .iter()
-            .any(|row| row.contains("✗") || row.contains("x") || row.contains("failed"))
+            .any(|row| row.contains("not found: missing.txt"))
     );
     assert!(texts.iter().any(|row| row.contains("missing.txt")));
 

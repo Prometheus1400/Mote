@@ -4,7 +4,7 @@
 //! Every run is offline with scripted ports and explicit temporary roots;
 //! no provider, model, ambient preference or environment capability is used.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,13 +29,17 @@ use mote::terminal::{
     TerminalCore, Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
 };
 
+#[path = "support/writer.rs"]
+mod writer;
+use writer::SharedWriter;
+
 const THEME_OWNERS: [&str; 6] = [
-    "bundled.theme.default-dark",
-    "bundled.theme.default-light",
-    "bundled.theme.terminal",
-    "bundled.theme.catppuccin",
-    "bundled.theme.tokyo-night",
-    "bundled.theme.rose-pine",
+    "mote.theme.default-dark",
+    "mote.theme.default-light",
+    "mote.theme.terminal",
+    "mote.theme.catppuccin",
+    "mote.theme.tokyo-night",
+    "mote.theme.rose-pine",
 ];
 
 fn bundled_specs(extra: Option<(&str, &str)>) -> Vec<(String, String)> {
@@ -56,9 +60,7 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
 
 async fn load_default_ui() -> Arc<Loaded> {
     let mut specs = bundled_specs(None);
-    specs.extend(
-        BundledSources::embedded_only().specs_for(&["bundled.status", "bundled.preset.default"]),
-    );
+    specs.extend(BundledSources::embedded_only().specs_for(&["mote.ui.quiet"]));
     Arc::new(
         host::load_with_home(None, specs, None)
             .await
@@ -841,7 +843,7 @@ async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_col
     let component = loaded
         .ui_component("markdown")
         .expect("bundled markdown hook");
-    assert_eq!(component.owner(), Some("bundled.preset.default"));
+    assert_eq!(component.owner(), Some("mote.ui.quiet"));
     let value = loaded
         .invoke_ui_component(&component, vec![json!({})], None)
         .await
@@ -907,49 +909,8 @@ async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_col
 }
 
 #[tokio::test]
-async fn default_style_uses_compact_unboxed_surfaces_and_distinct_role_identity() {
+async fn default_tool_rows_keep_one_glyph_and_token_per_status() {
     let loaded = load_default_ui().await;
-    let messages = loaded.ui_component("messages").expect("bundled messages");
-    let user = parse_ui_lines(
-        &loaded
-            .invoke_ui_component(
-                &messages,
-                vec![json!({ "role": "user", "prefix": "unused-prefix" })],
-                None,
-            )
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(user.len(), 1);
-    assert_eq!(user[0].plain_text(), "");
-    assert_eq!(
-        user[0].background,
-        Some(Token::new("message.userBackground"))
-    );
-    assert_eq!(user[0].padding, Padding::new(1, 1, 1, 1));
-    assert_eq!(user[0].spans[0].token, Token::new("message.user"));
-
-    let assistant = parse_ui_lines(
-        &loaded
-            .invoke_ui_component(
-                &messages,
-                vec![json!({ "role": "assistant", "prefix": "unused-prefix" })],
-                None,
-            )
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(assistant.len(), 2);
-    assert!(assistant[0].plain_text().is_empty());
-    assert_eq!(assistant[0].background, None);
-    assert_eq!(assistant[0].padding, Padding::default());
-    assert_eq!(assistant[1].plain_text(), " ");
-    assert_eq!(assistant[1].spans[0].token, Token::new("message.assistant"));
-    assert_eq!(assistant[1].background, None);
-    assert_eq!(assistant[1].padding, Padding::default());
-
     let tools = loaded.ui_component("tools").expect("bundled tools");
     for (status, glyph, glyph_token, exit) in [
         ("running", "▸", "text.muted", None),
@@ -974,11 +935,8 @@ async fn default_style_uses_compact_unboxed_surfaces_and_distinct_role_identity(
             .await
             .unwrap();
         let mut lines = parse_ui_lines(&value).unwrap();
-        assert_eq!(lines.len(), 2, "{status}");
-        let separator = lines.remove(0);
-        assert!(separator.plain_text().is_empty(), "{status}");
-        assert_eq!(separator.background, None, "{status}");
-        assert_eq!(separator.padding, Padding::default(), "{status}");
+        // The separator before the call is Rust's; the hook returns one row.
+        assert_eq!(lines.len(), 1, "{status}");
         let line = lines.remove(0);
         let expected = match exit {
             Some(exit) => format!("{glyph} shell cargo test · {exit} ⋯"),
@@ -1398,26 +1356,7 @@ fn session_precedence_falls_back_with_diagnostics_and_adapts_every_capability() 
 }
 
 #[test]
-fn preference_round_trip_is_explicit_and_diagnostics_keep_malformed_file() {
-    let dir = tempfile::tempdir().expect("temp settings root");
-    let root = dir.path();
-    assert_eq!(load_preference(root), (None, None));
-    save_preference(root, "terminal").expect("save selection");
-    assert_eq!(load_preference(root), (Some("terminal".to_string()), None));
-    let path = preference_path(root);
-    std::fs::write(&path, "{not json").unwrap();
-    let (saved, diagnostic) = load_preference(root);
-    assert_eq!(saved, None);
-    assert!(diagnostic.unwrap_or_default().contains("theme preference"));
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "{not json",
-        "malformed preference is diagnosed without overwriting"
-    );
-}
-
-#[test]
-fn theme_preference_persists_under_config_root_only() {
+fn preference_round_trips_privately_under_config_root_and_keeps_malformed_file() {
     let temp = tempfile::tempdir().expect("temp root");
     let base = temp.path();
     let paths = AppPaths::resolve_from(
@@ -1427,13 +1366,12 @@ fn theme_preference_persists_under_config_root_only() {
         None,
     )
     .expect("resolved roots");
+    let root = paths.config.as_path();
+    assert_eq!(load_preference(root), (None, None));
 
-    save_preference(&paths.config, "catppuccin").expect("save selection");
-    assert_eq!(
-        load_preference(&paths.config),
-        (Some("catppuccin".to_string()), None)
-    );
-    let path = preference_path(&paths.config);
+    save_preference(root, "terminal").expect("save selection");
+    assert_eq!(load_preference(root), (Some("terminal".to_string()), None));
+    let path = preference_path(root);
     assert_eq!(path, base.join("config-base/mote/theme.json"));
     assert!(!base.join("data-base").exists());
     assert!(!base.join("cache-base").exists());
@@ -1443,6 +1381,16 @@ fn theme_preference_persists_under_config_root_only() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "theme preference is private like settings");
     }
+
+    std::fs::write(&path, "{not json").unwrap();
+    let (saved, diagnostic) = load_preference(root);
+    assert_eq!(saved, None);
+    assert!(diagnostic.unwrap_or_default().contains("theme preference"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{not json",
+        "malformed preference is diagnosed without overwriting"
+    );
 }
 
 #[test]
@@ -1862,7 +1810,7 @@ async fn slash_theme_previews_cancels_confirms_persists_and_keeps_committed_hist
             .iter()
             .map(|entry| entry.lines.len())
             .sum::<usize>(),
-        1,
+        3,
         "switch preview/cancel/confirm never rewrites committed history"
     );
     assert!(
@@ -2120,7 +2068,7 @@ async fn slash_theme_cancels_confirms_and_restarts_every_bundled_variant() {
 
 #[test]
 fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
-    let catppuccin = include_str!("../bundled/ui/themes/catppuccin.lua");
+    let catppuccin = include_str!("../plugins/themes/catppuccin.lua");
     assert!(catppuccin.contains(
         "https://github.com/catppuccin/palette at 07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd"
     ));
@@ -2128,7 +2076,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(catppuccin.contains("third_party/themes/catppuccin/"));
     assert!(catppuccin.contains("mote.register_theme"));
 
-    let tokyo = include_str!("../bundled/ui/themes/tokyo-night.lua");
+    let tokyo = include_str!("../plugins/themes/tokyo-night.lua");
     assert!(tokyo.contains(
         "https://github.com/folke/tokyonight.nvim at 590951094a8f0b422b17c45788500fd719de86aa"
     ));
@@ -2137,7 +2085,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(tokyo.contains("third_party/themes/tokyo-night/"));
     assert!(tokyo.contains("mote.register_theme"));
 
-    let rose_pine = include_str!("../bundled/ui/themes/rose-pine.lua");
+    let rose_pine = include_str!("../plugins/themes/rose-pine.lua");
     assert!(rose_pine.contains(
         "https://github.com/rose-pine/palette at 92af52b465ab6e47437aca223c9b8d3009a2023b"
     ));
@@ -2172,20 +2120,6 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     let rose_license = include_str!("../third_party/themes/rose-pine/LICENSE");
     assert!(rose_license.contains("MIT License"));
     assert!(rose_license.contains("Copyright (c) mvllow"));
-}
-
-#[derive(Clone, Default)]
-struct SharedWriter(Arc<Mutex<Vec<u8>>>);
-
-impl Write for SharedWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 async fn run_writer(
@@ -2225,18 +2159,6 @@ impl OutputSink for PaletteProbeSink {
     }
 
     fn live(&mut self, _lines: &[String]) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn enter_viewer(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn viewer(&mut self, _lines: &[String]) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn exit_viewer(&mut self) -> io::Result<()> {
         Ok(())
     }
 

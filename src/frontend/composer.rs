@@ -121,7 +121,6 @@ impl KeyStroke {
             InputEvent::PageDown => KeyStroke::named("pagedown", None),
             InputEvent::Escape => KeyStroke::named("escape", None),
             InputEvent::InterruptKey => KeyStroke::named("ctrl+c", None),
-            InputEvent::OpenViewer => KeyStroke::named("ctrl+t", None),
             InputEvent::Tab => KeyStroke::named("tab", None),
             // Rich modified keys arrive already normalized.
             InputEvent::Key(stroke) => stroke.clone(),
@@ -167,9 +166,12 @@ pub fn normalize_key(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    if raw == "+" {
-        return "+".to_string();
-    }
+    // A final separator is the key itself: `-`, `ctrl+-`, `ctrl++`.
+    let (raw, separator) = match raw.strip_suffix(['+', '-']) {
+        Some("") => return raw.to_string(),
+        Some(rest) => (rest, raw.chars().next_back()),
+        None => (raw, None),
+    };
     let mut parts: Vec<String> = raw
         .split(['+', '-'])
         .map(|part| part.trim().to_string())
@@ -178,8 +180,8 @@ pub fn normalize_key(raw: &str) -> String {
     if parts.is_empty() {
         return String::new();
     }
-    if raw.ends_with('+') && parts.len() == 1 && raw.to_ascii_lowercase().starts_with("ctrl") {
-        parts.push("+".to_string());
+    if let Some(separator) = separator {
+        parts.push(separator.to_string());
     }
     let key_part = parts.pop().expect("non-empty parts");
     let mut modifiers: Vec<String> = Vec::new();
@@ -305,6 +307,8 @@ pub struct Composer {
     layout_cursor_width: Cell<usize>,
     preferred_column: Option<usize>,
     known_commands: Vec<String>,
+    /// Text removed by the last word or line deletion, for Ctrl+Y.
+    killed: String,
 }
 
 impl Composer {
@@ -370,6 +374,20 @@ impl Composer {
         self.open_group = None;
         self.typing_run = false;
         self.menu.close();
+    }
+
+    /// Replace the whole draft in one undo step (unlike
+    /// [`Composer::load_draft`], which starts a new history) and put the
+    /// cursor at the end. Returns whether the text changed.
+    pub fn replace_draft(&mut self, text: &str) -> bool {
+        self.end_undo_group();
+        self.menu.close();
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text == self.draft {
+            self.set_cursor(self.char_len());
+            return false;
+        }
+        self.replace_range(0, self.char_len(), &text)
     }
 
     pub fn take_draft(&mut self) -> String {
@@ -642,8 +660,69 @@ impl Composer {
             }
             return DefaultAction::Edited;
         }
+        // Terminals that report it can also say Shift+Enter; it is the
+        // same newline as Ctrl+J and joins the typing run.
+        if matches!(key, "shift+enter" | "ctrl+shift+enter") {
+            self.insert_typed_text("\n");
+            return DefaultAction::Edited;
+        }
         self.end_undo_group();
         match key {
+            "ctrl+a" => self.apply_default_key(&KeyStroke::named("home", None)),
+            "ctrl+e" => self.apply_default_key(&KeyStroke::named("end", None)),
+            "ctrl+h" => self.apply_default_key(&KeyStroke::named("backspace", None)),
+            "alt+left" | "ctrl+left" | "alt+b" => {
+                let target = word_start_before(&self.draft, self.cursor);
+                self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "alt+right" | "ctrl+right" | "alt+f" => {
+                let target = word_end_after(&self.draft, self.cursor);
+                self.set_cursor(target);
+                DefaultAction::Edited
+            }
+            "ctrl+w" | "alt+backspace" | "ctrl+backspace" => {
+                // Stop at the line start; from there join the lines.
+                let start = match line_start_offset(&self.draft, self.cursor) {
+                    start if start == self.cursor => self.previous_grapheme_boundary(self.cursor),
+                    start => word_start_before(&self.draft, self.cursor).max(start),
+                };
+                self.kill(start, self.cursor)
+            }
+            "alt+d" | "alt+delete" | "ctrl+delete" => {
+                let end = match line_end_offset(&self.draft, self.cursor) {
+                    end if end == self.cursor => self.next_grapheme_boundary(self.cursor),
+                    end => word_end_after(&self.draft, self.cursor).min(end),
+                };
+                self.kill(self.cursor, end)
+            }
+            "ctrl+u" => {
+                let start = match line_start_offset(&self.draft, self.cursor) {
+                    start if start == self.cursor => self.previous_grapheme_boundary(self.cursor),
+                    start => start,
+                };
+                self.kill(start, self.cursor)
+            }
+            "ctrl+k" => {
+                let end = match line_end_offset(&self.draft, self.cursor) {
+                    end if end == self.cursor => self.next_grapheme_boundary(self.cursor),
+                    end => end,
+                };
+                self.kill(self.cursor, end)
+            }
+            "ctrl+y" => {
+                if !self.killed.is_empty() {
+                    let text = self.killed.clone();
+                    self.insert_text(&text);
+                }
+                DefaultAction::Edited
+            }
+            // Legacy terminals send one byte (0x1F) for Ctrl+-, Ctrl+_ and
+            // Ctrl+7, which crossterm names Ctrl+7.
+            "ctrl+-" | "ctrl+_" | "ctrl+7" | "ctrl+shift+-" | "ctrl+shift+_" => {
+                self.undo();
+                DefaultAction::Edited
+            }
             "backspace" => {
                 match self.selected_range() {
                     Some((s, e)) => {
@@ -700,9 +779,40 @@ impl Composer {
                 self.move_vertical(1);
                 DefaultAction::Edited
             }
-            "enter" | "alt+enter" => DefaultAction::Submit,
+            "enter" if self.continue_line() => DefaultAction::Edited,
+            // Terminals without a keyboard protocol send plain Enter for
+            // the Ctrl and Cmd chords, so they keep submitting.
+            "enter" | "alt+enter" | "ctrl+enter" | "meta+enter" => DefaultAction::Submit,
             _ => DefaultAction::Unhandled,
         }
+    }
+
+    /// Backslash+Enter: replace the unescaped backslash immediately before
+    /// the cursor with a newline, in one undo step. An even run of
+    /// backslashes is escaped text and an active selection is not a
+    /// continuation; both return `false` so Enter submits.
+    pub fn continue_line(&mut self) -> bool {
+        let run = self
+            .draft
+            .chars()
+            .take(self.cursor)
+            .fold(0usize, |run, c| if c == '\\' { run + 1 } else { 0 });
+        if run % 2 == 0 || self.selected_range().is_some() {
+            return false;
+        }
+        self.end_undo_group();
+        self.replace_range(self.cursor - 1, self.cursor, "\n")
+    }
+
+    /// Delete the selection, or `start..end` without one, keeping the text
+    /// for Ctrl+Y.
+    fn kill(&mut self, start: usize, end: usize) -> DefaultAction {
+        let (start, end) = self.selected_range().unwrap_or((start, end));
+        if start < end {
+            self.killed = self.draft.chars().skip(start).take(end - start).collect();
+            self.delete_range(start, end);
+        }
+        DefaultAction::Edited
     }
 
     fn previous_grapheme_boundary(&self, at: usize) -> usize {
@@ -1635,6 +1745,9 @@ pub struct ComposerPresentation {
     pub max_rows: usize,
     pub menu_rows: usize,
     pub gap_above: usize,
+    /// True until a composer sets `gap_above`: the gap then follows the
+    /// transcript gap from `mote.register_ui_transcript`.
+    pub gap_above_from_transcript: bool,
     pub menu_selected: String,
     pub menu_unselected: String,
     pub background: Option<String>,
@@ -1654,6 +1767,7 @@ impl Default for ComposerPresentation {
             max_rows: 6,
             menu_rows: 5,
             gap_above: 0,
+            gap_above_from_transcript: true,
             menu_selected: "▌".to_string(),
             menu_unselected: " ".to_string(),
             background: None,
@@ -1773,6 +1887,7 @@ impl ComposerPresentation {
             config.gap_above = value.as_u64().ok_or_else(|| {
                 "composer field 'gap_above' must be a non-negative integer".to_string()
             })? as usize;
+            config.gap_above_from_transcript = false;
         }
         if let Some(value) = object.get("markers") {
             let markers = value
@@ -2200,6 +2315,70 @@ fn next_grapheme_boundary(draft: &str, at: usize) -> usize {
     offset
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Space,
+    Word,
+    Punctuation,
+}
+
+/// Grapheme ranges (char offsets) with the class word movement groups by.
+fn word_graphemes(draft: &str) -> Vec<(usize, usize, WordClass)> {
+    let mut offset = 0usize;
+    draft
+        .graphemes(true)
+        .map(|grapheme| {
+            let start = offset;
+            offset += grapheme.chars().count();
+            let class = match grapheme.chars().next() {
+                Some(c) if c.is_whitespace() => WordClass::Space,
+                Some(c) if c.is_alphanumeric() || c == '_' => WordClass::Word,
+                _ => WordClass::Punctuation,
+            };
+            (start, offset, class)
+        })
+        .collect()
+}
+
+/// Start of the word, or run of punctuation, before the cursor.
+fn word_start_before(draft: &str, cursor: usize) -> usize {
+    let mut graphemes = word_graphemes(draft);
+    graphemes.retain(|(start, _, _)| *start < cursor);
+    let mut before = graphemes
+        .into_iter()
+        .rev()
+        .skip_while(|(_, _, class)| *class == WordClass::Space);
+    let Some((mut target, _, class)) = before.next() else {
+        return 0;
+    };
+    for (start, _, next) in before {
+        if next != class {
+            break;
+        }
+        target = start;
+    }
+    target
+}
+
+/// End of the word, or run of punctuation, after the cursor.
+fn word_end_after(draft: &str, cursor: usize) -> usize {
+    let graphemes = word_graphemes(draft);
+    let length = graphemes.last().map_or(0, |(_, end, _)| *end);
+    let mut after = graphemes
+        .into_iter()
+        .skip_while(|(_, end, class)| *end <= cursor || *class == WordClass::Space);
+    let Some((_, mut target, class)) = after.next() else {
+        return length;
+    };
+    for (_, end, next) in after {
+        if next != class {
+            break;
+        }
+        target = end;
+    }
+    target
+}
+
 fn line_start_offset(draft: &str, cursor: usize) -> usize {
     let chars: Vec<char> = draft.chars().collect();
     let mut at = cursor.min(chars.len());
@@ -2314,7 +2493,7 @@ impl Composer {
         let prompt = super::styled::sanitize_text(&presentation.prompt);
         let cursor_glyph = super::styled::sanitize_text(&presentation.cursor);
         let cursor_glyph = if cursor_glyph.is_empty() {
-            "▌".to_string()
+            "▏".to_string()
         } else {
             cursor_glyph
         };
@@ -3024,6 +3203,11 @@ mod tests {
         assert_eq!(KeyStroke::character('X').text.as_deref(), Some("X"));
         assert!(KeyStroke::character('x').is_printable());
         assert!(!normalize_key("+").is_empty());
+        assert_eq!(normalize_key("-"), "-");
+        assert_eq!(normalize_key("Ctrl+-"), "ctrl+-");
+        assert_eq!(normalize_key("ctrl++"), "ctrl++");
+        assert_eq!(normalize_key("shift+ctrl+-"), "ctrl+shift+-");
+        assert_eq!(normalize_key("ctrl--"), "ctrl+-");
     }
 
     #[test]
@@ -3584,8 +3768,8 @@ end }
     #[tokio::test]
     async fn shift_tab_routes_once_to_the_bundled_effort_action_and_keeps_the_draft() {
         let loaded = load_plugins(&[(
-            "bundled.effort",
-            include_str!("../../bundled/effort/cycle.lua"),
+            "mote.keys.effort",
+            include_str!("../../plugins/effort/init.lua"),
         )])
         .await;
         let mut c = Composer::new();
@@ -3602,7 +3786,7 @@ end }
             .await;
         match out {
             RouteOutcome::ViewAction(action) => {
-                assert_eq!(action.owner, "bundled.effort");
+                assert_eq!(action.owner, "mote.keys.effort");
                 assert_eq!(action.action_name, "cycle-effort");
                 assert_eq!(action.scope, ActionScope::Global);
             }
@@ -3624,7 +3808,7 @@ end }}"#
 
     #[tokio::test]
     async fn user_shift_tab_action_follows_the_global_priority_rules() {
-        let bundled = include_str!("../../bundled/effort/cycle.lua");
+        let bundled = include_str!("../../plugins/effort/init.lua");
         let press = |loaded: Loaded| async move {
             let mut c = Composer::new();
             let ctx = RouteContext::composer();
@@ -3640,7 +3824,7 @@ end }}"#
 
         // Equal priority: a tie invokes neither action and reports the owners.
         let tied = load_plugins(&[
-            ("bundled.effort", bundled),
+            ("mote.keys.effort", bundled),
             ("user.keys", user_shift_tab(0).as_str()),
         ])
         .await;
@@ -3651,7 +3835,7 @@ end }}"#
                     panic!("expected a tie resolution");
                 };
                 assert!(
-                    warning.contains("bundled.effort") && warning.contains("user.keys"),
+                    warning.contains("mote.keys.effort") && warning.contains("user.keys"),
                     "{warning}"
                 );
             }
@@ -3660,7 +3844,7 @@ end }}"#
 
         // Higher priority: the user action overrides the bundled binding.
         let overriding = load_plugins(&[
-            ("bundled.effort", bundled),
+            ("mote.keys.effort", bundled),
             ("user.keys", user_shift_tab(1).as_str()),
         ])
         .await;
@@ -3674,12 +3858,12 @@ end }}"#
 
         // Lower priority: the bundled action keeps shift+tab.
         let losing = load_plugins(&[
-            ("bundled.effort", bundled),
+            ("mote.keys.effort", bundled),
             ("user.keys", user_shift_tab(-1).as_str()),
         ])
         .await;
         match press(losing).await {
-            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "bundled.effort"),
+            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "mote.keys.effort"),
             other => panic!("expected the bundled action, got {other:?}"),
         }
     }

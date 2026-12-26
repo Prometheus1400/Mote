@@ -1,6 +1,8 @@
 # Research queue
 
-**Active research · Updated 2026-12-25**
+**Active research · Updated 2026-12-26**
+
+The [UI test audit](test-audit-ui.md) records the redundant and weak UI tests removed or strengthened in the clone-based cleanup.
 
 The [gap checklist](specification-gap-checklist.md) covers all 33 findings from the [DeepSeek review](specification-gap-review.md). The [readiness review](implementation-readiness.md) identifies what to prove in the [first implementation milestone](../implementation/first-turn.md).
 
@@ -40,6 +42,7 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 
 | Stage | Question | Decision informed | Next investigation | Status |
 | --- | --- | --- | --- | --- |
+| Review | [UX gaps](ux-gaps.md) | Which missing terminal behaviours to build first | Confirm the ranking and the open decisions in the [ten plans](../implementation/ux/README.md) | Ranked from source reading; nothing accepted |
 | Implement | [First-class reasoning effort](reasoning-effort.md) | Typed session effort, supported-level cycling and provider continuation | Complete the [delivery contracts and acceptance checks](../implementation/reasoning-effort.md), using [capability evidence](references/effort-capabilities.md) | [0085](../decisions/0085-first-class-effort.md) accepted; offline implementation landed 2026-12-26. Live compatibility unverified |
 | Review | [Specification gaps](specification-gap-review.md) | Cross-component contracts | Validate the settled contracts in implementation | [All 33 addressed](specification-gap-checklist.md) |
 | Review | [Interrupted batches](interrupted-batches.md) | What history and the next model request contain after cancellation | Capture the request after a skipped call and an unresolved write; reopen and fork the result | [Contract recorded](../decisions/0075-turn-boundaries.md), integration check pending |
@@ -86,6 +89,8 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 - [Pi extension contracts](references/pi-extension-contracts.md) traces listener responses, tool checks and registration conflicts at a pinned revision.
 - [Model access](references/model-access.md) compares Pi extension calls, Codex compaction and title generation, and the Rust crate candidate.
 - [Pi effort](references/pi-effort.md) traces supported levels, Shift+Tab, persistence, public controls and provider continuation at a pinned revision; [capability evidence](references/effort-capabilities.md) records exact-model metadata and provider documentation.
+
+The [core test audit](test-audit-core.md) records which non-UI tests were merged, added or left out, and the bugs found on the way.
 
 Follow the [reference strategy](../brief.md#reference-strategy) when choosing what to study or adapt. Compare other subsystems across both projects where useful.
 

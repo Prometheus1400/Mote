@@ -1014,12 +1014,13 @@ mod tests {
         });
         // Wait until the request is actually in flight, then prove the
         // attempt alone does not finish it.
-        for _ in 0..200 {
-            if !transport.seen().is_empty() {
-                break;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while transport.seen().is_empty() {
+                tokio::task::yield_now().await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        })
+        .await
+        .expect("request is sent");
         assert_eq!(transport.seen().len(), 1);
         assert!(!handle.is_finished(), "held stream must stay pending");
 
@@ -1401,6 +1402,7 @@ mod tests {
             .expect_err("unencodable request must fail");
         assert_eq!(error.code.as_deref(), Some("unsupported_schema"));
         assert_eq!(error.provider.as_deref(), Some("fake"));
+        assert_eq!(error.connection.as_deref(), Some("conn-1"));
         assert!(transport.seen().is_empty());
         transport.check().expect("nothing was sent");
     }

@@ -17,6 +17,13 @@ use crate::contracts::Pending;
 /// Canonical key shown by `/help` for inserting an explicit newline.
 /// Enter (and raw CR) remains submit; LF inserts a newline.
 pub const NEWLINE_KEY: &str = "ctrl+j";
+/// Default key for the external editor. Like Ctrl-C it is ordinary
+/// default behavior, so an editor or global shortcut can take it.
+pub const EXTERNAL_EDITOR_KEY: &str = "ctrl+g";
+/// Default keys for the `toggle-expanded` action (collapsed/expanded
+/// transcript). Ctrl+T and F2 are alternatives to Ctrl+O. Registering the
+/// action replaces all of them, like any other default binding.
+pub const TOGGLE_EXPANDED_KEYS: [&str; 3] = ["ctrl+o", "ctrl+t", "f2"];
 
 /// One frontend-level input. Editor-internal keys (Vim modes, menus)
 /// stay in the composer handling; only these cross into core actions.
@@ -41,15 +48,13 @@ pub enum InputEvent {
     /// Ctrl-C. Interpretation (clear draft / interrupt turn / quit)
     /// is the core's, based on draft and phase.
     InterruptKey,
-    /// Open the transcript viewer (F2 or Ctrl-T in the real terminal).
-    OpenViewer,
     /// Tab: command/argument completion in the composer.
     Tab,
     /// A rich modified key the legacy variants cannot express
     /// (`ctrl+f`, `alt+x`, `shift+tab`, `ctrl+enter`, `f5`,
     /// modified arrows, ...). The loop routes it through the
     /// composer/extension shortcut stages when a UI host is
-    /// present; without a host the core ignores it.
+    /// present; the core applies the default editing keys.
     Key(KeyStroke),
     /// A pointer press/release/wheel over the live area, in
     /// terminal cell coordinates (0-based column/row).
@@ -81,6 +86,13 @@ pub enum PointerKind {
 
 pub trait InputSource: Send {
     fn next(&mut self) -> Pending<'_, Option<InputEvent>>;
+
+    /// Stop reading the terminal so another program can own it. Input
+    /// already queued by scripted sources is unaffected.
+    fn suspend(&mut self) {}
+
+    /// Read the terminal again after [`InputSource::suspend`].
+    fn resume(&mut self) {}
 }
 
 /// FIFO queue input for tests and scripted drivers.
@@ -178,13 +190,14 @@ impl InputSource for SharedQueueInput {
 
 /// Real input: crossterm events translated as they arrive.
 pub struct CrosstermInput {
-    stream: EventStream,
+    /// `None` while another program owns the terminal.
+    stream: Option<EventStream>,
 }
 
 impl CrosstermInput {
     pub fn new() -> CrosstermInput {
         CrosstermInput {
-            stream: EventStream::new(),
+            stream: Some(EventStream::new()),
         }
     }
 }
@@ -192,8 +205,11 @@ impl CrosstermInput {
 impl InputSource for CrosstermInput {
     fn next(&mut self) -> Pending<'_, Option<InputEvent>> {
         Box::pin(async move {
+            let Some(stream) = self.stream.as_mut() else {
+                return std::future::pending().await;
+            };
             loop {
-                match self.stream.next().await {
+                match stream.next().await {
                     Some(Ok(event)) => {
                         if let Some(input) = translate(event) {
                             return Some(input);
@@ -206,6 +222,21 @@ impl InputSource for CrosstermInput {
             }
         })
     }
+
+    fn suspend(&mut self) {
+        if self.stream.take().is_some() {
+            // Dropping the stream only signals its reader thread. Creating
+            // another one takes the reader lock, which that thread holds for
+            // as long as it can still consume terminal bytes.
+            drop(EventStream::new());
+        }
+    }
+
+    fn resume(&mut self) {
+        if self.stream.is_none() {
+            self.stream = Some(EventStream::new());
+        }
+    }
 }
 
 fn translate(event: Event) -> Option<InputEvent> {
@@ -216,22 +247,20 @@ fn translate(event: Event) -> Option<InputEvent> {
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             let alt = key.modifiers.contains(KeyModifiers::ALT);
-            let meta = key.modifiers.contains(KeyModifiers::META);
+            // The kitty protocol reports Cmd/Super chords, which legacy
+            // encodings never send. They are shortcuts, not text.
+            let meta = key
+                .modifiers
+                .intersects(KeyModifiers::META | KeyModifiers::SUPER | KeyModifiers::HYPER);
             let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-            let plain = !key.modifiers.intersects(
-                KeyModifiers::CONTROL
-                    | KeyModifiers::ALT
-                    | KeyModifiers::SHIFT
-                    | KeyModifiers::META,
-            );
+            let plain = !ctrl && !alt && !shift && !meta;
             // Legacy mappings first: unmodified keys and the
-            // reserved interrupt/viewer/follow-up chords keep their
+            // reserved interrupt/follow-up chords keep their
             // historical variants so no-host behavior is unchanged.
             // The loop converts them back to strokes (`ctrl+c`, ...)
             // when a UI host is present.
             let legacy = match key.code {
                 KeyCode::Char('c') if ctrl && !alt => Some(InputEvent::InterruptKey),
-                KeyCode::Char('t') if ctrl && !alt => Some(InputEvent::OpenViewer),
                 // Keep the two line endings distinct: LF inserts a
                 // newline, while CR (and Enter, or terminal Ctrl-M)
                 // submits. Ctrl-J is the terminal chord for LF.
@@ -239,16 +268,18 @@ fn translate(event: Event) -> Option<InputEvent> {
                     Some(InputEvent::Char('\n'))
                 }
                 KeyCode::Char('m') if ctrl && !alt && !shift && !meta => Some(InputEvent::Enter),
+                // Legacy encodings send Tab and Escape for these chords.
+                // Keep them equal when a keyboard protocol tells them apart.
+                KeyCode::Char('i') if ctrl && !alt && !shift && !meta => Some(InputEvent::Tab),
+                KeyCode::Char('[') if ctrl && !alt && !shift && !meta => Some(InputEvent::Escape),
                 KeyCode::Char('\n') if !alt && !meta => Some(InputEvent::Char('\n')),
                 KeyCode::Char('\r') if !alt && !meta => Some(InputEvent::Enter),
-                KeyCode::Char(c)
-                    if !ctrl && !alt && !key.modifiers.contains(KeyModifiers::META) =>
-                {
-                    Some(InputEvent::Char(c))
-                }
+                KeyCode::Char(c) if !ctrl && !alt && !meta => Some(InputEvent::Char(c)),
                 KeyCode::Enter if alt && !ctrl => Some(InputEvent::FollowUpSubmit),
                 KeyCode::Enter if plain => Some(InputEvent::Enter),
-                KeyCode::Backspace if plain => Some(InputEvent::Backspace),
+                // Shift never changed these two in legacy encodings.
+                KeyCode::Backspace if !ctrl && !alt && !meta => Some(InputEvent::Backspace),
+                KeyCode::Esc if !ctrl && !alt && !meta => Some(InputEvent::Escape),
                 KeyCode::Delete if plain => Some(InputEvent::Delete),
                 KeyCode::Left if plain => Some(InputEvent::Left),
                 KeyCode::Right if plain => Some(InputEvent::Right),
@@ -258,9 +289,7 @@ fn translate(event: Event) -> Option<InputEvent> {
                 KeyCode::Down if plain => Some(InputEvent::Down),
                 KeyCode::PageUp if plain => Some(InputEvent::PageUp),
                 KeyCode::PageDown if plain => Some(InputEvent::PageDown),
-                KeyCode::Esc if plain => Some(InputEvent::Escape),
                 KeyCode::Tab if plain => Some(InputEvent::Tab),
-                KeyCode::F(2) if plain => Some(InputEvent::OpenViewer),
                 _ => None,
             };
             if let Some(legacy) = legacy {
@@ -271,14 +300,17 @@ fn translate(event: Event) -> Option<InputEvent> {
             // 0023/0052): `ctrl+f`, `alt+x`, `shift+tab`,
             // `ctrl+enter`, `f5`, `ctrl+left`, ...
             // BackTab denotes shift+tab even when the terminal omits
-            // the SHIFT modifier bit.
-            let shift = shift || key.code == KeyCode::BackTab;
+            // the SHIFT modifier bit. A protocol that reports the shifted
+            // character drops the bit as well.
+            let shift = shift
+                || key.code == KeyCode::BackTab
+                || matches!(key.code, KeyCode::Char(c) if c.is_uppercase());
             let mut name = String::new();
             for (present, part) in [
                 (ctrl, "ctrl"),
                 (alt, "alt"),
                 (shift, "shift"),
-                (key.modifiers.contains(KeyModifiers::META), "meta"),
+                (meta, "meta"),
             ] {
                 if present {
                     name.push_str(part);
@@ -286,6 +318,7 @@ fn translate(event: Event) -> Option<InputEvent> {
                 }
             }
             let base = match key.code {
+                KeyCode::Char(' ') => "space".to_string(),
                 KeyCode::Char(c) => c.to_string(),
                 KeyCode::Enter => "enter".to_string(),
                 KeyCode::Backspace => "backspace".to_string(),
@@ -357,7 +390,7 @@ mod tests {
         );
         assert_eq!(
             key(KeyCode::Char('t'), KeyModifiers::CONTROL),
-            Some(InputEvent::OpenViewer)
+            Some(InputEvent::Key(KeyStroke::named("ctrl+t", None)))
         );
         assert_eq!(key(KeyCode::Enter, none), Some(InputEvent::Enter));
         assert_eq!(
@@ -366,7 +399,10 @@ mod tests {
         );
         assert_eq!(key(KeyCode::Tab, none), Some(InputEvent::Tab));
         assert_eq!(key(KeyCode::Esc, none), Some(InputEvent::Escape));
-        assert_eq!(key(KeyCode::F(2), none), Some(InputEvent::OpenViewer));
+        assert_eq!(
+            key(KeyCode::F(2), none),
+            Some(InputEvent::Key(KeyStroke::named("f2", None)))
+        );
     }
 
     #[test]
@@ -409,6 +445,61 @@ mod tests {
             ),
             rich("ctrl+shift+g")
         );
+    }
+
+    #[test]
+    fn keyboard_protocol_keeps_legacy_meanings() {
+        let (ctrl, alt, shift) = (
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+        );
+        // Chords that legacy encodings cannot tell from Tab and Escape.
+        assert_eq!(key(KeyCode::Char('i'), ctrl), Some(InputEvent::Tab));
+        assert_eq!(key(KeyCode::Char('['), ctrl), Some(InputEvent::Escape));
+        // Shift is reported now but never meant anything here.
+        assert_eq!(key(KeyCode::Backspace, shift), Some(InputEvent::Backspace));
+        assert_eq!(key(KeyCode::Esc, shift), Some(InputEvent::Escape));
+        assert_eq!(key(KeyCode::Char(' '), shift), Some(InputEvent::Char(' ')));
+        // Newly distinguishable Enter chords.
+        assert_eq!(key(KeyCode::Enter, shift), rich("shift+enter"));
+        assert_eq!(
+            key(KeyCode::Enter, alt | shift),
+            Some(InputEvent::FollowUpSubmit)
+        );
+        // Shifted characters arrive with or without the SHIFT bit.
+        assert_eq!(key(KeyCode::Char('?'), alt), rich("alt+?"));
+        assert_eq!(key(KeyCode::Char('X'), alt), rich("alt+shift+x"));
+        assert_eq!(key(KeyCode::Char('X'), alt | shift), rich("alt+shift+x"));
+        assert_eq!(key(KeyCode::Char('C'), ctrl), rich("ctrl+shift+c"));
+        assert_eq!(key(KeyCode::Char('É'), shift), Some(InputEvent::Char('É')));
+        // Punctuation chords survive normalization.
+        assert_eq!(key(KeyCode::Char('-'), ctrl), rich("ctrl+-"));
+        assert_eq!(key(KeyCode::Char('+'), ctrl), rich("ctrl++"));
+        assert_eq!(key(KeyCode::Char(' '), ctrl), rich("ctrl+space"));
+    }
+
+    #[test]
+    fn super_chords_are_never_typed_as_text() {
+        for modifier in [KeyModifiers::SUPER, KeyModifiers::HYPER] {
+            assert_eq!(key(KeyCode::Char('c'), modifier), rich("meta+c"));
+            assert_eq!(key(KeyCode::Enter, modifier), rich("meta+enter"));
+            assert_eq!(key(KeyCode::Left, modifier), rich("meta+left"));
+        }
+    }
+
+    #[test]
+    fn repeats_act_and_releases_are_ignored() {
+        let event = |kind| {
+            translate(Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char('w'),
+                KeyModifiers::CONTROL,
+                kind,
+            )))
+        };
+        assert_eq!(event(KeyEventKind::Press), rich("ctrl+w"));
+        assert_eq!(event(KeyEventKind::Repeat), rich("ctrl+w"));
+        assert_eq!(event(KeyEventKind::Release), None);
     }
 
     #[test]

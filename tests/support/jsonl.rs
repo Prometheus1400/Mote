@@ -1,3 +1,4 @@
+#![allow(dead_code)] // each test binary includes this module and uses one entry point
 use std::path::{Path, PathBuf};
 
 /// Build an init file that explicitly selects the JSONL store and imports
@@ -16,6 +17,28 @@ pub fn init(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
         &path,
         format!(
             "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}{import} }}"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// Like [`init`], and also explicitly enables the opt-in `mote.ui.quiet`
+/// look. Mote's native Rust look is the default when no UI plugin is enabled.
+pub fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
+    let import = init
+        .map(|path| {
+            format!(
+                ", {{ import = {} }}",
+                serde_json::to_string(&path.to_string_lossy()).unwrap()
+            )
+        })
+        .unwrap_or_default();
+    let path = store_root.join("test-init.lua");
+    std::fs::write(
+        &path,
+        format!(
+            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}, {{ name = 'mote.ui.quiet' }}{import} }}"
         ),
     )
     .unwrap();

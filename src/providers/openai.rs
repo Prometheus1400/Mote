@@ -1936,16 +1936,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_completion_arguments_fail_without_calls() {
-        let bytes = fixture("malformed_completion.sse");
-        let mut session = make_session(ConnectionKind::ApiKey);
-        let (update, _) = feed(&mut session, &bytes, 4096);
-        let error = stopped(update);
-        assert_eq!(error.stop, Stop::Failed);
-        assert_eq!(error.code.as_deref(), Some("malformed_call_arguments"));
-    }
-
-    #[test]
     fn inconsistent_response_ids_fail() {
         let bytes = fixture("inconsistent_ids.sse");
         let mut session = make_session(ConnectionKind::ApiKey);
@@ -2039,6 +2029,8 @@ mod tests {
             r#"{"type":"function_call","id":"fc_2","call_id":"call_2","name":"edit"}"#,
             // Arguments present but not a string.
             r#"{"type":"function_call","id":"fc_2","call_id":"call_2","name":"edit","arguments":{"path":"b"}}"#,
+            // Arguments that are not JSON.
+            r#"{"type":"function_call","id":"fc_2","call_id":"call_2","name":"edit","arguments":"{oops"}"#,
         ];
         for second in malformed_seconds {
             let stream = format!(
@@ -2109,33 +2101,14 @@ mod tests {
     }
 
     #[test]
-    fn stream_context_overflow_and_transient_server_failure() {
-        let overflow = concat!(
-            "event: response.failed\n",
-            "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long sk-leak\"}}}\n\n",
-        );
-        let mut session = make_session(ConnectionKind::ApiKey);
-        let (update, _) = feed(&mut session, overflow.as_bytes(), 1024);
-        let error = stopped(update);
-        assert_eq!(error.stop, Stop::ContextOverflow);
-        assert_eq!(error.code.as_deref(), Some("context_length_exceeded"));
-        assert!(!format!("{error:?}").contains("sk-leak"));
-
-        let server = concat!(
-            "event: response.failed\n",
-            "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"status\":\"failed\",\"error\":{\"code\":null,\"type\":\"server_error\",\"message\":\"boom\"}}}\n\n",
-        );
-        let mut session = make_session(ConnectionKind::ApiKey);
-        let (update, _) = feed(&mut session, server.as_bytes(), 1024);
-        let error = stopped(update);
-        assert_eq!(error.stop, Stop::Transient);
-        assert!(error.is_transient());
-    }
-
-    #[test]
     fn stream_failure_classifies_by_identified_family_and_fails_closed() {
         // (error object JSON, expected stop, expected preserved code)
-        let cases: [(&str, Stop, &str); 11] = [
+        let cases: [(&str, Stop, &str); 12] = [
+            (
+                "\"code\":\"context_length_exceeded\",\"message\":\"too long sk-leak-9\"",
+                Stop::ContextOverflow,
+                "context_length_exceeded",
+            ),
             (
                 "\"code\":null,\"type\":\"invalid_request_error\",\"message\":\"sk-leak-9\"",
                 Stop::Failed,
@@ -2747,35 +2720,6 @@ mod tests {
             input.iter().all(|item| item["type"] != "reasoning"),
             "{input:?}"
         );
-    }
-
-    #[test]
-    fn truncated_cancelled_or_failed_streams_produce_no_replay() {
-        let reasoning_only = concat!(
-            "event: response.output_item.added\n",
-            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"enc-abc\"}}\n\n",
-        );
-
-        // Truncated: the stream reports an incomplete response.
-        let truncated = format!(
-            "{reasoning_only}event: response.incomplete\ndata: {{\"type\":\"response.incomplete\",\"response\":{{\"id\":\"resp_r1\",\"status\":\"incomplete\",\"incomplete_details\":{{\"reason\":\"max_output_tokens\"}}}}}}\n\n"
-        );
-        let error = stopped(run_stream(&truncated, ConnectionKind::ApiKey));
-        assert_eq!(error.stop, Stop::Truncated);
-
-        // Failed: the stream reports a failure after the reasoning item.
-        let failed = format!(
-            "{reasoning_only}event: response.failed\ndata: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"resp_r1\",\"status\":\"failed\",\"error\":{{\"code\":\"server_error\"}}}}}}\n\n"
-        );
-        let error = stopped(run_stream(&failed, ConnectionKind::ApiKey));
-        assert_eq!(error.stop, Stop::Transient);
-
-        // Cancelled or disconnected: no completion ever arrives.
-        let mut session = make_session(ConnectionKind::ApiKey);
-        let (update, _) = feed(&mut session, reasoning_only.as_bytes(), 1024);
-        assert_eq!(update, SessionUpdate::Pending);
-        let error = stopped(session.finish());
-        assert_eq!(error.code.as_deref(), Some("early_eof"));
     }
 
     #[test]

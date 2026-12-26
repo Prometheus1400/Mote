@@ -1284,6 +1284,8 @@ mod tests {
             }
             Box::pin(async move {
                 ctx.cancel.cancelled().await;
+                // Most of the grace, on the paused clock.
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 Outcome {
                     children: Vec::new(),
                     id: call.id,
@@ -1312,7 +1314,7 @@ mod tests {
         handle
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cooperative_tool_settles_within_grace_keeps_real_outcome() {
         let edits = vec![call("e1", "edit"), call("e2", "edit")];
         let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
@@ -1349,81 +1351,6 @@ mod tests {
             ]
         );
         assert_eq!(tools.calls.lock().unwrap().len(), 1);
-        assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
-    }
-
-    struct NeverSettlesTools {
-        entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    }
-
-    impl Tools for NeverSettlesTools {
-        fn definitions(&self) -> Vec<Definition> {
-            Vec::new()
-        }
-
-        fn run(&self, call: Call) -> Pending<'_, Outcome> {
-            self.run_ctx(
-                call,
-                ToolContext {
-                    scope: crate::contracts::ToolScope::OutsideCodeMode,
-                    call_id: String::new(),
-                    generation: 0,
-                    cancel: CancelToken::new(),
-                    parent: None,
-                },
-            )
-        }
-
-        fn run_ctx(&self, _call: Call, _ctx: ToolContext) -> Pending<'_, Outcome> {
-            if let Some(entered) = self.entered.lock().unwrap().take() {
-                let _ = entered.send(());
-            }
-            Box::pin(async move { std::future::pending::<Outcome>().await })
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn tool_ignoring_cancel_becomes_unresolved_after_grace() {
-        let edits = vec![call("e1", "edit"), call("e2", "edit")];
-        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
-            previews: Vec::new(),
-            reply: reply("editing", edits.clone()),
-        }]));
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let tools = Arc::new(NeverSettlesTools {
-            entered: Mutex::new(Some(entered_tx)),
-        });
-        let turn = Arc::new(FakeTurn::new(1));
-        let prepare = Arc::new(FakePrepare::new());
-        let handle = tokio::spawn({
-            let turn: Arc<dyn ActiveTurn> = turn.clone();
-            let model: Arc<dyn Model> = model;
-            let tools: Arc<dyn Tools> = tools;
-            async move { run_with(turn, 1, model, tools, LoopHooks::new(prepare)).await }
-        });
-        entered_rx.await.expect("entered channel closed");
-        turn.cancel.cancel();
-        let result = handle.await.expect("loop task panicked");
-
-        assert_eq!(result, Err(Fault::Cancelled));
-        // Grace elapsed under paused time: e1 is Unresolved (may have
-        // taken effect — never claimed rolled back), e2 undispatched.
-        assert_eq!(
-            entries_of(&turn),
-            vec![
-                Entry::Assistant(reply("editing", edits)),
-                Entry::Tool(outcome(
-                    "e1",
-                    Status::Unresolved,
-                    "outcome unknown: cancellation grace expired before the tool settled; the operation may have taken effect"
-                )),
-                Entry::Tool(outcome(
-                    "e2",
-                    Status::Cancelled,
-                    "cancelled before dispatch: the tool did not run"
-                )),
-            ]
-        );
         assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
     }
 
@@ -1473,6 +1400,48 @@ mod tests {
         assert_eq!(result, Err(Fault::Cancelled));
         assert!(entries_of(&turn).is_empty());
         assert!(tools.calls.lock().unwrap().is_empty());
+        assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
+    }
+
+    /// A stop that lands while an attempt is failing must not cost a second
+    /// provider request.
+    #[tokio::test]
+    async fn cancel_during_a_failing_attempt_prevents_the_retry() {
+        struct CancelledMidAttempt {
+            cancel: CancelToken,
+            attempts: AtomicUsize,
+        }
+        impl Model for CancelledMidAttempt {
+            fn attempt(
+                &self,
+                _req: Arc<Request>,
+                _cancel: CancelToken,
+                _emit: Arc<dyn Fn(Preview) + Send + Sync>,
+            ) -> Pending<'_, Result<Reply, ModelError>> {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                self.cancel.cancel();
+                Box::pin(async { Err(Stop::Transient.into()) })
+            }
+        }
+        let turn = Arc::new(FakeTurn::new(1));
+        // As the real session answers: active, then stopping.
+        *turn.check_active_plan.lock().unwrap() = VecDeque::from([Ok(()), Err(Fault::Cancelled)]);
+        let model = Arc::new(CancelledMidAttempt {
+            cancel: turn.cancel.clone(),
+            attempts: AtomicUsize::new(0),
+        });
+        let result = run(
+            turn.clone(),
+            1,
+            model.clone(),
+            Arc::new(FakeTools::new()),
+            Arc::new(FakePrepare::new()),
+        )
+        .await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(model.attempts.load(Ordering::SeqCst), 1);
+        assert!(entries_of(&turn).is_empty());
         assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
     }
 

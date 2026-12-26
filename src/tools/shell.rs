@@ -786,34 +786,62 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn pre_cancelled_shell_never_spawns() {
+    async fn command_killed_by_a_signal_fails_and_names_it() {
         let dir = tempfile::tempdir().unwrap();
-        let tools = NativeTools::new(dir.path().to_path_buf());
-        let cancel = CancelToken::new();
-        cancel.cancel();
-        let ctx = ToolContext {
-            scope: crate::contracts::ToolScope::OutsideCodeMode,
-            call_id: "s1".to_string(),
-            generation: 0,
-            cancel,
-            parent: None,
-        };
-        let outcome = tools
-            .run_ctx(
-                Call {
-                    id: "s1".to_string(),
-                    name: "shell".to_string(),
-                    args: r#"{"command":"touch ran.txt"}"#.to_string(),
-                },
-                ctx,
-            )
-            .await;
-        assert_eq!(outcome.status, Status::Cancelled);
-        assert_eq!(outcome.content, "cancelled");
+        let outcome = run_command(dir.path(), "printf partial; kill -9 $$").await;
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(outcome.content, "partial\nexit status: signal 9");
+    }
+
+    /// A job left in the background holds both output pipes. The call must
+    /// still finish when the command does, and must not leave the job alive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_job_neither_hangs_the_call_nor_outlives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, chunks, signalled) = signalling_sink();
+        let process = spawn(
+            dir.path(),
+            "sleep 30 & echo $!",
+            DEFAULT_OUTPUT_BUDGET,
+            Some(sink),
+        )
+        .unwrap();
+        let outcome = tokio::time::timeout(DEADLOCK, execute(process, "s1", &CancelToken::new()))
+            .await
+            .expect("call must not wait for the background job");
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_grandchild_dead(await_pid(&chunks, &signalled).await).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn truncation_inside_multibyte_output_stays_valid_text() {
+        let dir = tempfile::tempdir().unwrap();
+        // Three-byte characters never line up with the 16-byte halves.
+        let (sink, chunks) = collect_sink();
+        let process = spawn(
+            dir.path(),
+            "i=0; while [ $i -lt 40 ]; do printf '\u{65e5}'; i=$((i+1)); done",
+            32,
+            Some(sink),
+        )
+        .unwrap();
+        let outcome = execute(process, "s1", &CancelToken::new()).await;
+        assert_eq!(outcome.status, Status::Succeeded);
         assert!(
-            !dir.path().join("ran.txt").exists(),
-            "a pre-cancelled call must not spawn the command"
+            outcome.content.contains("[truncated 88 bytes]"),
+            "{}",
+            outcome.content
         );
+        assert!(
+            outcome
+                .content
+                .starts_with("\u{65e5}\u{65e5}\u{65e5}\u{65e5}\u{65e5}")
+        );
+        let streamed = chunks.lock().unwrap().concat();
+        assert!(streamed.chars().all(|c| c == '\u{65e5}'), "{streamed:?}");
+        assert!(streamed.len() <= 32);
     }
 
     #[cfg(unix)]

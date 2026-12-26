@@ -2,11 +2,11 @@
 
 **Complete · 2026-12-22 · Fresh copies and long histories missed the startup target** · [Delivery order](../implementation-plan.md#8-terminal-design-presets-and-themes) · [Visual direction, mockups and Lua 5.4 API](../design/terminal-appearance.md)
 
-Ship a compact default look as bundled Lua 5.4, with independently selectable color themes. A user must be able to replace a footer, change the whole preset or switch palettes without touching session behavior. Preserve native scrollback and the [frontend contracts](../design/frontend.md).
+Ship a compact default look as bundled Lua 5.4 (since [0086](../decisions/0086-required-components-and-plugins.md) the quiet preset is opt-in and the default look is native), with independently selectable color themes. A user must be able to replace a footer, change the whole preset or switch palettes without touching session behavior. Preserve native scrollback and the [frontend contracts](../design/frontend.md).
 
 ## Starting point and order
 
-At `6ea45ab`, `src/frontend/render.rs`, `core.rs` and `writer.rs` pass plain strings through most of the pipeline. `views.rs` already tracks a theme identifier for cache invalidation. `bundled/ui/status.luau` supplies the working indicator and queue through ordinary widgets. Extend these paths rather than building another UI framework.
+At `6ea45ab`, `src/frontend/render.rs`, `core.rs` and `writer.rs` pass plain strings through most of the pipeline. `views.rs` already tracks a theme identifier for cache invalidation. `bundled/ui/status.luau` (now `plugins/ui/status/init.lua`, see [0086](../decisions/0086-required-components-and-plugins.md)) supplies the working indicator and queue through ordinary widgets. Extend these paths rather than building another UI framework.
 
 Follow the [orchestration and offline test rules](../implementation-plan.md#who-does-what). Start the visual fixtures in 8A and use them at each review. Freeze the styled-line contract before 8B and 8C, then review the theme and UI hook interfaces together before parallel surface work. Give shared integration files such as `core.rs`, `loop.rs` and `src/extensions/host.rs` one editor at a time. The 8A owner integrates the finished surfaces in 8H.
 
@@ -35,7 +35,7 @@ Own the shared types, `src/frontend/{render,writer,core}.rs` integration and `te
 
 ### 8B · Theme engine
 
-Own theme resolution, bundled palettes under `bundled/ui/themes/` and `/theme` through the shared command registry. Implement the [semantic tokens and terminal fallbacks](../design/terminal-appearance.md#initial-semantic-tokens), named themes, inheritance and partial overrides. Reuse the picker and user preference mechanisms where appropriate. Define selection precedence, malformed-theme diagnostics and fallback behavior before exposing the API.
+Own theme resolution, first-party palettes under `plugins/themes/` (formerly `bundled/ui/themes/`, see [0086](../decisions/0086-required-components-and-plugins.md)) and `/theme` through the shared command registry. Implement the [semantic tokens and terminal fallbacks](../design/terminal-appearance.md#initial-semantic-tokens), named themes, inheritance and partial overrides. Reuse the picker and user preference mechanisms where appropriate. Define selection precedence, malformed-theme diagnostics and fallback behavior before exposing the API.
 
 Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-look), including Catppuccin, Tokyo Night and Rosé Pine, through the public Lua 5.4 API. Record source revisions, palette adaptations and licenses.
 
@@ -43,13 +43,13 @@ Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-loo
 
 ### 8C · Public UI hooks and default preset
 
-Own presentation registration in the Lua 5.4 host, `src/frontend/views.rs`, bundled asset loading and the default preset under `bundled/ui/presets/`. Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.lua`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
+Own presentation registration in the Lua 5.4 host, `src/frontend/views.rs`, bundled asset loading and the quiet preset under `plugins/ui/quiet/` (formerly `bundled/ui/presets/default/`, see [0086](../decisions/0086-required-components-and-plugins.md)). Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.lua`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
 
 **Gate:** Run the default, a footer-only override and a substantially different test preset through the same public API. Render each with two different themes. Verify independent widgets, editor replacements, custom tool views, reload and error recovery. Check the embedded default outside the source tree.
 
 ### 8D · Composer, status and model picker
 
-Own `src/frontend/{composer,picker,ui}.rs` and the corresponding default preset modules. Review the [idle and working sketches](../design/terminal-appearance.md#the-default-preset) in a terminal. Give the composer clear boundaries, an empty state, bounded multiline growth, paste presentation and autocomplete. Distinguish idle, working and interrupted states. Keep the active cursor line visible.
+Own `src/frontend/{composer,picker,ui}.rs` and the corresponding quiet preset modules under `plugins/ui/quiet/`. Review the [idle and working sketches](../design/terminal-appearance.md#the-quiet-preset) in a terminal. Give the composer clear boundaries, an empty state, bounded multiline growth, paste presentation and autocomplete. Distinguish idle, working and interrupted states. Keep the active cursor line visible.
 
 Show directory, branch, provider, model, context usage, elapsed work and queued input when known and space permits. Do not invent usage or run Git on each frame. Group models by provider and account, highlight search matches, distinguish highlighted, active, default and unavailable rows, and show relevant keys.
 

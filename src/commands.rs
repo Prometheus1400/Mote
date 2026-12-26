@@ -43,7 +43,7 @@ use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::resolve_role;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use crate::terminal::frontend::composer::normalize_key;
-use crate::terminal::frontend::input::NEWLINE_KEY;
+use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, NEWLINE_KEY};
 
 /// Parse an effort choice as written on the command line or in `/effort`:
 /// `default` (provider default) or one of the level names. Trimmed and
@@ -207,6 +207,7 @@ pub const COMMAND_LOGOUT: &str = "logout";
 pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
+pub const COMMAND_HISTORY: &str = "history";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -412,6 +413,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
             CommandTarget::Frontend,
             0,
         ),
+        builtin(
+            COMMAND_HISTORY,
+            "Redraw older history: /history <n|all> (keeps the expanded or collapsed view)",
+            CommandTarget::Frontend,
+            0,
+        ),
     ];
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
@@ -419,12 +426,11 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
 
 /// The focused surface `/help` describes. Contextual shortcuts are the
 /// global bindings plus local bindings that match a focused view; the
-/// modal viewer and pickers consume direct control keys before actions.
+/// modal pickers consume direct control keys before actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HelpFocus {
     Composer,
     View { owner: String, view_id: String },
-    Viewer,
     ThemePicker,
     ModelPicker,
 }
@@ -445,7 +451,6 @@ impl HelpFocus {
         match self {
             HelpFocus::Composer => "composer".to_string(),
             HelpFocus::View { owner, view_id } => format!("view {owner}/{view_id}"),
-            HelpFocus::Viewer => "viewer".to_string(),
             HelpFocus::ThemePicker => "theme picker".to_string(),
             HelpFocus::ModelPicker => "model picker".to_string(),
         }
@@ -619,7 +624,19 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "submit the draft; focused component, editor and menu bindings run first",
             ),
             HelpControl::new(NEWLINE_KEY, "insert a newline (LF); Enter or CR submits"),
+            HelpControl::new(
+                "shift+enter",
+                "insert a newline in terminals that report the key",
+            ),
+            HelpControl::new(
+                "\\ then enter",
+                "replace the backslash before the cursor with a newline",
+            ),
             HelpControl::new("alt+enter", "submit as a follow-up"),
+            HelpControl::new(
+                EXTERNAL_EDITOR_KEY,
+                "edit the draft in $VISUAL or $EDITOR, unless a global external-editor action is registered",
+            ),
             HelpControl::new("tab", "complete or move through an open menu"),
             HelpControl::new("up", "move up one line, or previous item in an open menu"),
             HelpControl::new("down", "move down one line, or next item in an open menu"),
@@ -631,14 +648,27 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "ctrl+c",
                 "interrupt an active turn, otherwise clear the draft, otherwise quit",
             ),
-            HelpControl::new("ctrl+t", "open the transcript viewer"),
-            HelpControl::new("f2", "open the transcript viewer"),
+            HelpControl::new(
+                "ctrl+o",
+                "expand or collapse tool output in the transcript (also ctrl+t, f2)",
+            ),
             HelpControl::new("backspace", "delete before the cursor"),
             HelpControl::new("delete", "delete at the cursor"),
             HelpControl::new("left", "move the cursor left"),
             HelpControl::new("right", "move the cursor right"),
-            HelpControl::new("home", "move to the start of the line"),
-            HelpControl::new("end", "move to the end of the line"),
+            HelpControl::new("home", "move to the start of the line (also ctrl+a)"),
+            HelpControl::new("end", "move to the end of the line (also ctrl+e)"),
+            HelpControl::new("alt+left", "move back one word (also ctrl+left, alt+b)"),
+            HelpControl::new(
+                "alt+right",
+                "move forward one word (also ctrl+right, alt+f)",
+            ),
+            HelpControl::new("ctrl+w", "delete back one word (also alt+backspace)"),
+            HelpControl::new("alt+d", "delete forward one word (also alt+delete)"),
+            HelpControl::new("ctrl+u", "delete to the start of the line"),
+            HelpControl::new("ctrl+k", "delete to the end of the line"),
+            HelpControl::new("ctrl+y", "insert the last deleted word or line"),
+            HelpControl::new("ctrl+-", "undo the last edit (also ctrl+_)"),
         ],
         HelpFocus::View { .. } => vec![
             HelpControl::new(
@@ -649,18 +679,6 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "enter",
                 "send direct input to the focused view after local shortcuts",
             ),
-        ],
-        HelpFocus::Viewer => vec![
-            HelpControl::new("escape", "close the transcript viewer"),
-            HelpControl::new("ctrl+c", "close the transcript viewer"),
-            HelpControl::new("q", "close the transcript viewer"),
-            HelpControl::new("j", "scroll forward one row"),
-            HelpControl::new("down", "scroll forward one row"),
-            HelpControl::new("k", "scroll back one row"),
-            HelpControl::new("up", "scroll back one row"),
-            HelpControl::new("r", "reload the current page"),
-            HelpControl::new("pagedown", "next page"),
-            HelpControl::new("pageup", "previous page"),
         ],
         HelpFocus::ThemePicker => vec![
             HelpControl::new("printable characters", "filter themes"),
@@ -1390,8 +1408,8 @@ mod tests {
         assert_eq!(
             names(&registry),
             [
-                "compact", "effort", "fork", "help", "login", "logout", "model", "models",
-                "reload", "theme"
+                "compact", "effort", "fork", "help", "history", "login", "logout", "model",
+                "models", "reload", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

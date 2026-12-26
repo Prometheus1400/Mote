@@ -2857,6 +2857,10 @@ mod tests {
     /// Serves one scripted SSE response per incoming request, in order,
     /// recording each parsed request body before the response is sent.
     fn fixture_server(responses: Vec<String>) -> FixtureServer {
+        fixture_server_with("connection: close", responses)
+    }
+
+    fn fixture_server_with(header: &'static str, responses: Vec<String>) -> FixtureServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let address = listener.local_addr().expect("local address");
         let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -2871,7 +2875,9 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(serde_json::from_str(&body).expect("json request body"));
-                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n{header}\r\n\r\n"
+                );
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(response.as_bytes());
             }
@@ -2897,6 +2903,40 @@ mod tests {
         adapter
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
+    }
+
+    /// A dropped connection must be retryable, however the drop shows up:
+    /// a clean close, a body shorter than announced, or a broken chunk.
+    #[tokio::test]
+    async fn connection_lost_mid_stream_is_transient_and_yields_no_reply() {
+        let whole = answer_sse("partial");
+        let cut = whole.find("event: content_block_stop").expect("stop event");
+        for header in [
+            "connection: close",
+            "content-length: 1000000",
+            "transfer-encoding: chunked",
+        ] {
+            let partial = whole[..cut].to_string();
+            let response = if header.starts_with("transfer") {
+                format!("{:x}\r\n{partial}\r\n", partial.len())
+            } else {
+                partial
+            };
+            let server = fixture_server_with(header, vec![response]);
+            let adapter = live(SONNET, &server.base_url);
+            let (seen, emit) = collect();
+            let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+            let error = adapter
+                .attempt(Arc::new(request), CancelToken::new(), emit)
+                .await
+                .expect_err("a cut stream is not an answer");
+            assert_eq!(error.stop, Stop::Transient, "{header}: {error:?}");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [Preview::Text("partial".to_string())],
+                "{header}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::terminal::frontend::styled::{Attributes, Color, Palette, ResolvedStyle, Token, tokens};
 
-/// Named theme files shipped under `bundled/ui/themes/`.
+/// Named theme files shipped under `plugins/themes/`.
 pub const BUNDLED_THEME_NAMES: [&str; 14] = [
     "default-dark",
     "default-light",

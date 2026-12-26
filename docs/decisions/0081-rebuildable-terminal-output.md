@@ -2,6 +2,8 @@
 
 Status: Accepted · 2026-12-23 · [Phase 9](../implementation/terminal-reflow.md)
 
+Note (2026-12-26): "The separate transcript viewer remains" no longer holds; [0088](0088-in-place-expansion.md) moves full tool output into the rebuilt transcript (Ctrl+O).
+
 Decision maker: Kaleb
 
 Supersedes the committed-row rule in [0019](0019-immutable-scrollback-and-transcript-viewer.md) and its application to custom summaries in [0021](0021-components-and-styled-lines.md). The separate transcript viewer remains.

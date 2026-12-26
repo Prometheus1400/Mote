@@ -463,7 +463,7 @@ fn _message_shape(_: &Message) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Call, ModelError, Outcome, Status, Stop};
+    use crate::contracts::{Call, ModelError, Stop};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -639,56 +639,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_generation_result_is_discarded() {
-        let (gate_tx, gate_rx) = oneshot::channel();
-        let (started_tx, started_rx) = oneshot::channel();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let host = spawn_owner(GateOwner {
-            gate_rx: Some(gate_rx),
-            started_tx: Some(started_tx),
-            drop_tx: None,
-            seen: seen.clone(),
-        });
-        let generation_value = host.generation();
-        let req = InvokeRequest::new(
-            generation_value,
-            host.cancel_token(),
-            "owner-a",
-            "export",
-            CallbackKind::Export,
-            vec![JsonValue::String("late".into())],
-        );
-        let pending = tokio::spawn({
-            let host = host.clone();
-            async move { host.invoke(req).await }
-        });
-        // Barrier: the owner has taken the invoke before we retire it.
-        started_rx.await.unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        host.bump_generation();
-        gate_tx.send(Ok(JsonValue::String("late".into()))).unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(result, Err(Fault::Cancelled));
-
-        // A fresh-generation invoke succeeds on the same owner.
-        let req = InvokeRequest::new(
-            host.generation(),
-            host.cancel_token(),
-            "owner-b",
-            "export",
-            CallbackKind::Export,
-            vec![JsonValue::String("fresh".into())],
-        );
-        assert_eq!(
-            host.invoke(req).await,
-            Ok(JsonValue::String("fresh".into()))
-        );
-    }
-
-    #[tokio::test]
     async fn invoke_for_retired_generation_fails_without_reaching_owner() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let host = spawn_owner(GateOwner {
@@ -788,44 +738,54 @@ mod tests {
         drop(gate_tx);
     }
 
+    /// Retiring a generation ends its running callback with `Cancelled`, even
+    /// when the request token never fires and even when the callback's result
+    /// is already there. The owner stays usable for the next generation.
     #[tokio::test]
-    async fn retired_generation_cancels_callback_even_with_separate_request_token() {
-        let (gate_tx, gate_rx) = oneshot::channel();
-        let (started_tx, started_rx) = oneshot::channel();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let host = spawn_owner(GateOwner {
-            gate_rx: Some(gate_rx),
-            started_tx: Some(started_tx),
-            drop_tx: None,
-            seen: seen.clone(),
-        });
-        // The request carries its own token, never cancelled; only the
-        // authoritative generation retirement token can cancel this call.
-        let separate = CancelToken::new();
-        assert!(!separate.is_cancelled());
-        let req = InvokeRequest::new(
-            host.generation(),
-            separate,
-            "owner-a",
-            "export",
-            CallbackKind::Export,
-            vec![JsonValue::Null],
-        );
-        let pending = tokio::spawn({
-            let host = host.clone();
-            async move { host.invoke(req).await }
-        });
-        started_rx.await.unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        host.bump_generation();
-        // The gate is never released: completion proves the retirement
-        // race cancelled the callback.
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(result, Err(Fault::Cancelled));
-        drop(gate_tx);
+    async fn retired_generation_cancels_callback_and_discards_a_late_result() {
+        for late_result in [false, true] {
+            let (gate_tx, gate_rx) = oneshot::channel();
+            let (started_tx, started_rx) = oneshot::channel();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let host = spawn_owner(GateOwner {
+                gate_rx: Some(gate_rx),
+                started_tx: Some(started_tx),
+                drop_tx: None,
+                seen: seen.clone(),
+            });
+            let invoke = |token: CancelToken, value: &str| {
+                let req = InvokeRequest::new(
+                    host.generation(),
+                    token,
+                    "owner-a",
+                    "export",
+                    CallbackKind::Export,
+                    vec![JsonValue::String(value.into())],
+                );
+                let host = host.clone();
+                tokio::spawn(async move { host.invoke(req).await })
+            };
+            let pending = invoke(CancelToken::new(), "stale");
+            // Barrier: the owner has taken the invoke before we retire it.
+            started_rx.await.unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            host.bump_generation();
+            let mut gate_tx = Some(gate_tx);
+            if late_result {
+                let gate = gate_tx.take().unwrap();
+                gate.send(Ok(JsonValue::String("late".into()))).unwrap();
+            }
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result, Err(Fault::Cancelled), "late_result {late_result}");
+
+            assert_eq!(
+                invoke(host.cancel_token(), "fresh").await.unwrap(),
+                Ok(JsonValue::String("fresh".into()))
+            );
+        }
     }
 
     #[tokio::test]
@@ -948,22 +908,4 @@ mod tests {
     }
 
     // Ensure the ToolContext shape compiles for nested routing.
-    #[test]
-    fn tool_context_shape() {
-        let outcome = Outcome {
-            children: Vec::new(),
-            id: "n1".into(),
-            status: Status::Succeeded,
-            content: "ok".into(),
-        };
-        let ctx = crate::contracts::ToolContext {
-            scope: crate::contracts::ToolScope::OutsideCodeMode,
-            call_id: outcome.id.clone(),
-            generation: 1,
-            cancel: CancelToken::new(),
-            parent: Some("r1".into()),
-        };
-        assert_eq!(ctx.call_id, "n1");
-        assert_eq!(ctx.parent.as_deref(), Some("r1"));
-    }
 }

@@ -645,13 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn constructor_builds_client_without_network() {
-        // Building the client performs no I/O; sending is never called
-        // from tests (ADR 0080: offline only).
-        assert!(ReqwestTransport::new().is_ok());
-    }
-
-    #[test]
     fn builds_exact_allowed_connection_and_route_urls() {
         let transport = ReqwestTransport::new().unwrap();
         for (connection_id, route, expected_url) in [

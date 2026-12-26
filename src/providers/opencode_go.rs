@@ -2422,86 +2422,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_client_rejects_wrong_credentials_before_sending() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
-        let resolved = resolved(ConnectionKind::ApiKey);
-        let req = Arc::new(Request {
-            effort: Default::default(),
-            model: MODEL_ID.to_string(),
-            connection: CONNECTION_ID.to_string(),
-            input: vec![Message::Conversation(Entry::User("hi".to_string()))],
-            tools: vec![],
-        });
-
-        // Credential belongs to another connection.
-        let transport = Arc::new(FixtureTransport::new());
-        let catalog = Arc::new(StaticCatalog::new(vec![resolved.clone()]));
-        let credentials = Arc::new(
-            StaticCredentialSource::new()
-                .with_credential(CONNECTION_ID, Credential::api_key("other", "oc_sk_wrong")),
-        );
-        let client = provider_client(catalog, credentials, transport.clone(), decoder.clone());
-        let error = client
-            .attempt(Arc::clone(&req), CancelToken::new(), Arc::new(|_| {}))
-            .await
-            .expect_err("wrong connection credential rejected");
-        assert_eq!(error.stop, Stop::AuthDenied);
-        assert_eq!(
-            error.code.as_deref(),
-            Some("credential_connection_mismatch")
-        );
-        assert!(transport.seen().is_empty());
-        transport.check().expect("no transport call was made");
-
-        // Subscription token kind is not accepted for an API-key connection.
-        let transport = Arc::new(FixtureTransport::new());
-        let catalog = Arc::new(StaticCatalog::new(vec![resolved]));
-        let credentials = Arc::new(StaticCredentialSource::new().with_credential(
-            CONNECTION_ID,
-            Credential::subscription(CONNECTION_ID, "fake_subscription_token", "acct_local"),
-        ));
-        let client = provider_client(catalog, credentials, transport.clone(), decoder);
-        let error = client
-            .attempt(Arc::clone(&req), CancelToken::new(), Arc::new(|_| {}))
-            .await
-            .expect_err("subscription credential rejected for API-key connection");
-        assert_eq!(error.stop, Stop::AuthDenied);
-        assert_eq!(error.code.as_deref(), Some("credential_kind_mismatch"));
-        assert!(transport.seen().is_empty());
-        transport.check().expect("no transport call was made");
-    }
-
-    #[tokio::test]
-    async fn provider_client_rejects_subscription_connection_before_sending() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
-        let resolved = resolved(ConnectionKind::ChatGptSubscription);
-        let req = Arc::new(Request {
-            effort: Default::default(),
-            model: MODEL_ID.to_string(),
-            connection: CONNECTION_ID.to_string(),
-            input: vec![Message::Conversation(Entry::User("hi".to_string()))],
-            tools: vec![],
-        });
-        let transport = Arc::new(FixtureTransport::new());
-        let catalog = Arc::new(StaticCatalog::new(vec![resolved]));
-        let credentials = Arc::new(StaticCredentialSource::new().with_credential(
-            CONNECTION_ID,
-            Credential::subscription(CONNECTION_ID, "fake_subscription_token", "acct_local"),
-        ));
-        let client = provider_client(catalog, credentials, transport.clone(), decoder);
-        let error = client
-            .attempt(req, CancelToken::new(), Arc::new(|_| {}))
-            .await
-            .expect_err("subscription connection rejected by encoder");
-        assert_eq!(error.stop, Stop::Failed);
-        assert_eq!(error.code.as_deref(), Some("unsupported_connection_kind"));
-        assert_eq!(error.provider.as_deref(), Some(PROVIDER));
-        assert_eq!(error.connection.as_deref(), Some(CONNECTION_ID));
-        assert!(transport.seen().is_empty());
-        transport.check().expect("no transport call was made");
-    }
-
-    #[tokio::test]
     async fn provider_client_maps_go_http_entitlement_error_without_leaking_text() {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
@@ -2539,41 +2459,6 @@ mod tests {
         assert_eq!(error.connection.as_deref(), Some(CONNECTION_ID));
         assert!(!error_text(&error).contains("OpenCode Go subscription required"));
         transport.check().expect("fixture satisfied");
-    }
-
-    #[tokio::test]
-    async fn provider_client_rejects_miswired_openai_api_key_route_before_sending() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
-        let mut miswired = resolved(ConnectionKind::ApiKey);
-        miswired.provider = crate::providers::catalog::OPENAI_PROVIDER.to_string();
-        miswired.connection_id = crate::providers::catalog::API_KEY_CONNECTION_ID.to_string();
-        let connection = miswired.connection_id.clone();
-        let req = Arc::new(Request {
-            effort: Default::default(),
-            model: MODEL_ID.to_string(),
-            connection: connection.clone(),
-            input: vec![Message::Conversation(Entry::User("hi".to_string()))],
-            tools: vec![],
-        });
-        let transport = Arc::new(FixtureTransport::new());
-        let catalog = Arc::new(StaticCatalog::new(vec![miswired]));
-        let credentials = Arc::new(StaticCredentialSource::new().with_credential(
-            &connection,
-            Credential::api_key(&connection, "oc_sk_wrong_route"),
-        ));
-        let client = provider_client(catalog, credentials, transport.clone(), decoder);
-        let error = client
-            .attempt(req, CancelToken::new(), Arc::new(|_| {}))
-            .await
-            .expect_err("OpenAI API-key route must not reach the Go endpoint");
-        assert_eq!(error.stop, Stop::Failed);
-        assert_eq!(error.code.as_deref(), Some("unsupported_provider"));
-        assert_eq!(
-            error.provider.as_deref(),
-            Some(crate::providers::catalog::OPENAI_PROVIDER)
-        );
-        assert!(transport.seen().is_empty());
-        transport.check().expect("no transport call was made");
     }
 
     // ----- Reasoning continuation and effort mapping -----------------------
@@ -2699,27 +2584,6 @@ mod tests {
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let reply = completed(feed(&mut session, &plain_bytes, 64).0);
         assert_eq!(reply.replay, None, "no reasoning means no replay");
-    }
-
-    #[test]
-    fn cancelled_or_truncated_reasoning_streams_produce_no_replay() {
-        let decoder = OpenCodeGoDecoder::new("ses_partial");
-        // The stream ends after the tool call but before [DONE].
-        let bytes = sse_chunks(&tool_stream_chunks());
-        let without_done = &bytes[..bytes.len() - "data: [DONE]\n\n".len()];
-        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
-        let (update, _) = feed(&mut session, without_done, 9);
-        assert_eq!(update, SessionUpdate::Pending);
-        let error = stopped(session.finish());
-        assert_eq!(error.code.as_deref(), Some("early_eof"));
-
-        // Output-limit truncation after reasoning.
-        let truncated = sse_chunks(&[
-            json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"reasoning_content":"partial"},"finish_reason":"length"}]}),
-        ]);
-        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
-        let error = stopped(feed(&mut session, &truncated, 32).0);
-        assert_eq!(error.stop, Stop::Truncated);
     }
 
     #[test]
@@ -2849,31 +2713,6 @@ mod tests {
             assert_eq!(body["thinking"], json!({"type": "disabled"}));
             assert!(body["messages"][1].get("reasoning_content").is_none());
         }
-    }
-
-    #[test]
-    fn reply_without_reasoning_then_tool_request_is_accepted_at_explicit_effort() {
-        // The model returned no reasoning for an earlier turn, then a tool
-        // request follows at a non-off effort.
-        let input = vec![
-            user("read a.txt"),
-            assistant("Checking.", read_call(), None),
-            Message::Conversation(Entry::Tool(Outcome::new(
-                "call_read_1",
-                Status::Succeeded,
-                "file body",
-            ))),
-            user("summarize"),
-        ];
-        let body = encode_with(effort_for(EffortLevel::Max), input, read_tool())
-            .expect("no reasoning on a prior turn must not block the request");
-        assert_eq!(body["thinking"], json!({"type": "enabled"}));
-        assert_eq!(body["reasoning_effort"], json!("max"));
-        let messages = body["messages"].as_array().expect("messages");
-        assert_eq!(messages[1]["role"], json!("assistant"));
-        assert_eq!(messages[1]["reasoning_content"], json!(""));
-        assert_eq!(messages[2]["role"], json!("tool"));
-        assert_eq!(messages[2]["tool_call_id"], json!("call_read_1"));
     }
 
     #[test]

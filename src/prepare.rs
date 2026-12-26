@@ -910,120 +910,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct ProbeManager {
-        budgets: Vec<usize>,
-        guidances: Vec<String>,
-    }
-
-    impl Manager for ProbeManager {
-        fn select(
-            &mut self,
-            budget: usize,
-            guidance: &str,
-            estimator: &Estimator,
-            through: Pos,
-        ) -> ResultOf<Vec<Item>> {
-            self.budgets.push(budget);
-            self.guidances.push(guidance.to_string());
-            let mut local = LocalManager;
-            local.select(budget, guidance, estimator, through)
-        }
-    }
-
-    #[tokio::test]
-    async fn documented_budget_is_supplied_to_manager() {
-        let tools = fixture_definitions();
-        assert_eq!(Estimator.definitions(&tools), 80);
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(1000, 200, 20));
-        let view = StaticView::with(vec![record(
-            1,
-            Entry::User("Fix the typo in README and tell me what changed.".into()),
-        )]);
-        let mut probe = ProbeManager::default();
-
-        let request = builder
-            .prepare_with(
-                &mut probe,
-                view.clone(),
-                1,
-                tools.clone(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(probe.budgets, vec![700]);
-        assert_eq!(probe.guidances, vec!["Report file changes."]);
-        assert_eq!(request.model, "scripted");
-        assert_eq!(request.connection, "scripted");
-        assert_eq!(request.tools, tools);
-        assert_eq!(
-            request.input,
-            vec![
-                Message::Instruction("Report file changes.".into()),
-                Message::Conversation(Entry::User(
-                    "Fix the typo in README and tell me what changed.".into(),
-                )),
-            ]
-        );
-        assert_eq!(view.reads(), vec![(1, 1)]);
-        assert_eq!(builder.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn differing_definitions_change_budget() {
-        let mut tools = fixture_definitions();
-        tools.push(Definition {
-            availability: crate::contracts::Availability::Everywhere,
-            name: "write".into(),
-            schema: padded(r#"{"path":"string"}"#, 100),
-        });
-        assert_eq!(Estimator.definitions(&tools), 107);
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(1000, 200, 20));
-        let view = StaticView::with(vec![record(1, Entry::User("Fix README".into()))]);
-        let mut probe = ProbeManager::default();
-
-        builder
-            .prepare_with(&mut probe, view.clone(), 1, tools, Default::default())
-            .await
-            .unwrap();
-
-        assert_eq!(probe.budgets, vec![673]);
-    }
-
-    #[tokio::test]
-    async fn guidance_is_counted_inside_budget() {
-        // "Report file changes." is 20 bytes (5 tokens) and "hello" is 5 bytes (2 tokens).
-        let view = || StaticView::with(vec![record(1, Entry::User("hello".into()))]);
-        let tight = StepBuilder::new("scripted".into(), "scripted".into(), limits(6, 0, 0));
-        let mut probe = ProbeManager::default();
-
-        let fault = tight
-            .prepare_with(&mut probe, view(), 1, Vec::new(), Default::default())
-            .await
-            .unwrap_err();
-
-        assert_eq!(fault, Fault::Budget);
-        assert_eq!(probe.budgets, vec![6]);
-
-        let exact = StepBuilder::new("scripted".into(), "scripted".into(), limits(7, 0, 0));
-        let mut probe = ProbeManager::default();
-        let request = exact
-            .prepare_with(&mut probe, view(), 1, Vec::new(), Default::default())
-            .await
-            .unwrap();
-
-        assert_eq!(probe.budgets, vec![7]);
-        assert_eq!(
-            request.input,
-            vec![
-                Message::Instruction("Report file changes.".into()),
-                Message::Conversation(Entry::User("hello".into())),
-            ]
-        );
-    }
-
     #[tokio::test]
     async fn resolved_model_input_strips_tool_children() {
         let mut parent = Outcome::new("p1", Status::Succeeded, "done");
@@ -1062,161 +948,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn manager_rejects_budget_below_instruction() {
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(4, 0, 0));
-        let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
-        let mut probe = ProbeManager::default();
-
-        let fault = builder
-            .prepare_with(&mut probe, view.clone(), 1, Vec::new(), Default::default())
-            .await
-            .unwrap_err();
-
-        assert_eq!(fault, Fault::Budget);
-        assert_eq!(probe.budgets, vec![4]);
-        assert!(view.reads().is_empty());
-        assert_eq!(builder.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn resolves_inclusive_history_in_order_and_preserves_ids() {
-        let call = Call {
-            id: "r1".into(),
-            name: "read".into(),
-            args: r#"{"path":"README.md"}"#.into(),
-        };
-        let history = vec![
-            record(
-                1,
-                Entry::User("Fix the typo in README and tell me what changed.".into()),
-            ),
-            record(
-                2,
-                Entry::Assistant(Reply {
-                    effort: None,
-                    replay: None,
-
-                    usage: None,
-                    metadata: None,
-                    text: String::new(),
-                    calls: vec![call.clone()],
-                }),
-            ),
-            record(
-                3,
-                Entry::Tool(Outcome {
-                    children: Vec::new(),
-                    id: "r1".into(),
-                    status: Status::Succeeded,
-                    content: "I recieve updates.\n".into(),
-                }),
-            ),
-        ];
-        let view = StaticView::with(history.clone());
-        let concrete = Arc::new(StepBuilder::new(
-            "scripted".into(),
-            "scripted".into(),
-            limits(1000, 200, 20),
-        ));
-        let builder: Arc<dyn Prepare> = concrete.clone();
-
-        let request = builder
-            .build(view.clone(), 3, fixture_definitions())
-            .await
-            .unwrap();
-
-        assert_eq!(view.reads(), vec![(1, 3)]);
-        let mut expected = vec![Message::Instruction("Report file changes.".into())];
-        expected.extend(
-            history
-                .iter()
-                .map(|record| Message::Conversation(record.entry.clone())),
-        );
-        assert_eq!(request.input, expected);
-        match &request.input[2] {
-            Message::Conversation(Entry::Assistant(reply)) => {
-                assert_eq!(reply.calls[0].id, "r1");
-            }
-            other => panic!("unexpected message: {other:?}"),
-        }
-        match &request.input[3] {
-            Message::Conversation(Entry::Tool(outcome)) => assert_eq!(outcome.id, "r1"),
-            other => panic!("unexpected message: {other:?}"),
-        }
-        assert_eq!(concrete.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn read_fault_is_returned() {
-        let view = StaticView::failing(Fault::Read("history unavailable".into()));
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(1000, 200, 20));
-        let mut probe = ProbeManager::default();
-
-        let fault = builder
-            .prepare_with(
-                &mut probe,
-                view.clone(),
-                1,
-                fixture_definitions(),
-                Default::default(),
-            )
-            .await
-            .unwrap_err();
-
-        assert_eq!(fault, Fault::Read("history unavailable".into()));
-        assert_eq!(view.reads(), vec![(1, 1)]);
-        assert_eq!(builder.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn budget_underflow_is_a_budget_fault() {
-        let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(100, 90, 20));
-        let mut probe = ProbeManager::default();
-
-        let fault = builder
-            .prepare_with(&mut probe, view.clone(), 1, Vec::new(), Default::default())
-            .await
-            .unwrap_err();
-
-        assert_eq!(fault, Fault::Budget);
-        assert!(probe.budgets.is_empty());
-        assert!(view.reads().is_empty());
-        assert_eq!(builder.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn counts_each_preparation() {
-        let builder = StepBuilder::new("scripted".into(), "scripted".into(), limits(1000, 200, 20));
-        for expected in 1..=2 {
-            let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
-            builder
-                .prepare_with(
-                    &mut ProbeManager::default(),
-                    view,
-                    1,
-                    fixture_definitions(),
-                    Default::default(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(builder.preparations(), expected);
-        }
-
-        let view = StaticView::failing(Fault::Read("boom".into()));
-        let _ = builder
-            .prepare_with(
-                &mut ProbeManager::default(),
-                view,
-                1,
-                fixture_definitions(),
-                Default::default(),
-            )
-            .await;
-        assert_eq!(builder.preparations(), 3);
-    }
-
     // ---- ContextAdapter ----
 
     use crate::contracts::{
@@ -1226,7 +957,6 @@ mod tests {
     use crate::runtime::{InvokeRequest, VmOwner, spawn_owner};
     use serde_json::json as adapter_json;
     use std::collections::VecDeque;
-    use std::sync::atomic::AtomicBool;
     use tokio::sync::oneshot;
 
     struct RecordingAppender {
@@ -1347,7 +1077,7 @@ mod tests {
         let entries = Arc::new(Mutex::new(Vec::new()));
         ContextAdapter::with_manager(
             "scripted".into(),
-            "scripted".into(),
+            "scripted-connection".into(),
             limits(1000, 200, 20),
             "s1".into(),
             Some(manager as Arc<dyn ContextManager>),
@@ -1357,6 +1087,108 @@ mod tests {
             Arc::new(NoDirect),
             Arc::new(RecordingAppender { entries }),
         )
+    }
+
+    /// No host and no manager: fixed guidance plus the whole history.
+    fn local(limits: Limits) -> ContextAdapter {
+        ContextAdapter::local(
+            "scripted".into(),
+            "scripted".into(),
+            limits,
+            "s1".into(),
+            Arc::new(NoDirect),
+            Arc::new(RecordingAppender {
+                entries: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+    }
+
+    fn hello() -> Arc<StaticView> {
+        StaticView::with(vec![record(1, Entry::User("hello".into()))])
+    }
+
+    #[tokio::test]
+    async fn manager_budget_excludes_tools_framing_and_the_larger_reserve() {
+        let two = fixture_definitions();
+        let mut three = two.clone();
+        three.push(Definition::new(
+            "write",
+            padded(r#"{"path":"string"}"#, 100),
+        ));
+        // Window 1000, framing 20. The configured reserve is 200; an effort
+        // that needs more output room replaces it and is not added to it.
+        for (tools, output_reserve, expected) in [
+            (two.clone(), 0, 700),
+            (three, 0, 673),
+            (two.clone(), 150, 700),
+            (two, 300, 600),
+        ] {
+            let manager = Arc::new(FakeManager::new("bundled.context"));
+            let boundary = EffortBoundary {
+                through: 1,
+                requested: EffortChoice::ProviderDefault,
+                resolved: ResolvedEffort {
+                    output_reserve,
+                    ..ResolvedEffort::default()
+                },
+            };
+            adapter(manager.clone(), None, None, Vec::new())
+                .build_at_boundary(hello(), boundary, tools)
+                .await
+                .unwrap();
+            assert_eq!(*manager.budgets.lock().unwrap(), [expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_costs_above_the_window_fail_before_the_manager_runs() {
+        let manager = Arc::new(FakeManager::new("bundled.context"));
+        let mut adapter = adapter(manager.clone(), None, None, Vec::new());
+        adapter.limits = limits(100, 90, 20);
+        let view = hello();
+        assert_eq!(
+            adapter
+                .build(view.clone(), 1, Vec::new())
+                .await
+                .unwrap_err(),
+            Fault::Budget
+        );
+        assert!(manager.budgets.lock().unwrap().is_empty());
+        assert!(view.reads().is_empty());
+        // The failed step releases the adapter for the next one.
+        assert!(!adapter.is_busy());
+    }
+
+    #[tokio::test]
+    async fn input_must_fit_the_budget_including_guidance() {
+        // The fixed guidance is 20 bytes (5 tokens), "hello" is 5 (2 tokens).
+        for (window, reads, fits) in [(4, 0, false), (6, 1, false), (7, 1, true)] {
+            let view = hello();
+            let result = local(limits(window, 0, 0))
+                .build(view.clone(), 1, Vec::new())
+                .await;
+            assert_eq!(view.reads().len(), reads, "window {window}");
+            if fits {
+                assert_eq!(
+                    result.unwrap().input,
+                    [
+                        Message::Instruction(FIXED_GUIDANCE.into()),
+                        Message::Conversation(Entry::User("hello".into())),
+                    ]
+                );
+            } else {
+                assert_eq!(result.unwrap_err(), Fault::Budget, "window {window}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_history_fails_the_step_with_the_read_fault() {
+        let fault = Fault::Read("history unavailable".into());
+        let result = local(limits(1000, 200, 20))
+            .build(StaticView::failing(fault.clone()), 1, Vec::new())
+            .await;
+        assert_eq!(result.unwrap_err(), fault);
     }
 
     #[tokio::test]
@@ -1401,6 +1233,8 @@ mod tests {
             vec!["prompt.contribute", "prompt.contribute#2", "prompt.build"]
         );
         let build_ctx = &seen[2].2[0];
+        let expected = ModelInfo::new("scripted", "scripted-connection", limits(1000, 200, 20));
+        assert_eq!(build_ctx["model"], expected.json());
         assert_eq!(build_ctx["contributions"].as_array().unwrap().len(), 2);
         assert_eq!(
             build_ctx["contributions"][0]["text"],
@@ -1449,26 +1283,6 @@ mod tests {
             failures[0].message
         );
         assert_eq!(adapter.preparations(), 1);
-    }
-
-    #[tokio::test]
-    async fn adapter_without_manager_uses_fixed_guidance() {
-        let adapter = ContextAdapter::local(
-            "scripted".into(),
-            "scripted".into(),
-            limits(1000, 200, 20),
-            "s1".into(),
-            Arc::new(NoDirect),
-            Arc::new(RecordingAppender {
-                entries: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
-        let request = adapter.build(view, 1, Vec::new()).await.unwrap();
-        assert_eq!(
-            request.input[0],
-            Message::Instruction(FIXED_GUIDANCE.to_string())
-        );
     }
 
     #[tokio::test]
@@ -1560,26 +1374,6 @@ mod tests {
             .unwrap();
         assert_eq!(first, Some(1));
         assert!(!adapter.is_busy());
-    }
-
-    #[test]
-    fn adapter_exposes_model_info() {
-        let adapter = ContextAdapter::local(
-            "m".into(),
-            "c".into(),
-            limits(10, 2, 1),
-            "s".into(),
-            Arc::new(NoDirect),
-            Arc::new(RecordingAppender {
-                entries: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        let info = adapter.model_info();
-        assert_eq!(info.model, "m");
-        assert_eq!(info.connection, "c");
-        assert_eq!(info.limits, limits(10, 2, 1));
-        assert!(!AtomicBool::new(adapter.is_busy()).into_inner());
-        let _ = VecDeque::<i32>::new();
     }
 
     // ---- Real-host (extensions::host::load_with_home) tests ----
