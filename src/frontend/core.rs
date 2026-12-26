@@ -802,7 +802,8 @@ impl TerminalCore {
         self.composer_hold_released = true;
     }
 
-    fn reset_cursor_blink(&mut self) {
+    /// Show the cursor and start its blink again, as after any key.
+    pub(super) fn reset_cursor_blink(&mut self) {
         self.cursor_blink_origin.set(self.clock.now());
         self.last_cursor_blink_visible.set(Some(true));
     }
@@ -4659,6 +4660,12 @@ mod tests {
         assert!(effects.contains(&Effect::Interrupt(7)));
         assert!(!effects.contains(&Effect::Quit));
         assert_eq!(core.draft(), "keep me", "a stopped turn keeps the draft");
+        core.on_control_reply(Ok(ControlReply::Stopping(7)));
+        assert_eq!(
+            core.draft(),
+            "keep me",
+            "and still does once it is confirmed"
+        );
         assert!(!core.is_quit());
     }
 

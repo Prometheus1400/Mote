@@ -1112,6 +1112,7 @@ fn parse_attributes(value: &JsonValue) -> Attributes {
         dim: flag(&["dim"]),
         italic: flag(&["italic"]),
         underline: flag(&["underline"]),
+        reverse: false,
     }
 }
 

@@ -130,6 +130,10 @@ Begin with upstream Ratatui/Crossterm inline viewport and history insertion APIs
 
 [Five tests passed](05-session-loop/README.md) with a Tokio session task and scripted step reports. They cover a three-step turn, steering during a held batch, input arriving either side of closure a workflow requesting continuation alongside steering and delayed save confirmation.
 
+## 07 Vim editor contract
+
+[Results and reproduction](07-vim-editor-contract/README.md) show what a Lua editor could not do for Vim motions before [Decision 0093](../docs/decisions/0093-editor-contract.md), and what the finished plugin costs per key.
+
 ## Further implementation candidates
 
 The [delivery plan](../docs/implementation-plan.md) starts with a scripted model and native `read` and `edit`. Use [the dedicated OpenAI adapter](../docs/decisions/0066-openai-responses-adapter.md) for API keys and subscription sign-in. Evaluate a shared crate for other providers. Test tool-call deltas, cancellation, reasoning replay and model switches before selecting a transport library.

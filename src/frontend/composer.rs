@@ -255,9 +255,12 @@ pub enum EditOp {
     MoveCursor {
         delta: i32,
     },
+    /// Select `anchor..head`. The cursor goes to `cursor`, or to `head`
+    /// without one, so an editor can draw it inside the selection.
     SetSelection {
         anchor: usize,
         head: usize,
+        cursor: Option<usize>,
     },
     ClearSelection,
     Undo,
@@ -286,7 +289,24 @@ struct Snapshot {
 struct OpenGroup {
     snapshot: Snapshot,
     changed: bool,
+    /// Opened by the selected editor. Default editing keys join it instead
+    /// of ending it, so everything typed in between is one undo step.
+    by_editor: bool,
 }
+
+/// How the selected editor wants the composer drawn. It keeps the last one
+/// it returned until the draft is replaced, the editor fails or the host
+/// changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorPresentation {
+    /// Draw the cursor over the character it is on, not between characters.
+    pub block_cursor: bool,
+    /// Short text shown in a row the composer already has.
+    pub label: Option<String>,
+}
+
+/// Widest editor label, in cells.
+const EDITOR_LABEL_WIDTH: usize = 24;
 
 /// Shared composer state. One instance per frontend; the wiring
 /// worker replaces the terminal core's ad-hoc draft fields with this
@@ -309,6 +329,10 @@ pub struct Composer {
     known_commands: Vec<String>,
     /// Text removed by the last word or line deletion, for Ctrl+Y.
     killed: String,
+    /// Changes when the draft stops being the one the editor was editing:
+    /// submitted, cleared, restored, loaded or edited externally.
+    draft_epoch: u64,
+    editor_presentation: EditorPresentation,
 }
 
 impl Composer {
@@ -344,6 +368,29 @@ impl Composer {
     pub fn take_warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
     }
+    pub fn draft_epoch(&self) -> u64 {
+        self.draft_epoch
+    }
+    pub fn editor_presentation(&self) -> &EditorPresentation {
+        &self.editor_presentation
+    }
+    /// Drop what the selected editor left behind: its undo group and its
+    /// presentation. Used when it fails or the host changes. The draft stays.
+    pub fn reset_editor(&mut self) {
+        if self.editor_group_open() {
+            self.end_undo_group();
+        }
+        self.editor_presentation = EditorPresentation::default();
+    }
+    fn new_draft_epoch(&mut self) {
+        self.draft_epoch = self.draft_epoch.wrapping_add(1);
+        self.editor_presentation = EditorPresentation::default();
+    }
+    fn editor_group_open(&self) -> bool {
+        self.open_group
+            .as_ref()
+            .is_some_and(|group| group.by_editor)
+    }
     pub fn undo_depth(&self) -> usize {
         self.undo_stack.len()
     }
@@ -374,6 +421,7 @@ impl Composer {
         self.open_group = None;
         self.typing_run = false;
         self.menu.close();
+        self.new_draft_epoch();
     }
 
     /// Replace the whole draft in one undo step (unlike
@@ -381,6 +429,7 @@ impl Composer {
     /// cursor at the end. Returns whether the text changed.
     pub fn replace_draft(&mut self, text: &str) -> bool {
         self.end_undo_group();
+        self.new_draft_epoch();
         self.menu.close();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if text == self.draft {
@@ -401,9 +450,19 @@ impl Composer {
             self.open_group = Some(OpenGroup {
                 snapshot: self.snapshot(),
                 changed: false,
+                by_editor: false,
             });
         }
         self.typing_run = false;
+    }
+    /// End the group default editing opened. One the editor opened stays
+    /// open until the editor, undo, redo or a new draft ends it.
+    fn end_default_undo_group(&mut self) {
+        if self.editor_group_open() {
+            self.typing_run = false;
+        } else {
+            self.end_undo_group();
+        }
     }
     pub fn end_undo_group(&mut self) {
         if let Some(group) = self.open_group.take()
@@ -484,6 +543,7 @@ impl Composer {
                         self.open_group = Some(OpenGroup {
                             snapshot: before.clone(),
                             changed: true,
+                            by_editor: false,
                         });
                     }
                 }
@@ -508,6 +568,7 @@ impl Composer {
             self.open_group = Some(OpenGroup {
                 snapshot: before.clone(),
                 changed: false,
+                by_editor: false,
             });
         }
         for op in ops {
@@ -546,10 +607,14 @@ impl Composer {
                     self.cursor = (self.cursor as i64 + i64::from(*delta)).clamp(0, len) as usize;
                     self.selection = None;
                 }
-                EditOp::SetSelection { anchor, head } => {
+                EditOp::SetSelection {
+                    anchor,
+                    head,
+                    cursor,
+                } => {
                     let (a, h) = (self.clamp(*anchor), self.clamp(*head));
                     self.selection = Some((a, h));
-                    self.cursor = h;
+                    self.cursor = cursor.map_or(h, |cursor| self.clamp(cursor));
                 }
                 EditOp::ClearSelection => {
                     self.selection = None;
@@ -576,6 +641,20 @@ impl Composer {
         let changed = self.draft != before_text;
         self.preferred_column = None;
         changed
+    }
+
+    /// Apply the selected editor's edits. A group it begins is its own: it
+    /// starts after any typing group, and default keys do not end it.
+    fn apply_editor_ops(&mut self, ops: &[EditOp], directive: UndoGroupDirective) {
+        let begins = directive == UndoGroupDirective::Begin && !self.editor_group_open();
+        if begins {
+            self.end_undo_group();
+        }
+        self.apply_edit_ops(ops, directive);
+        if begins && let Some(group) = &mut self.open_group {
+            group.by_editor = true;
+        }
+        self.typing_run = false;
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
@@ -653,7 +732,7 @@ impl Composer {
         {
             let text = stroke.text.clone().expect("printable text");
             if key == "paste" {
-                self.end_undo_group();
+                self.end_default_undo_group();
                 self.insert_text(&text);
             } else {
                 self.insert_typed_text(&text);
@@ -666,7 +745,7 @@ impl Composer {
             self.insert_typed_text("\n");
             return DefaultAction::Edited;
         }
-        self.end_undo_group();
+        self.end_default_undo_group();
         match key {
             "ctrl+a" => self.apply_default_key(&KeyStroke::named("home", None)),
             "ctrl+e" => self.apply_default_key(&KeyStroke::named("end", None)),
@@ -800,7 +879,7 @@ impl Composer {
         if run % 2 == 0 || self.selected_range().is_some() {
             return false;
         }
-        self.end_undo_group();
+        self.end_default_undo_group();
         self.replace_range(self.cursor - 1, self.cursor, "\n")
     }
 
@@ -832,7 +911,13 @@ impl Composer {
             0 => 1,
             width => width,
         };
-        let layout = ComposerLayout::new(&self.draft, width, self.cursor, cursor_width);
+        let layout = ComposerLayout::new(
+            &self.draft,
+            width,
+            self.cursor,
+            cursor_width,
+            self.editor_presentation.block_cursor,
+        );
         let (row, column) = layout.marker_position();
         let target = row as isize + delta;
         if target < 0 || target as usize >= layout.rows.len() {
@@ -874,10 +959,49 @@ impl Composer {
             .any(|definition| definition.name == name)
     }
 
-    /// The one table argument offered to the selected editor.
-    pub fn editor_input_table(&self, stroke: &KeyStroke) -> JsonValue {
+    /// The draft's rows as wrapped at the composer's last drawn width, as
+    /// `(start, end)` offsets. A line break belongs to no row. Before the
+    /// first draw each logical line is one row.
+    fn wrapped_rows(&self) -> Vec<(usize, usize)> {
+        let width = match self.layout_width.get() {
+            0 => usize::MAX / 4,
+            width => width,
+        };
+        let mut rows = Vec::new();
+        let (mut start, mut offset, mut used) = (0usize, 0usize, 0usize);
+        for grapheme in self.draft.graphemes(true) {
+            let end = offset + grapheme.chars().count();
+            if is_line_break(grapheme) {
+                rows.push((start, offset));
+                (start, used) = (end, 0);
+            } else {
+                let mut cells = layout_width(grapheme, used);
+                if cells > 0 && used > 0 && used + cells > width {
+                    rows.push((start, offset));
+                    (start, used) = (offset, 0);
+                    cells = layout_width(grapheme, 0);
+                }
+                used += cells;
+            }
+            offset = end;
+        }
+        rows.push((start, offset));
+        rows
+    }
+
+    /// The one table argument offered to the selected editor. What is unset
+    /// is left out, so Lua reads `nil`.
+    pub fn editor_input_table(&self, stroke: &KeyStroke, ctx: &RouteContext) -> JsonValue {
         let (token_start, token_end, prefix) = self.current_token();
-        json!({
+        let rows: Vec<JsonValue> = self
+            .wrapped_rows()
+            .into_iter()
+            .map(|(start, end)| json!({"start": start, "end": end}))
+            .collect();
+        let mut table = json!({
+            "turn_active": ctx.turn_active,
+            "draft_epoch": self.draft_epoch,
+            "rows": rows,
             "key": stroke.key,
             "text": stroke.text,
             "draft": self.draft,
@@ -888,7 +1012,11 @@ impl Composer {
             "menu_selected": self.menu.selected.is_some(),
             "selected_suggestion": self.menu.selected_label(),
             "suggestion_count": self.menu.suggestions.len(),
-        })
+        });
+        if let Some(fields) = table.as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
+        table
     }
 
     /// Route one key. When a view is focused (`ctx.focused_view`),
@@ -918,25 +1046,30 @@ impl Composer {
             };
         }
         if loaded.selected_editor().is_some() {
-            let table = self.editor_input_table(&stroke);
+            let table = self.editor_input_table(&stroke, ctx);
             match loaded.handle_editor_input(vec![table], None).await {
                 Ok(Some(result)) => {
                     let (response, parse_warnings) = EditorResponse::from_json(&result);
                     self.warnings.extend(parse_warnings);
                     if response.handled {
-                        self.apply_edit_ops(&response.ops, response.undo_group);
+                        self.apply_editor_ops(&response.ops, response.undo_group);
                         self.warnings.extend(response.warnings.iter().cloned());
                         self.apply_menu_action(response.menu_action);
-                        self.typing_run = false;
+                        if let Some(presentation) = response.presentation {
+                            self.editor_presentation = presentation;
+                        }
                         return if response.submit {
                             RouteOutcome::Submit
                         } else {
-                            RouteOutcome::EditorHandled
+                            RouteOutcome::EditorHandled {
+                                menu_dismissed: response.menu_action == Some(MenuAction::Dismiss),
+                            }
                         };
                     }
                 }
                 Ok(None) => {}
                 Err(fault) => {
+                    self.reset_editor();
                     self.warnings
                         .push(format!("composer editor input failed: {fault:?}"));
                 }
@@ -1034,7 +1167,7 @@ impl Composer {
     }
     pub fn menu_accept(&mut self) -> Option<Suggestion> {
         let suggestion = self.menu.take_selected()?;
-        self.end_undo_group();
+        self.end_default_undo_group();
         let (start, end) = suggestion.replace_range.unwrap_or_else(|| {
             let (ts, te, _) = self.current_token();
             (ts, te)
@@ -1215,12 +1348,15 @@ impl From<(&str, &str)> for ViewFocus {
 pub struct RouteContext {
     pub focused_view: Option<ViewFocus>,
     pub composer_focused: bool,
+    /// Whether a turn is running, for the selected editor.
+    pub turn_active: bool,
 }
 impl Default for RouteContext {
     fn default() -> RouteContext {
         RouteContext {
             focused_view: None,
             composer_focused: true,
+            turn_active: false,
         }
     }
 }
@@ -1232,6 +1368,7 @@ impl RouteContext {
         RouteContext {
             focused_view: Some(focus),
             composer_focused: false,
+            turn_active: false,
         }
     }
 }
@@ -1255,7 +1392,11 @@ pub enum ShortcutResolution {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RouteOutcome {
-    EditorHandled,
+    /// `menu_dismissed`: the editor asked to dismiss the menu, so its edit
+    /// must not reopen it.
+    EditorHandled {
+        menu_dismissed: bool,
+    },
     MenuHandled(MenuAction),
     ViewAction(ViewActionRegistration),
     ShortcutTie {
@@ -1372,6 +1513,8 @@ pub struct EditorResponse {
     pub menu_action: Option<MenuAction>,
     pub submit: bool,
     pub undo_group: UndoGroupDirective,
+    /// `None` keeps the current presentation.
+    pub presentation: Option<EditorPresentation>,
     pub warnings: Vec<String>,
 }
 
@@ -1429,6 +1572,9 @@ impl EditorResponse {
                     menu_action = Some(MenuAction::Accept);
                 }
                 let submit = matches!(fields.get("submit"), Some(JsonValue::Bool(true)));
+                let presentation = fields
+                    .get("presentation")
+                    .and_then(|value| parse_presentation(value, &mut parse_warnings));
                 (
                     EditorResponse {
                         handled: true,
@@ -1436,6 +1582,7 @@ impl EditorResponse {
                         menu_action,
                         submit,
                         undo_group: parse_undo_group(fields),
+                        presentation,
                         warnings: Vec::new(),
                     },
                     parse_warnings,
@@ -1449,6 +1596,46 @@ impl EditorResponse {
             ),
         }
     }
+}
+
+/// Parse an editor's `presentation`. Anything invalid keeps the current one
+/// and adds a warning.
+fn parse_presentation(value: &JsonValue, warnings: &mut Vec<String>) -> Option<EditorPresentation> {
+    // An empty Lua table arrives as an empty array.
+    if value.as_array().is_some_and(Vec::is_empty) {
+        return Some(EditorPresentation::default());
+    }
+    let Some(fields) = value.as_object() else {
+        warnings.push(format!("editor presentation must be a table, got {value}"));
+        return None;
+    };
+    let block_cursor = match fields.get("cursor").map(|cursor| cursor.as_str()) {
+        None | Some(Some("default")) => false,
+        Some(Some("block")) => true,
+        _ => {
+            warnings.push(format!(
+                "editor presentation cursor must be 'default' or 'block', got {}",
+                fields["cursor"]
+            ));
+            return None;
+        }
+    };
+    let label = match fields.get("label").map(|label| label.as_str()) {
+        None => None,
+        Some(Some(text)) => {
+            let text = super::styled::sanitize_text(text).replace('\n', " ");
+            let text = truncate_width(text.trim(), EDITOR_LABEL_WIDTH);
+            (!text.is_empty()).then_some(text)
+        }
+        Some(None) => {
+            warnings.push("editor presentation label must be a string".to_string());
+            return None;
+        }
+    };
+    Some(EditorPresentation {
+        block_cursor,
+        label,
+    })
 }
 
 fn parse_menu_action(value: Option<&JsonValue>) -> Option<MenuAction> {
@@ -1576,8 +1763,12 @@ pub fn parse_edit_ops(value: &JsonValue) -> (Vec<EditOp>, Vec<String>) {
                     })
                 };
                 let anchor = sel_get(&["anchor", "start"]).unwrap_or(0);
-                let head = sel_get(&["head", "end", "cursor", "index"]).unwrap_or(anchor);
-                ops.push(EditOp::SetSelection { anchor, head });
+                let head = sel_get(&["head", "end"]).unwrap_or(anchor);
+                ops.push(EditOp::SetSelection {
+                    anchor,
+                    head,
+                    cursor: sel_get(&["cursor"]),
+                });
             }
             "clear_selection" => ops.push(EditOp::ClearSelection),
             "undo" => ops.push(EditOp::Undo),
@@ -2029,7 +2220,10 @@ struct LayoutCell {
     start: usize,
     end: usize,
     text: String,
+    /// A cell of its own for the cursor, with no draft text.
     marker: bool,
+    /// The cursor is drawn here: a marker, or the text under a block cursor.
+    cursor: bool,
     width: usize,
 }
 
@@ -2046,7 +2240,15 @@ struct ComposerLayout {
 }
 
 impl ComposerLayout {
-    fn new(draft: &str, content_width: usize, cursor: usize, cursor_width: usize) -> Self {
+    /// `block` puts the cursor on the text it covers. It then takes a cell of
+    /// its own only at a line end.
+    fn new(
+        draft: &str,
+        content_width: usize,
+        cursor: usize,
+        cursor_width: usize,
+        block: bool,
+    ) -> Self {
         let content_width = content_width.max(1);
         let cursor_width = cursor_width.max(1);
         let cursor = cursor.min(draft.chars().count());
@@ -2059,7 +2261,13 @@ impl ComposerLayout {
             let start = offset;
             let end = start + grapheme.chars().count();
             offset = end;
-            if !cursor_inserted && cursor <= start {
+            let covered = block && !cursor_inserted && cursor < end;
+            let marker_before = if block {
+                covered && is_line_break(grapheme)
+            } else {
+                !cursor_inserted && cursor <= start
+            };
+            if marker_before {
                 push_layout_marker(
                     &mut rows,
                     &mut current,
@@ -2090,10 +2298,12 @@ impl ComposerLayout {
                 end,
                 text,
                 marker: false,
+                cursor: covered,
                 width,
             });
+            cursor_inserted |= covered;
             used += width;
-            if !cursor_inserted && cursor <= end {
+            if !block && !cursor_inserted && cursor <= end {
                 push_layout_marker(
                     &mut rows,
                     &mut current,
@@ -2127,7 +2337,7 @@ impl ComposerLayout {
         for (row_index, row) in self.rows.iter().enumerate() {
             let mut column = 0usize;
             for cell in &row.cells {
-                if cell.marker {
+                if cell.cursor {
                     return (row_index, column);
                 }
                 column += cell.width;
@@ -2197,6 +2407,7 @@ fn push_layout_marker(
         end: cursor,
         text: String::new(),
         marker: true,
+        cursor: true,
         width: cursor_width,
     });
     *used += cursor_width;
@@ -2515,14 +2726,39 @@ impl Composer {
         let char_len = draft.chars().count();
         let cursor_scalar = self.cursor.min(char_len);
         let selected_range = self.selected_range();
-        let cursor_width = crate::terminal::frontend::styled::display_width(&cursor_glyph).max(1);
-        let cursor_text = if cursor_visible {
-            cursor_glyph.clone()
+        let block_cursor = self.editor_presentation.block_cursor;
+        let cursor_width = if block_cursor {
+            1
         } else {
-            " ".repeat(cursor_width)
+            crate::terminal::frontend::styled::display_width(&cursor_glyph).max(1)
+        };
+        let cursor_token = Token::new(presentation.tokens.cursor.clone());
+        // `covered` is the text under a block cursor, empty for a marker.
+        let cursor_span = |covered: &str| {
+            let blank = " ".repeat(cursor_width);
+            if !block_cursor {
+                let text = if cursor_visible {
+                    &cursor_glyph
+                } else {
+                    &blank
+                };
+                return Span::new(text.clone(), cursor_token.clone());
+            }
+            let text = if covered.is_empty() { &blank } else { covered };
+            if cursor_visible {
+                Span::new(text, cursor_token.clone()).with_attributes(Attributes::reverse())
+            } else {
+                Span::new(text, Token::new(presentation.tokens.text.clone()))
+            }
         };
 
-        let layout = ComposerLayout::new(draft, content_width, cursor_scalar, cursor_width);
+        let layout = ComposerLayout::new(
+            draft,
+            content_width,
+            cursor_scalar,
+            cursor_width,
+            block_cursor,
+        );
         self.layout_width.set(content_width);
         self.layout_cursor_width.set(cursor_width);
         let rows = &layout.rows;
@@ -2565,20 +2801,7 @@ impl Composer {
                 .map(|row| row.cells.as_slice())
                 .unwrap_or(&[]);
             if is_empty && !row.is_empty() && row.iter().all(|cell| cell.marker) {
-                let mut cursor_span = String::new();
-                let mut cursor_seen = false;
-                for cell in row {
-                    if cell.marker {
-                        cursor_span.push_str(&cursor_text);
-                        cursor_seen = true;
-                    }
-                }
-                if cursor_seen {
-                    spans.push(Span::new(
-                        cursor_span,
-                        Token::new(presentation.tokens.cursor.clone()),
-                    ));
-                }
+                spans.push(cursor_span(""));
                 if !placeholder.is_empty() {
                     spans.push(Span::new(" ", Token::new(presentation.tokens.text.clone())));
                     spans.push(Span::new(
@@ -2613,12 +2836,9 @@ impl Composer {
                 *run_selected = false;
             };
             for cell in row {
-                if cell.marker {
+                if cell.cursor {
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
-                    run_token = presentation.tokens.cursor.clone();
-                    run_selected = false;
-                    run_text.push_str(&cursor_text);
-                    flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+                    spans.push(cursor_span(&cell.text));
                     continue;
                 }
                 let selected =
@@ -2662,10 +2882,7 @@ impl Composer {
             if !prefix.is_empty() {
                 spans.push(Span::new(prefix.clone(), Token::new(token.clone())));
             }
-            spans.push(Span::new(
-                cursor_text.clone(),
-                Token::new(presentation.tokens.cursor.clone()),
-            ));
+            spans.push(cursor_span(""));
             let line = StyledLine::new(spans);
             content_rows.push(band_line(clip_styled_line(&line, inner_width)));
         }
@@ -2768,7 +2985,7 @@ impl Composer {
             }
             line
         };
-        let (border_top, border_bottom) = if show_borders {
+        let (border_top, mut border_bottom) = if show_borders {
             (Some(border_line()), Some(border_line()))
         } else {
             (None, None)
@@ -2787,7 +3004,51 @@ impl Composer {
             line
         };
         let padding_top = vec![blank_padding_line.clone(); top_pad];
-        let padding_bottom = vec![blank_padding_line; bottom_pad];
+        let mut padding_bottom = vec![blank_padding_line; bottom_pad];
+        if let Some(label) = &self.editor_presentation.label {
+            // The label goes at the right of a row that is there anyway:
+            // the bottom border, the bottom padding or the last draft row.
+            // Without room it is left out.
+            let label_width = crate::terminal::frontend::styled::display_width(label);
+            let label = Span::new(
+                label.clone(),
+                Token::new(presentation.tokens.continuation.clone()),
+            );
+            let gap = |cells: usize| {
+                Span::new(
+                    " ".repeat(cells),
+                    Token::new(presentation.tokens.text.clone()),
+                )
+            };
+            if let Some(border) = &mut border_bottom {
+                let glyph_width = crate::terminal::frontend::styled::display_width(&border_glyph);
+                if glyph_width == 1 && width >= label_width + 4 {
+                    let edge = |cells: usize| {
+                        Span::new(
+                            border_glyph.repeat(cells),
+                            Token::new(presentation.tokens.border.clone()),
+                        )
+                    };
+                    border.spans = vec![
+                        edge(width - label_width - 3),
+                        gap(1),
+                        label,
+                        gap(1),
+                        edge(1),
+                    ];
+                }
+            } else if let Some(row) = padding_bottom.last_mut() {
+                if label_width <= inner_width {
+                    row.spans = vec![gap(inner_width - label_width), label];
+                }
+            } else if let Some(row) = content_rows.last_mut() {
+                let used = crate::terminal::frontend::styled::display_width(&row.plain_text());
+                if used + 1 + label_width <= inner_width {
+                    row.spans.push(gap(inner_width - used - label_width));
+                    row.spans.push(label);
+                }
+            }
+        }
         ComposerFrame {
             border_top,
             padding_top,
@@ -3526,7 +3787,7 @@ end }
         let ctx = RouteContext::composer();
         for ch in "hi".chars() {
             let out = c.route_key(&loaded, &KeyStroke::character(ch), &ctx).await;
-            assert_eq!(out, RouteOutcome::EditorHandled);
+            assert!(matches!(out, RouteOutcome::EditorHandled { .. }));
         }
         assert_eq!(c.draft(), "hi");
         assert_eq!(c.cursor(), 2);
@@ -3544,11 +3805,16 @@ end }
         let out = c
             .route_key(&loaded, &KeyStroke::named("escape", None), &ctx)
             .await;
-        assert_eq!(out, RouteOutcome::EditorHandled);
+        assert_eq!(
+            out,
+            RouteOutcome::EditorHandled {
+                menu_dismissed: true
+            }
+        );
         assert_eq!(c.cursor(), 1);
         // Normal-mode ctrl+f is consumed by the editor (stays put).
         let out = c.route_key(&loaded, &KeyStroke::new("ctrl+f"), &ctx).await;
-        assert_eq!(out, RouteOutcome::EditorHandled);
+        assert!(matches!(out, RouteOutcome::EditorHandled { .. }));
         // Normal motions.
         c.route_key(&loaded, &KeyStroke::character('h'), &ctx).await;
         assert_eq!(c.cursor(), 0);

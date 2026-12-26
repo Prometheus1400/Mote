@@ -820,6 +820,9 @@ impl<W: Write> RatatuiSink<W> {
         if style.attributes.underline {
             modifiers |= Modifier::UNDERLINED;
         }
+        if style.attributes.reverse {
+            modifiers |= Modifier::REVERSED;
+        }
         Style::default()
             .fg(Self::numeric_to_color(style.foreground))
             .bg(Self::numeric_to_color(style.background))
@@ -833,6 +836,7 @@ impl<W: Write> RatatuiSink<W> {
             && !style.attributes.dim
             && !style.attributes.italic
             && !style.attributes.underline
+            && !style.attributes.reverse
     }
 
     pub fn new(writer: W, inline_height: u16) -> io::Result<RatatuiSink<W>> {
@@ -1058,6 +1062,9 @@ impl<W: Write> RatatuiSink<W> {
         }
         if style.attributes.underline {
             queue!(self.backend, SetAttribute(Attribute::Underlined))?;
+        }
+        if style.attributes.reverse {
+            queue!(self.backend, SetAttribute(Attribute::Reverse))?;
         }
         Ok(())
     }
