@@ -919,10 +919,9 @@ end
 local function create_session(id, directory)
     local handle = mote.store.io.create_exclusive(id .. ".jsonl")
     local header = mote.json.encode({ mote_header = 1, id = id, directory = directory }) .. "\n"
-    mote.store.io.append(handle, header)
-    mote.store.io.sync(handle)
+    if mote.store.io.append(handle, 0, header) ~= #header then error("short header write") end
     current = { id = id, handle = handle, directory = directory, parent = nil,
-        forked_through = nil, confirmed = 0, records = {} }
+        forked_through = nil, confirmed = 0, file_len = #header, records = {} }
     sessions[id] = current
     return descriptor(current)
 end
@@ -950,8 +949,9 @@ local function append_record(record)
     local pos = record.pos
     if pos == FAIL_POS then error("simulated save failure at pos " .. tostring(pos)) end
     local line = mote.json.encode(normalize(record)) .. "\n"
-    mote.store.io.append(sess.handle, line)
-    if mote.store.io.sync(sess.handle) < 1 then error("short write") end
+    local next_len = sess.file_len + #line
+    if mote.store.io.append(sess.handle, sess.file_len, line) ~= next_len then error("short write") end
+    sess.file_len = next_len
     sess.records[#sess.records + 1] = normalize(record)
     sess.confirmed = pos
     return pos

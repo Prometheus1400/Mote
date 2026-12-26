@@ -3,8 +3,8 @@
 //! [`SessionBackend`] to the append-only [`Store`] used by the session
 //! writer. The JSONL policy lives in `bundled/store/jsonl.lua` and uses
 //! the `ByteStore` primitives exposed as `mote.store.io.*` (exclusive
-//! creation, listing, buffered reads at byte offsets, appends, sync
-//! returning the confirmed byte count).
+//! creation, listing, buffered reads at byte offsets, and appends that
+//! take the length the caller expects and return the confirmed length).
 //!
 //! Lua contract: the selected backend owner exports
 //! `store.list`, `store.create(id, directory)`, `store.open(id)`,
@@ -15,7 +15,7 @@
 //! backend is ever invoked for list/create/open.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -495,13 +496,99 @@ impl CounterSet {
 
 struct OpenFile {
     file: File,
+    path: PathBuf,
+}
+
+/// How long an append waits for another writer's exclusive lock on the
+/// same file. A locked append only writes and flushes one batch, so a
+/// longer wait means the lock holder is stuck.
+const APPEND_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Exclusive lock on a session file for one append. Dropping it unlocks,
+/// so every return path, including errors, releases the lock.
+struct AppendLock<'a>(&'a File);
+
+impl Drop for AppendLock<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// What an append does when the OS cannot take the lock.
+#[derive(Debug, PartialEq, Eq)]
+enum LockFailure {
+    /// The filesystem has no lock support (some NFS, SMB and FUSE mounts).
+    /// The append continues unlocked, with the length check still running.
+    Unsupported,
+    /// Any other error. The save fails and writes nothing.
+    Fatal,
+}
+
+/// Decide how to handle a failed lock attempt. std does not map every
+/// "no lock support" code to `ErrorKind::Unsupported`, so the raw Unix
+/// codes are checked too.
+fn lock_failure(err: &io::Error) -> LockFailure {
+    if err.kind() == io::ErrorKind::Unsupported || unsupported_os_code(err.raw_os_error()) {
+        LockFailure::Unsupported
+    } else {
+        LockFailure::Fatal
+    }
+}
+
+#[cfg(unix)]
+fn unsupported_os_code(code: Option<i32>) -> bool {
+    matches!(
+        code,
+        Some(code) if code == libc::ENOLCK || code == libc::ENOTSUP || code == libc::EOPNOTSUPP
+    )
+}
+
+#[cfg(not(unix))]
+fn unsupported_os_code(_code: Option<i32>) -> bool {
+    false
+}
+
+/// Take the file's exclusive OS lock, waiting at most `wait`. The lock is
+/// per open file, so two handles in one process conflict too. `None`
+/// means the filesystem cannot lock at all: the caller then writes
+/// unlocked, so two writers are not fully protected on such a filesystem.
+fn lock_for_append<'a>(
+    file: &'a File,
+    path: &Path,
+    wait: Duration,
+) -> ResultOf<Option<AppendLock<'a>>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(AppendLock(file))),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(Fault::Save(format!(
+                    "timed out waiting for the lock on {}",
+                    path.display()
+                )));
+            }
+            Err(TryLockError::Error(err)) => match lock_failure(&err) {
+                LockFailure::Unsupported => return Ok(None),
+                LockFailure::Fatal => {
+                    return Err(Fault::Save(format!(
+                        "cannot lock {}: {err}",
+                        path.display()
+                    )));
+                }
+            },
+        }
+    }
 }
 
 /// Rooted [`ByteStore`] over a configured directory: every path is
 /// resolved inside the root (lexical `..` escapes and symlinked escapes
 /// are rejected), handles are issued only for files under the root, and
-/// `sync` flushes durably (`sync_all`) returning the confirmed byte
-/// length, so a confirmed length is always a contiguous durable prefix.
+/// `append` checks the expected length, writes and flushes durably
+/// (`sync_all`) under the file's exclusive lock, returning the confirmed
+/// byte length, so a confirmed length is always a contiguous durable prefix.
 /// Handles live until `close`; the Lua `mote.store.io` surface has no
 /// close, so policy-opened handles live for the load's lifetime.
 /// Every filesystem operation runs on Tokio blocking pool via
@@ -515,12 +602,17 @@ struct FileByteStoreInner {
     files: Mutex<HashMap<u64, Arc<Mutex<OpenFile>>>>,
     next_handle: AtomicU64,
     counters: CounterSet,
+    lock_wait: Duration,
 }
 
 impl FileByteStore {
     pub fn new(root: &Path) -> ResultOf<FileByteStore> {
+        Self::with_lock_wait(root, APPEND_LOCK_WAIT)
+    }
+
+    fn with_lock_wait(root: &Path, lock_wait: Duration) -> ResultOf<FileByteStore> {
         Ok(FileByteStore {
-            inner: Arc::new(FileByteStoreInner::new(root)?),
+            inner: Arc::new(FileByteStoreInner::new(root, lock_wait)?),
         })
     }
 
@@ -531,6 +623,35 @@ impl FileByteStore {
     pub fn counters(&self) -> ByteStoreCounters {
         self.inner.counters.snapshot()
     }
+}
+
+/// Write `bytes` at `offset` and flush them durably (`sync_all`). Callers
+/// hold the append lock, so the offset is the end of the file.
+fn write_and_flush(file: &File, offset: u64, bytes: &[u8]) -> ResultOf<()> {
+    let mut done = 0usize;
+    let mut at = offset;
+    while done < bytes.len() {
+        #[cfg(unix)]
+        let written = file.write_at(&bytes[done..], at);
+        #[cfg(not(unix))]
+        let written = {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file = file;
+            file.seek(SeekFrom::Start(at))
+                .and_then(|_| file.write(&bytes[done..]))
+        };
+        match written {
+            Ok(0) => return Err(Fault::Save("append wrote 0 bytes".to_string())),
+            Ok(n) => {
+                done += n;
+                at += n as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(Fault::Save(format!("append failed: {err}"))),
+        }
+    }
+    file.sync_all()
+        .map_err(|err| Fault::Save(format!("sync failed: {err}")))
 }
 
 /// Run one blocking filesystem operation on Tokio's blocking pool,
@@ -549,7 +670,7 @@ where
 }
 
 impl FileByteStoreInner {
-    fn new(root: &Path) -> ResultOf<FileByteStoreInner> {
+    fn new(root: &Path, lock_wait: Duration) -> ResultOf<FileByteStoreInner> {
         std::fs::create_dir_all(root).map_err(|err| {
             Fault::Read(format!(
                 "cannot create store root {}: {err}",
@@ -567,6 +688,7 @@ impl FileByteStoreInner {
             files: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             counters: CounterSet::default(),
+            lock_wait,
         })
     }
 
@@ -623,12 +745,12 @@ impl FileByteStoreInner {
         Ok(candidate)
     }
 
-    fn register(&self, file: File) -> crate::contracts::StoreHandle {
+    fn register(&self, file: File, path: PathBuf) -> crate::contracts::StoreHandle {
         let id = self.next_handle.fetch_add(1, Ordering::SeqCst);
         self.files
             .lock()
             .unwrap()
-            .insert(id, Arc::new(Mutex::new(OpenFile { file })));
+            .insert(id, Arc::new(Mutex::new(OpenFile { file, path })));
         crate::contracts::StoreHandle(id)
     }
 
@@ -691,7 +813,7 @@ impl FileByteStoreInner {
                 ))
             })?;
         self.counters.files_created.fetch_add(1, Ordering::SeqCst);
-        Ok(self.register(file))
+        Ok(self.register(file, resolved))
     }
 
     fn open_sync(&self, path: PathBuf) -> ResultOf<crate::contracts::StoreHandle> {
@@ -702,7 +824,7 @@ impl FileByteStoreInner {
             .open(&resolved)
             .map_err(|err| Fault::Read(format!("cannot open {}: {err}", resolved.display())))?;
         self.counters.files_opened.fetch_add(1, Ordering::SeqCst);
-        Ok(self.register(file))
+        Ok(self.register(file, resolved))
     }
 
     fn read_at_sync(
@@ -751,57 +873,42 @@ impl FileByteStoreInner {
         Ok(buf)
     }
 
-    fn append_sync(&self, handle: crate::contracts::StoreHandle, bytes: Vec<u8>) -> ResultOf<()> {
+    /// Length check, write and flush under one exclusive lock. A mismatch
+    /// writes nothing. A failed write or flush is rolled back to the
+    /// expected length, so a failed append never leaves bytes behind.
+    fn append_sync(
+        &self,
+        handle: crate::contracts::StoreHandle,
+        expected_len: u64,
+        bytes: Vec<u8>,
+    ) -> ResultOf<Option<u64>> {
         let open = self.handle_file(handle)?;
         let guard = open.lock().unwrap();
-        let mut offset = guard
+        let _lock = lock_for_append(&guard.file, &guard.path, self.lock_wait)?;
+        let len = guard
             .file
             .metadata()
             .map_err(|err| Fault::Save(format!("append failed: {err}")))?
             .len();
-        let mut done = 0usize;
-        while done < bytes.len() {
-            #[cfg(unix)]
-            let written = guard.file.write_at(&bytes[done..], offset);
-            #[cfg(not(unix))]
-            let written = {
-                use std::io::{Seek, SeekFrom, Write};
-                let mut file = &guard.file;
-                file.seek(SeekFrom::Start(offset))
-                    .and_then(|_| file.write(&bytes[done..]))
-            };
-            match written {
-                Ok(0) => return Err(Fault::Save("append wrote 0 bytes".to_string())),
-                Ok(n) => {
-                    done += n;
-                    offset += n as u64;
-                }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(Fault::Save(format!("append failed: {err}"))),
-            }
+        if len != expected_len {
+            return Ok(None);
         }
-        drop(guard);
-        self.counters.append_calls.fetch_add(1, Ordering::SeqCst);
-        self.counters
-            .bytes_written
-            .fetch_add(bytes.len() as u64, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn sync_sync(&self, handle: crate::contracts::StoreHandle) -> ResultOf<u64> {
-        let open = self.handle_file(handle)?;
-        let guard = open.lock().unwrap();
-        guard
-            .file
-            .sync_all()
-            .map_err(|err| Fault::Save(format!("sync failed: {err}")))?;
-        let len = guard
+        let written = write_and_flush(&guard.file, expected_len, &bytes);
+        if let Err(err) = written {
+            let _ = guard.file.set_len(expected_len);
+            return Err(err);
+        }
+        let confirmed = guard
             .file
             .metadata()
             .map_err(|err| Fault::Save(format!("sync failed: {err}")))?
             .len();
+        self.counters.append_calls.fetch_add(1, Ordering::SeqCst);
+        self.counters
+            .bytes_written
+            .fetch_add(bytes.len() as u64, Ordering::SeqCst);
         self.counters.sync_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(len)
+        Ok(Some(confirmed))
     }
 
     fn len_sync(&self, handle: crate::contracts::StoreHandle) -> ResultOf<u64> {
@@ -865,17 +972,16 @@ impl ByteStore for FileByteStore {
     fn append(
         &self,
         handle: crate::contracts::StoreHandle,
+        expected_len: u64,
         bytes: Vec<u8>,
-    ) -> Pending<'_, ResultOf<()>> {
+    ) -> Pending<'_, ResultOf<Option<u64>>> {
         let inner = self.inner.clone();
-        Box::pin(
-            async move { run_blocking(inner, move |inner| inner.append_sync(handle, bytes)).await },
-        )
-    }
-
-    fn sync(&self, handle: crate::contracts::StoreHandle) -> Pending<'_, ResultOf<u64>> {
-        let inner = self.inner.clone();
-        Box::pin(async move { run_blocking(inner, move |inner| inner.sync_sync(handle)).await })
+        Box::pin(async move {
+            run_blocking(inner, move |inner| {
+                inner.append_sync(handle, expected_len, bytes)
+            })
+            .await
+        })
     }
 
     fn len(&self, handle: crate::contracts::StoreHandle) -> Pending<'_, ResultOf<u64>> {
@@ -1056,8 +1162,10 @@ mod tests {
             store.create_exclusive(Path::new("a.jsonl")).await,
             Err(Fault::Save(_))
         ));
-        store.append(handle, b"hello\n".to_vec()).await.unwrap();
-        assert_eq!(store.sync(handle).await.unwrap(), 6);
+        assert_eq!(
+            store.append(handle, 0, b"hello\n".to_vec()).await.unwrap(),
+            Some(6)
+        );
         assert_eq!(store.len(handle).await.unwrap(), 6);
         assert_eq!(store.read_at(handle, 0, 4).await.unwrap(), b"hell");
         assert_eq!(store.read_at(handle, 4, 100).await.unwrap(), b"o\n");
@@ -1083,6 +1191,328 @@ mod tests {
         assert!(counters.sync_calls >= 1);
         store.close(handle).await.unwrap();
         assert!(store.read_at(handle, 0, 1).await.is_err());
+    }
+
+    /// Opens `path` as a separate handle and reports whether it can take
+    /// the exclusive lock now, i.e. no append still holds it.
+    fn lock_is_free(path: &Path) -> bool {
+        let probe = OpenOptions::new().read(true).open(path).unwrap();
+        let free = probe.try_lock().is_ok();
+        let _ = probe.unlock();
+        free
+    }
+
+    #[tokio::test]
+    async fn append_checks_length_under_lock_and_writes_nothing_on_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileByteStore::new(dir.path()).unwrap();
+        let path = store.root().join("a.jsonl");
+        let first = store.create_exclusive(Path::new("a.jsonl")).await.unwrap();
+        // A second handle on the same file, as a second host would hold.
+        let second = store.open(path.clone()).await.unwrap();
+        assert_eq!(
+            store.append(first, 0, b"one\n".to_vec()).await.unwrap(),
+            Some(4)
+        );
+        assert!(lock_is_free(&path));
+        // The second handle still expects an empty file: refused, nothing written.
+        assert_eq!(
+            store.append(second, 0, b"two\n".to_vec()).await.unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\n");
+        assert!(lock_is_free(&path));
+        assert_eq!(
+            store.append(second, 4, b"two\n".to_vec()).await.unwrap(),
+            Some(8)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\ntwo\n");
+        assert!(lock_is_free(&path));
+    }
+
+    #[tokio::test]
+    async fn append_gives_up_on_a_held_lock_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+        let store = FileByteStore::with_lock_wait(dir.path(), wait).unwrap();
+        let path = store.root().join("a.jsonl");
+        let handle = store.create_exclusive(Path::new("a.jsonl")).await.unwrap();
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        holder.lock().unwrap();
+        let started = Instant::now();
+        let err = store
+            .append(handle, 0, b"blocked\n".to_vec())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:?}").contains("timed out waiting for the lock"),
+            "{err:?}"
+        );
+        assert!(started.elapsed() >= wait);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        holder.unlock().unwrap();
+        assert_eq!(
+            store
+                .append(handle, 0, b"blocked\n".to_vec())
+                .await
+                .unwrap(),
+            Some(8)
+        );
+    }
+
+    #[test]
+    fn lock_failure_proceeds_only_where_the_filesystem_cannot_lock() {
+        assert_eq!(
+            lock_failure(&io::Error::from(io::ErrorKind::Unsupported)),
+            LockFailure::Unsupported
+        );
+        assert_eq!(
+            lock_failure(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            LockFailure::Fatal
+        );
+        #[cfg(unix)]
+        {
+            for code in [libc::ENOLCK, libc::ENOTSUP, libc::EOPNOTSUPP] {
+                assert_eq!(
+                    lock_failure(&io::Error::from_raw_os_error(code)),
+                    LockFailure::Unsupported,
+                    "os code {code}"
+                );
+            }
+            assert_eq!(
+                lock_failure(&io::Error::from_raw_os_error(libc::EIO)),
+                LockFailure::Fatal
+            );
+        }
+    }
+
+    /// Runs only in a child process, which sets its own file size limit.
+    /// The parent test below starts it, so the shared test process never
+    /// gets a limit or an ignored SIGXFSZ.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_partial_write_rolls_back() {
+        let Some(root) = std::env::var_os(CHILD_ROLLBACK_ROOT) else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let (_host, session) = backend(Arc::new(FileByteStore::new(&root).unwrap())).await;
+        session.create("rb", Path::new("/work/proj")).await.unwrap();
+        assert_eq!(session.append(user(1, "small")).await.unwrap(), 1);
+        let path = root.join("rb.jsonl");
+        let before = std::fs::metadata(&path).unwrap().len();
+        // Allow a few bytes more, so the big record's write stops partway.
+        // SIGXFSZ is ignored so the write reports EFBIG instead of dying.
+        let limit = libc::rlimit {
+            rlim_cur: (before + 64) as libc::rlim_t,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+        }
+        let big = "x".repeat(4096);
+        let failed = session.append(user(2, &big)).await;
+        assert!(failed.is_err(), "the write should hit the size limit");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            before,
+            "a failed partial write must leave the old length"
+        );
+        // A fresh host still opens the session and sees only the first record.
+        let (_fresh_host, fresh) = backend(Arc::new(FileByteStore::new(&root).unwrap())).await;
+        fresh.open("rb").await.unwrap();
+        assert_eq!(positions(&fresh.read("rb", 1, 2).await.unwrap()), vec![1]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn partial_write_rolls_back_and_session_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::child_partial_write_rolls_back",
+                "--nocapture",
+            ])
+            .env(CHILD_ROLLBACK_ROOT, &root)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
+    const RACE_TRIALS: usize = 100;
+    /// Environment variable naming the store root a child appender uses.
+    const CHILD_ROOT: &str = "MOTE_JSONL_RACE_ROOT";
+    const CHILD_READY: &str = "RACE ready";
+    /// Environment variable naming the root for the rollback child process.
+    const CHILD_ROLLBACK_ROOT: &str = "MOTE_JSONL_ROLLBACK_ROOT";
+    /// Text in the clear error a losing append returns.
+    const CHANGED: &str = "changed on disk since it was opened";
+
+    fn race_id(trial: usize) -> String {
+        format!("race{trial}")
+    }
+
+    /// Reopen `id` with a fresh host and check that the stored history holds
+    /// exactly the winner's record and that the session still takes writes.
+    async fn assert_reopens_with_winner(root: &Path, id: &str, winner: &str, trial: usize) {
+        let (_loaded, fresh) = backend(Arc::new(FileByteStore::new(root).unwrap())).await;
+        fresh
+            .open(id)
+            .await
+            .unwrap_or_else(|err| panic!("trial {trial}: {id} cannot reopen: {err:?}"));
+        let page = fresh.read(id, 1, 1).await.unwrap();
+        assert_eq!(positions(&page), vec![1], "trial {trial}");
+        match &page.records[0].entry {
+            Entry::User(text) => assert_eq!(text, winner, "trial {trial}"),
+            other => panic!("trial {trial}: unexpected record {other:?}"),
+        }
+        let next = fresh.append(user(2, "after")).await;
+        assert!(
+            next.is_ok(),
+            "trial {trial}: reopened session cannot write: {next:?}"
+        );
+    }
+
+    /// Two hosts in one process, each with its own store handles on the
+    /// same session file, append the same position at the same moment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jsonl_two_hosts_race_one_saves_and_session_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let (_host_a, a) = backend(Arc::new(FileByteStore::new(&root).unwrap())).await;
+        let (_host_b, b) = backend(Arc::new(FileByteStore::new(&root).unwrap())).await;
+        for trial in 0..RACE_TRIALS {
+            let id = race_id(trial);
+            a.create(&id, Path::new("/work/proj")).await.unwrap();
+            b.open(&id).await.unwrap();
+            let text_a = format!("A-{trial}");
+            let text_b = format!("B-{trial}");
+            let (ra, rb) = tokio::join!(a.append(user(1, &text_a)), b.append(user(1, &text_b)));
+            let (winner, loser) = match (&ra, &rb) {
+                (Ok(1), Err(err)) => (text_a, format!("{err:?}")),
+                (Err(err), Ok(1)) => (text_b, format!("{err:?}")),
+                _ => panic!("trial {trial}: want exactly one save: a={ra:?} b={rb:?}"),
+            };
+            assert!(loser.contains(CHANGED), "trial {trial}: {loser}");
+            assert_reopens_with_winner(&root, &id, &winner, trial).await;
+        }
+    }
+
+    /// Does nothing unless started by the test below. Opens every session,
+    /// then for each trial waits for a `go` line from the parent, appends
+    /// one position and prints its outcome.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn child_appender() {
+        let Some(root) = std::env::var_os(CHILD_ROOT) else {
+            return;
+        };
+        let (_host, child) = backend(Arc::new(FileByteStore::new(Path::new(&root)).unwrap())).await;
+        for trial in 0..RACE_TRIALS {
+            child.open(&race_id(trial)).await.unwrap();
+        }
+        println!("{CHILD_READY}");
+        for trial in 0..RACE_TRIALS {
+            let mut go = String::new();
+            if std::io::stdin().read_line(&mut go).unwrap() == 0 {
+                return;
+            }
+            child.open(&race_id(trial)).await.unwrap();
+            let result = child.append(user(1, &format!("child-{trial}"))).await;
+            let outcome = match result {
+                Ok(pos) => format!("ok {pos}"),
+                Err(err) => format!("err {err:?}"),
+            };
+            println!("RACE {trial} {outcome}");
+        }
+    }
+
+    /// Reads child lines on a blocking thread until one starts with `prefix`.
+    async fn next_child_line(
+        mut reader: std::io::BufReader<std::process::ChildStdout>,
+        prefix: String,
+    ) -> (std::io::BufReader<std::process::ChildStdout>, String) {
+        tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            loop {
+                let mut line = String::new();
+                let read = reader.read_line(&mut line).unwrap();
+                assert!(read > 0, "child exited before printing {prefix:?}");
+                if line.starts_with(&prefix) {
+                    return (reader, line.trim_end().to_string());
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Two real processes append to the same session files. The parent
+    /// re-runs this test binary as the child, as the settings test does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jsonl_two_processes_race_one_saves_and_session_reopens() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let (_host, parent) = backend(Arc::new(FileByteStore::new(&root).unwrap())).await;
+        for trial in 0..RACE_TRIALS {
+            parent
+                .create(&race_id(trial), Path::new("/work/proj"))
+                .await
+                .unwrap();
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::child_appender", "--nocapture"])
+            .env(CHILD_ROOT, &root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child_in = child.stdin.take().unwrap();
+        let reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        // The child opens every session before it reports ready.
+        let (mut reader, ready) = next_child_line(reader, CHILD_READY.to_string()).await;
+        assert_eq!(ready, CHILD_READY);
+        for trial in 0..RACE_TRIALS {
+            child_in.write_all(b"go\n").unwrap();
+            child_in.flush().unwrap();
+            parent.open(&race_id(trial)).await.unwrap();
+            let mine = parent.append(user(1, &format!("parent-{trial}"))).await;
+            let prefix = format!("RACE {trial} ");
+            let (next, line) = next_child_line(reader, prefix.clone()).await;
+            reader = next;
+            let theirs = line[prefix.len()..].to_string();
+            let (winner, loser) = match (mine.is_ok(), theirs.starts_with("ok ")) {
+                (true, false) => (format!("parent-{trial}"), theirs),
+                (false, true) => (
+                    format!("child-{trial}"),
+                    format!("{:?}", mine.as_ref().unwrap_err()),
+                ),
+                _ => panic!("trial {trial}: want exactly one save: parent={mine:?} child={theirs}"),
+            };
+            assert!(loser.contains(CHANGED), "trial {trial}: {loser}");
+            assert_reopens_with_winner(&root, &race_id(trial), &winner, trial).await;
+        }
+        drop(child_in);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[tokio::test]

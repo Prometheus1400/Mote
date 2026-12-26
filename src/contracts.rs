@@ -1992,9 +1992,17 @@ pub trait ByteStore: Send + Sync {
         offset: u64,
         len: usize,
     ) -> Pending<'_, ResultOf<Vec<u8>>>;
-    fn append(&self, handle: StoreHandle, bytes: Vec<u8>) -> Pending<'_, ResultOf<()>>;
-    /// Flush and return the confirmed (contiguous) byte length.
-    fn sync(&self, handle: StoreHandle) -> Pending<'_, ResultOf<u64>>;
+    /// Append `bytes` only if the file is exactly `expected_len` bytes long,
+    /// then flush durably. The length check, write and flush happen under
+    /// an exclusive lock on the file, so no other writer can land between
+    /// them. Returns the confirmed (contiguous) length, or `None` without
+    /// writing when the file has a different length.
+    fn append(
+        &self,
+        handle: StoreHandle,
+        expected_len: u64,
+        bytes: Vec<u8>,
+    ) -> Pending<'_, ResultOf<Option<u64>>>;
     fn len(&self, handle: StoreHandle) -> Pending<'_, ResultOf<u64>>;
     fn close(&self, handle: StoreHandle) -> Pending<'_, ResultOf<()>>;
 }

@@ -836,8 +836,7 @@ end
 local function create_session(id, directory)
     local handle = mote.store.io.create_exclusive(fname(id))
     local header = mote.json.encode({ mote_header = 1, id = id, directory = directory }) .. "\n"
-    mote.store.io.append(handle, header)
-    if mote.store.io.sync(handle) ~= #header then error("short header write") end
+    if mote.store.io.append(handle, 0, header) ~= #header then error("short header write") end
     current = { id = id, handle = handle, directory = directory, confirmed = 0, file_len = #header, records = {}, raw = {} }
     return descriptor(current)
 end
@@ -873,9 +872,9 @@ local function append_record(record)
     if pos ~= sess.confirmed + 1 then error("append gap at " .. tostring(pos)) end
     normalize(record)
     local line = mote.json.encode(record) .. "\n"
-    mote.store.io.append(sess.handle, line)
-    sess.file_len = sess.file_len + #line
-    if mote.store.io.sync(sess.handle) < sess.file_len then error("short write") end
+    local next_len = sess.file_len + #line
+    if mote.store.io.append(sess.handle, sess.file_len, line) ~= next_len then error("short write") end
+    sess.file_len = next_len
     sess.confirmed = pos
     return pos
 end
@@ -919,8 +918,7 @@ local function fork_session(req)
     local handle = mote.store.io.create_exclusive(fname(child_id))
     local body = mote.json.encode({ mote_header = 1, id = child_id, directory = directory, parent = req.parent, forked_through = through }) .. "\n"
     for i = 1, through do body = body .. parent.raw[i] .. "\n" end
-    mote.store.io.append(handle, body)
-    if mote.store.io.sync(handle) ~= #body then error("short fork write") end
+    if mote.store.io.append(handle, 0, body) ~= #body then error("short fork write") end
     return { id = child_id, directory = directory, lineage = { parent = req.parent, forked_through = through }, confirmed = through }
 end
 return { setup = function(_opts)

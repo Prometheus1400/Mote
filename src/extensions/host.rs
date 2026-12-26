@@ -4892,34 +4892,21 @@ end"#,
             io_table.raw_set(
                 "append",
                 lua.create_async_function(
-                    move |lua: Lua, (handle, bytes): (u64, mlua::LuaString)| {
+                    move |lua: Lua, (handle, expected, bytes): (u64, u64, mlua::LuaString)| {
                         let c = c.clone();
                         async move {
                             let services = services_or_err(&c.shared, &lua)?;
                             let store = store_io(&services)?;
-                            store
-                                .append(StoreHandle(handle), bytes.as_bytes().to_vec())
+                            let confirmed = store
+                                .append(StoreHandle(handle), expected, bytes.as_bytes().to_vec())
                                 .await
                                 .map_err(fault_err)?;
-                            Ok(Value::Boolean(true))
+                            Ok(confirmed
+                                .map(|len| Value::Integer(len as i64))
+                                .unwrap_or(Value::Nil))
                         }
                     },
                 )?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "sync",
-                lua.create_async_function(move |lua: Lua, handle: u64| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        let confirmed = store.sync(StoreHandle(handle)).await.map_err(fault_err)?;
-                        Ok(Value::Integer(confirmed as i64))
-                    }
-                })?,
             )?;
         }
         {
@@ -8927,12 +8914,13 @@ return {
         mote.register_export("probe", {
             run = function(dir)
                 local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
-                mote.store.io.append(handle, "a\0b\n")
-                local confirmed = mote.store.io.sync(handle)
+                local confirmed = mote.store.io.append(handle, 0, "a\0b\n")
+                local stale = mote.store.io.append(handle, 0, "x")
                 local bytes = mote.store.io.read_at(handle, 0, 4)
                 local listed = mote.store.io.list(dir .. "/sub")
                 return {
                     confirmed = confirmed,
+                    stale_is_nil = stale == nil,
                     len = #bytes,
                     second_byte = string.byte(bytes, 2),
                     listed_name = listed[1].name,
@@ -8966,6 +8954,7 @@ return {
         .with_services(services);
         let result = loaded.host.invoke(invoke).await.unwrap();
         assert_eq!(result["confirmed"], json!(4));
+        assert_eq!(result["stale_is_nil"], json!(true));
         assert_eq!(result["len"], json!(4));
         assert_eq!(result["second_byte"], json!(0));
         assert_eq!(result["listed_name"], json!("data.bin"));

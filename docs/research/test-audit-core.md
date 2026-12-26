@@ -18,7 +18,7 @@ Scope: everything outside `src/frontend/` and the terminal tests. Method: read e
 | Bug | User effect | Fix | Test |
 | --- | --- | --- | --- |
 | A crashed MCP server was never replaced; `is_closed()` only reports a local close | Every later call to that server failed until restart | `src/tools/mcp.rs` `is_dead` also checks the transport | `src/tools/mcp.rs::crashed_stdio_server_fails_that_call_and_is_restarted_for_the_next` |
-| Two processes on one JSONL session: the second writer's duplicate reached disk before the error | Session could no longer be opened | `bundled/store/jsonl.lua` `append_record` compares the file length before writing | `tests/sqlite_bundled.rs::second_process_cannot_overwrite_or_duplicate_a_record` |
+| Two processes on one JSONL session: the second writer's duplicate reached disk before the error | Session could no longer be opened | `src/store.rs` `append_sync` checks the length, writes and flushes under one file lock | `tests/sqlite_bundled.rs::second_process_cannot_overwrite_or_duplicate_a_record` |
 | Two first launches raced to create the SQLite tables | One of them failed to start | `bundled/store/sqlite.lua` `init` uses `IF NOT EXISTS` | `tests/sqlite_bundled.rs::first_launch_race_does_not_fail_on_existing_tables` |
 | A call with blank arguments passed validation as `{}` but was forwarded blank | MCP rejected it as `null`; plugin callbacks got `""` | `src/tools.rs` `dispatch_checked` normalises once | `src/tools.rs::call_without_arguments_reaches_mcp_and_plugins_as_an_empty_object` |
 | A cancelled MCP call was recorded as `Cancelled`, even after its request was sent | The model could assume nothing had happened and repeat a change | `src/tools/mcp.rs` `invoke_inner`: sent calls tell the server to stop and keep the answer for half of `CANCEL_GRACE`; otherwise `Unresolved` | `tests/nested_tools.rs::cancelled_direct_mcp_call_keeps_its_own_unknown_outcome`, `tests/nested_tools.rs::cancellation_gated_child_attaches_cancelled` |
@@ -29,7 +29,7 @@ Scope: everything outside `src/frontend/` and the terminal tests. Method: read e
 | The shell had no time limit, and stopping a command missed children in their own group or session | They kept running | `src/tools/shell.rs`: optional `timeout_seconds`; `kill_tree` | `src/tools/shell.rs::cancel_kills_descendant_in_a_new_session` |
 | Code Mode had no memory limit | A script could fill memory | `src/tools/codemode.rs`: 256 MiB per script | `src/tools/codemode.rs::script_that_exhausts_memory_fails_and_the_next_call_works` |
 
-The first three tests failed before their fixes. The JSONL check and the append are separate steps, so a write landing between them is still possible.
+The first three tests failed before their fixes. The JSONL lock was added later; `src/store.rs::jsonl_two_processes_race_one_saves_and_session_reopens` covers two writers at the same moment. A filesystem without lock support keeps only the length check.
 
 ## Open findings
 
@@ -144,4 +144,4 @@ Six probes initially survived. They showed that one removed test and one removed
 
 - `interactive_resume_bench`, `memory_bench`, `session_resume_bench` and the startup timing in `provider_startup` measure and are already `#[ignore]`.
 - `tests/release_contracts.rs::bundled_memory_modules_are_present…` partly restates a file list. Kept: a missing bundled module breaks every install.
-- Not covered: power loss during a write, a shell descendant that fully detaches (double fork) while holding the output pipe, and simultaneous writes inside the JSONL window described above. Full disks are covered by a child-process test; a shell descendant that leaves its group or session is now stopped on cancel and timeout.
+- Not covered: power loss during a write, a shell descendant that fully detaches (double fork) while holding the output pipe, and simultaneous JSONL writes on a filesystem without lock support. Full disks are covered by a child-process test; a shell descendant that leaves its group or session is now stopped on cancel and timeout.
