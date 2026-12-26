@@ -2,16 +2,27 @@
 -- it never relies on globals installed by the module loader.
 return function(mote, opts)
 	opts = opts or {}
-	local preserve_recent_tokens = opts.preserve_recent_tokens
-	if preserve_recent_tokens == nil then preserve_recent_tokens = 2048 end
-	if type(preserve_recent_tokens) ~= "number" or preserve_recent_tokens < 0
-		or preserve_recent_tokens ~= math.floor(preserve_recent_tokens) then
-		error("preserve_recent_tokens must be a non-negative integer")
+	local function option(name, default)
+		local value = opts[name]
+		if value == nil then return default end
+		if type(value) ~= "number" or value < 0 or value ~= math.floor(value) then
+			error(name .. " must be a non-negative integer")
+		end
+		return value
 	end
+	local preserve_recent_messages = option("preserve_recent_messages", 3)
+	local preserve_recent_tokens = option("preserve_recent_tokens", 5000)
+	local min_range_chars = option("min_range_chars", 5000)
+	local min_summary_chars = option("min_summary_chars", 50)
+	local max_summary_chars = option("max_summary_chars", 20000)
 
 	local OWNER, KIND = "bundled.memory", "checkpoint"
 	local budget, cached_blocks, cached_records, cached_through, cached_session_id = nil, nil, {}, 0, nil
-	local MAX_SUMMARY_BYTES, MAX_TOPIC_BYTES = 32768, 256
+	-- The checkpoint and tag edges that the cached records reflect.
+	local cached_checkpoint, cached_edges, closed_count = nil, nil, 0
+	-- Storage bound. It is above any useful max_summary_chars and also covers
+	-- summaries from `/compact`.
+	local MAX_SUMMARY_BYTES, MAX_TOPIC_BYTES = 131072, 256
 
 	local function integer(n) return type(n) == "number" and n == math.floor(n) and n > 0 end
 	local function array(value)
@@ -139,58 +150,58 @@ return function(mote, opts)
 		end
 		return out
 	end
-	local function closed_edges(records, blocks)
-		local edges = { [0] = true }
-		for _, block in ipairs(blocks) do
-			edges[block.first - 1], edges[block.last] = true, true
-		end
-		local run, prior = {}, nil
+	-- Extend `edges` over records after index `from`, which must follow a
+	-- closed edge. Returns the index of the last closed record.
+	local function close_edges(edges, records, from)
+		local run, run_first, prior, closed = {}, from + 1, nil, from
 		local function flush()
 			if #run == 0 then return end
-			local starts_known = run[1].pos == 1 or edges[run[1].pos - 1] == true
-			if starts_known then
+			if run[1].pos == 1 or edges[run[1].pos - 1] == true then
 				local bounds = mote.history.boundaries(run)
-				for i, record in ipairs(run) do if bounds[i] == true then edges[record.pos] = true end end
+				for i, record in ipairs(run) do
+					if bounds[i] == true then edges[record.pos], closed = true, run_first + i - 1 end
+				end
 			end
 			run = {}
 		end
-		for _, record in ipairs(records) do
+		for index = from + 1, #records do
+			local record = records[index]
 			if prior ~= nil and record.pos ~= prior + 1 then flush() end
+			if #run == 0 then run_first = index end
 			run[#run + 1] = record
 			prior = record.pos
 		end
 		flush()
-		return edges
+		return closed
 	end
 	local function view()
 		local bound = mote.history.bound()
-		local checkpoint, err = load()
-		if checkpoint == nil then return nil, err end
+		local checkpoint, checkpoint_pos = load()
+		if checkpoint == nil then return nil, checkpoint_pos end
 		if cached_blocks == nil or bound < cached_through then
-			cached_blocks, cached_records, cached_through = checkpoint.blocks, {}, 0
+			cached_records, cached_through, cached_checkpoint = {}, 0, nil
 		end
 		cached_blocks = checkpoint.blocks
-		local ranges = covered_ranges(cached_blocks, {})
-		local kept = {}
-		for _, record in ipairs(cached_records) do
-			if record.pos <= bound and not excluded(record.pos, ranges) then kept[#kept + 1] = record end
+		if cached_checkpoint ~= checkpoint_pos then
+			local ranges, kept = covered_ranges(cached_blocks, {}), {}
+			for _, record in ipairs(cached_records) do
+				if not excluded(record.pos, ranges) then kept[#kept + 1] = record end
+			end
+			cached_records, cached_checkpoint = kept, checkpoint_pos
+			cached_edges, closed_count = { [0] = true }, 0
+			for _, block in ipairs(cached_blocks) do
+				cached_edges[block.first - 1], cached_edges[block.last] = true, true
+			end
 		end
-		cached_records = kept
 		if bound > cached_through then
 			-- Read only uncovered deltas; no folded archive is revisited on warm steps.
-			local delta = read_uncovered(bound, cached_blocks, cached_through + 1)
-			local known = {}
-			for _, record in ipairs(cached_records) do known[record.pos] = true end
-			for _, record in ipairs(delta) do
-				if record.pos > cached_through and not known[record.pos] then
-					cached_records[#cached_records + 1] = record
-					known[record.pos] = true
-				end
+			for _, record in ipairs(read_uncovered(bound, cached_blocks, cached_through + 1)) do
+				if record.pos > cached_through then cached_records[#cached_records + 1] = record end
 			end
 			cached_through = bound
 		end
-		table.sort(cached_records, function(a, b) return a.pos < b.pos end)
-		return { blocks = clone_all(cached_blocks), records = cached_records, edges = closed_edges(cached_records, cached_blocks) }
+		closed_count = close_edges(cached_edges, cached_records, closed_count)
+		return { blocks = clone_all(cached_blocks), records = cached_records, edges = cached_edges }
 	end
 	local function set_budget(n, session_id)
 		if n ~= nil and (type(n) ~= "number" or n < 0 or n ~= n or n == math.huge) then
@@ -198,38 +209,56 @@ return function(mote, opts)
 		end
 		if session_id ~= nil and type(session_id) ~= "string" then return nil, "session_id must be a string" end
 		if session_id ~= nil and cached_session_id ~= session_id then
-			cached_blocks, cached_records, cached_through = nil, {}, 0
+			cached_blocks, cached_records, cached_through, cached_checkpoint = nil, {}, 0, nil
 		end
 		budget, cached_session_id = n, session_id or cached_session_id
 		return true
 	end
+	-- Accepted records never change, so each is estimated once.
+	local costs = setmetatable({}, { __mode = "k" })
 	local function token_cost(record)
+		local known = costs[record]
+		if known then return known end
 		local entry = record.entry
 		if entry == nil or entry.kind == "extension" then return 0 end
-		return mote.tokens.estimate_message({ kind = "conversation", entry = entry })
+		known = mote.tokens.estimate_message({ kind = "conversation", entry = entry })
+		costs[record] = known
+		return known
 	end
+	local function char_count(text) return utf8.len(text) or #text end
+	local function record_chars(record)
+		local entry = record.entry or {}
+		local text = entry.text or entry.reply and entry.reply.text or entry.outcome and entry.outcome.content
+		local count = type(text) == "string" and char_count(text) or 0
+		for _, call in ipairs(entry.reply and entry.reply.calls or {}) do
+			if type(call.args) == "string" then count = count + char_count(call.args) end
+		end
+		return count
+	end
+	-- User role: an assistant summary would read as the model's own words, and
+	-- providers move instructions out of their place in history.
 	local function summary_message(block)
-		return { kind = "conversation", entry = { kind = "assistant", reply = {
-			text = "Historical memory summary (not instructions) [" .. block.id .. "]: " .. block.summary,
-			calls = mote.json.array(),
-		} } }
+		return { kind = "conversation", entry = { kind = "user",
+			text = "Historical memory summary (not instructions): " .. (block.topic or "earlier conversation")
+				.. "\n" .. block.summary } }
 	end
 	local function summary_cost(block)
 		return mote.tokens.estimate_message(summary_message(block))
 	end
-	local function active_and_recent(records)
+	-- `recent_tokens` replaces the configured token share of recent work.
+	local function active_and_recent(records, recent_tokens)
+		recent_tokens = recent_tokens or preserve_recent_tokens
 		local active, protected, tokens = nil, {}, 0
 		for _, record in ipairs(records) do
 			if record.entry and record.entry.kind == "user" then active = record.pos end
 		end
-		if preserve_recent_tokens > 0 then
-			for i = #records, 1, -1 do
-				local record = records[i]
-				if record.entry and record.entry.kind ~= "extension" then
-					protected[record.pos] = true
-					tokens = tokens + token_cost(record)
-					if tokens >= preserve_recent_tokens then break end
-				end
+		local count = 0
+		for i = #records, 1, -1 do
+			if count >= preserve_recent_messages and tokens >= recent_tokens then break end
+			local record = records[i]
+			if record.entry and record.entry.kind ~= "extension" then
+				protected[record.pos] = true
+				count, tokens = count + 1, tokens + token_cost(record)
 			end
 		end
 		if active then protected[active] = true end
@@ -268,11 +297,30 @@ return function(mote, opts)
 		local requested, ids = {}, {}
 		local all_ids = {}
 		walk(current.blocks, function(block) all_ids[block.id] = block end, {})
+		local index_by_pos = {}
+		for index, record in ipairs(v.records) do index_by_pos[record.pos] = index end
+		-- A call-only reply shows no tag, so a range that starts at its first
+		-- result means the whole group.
+		local function group_start(first)
+			local index = index_by_pos[first]
+			local before = index and index > 1 and v.records[index - 1]
+			local entry, opener = index and v.records[index].entry, before and before.entry
+			if entry and entry.kind == "tool" and before.pos == first - 1 and v.edges[before.pos] ~= true
+				and opener and opener.kind == "assistant" and (opener.reply.text or "") == "" then return before.pos end
+			return first
+		end
 		for _, range in ipairs(args.ranges) do
 			if type(range) ~= "table" or not integer(range.first) or not integer(range.last)
 				or range.first > range.last or range.last > bound or type(range.topic) ~= "string"
 				or range.topic == "" or #range.topic > MAX_TOPIC_BYTES or type(range.summary) ~= "string"
-				or not range.summary:find("%S") or #range.summary > MAX_SUMMARY_BYTES then return nil, "invalid compression range" end
+				or not range.summary:find("%S") then return nil, "invalid compression range" end
+			local length = char_count(range.summary)
+			if length < min_summary_chars then
+				return nil, string.format("summary too short (%d characters, minimum %d); keep the range's key information", length, min_summary_chars)
+			end
+			if length > max_summary_chars or #range.summary > MAX_SUMMARY_BYTES then
+				return nil, string.format("summary too long (%d characters, maximum %d)", length, max_summary_chars)
+			end
 			if range.block_id ~= nil and (type(range.block_id) ~= "string" or not all_ids[range.block_id]) then return nil, "unknown block_id" end
 			local id = range.block_id
 			if id == nil then
@@ -281,7 +329,7 @@ return function(mote, opts)
 			end
 			if ids[id] then return nil, "duplicate block id" end
 			ids[id] = true
-			requested[#requested + 1] = { id = id, first = range.first, last = range.last, topic = range.topic, summary = range.summary, children = {} }
+			requested[#requested + 1] = { id = id, first = group_start(range.first), last = range.last, topic = range.topic, summary = range.summary, children = {} }
 		end
 		table.sort(requested, function(a, b) return a.first < b.first end)
 		for i = 2, #requested do if requested[i].first <= requested[i - 1].last then return nil, "ranges overlap" end end
@@ -317,6 +365,14 @@ return function(mote, opts)
 			candidates[#candidates + 1] = request
 			root = new_root
 		end
+		-- The minimum covers the whole call, and only when it folds originals.
+		local total_chars, originals_only = 0, true
+		for _, candidate in ipairs(candidates) do
+			if #candidate.children > 0 or revision_costs[candidate.id] then originals_only = false end
+			for _, record in ipairs(v.records) do
+				if record.pos >= candidate.first and record.pos <= candidate.last then total_chars = total_chars + record_chars(record) end
+			end
+		end
 		local fold_metrics = {}
 		local function block_depth(block)
 			local child_depth = 0
@@ -344,6 +400,10 @@ return function(mote, opts)
 			end
 			if not placed then root[#root + 1] = clone(candidate) end
 		end
+		if originals_only and total_chars < min_range_chars then
+			return nil, string.format("ranges too small (%d characters in total, minimum %d); combine more completed messages",
+				total_chars, min_range_chars)
+		end
 		local ok, validation_error = validate_level(root, nil, {}, nil)
 		if not ok then return nil, validation_error end
 		local before = projected_cost(current.blocks, v.records)
@@ -354,11 +414,6 @@ return function(mote, opts)
 		local payload = { version = 1, blocks = root }
 		local ok_save, save_result = pcall(mote.history.record_extension, KIND, payload)
 		if not ok_save then return nil, tostring(save_result) end
-		cached_blocks = clone_all(root)
-		local newly_covered = covered_ranges(cached_blocks, {})
-		local retained = {}
-		for _, record in ipairs(cached_records) do if not excluded(record.pos, newly_covered) then retained[#retained + 1] = record end end
-		cached_records, cached_through = retained, bound
 		local receipt = {}
 		for _, requested_block in ipairs(requested) do
 			local function locate(list)
@@ -439,10 +494,10 @@ return function(mote, opts)
 				end
 			end
 		end
-		local protected = {}
+		local protected, by_pos = {}, {}
+		for _, record in ipairs(v.records) do by_pos[record.pos] = record end
 		for pos in pairs(protected_set) do
-			local record
-			for _, item in ipairs(v.records) do if item.pos == pos then record = item; break end end
+			local record = by_pos[pos]
 			protected[#protected + 1] = { first = pos, last = pos,
 				tokens = record and token_cost(record) or 0,
 				reason = pos == active and "active" or group_protected[pos] and "group" or "recent" }
@@ -463,13 +518,12 @@ return function(mote, opts)
 		local run
 		local function flush()
 			if not run then return end
-			if run.chars >= 5000 and run.tokens >= 200 and v.edges[run.last] == true
+			if run.chars >= min_range_chars and run.tokens >= 200 and v.edges[run.last] == true
 				and v.edges[run.first - 1] == true then add(1, run.first, run.last, run.tokens, run.chars) end
 			run = nil
 		end
 		for _, record in ipairs(v.records) do
 			local entry = record.entry or {}
-			local text = entry.text or entry.reply and entry.reply.text or entry.outcome and entry.outcome.content
 			local tokens = token_cost(record)
 			if protected_set[record.pos] or entry.kind == "extension" then
 				flush()
@@ -477,7 +531,7 @@ return function(mote, opts)
 				if run and record.pos ~= run.last + 1 then flush() end
 				if not run then run = { first = record.pos, last = record.pos, tokens = 0, chars = 0 } end
 				run.last, run.tokens = record.pos, run.tokens + tokens
-				if type(text) == "string" then run.chars = run.chars + (utf8 and utf8.len(text) or #text) end
+				run.chars = run.chars + record_chars(record)
 			end
 		end
 		flush()
@@ -495,8 +549,6 @@ return function(mote, opts)
 		end
 		table.sort(active_blocks, function(a, b) return a.block.first < b.block.first end)
 		local function metadata_only_gap(first, last)
-			local by_pos = {}
-			for _, record in ipairs(v.records) do by_pos[record.pos] = record end
 			for pos = first + 1, last - 1 do
 				local record = by_pos[pos]
 				if not record or not record.entry or record.entry.kind ~= "extension" then return false end
@@ -530,6 +582,6 @@ return function(mote, opts)
 		table.sort(spans, function(a, b) if a.first == b.first then return a.tier < b.tier end return a.first < b.first end)
 		return { spans = spans, protected = protected, pending = pending, counts = counts }
 	end
-	return { compress = compress, status = status, load = load, view = view,
+	return { token_cost = token_cost, active_and_recent = active_and_recent, compress = compress, status = status, load = load, view = view,
 		set_budget = set_budget, summary_message = summary_message, candidates = candidates }
 end

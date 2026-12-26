@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5,7 +6,7 @@ use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
     Appender, CallbackFailure, CancelToken, CharEstimator, CompactContext, ContextManager,
     Definition, DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits,
-    Message, PrepareContext, SessionId, TokenEstimator, is_host_control,
+    Message, Page, PrepareContext, Record, SessionId, TokenEstimator, is_host_control,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use serde_json::json;
@@ -89,7 +90,10 @@ impl StepBuilder {
         let estimator = Estimator;
         let budget = self.remaining_budget(&tools, &estimator, &effort)?;
         let items = manager.select(budget, FIXED_GUIDANCE, &estimator, through)?;
-        let input = resolve_items(items, view.as_ref(), budget, &estimator).await?;
+        let input = resolve_items(items, view.as_ref(), budget, &|message| {
+            estimator.message(message)
+        })
+        .await?;
         Ok(Request {
             effort,
             model: self.model.clone(),
@@ -233,83 +237,78 @@ impl Manager for LocalManager {
     }
 }
 
+/// Resolve a manager's selection into model input within `budget`.
+/// Adjacent references share one read, so selecting history entry by entry
+/// costs the store no more than selecting it as a range.
 async fn resolve_items(
     items: Vec<Item>,
     view: &dyn HistoryView,
     budget: usize,
-    estimator: &Estimator,
+    estimate: &(dyn Fn(&Message) -> usize + Send + Sync),
 ) -> ResultOf<Vec<Message>> {
-    let mut input = Vec::new();
+    let mut input = Vec::with_capacity(items.len());
     let mut used = 0usize;
-    for item in items {
-        match item {
+    let mut pending: VecDeque<Record> = VecDeque::new();
+    let ends = read_ends(&items);
+    let mut covered = 0;
+    for (item, end) in items.into_iter().zip(ends) {
+        let (first, last, prefix) = match item {
             Item::New(message) => {
-                push_within_budget(&mut input, message, &mut used, budget, estimator)?;
+                push_within_budget(&mut input, message, &mut used, budget, estimate)?;
+                continue;
             }
-            Item::History(first, last) => {
-                for record in view.read(first, last).await? {
-                    // Host control records (effort selections) are state,
-                    // never conversation text.
-                    if is_host_control(&record.entry) {
-                        continue;
+            Item::History(first, last) => (first, last, None),
+            Item::Prefixed(pos, prefix) => (pos, pos, Some(prefix)),
+        };
+        if pending.is_empty() || first != covered + 1 {
+            pending.clear();
+            pending = view.read(first, end).await?.into();
+        }
+        covered = last;
+        while pending.front().is_some_and(|record| record.pos <= last) {
+            let mut entry = pending.pop_front().expect("checked front").entry;
+            // Host control records (effort selections) are state,
+            // never conversation text.
+            if is_host_control(&entry) {
+                continue;
+            }
+            if let Some(prefix) = &prefix {
+                match &mut entry {
+                    Entry::User(text) => text.insert_str(0, prefix),
+                    Entry::Assistant(reply) => reply.text.insert_str(0, prefix),
+                    Entry::Tool(outcome) => outcome.content.insert_str(0, prefix),
+                    Entry::Extension(_) => {
+                        return Err(Fault::Invalid(format!(
+                            "history entry {first} has no conversation text to prefix"
+                        )));
                     }
-                    let message = Message::Conversation(record.entry);
-                    push_within_budget(&mut input, message, &mut used, budget, estimator)?;
                 }
             }
+            let message = Message::Conversation(entry);
+            push_within_budget(&mut input, message, &mut used, budget, estimate)?;
         }
     }
     Ok(input)
 }
 
-async fn resolve_items_with(
-    items: Vec<Item>,
-    view: &dyn HistoryView,
-    budget: usize,
-    estimator: &dyn TokenEstimator,
-) -> ResultOf<Vec<Message>> {
-    let mut input = Vec::new();
-    let mut used = 0usize;
-    for item in items {
-        match item {
-            Item::New(message) => {
-                push_within_budget_tok(&mut input, message, &mut used, budget, estimator)?;
-            }
-            Item::History(first, last) => {
-                for record in view.read(first, last).await? {
-                    // Host control records (effort selections) are state,
-                    // never conversation text.
-                    if is_host_control(&record.entry) {
-                        continue;
-                    }
-                    let message = Message::Conversation(record.entry);
-                    push_within_budget_tok(&mut input, message, &mut used, budget, estimator)?;
-                }
-            }
+/// The last position each item's read should reach: its own end, extended
+/// over the references that directly continue it.
+fn read_ends(items: &[Item]) -> Vec<Pos> {
+    let mut ends = vec![0; items.len()];
+    let mut following: Option<(Pos, Pos)> = None;
+    for (index, item) in items.iter().enumerate().rev() {
+        following = match item {
+            Item::New(_) => None,
+            Item::History(first, last) => Some((*first, *last)),
+            Item::Prefixed(pos, _) => Some((*pos, *pos)),
         }
+        .map(|(first, last)| match following {
+            Some((next, end)) if next == last + 1 => (first, end),
+            _ => (first, last),
+        });
+        ends[index] = following.map_or(0, |(_, end)| end);
     }
-    Ok(input)
-}
-
-fn push_within_budget_tok(
-    input: &mut Vec<Message>,
-    message: Message,
-    used: &mut usize,
-    budget: usize,
-    estimator: &dyn TokenEstimator,
-) -> ResultOf<()> {
-    // Prepared model input never carries child-call records,
-    // whether the item came from history or a manager's `New`.
-    let message = message.without_children();
-    let next = used
-        .checked_add(estimator.message(&message))
-        .ok_or(Fault::Budget)?;
-    if next > budget {
-        return Err(Fault::Budget);
-    }
-    *used = next;
-    input.push(message);
-    Ok(())
+    ends
 }
 
 fn push_within_budget(
@@ -317,18 +316,90 @@ fn push_within_budget(
     message: Message,
     used: &mut usize,
     budget: usize,
-    estimator: &Estimator,
+    estimate: &(dyn Fn(&Message) -> usize + Send + Sync),
 ) -> ResultOf<()> {
+    // Prepared model input never carries child-call records,
+    // whether the item came from history or a manager's `New`.
     let message = message.without_children();
-    let next = used
-        .checked_add(estimator.message(&message))
-        .ok_or(Fault::Budget)?;
+    let next = used.checked_add(estimate(&message)).ok_or(Fault::Budget)?;
     if next > budget {
         return Err(Fault::Budget);
     }
     *used = next;
     input.push(message);
     Ok(())
+}
+
+/// Estimated tokens of records one adapter keeps for later steps.
+const RECORD_CACHE_TOKENS: usize = 2_000_000;
+
+/// Records already read during this turn. Accepted records never change, so
+/// a later step can resolve the same references without the store.
+#[derive(Default)]
+struct RecordCache {
+    records: BTreeMap<Pos, Record>,
+    tokens: usize,
+}
+
+struct CachedView {
+    inner: Arc<dyn HistoryView>,
+    estimator: Arc<dyn TokenEstimator>,
+    cache: Arc<Mutex<RecordCache>>,
+}
+
+impl HistoryView for CachedView {
+    fn read(&self, first: Pos, last: Pos) -> Pending<'_, ResultOf<Vec<Record>>> {
+        Box::pin(async move {
+            if first == 0 || first > last || last > self.inner.bound() {
+                return self.inner.read(first, last).await;
+            }
+            // Serve the cached head and read only what follows it.
+            let mut held = Vec::new();
+            let mut next = first;
+            {
+                let cache = self.cache.lock().unwrap();
+                for (pos, record) in cache.records.range(first..=last) {
+                    if *pos != next {
+                        break;
+                    }
+                    held.push(record.clone());
+                    next += 1;
+                }
+            }
+            if next > last {
+                return Ok(held);
+            }
+            let read = self.inner.read(next, last).await?;
+            let mut cache = self.cache.lock().unwrap();
+            for record in &read {
+                let tokens = self.estimator.entry(&record.entry);
+                if cache.tokens + tokens > RECORD_CACHE_TOKENS {
+                    break;
+                }
+                if cache.records.insert(record.pos, record.clone()).is_none() {
+                    cache.tokens += tokens;
+                }
+            }
+            held.extend(read);
+            Ok(held)
+        })
+    }
+
+    fn bound(&self) -> Pos {
+        self.inner.bound()
+    }
+
+    fn confirmed_through(&self) -> Pos {
+        self.inner.confirmed_through()
+    }
+
+    fn read_page(&self, first: Pos, last: Pos, limit: usize) -> Pending<'_, ResultOf<Page>> {
+        self.inner.read_page(first, last, limit)
+    }
+
+    fn latest(&self, owner: &str, key: &str) -> Pending<'_, ResultOf<Option<Record>>> {
+        self.inner.latest(owner, key)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +433,7 @@ pub struct ContextAdapter {
     preparations: AtomicUsize,
     gate: Arc<std::sync::atomic::AtomicBool>,
     failures: Arc<Mutex<Vec<CallbackFailure>>>,
+    records: Arc<Mutex<RecordCache>>,
 }
 
 struct GateGuard(Arc<std::sync::atomic::AtomicBool>);
@@ -449,6 +521,7 @@ impl ContextAdapter {
             preparations: AtomicUsize::new(0),
             gate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             failures: Arc::new(Mutex::new(Vec::new())),
+            records: Arc::default(),
         }
     }
 
@@ -756,10 +829,21 @@ impl ContextAdapter {
         through: Pos,
         tools: Vec<Definition>,
         effort: ResolvedEffort,
+        rejected_tokens: Option<usize>,
     ) -> ResultOf<Request> {
         let _guard = GateGuard::acquire(&self.gate)?;
+        let view: Arc<dyn HistoryView> = Arc::new(CachedView {
+            inner: view,
+            estimator: self.estimator.clone(),
+            cache: Arc::clone(&self.records),
+        });
         self.preparations.fetch_add(1, Ordering::Relaxed);
-        let budget = self.remaining_budget(&tools, &effort)?;
+        let mut budget = self.remaining_budget(&tools, &effort)?;
+        if let Some(rejected) = rejected_tokens {
+            // The provider counted more than the estimate did. Ask for a
+            // clearly smaller request instead of one that barely shrinks.
+            budget = budget.min(rejected.saturating_mul(3) / 4);
+        }
         let guidance = self.collect_guidance(view.clone(), through, &tools).await?;
         let items = match &self.manager {
             Some(manager) => {
@@ -773,6 +857,7 @@ impl ContextAdapter {
                     through,
                     guidance,
                     remaining_tokens: budget,
+                    overflow: rejected_tokens.is_some(),
                     estimator: self.estimator.clone(),
                     tools: tools.clone(),
                     direct_model: Arc::new(FrozenStepDirect {
@@ -795,8 +880,10 @@ impl ContextAdapter {
                 items
             }
         };
-        let input =
-            resolve_items_with(items, view.as_ref(), budget, self.estimator.as_ref()).await?;
+        let input = resolve_items(items, view.as_ref(), budget, &|message| {
+            self.estimator.message(message)
+        })
+        .await?;
         Ok(Request {
             effort,
             model: self.model.clone(),
@@ -816,7 +903,7 @@ impl Prepare for ContextAdapter {
     ) -> Pending<'a, ResultOf<Request>> {
         Box::pin(async move {
             let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
-            self.build_frozen(view, through, tools, effort).await
+            self.build_frozen(view, through, tools, effort, None).await
         })
     }
 
@@ -831,8 +918,37 @@ impl Prepare for ContextAdapter {
         tools: Vec<Definition>,
     ) -> Pending<'a, ResultOf<Request>> {
         Box::pin(async move {
-            self.build_frozen(view, boundary.through, tools, boundary.resolved)
+            self.build_frozen(view, boundary.through, tools, boundary.resolved, None)
                 .await
+        })
+    }
+
+    fn build_after_overflow<'a>(
+        &'a self,
+        view: Arc<dyn HistoryView>,
+        boundary: EffortBoundary,
+        tools: Vec<Definition>,
+        rejected: Arc<Request>,
+    ) -> Pending<'a, ResultOf<Option<Request>>> {
+        Box::pin(async move {
+            // Without a manager nothing can choose a smaller context.
+            if self.manager.is_none() {
+                return Ok(None);
+            }
+            let rejected = rejected
+                .input
+                .iter()
+                .map(|message| self.estimator.message(message))
+                .sum();
+            self.build_frozen(
+                view,
+                boundary.through,
+                tools,
+                boundary.resolved,
+                Some(rejected),
+            )
+            .await
+            .map(Some)
         })
     }
 }
@@ -841,8 +957,6 @@ impl Prepare for ContextAdapter {
 mod tests {
     use super::*;
     use std::sync::Mutex;
-
-    use crate::contracts::Record;
 
     struct StaticView {
         records: ResultOf<Vec<Record>>,
@@ -921,14 +1035,14 @@ mod tests {
         ));
         let view = StaticView::with(vec![record(1, Entry::Tool(parent.clone()))]);
         let estimator = CharEstimator;
-        let resolved = resolve_items_with(
+        let resolved = resolve_items(
             vec![
                 Item::New(Message::Conversation(Entry::Tool(parent.clone()))),
                 Item::History(1, 1),
             ],
             &*view,
             10_000,
-            &estimator,
+            &|message| estimator.message(message),
         )
         .await
         .unwrap();
@@ -1664,10 +1778,11 @@ return {
         );
         assert!(direct.calls().is_empty(), "manager must not call the model");
         let reads = view.reads();
-        assert_eq!(reads[0], (2, 3), "small bounded read first: {reads:?}");
-        assert_eq!(reads[1], (4, 4), "small bounded read second: {reads:?}");
-        assert_eq!(reads[2], (2, 3), "resolution reads: {reads:?}");
-        assert_eq!(reads[3], (5, 5), "resolution reads: {reads:?}");
+        assert_eq!(
+            reads,
+            [(2, 3), (4, 4), (5, 5)],
+            "resolution reuses what the manager read"
+        );
     }
 
     #[tokio::test]
@@ -1718,5 +1833,68 @@ return {
             }
             other => panic!("expected Invalid fault, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn prefixed_references_share_reads_and_leave_history_unchanged() {
+        let view = RangeView::new(vec![
+            record(1, Entry::User("one".into())),
+            record(2, Entry::User("two".into())),
+            record(
+                3,
+                Entry::Tool(Outcome::new("t", Status::Succeeded, "three")),
+            ),
+            record(5, Entry::User("five".into())),
+        ]);
+        let input = resolve_items(
+            vec![
+                Item::Prefixed(1, "[1] ".into()),
+                Item::History(2, 2),
+                Item::Prefixed(3, "[3] ".into()),
+                Item::New(Message::Instruction("note".into())),
+                Item::Prefixed(5, "[5] ".into()),
+            ],
+            &*view,
+            10_000,
+            &|message| CharEstimator.message(message),
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.reads(), [(1, 3), (5, 5)]);
+        assert_eq!(
+            input,
+            vec![
+                Message::Conversation(Entry::User("[1] one".into())),
+                Message::Conversation(Entry::User("two".into())),
+                Message::Conversation(Entry::Tool(Outcome::new(
+                    "t",
+                    Status::Succeeded,
+                    "[3] three"
+                ))),
+                Message::Instruction("note".into()),
+                Message::Conversation(Entry::User("[5] five".into())),
+            ]
+        );
+        assert_eq!(view.records[0].entry, Entry::User("one".into()));
+    }
+
+    #[tokio::test]
+    async fn later_steps_read_only_new_records() {
+        let inner = RangeView::new(
+            (1..=4)
+                .map(|pos| record(pos, Entry::User(format!("entry {pos}"))))
+                .collect(),
+        );
+        let cache = Arc::new(Mutex::new(RecordCache::default()));
+        let view = |inner: &Arc<RangeView>| CachedView {
+            inner: inner.clone() as Arc<dyn HistoryView>,
+            estimator: Arc::new(CharEstimator),
+            cache: Arc::clone(&cache),
+        };
+        view(&inner).read(1, 3).await.unwrap();
+        let all = view(&inner).read(1, 4).await.unwrap();
+        assert_eq!(all, inner.records);
+        view(&inner).read(2, 3).await.unwrap();
+        assert_eq!(inner.reads(), [(1, 3), (4, 4)]);
     }
 }

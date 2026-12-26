@@ -154,6 +154,7 @@ const HAND_MODULES: &[BundledAsset] = &[
     ),
     asset!("bundled.memory.policy", "bundled/memory/policy.lua", OptIn),
     asset!("bundled.memory.ledger", "bundled/memory/ledger.lua", OptIn),
+    asset!("bundled.memory.echo", "bundled/memory/echo.lua", OptIn),
 ];
 
 /// Every embedded extension. Order is setup order: context, store, themes,

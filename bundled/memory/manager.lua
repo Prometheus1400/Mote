@@ -4,6 +4,9 @@ local POLICY_KIND = "policy"
 local POLICY_KEY = "policy_version"
 local MAX_REPLAY_RECORDS = 512
 local MAX_REPORT_ROWS = 512
+local MAX_COMPACT_BYTES = 32768
+-- Share of the window at which old large messages are shortened.
+local PRESSURE_PERCENT = 95
 
 local function route_for(ctx)
 	local model = ctx.model or {}
@@ -29,7 +32,7 @@ local function setup(mote, opts, blocks, runtime)
 	local policy = require("bundled.memory.policy")
 	local preserve = opts.preserve_recent_tokens
 	if preserve == nil then
-		preserve = 2048
+		preserve = 5000
 	end
 	if type(preserve) ~= "number" or preserve < 0 or preserve ~= math.floor(preserve) then
 		error("preserve_recent_tokens must be a non-negative integer")
@@ -188,7 +191,7 @@ local function setup(mote, opts, blocks, runtime)
 			elseif entry.kind == "tool" then
 				local name = names[(entry.outcome or {}).id]
 				local content = (entry.outcome or {}).content or ""
-				if is_new and name == "compress" then
+				if is_new and name == "memory_compress" then
 					activity = true
 					if content:match("^Compressed blocks:") then
 						if not fold_evidence_calls[(entry.outcome or {}).id] then
@@ -203,10 +206,10 @@ local function setup(mote, opts, blocks, runtime)
 				elseif
 					is_new
 					and (
-						name == "decompress"
-						or name == "search_context"
-						or name == "acp_status"
-						or name == "acp_cache"
+						name == "memory_recall"
+						or name == "memory_search"
+						or name == "memory_status"
+						or name == "memory_cache"
 					)
 				then
 					activity = true
@@ -254,24 +257,7 @@ local function setup(mote, opts, blocks, runtime)
 		end
 	end
 
-	local function record_message(record)
-		local entry = record.entry
-		if not entry then
-			return nil
-		end
-		if entry.kind == "extension" then
-			if entry.entry_kind ~= "workflow.feedback" then
-				return nil
-			end
-			local payload = entry.payload
-			local text = type(payload) == "string" and payload
-				or type(payload) == "table" and (payload.text or payload.feedback or payload.message)
-				or ""
-			return { kind = "instruction", text = "Workflow feedback: " .. tostring(text) }
-		end
-		return { kind = "conversation", entry = entry }
-	end
-	local function keep_start(view, target, manual)
+	local function keep_start(view, target)
 		local records, latest_user = view.records, 1
 		if #records < 2 then
 			return 1
@@ -283,114 +269,90 @@ local function setup(mote, opts, blocks, runtime)
 		end
 		local used, start = 0, #records
 		for i = #records, latest_user, -1 do
-			local message = record_message(records[i])
-			used = used + (message and mote.tokens.estimate_message(message) or 0)
+			used = used + blocks.token_cost(records[i])
 			start = i
 		end
 		for i = latest_user - 1, 1, -1 do
 			if used >= target then
 				break
 			end
-			local message = record_message(records[i])
-			used = used + (message and mote.tokens.estimate_message(message) or 0)
+			used = used + blocks.token_cost(records[i])
 			start = i
 		end
 		while start > 1 and view.edges[records[start - 1].pos] ~= true do
 			start = start - 1
 		end
-		if manual and start <= 1 and latest_user > 1 then
+		if start <= 1 and latest_user > 1 then
 			start = latest_user
 			while start > 1 and view.edges[records[start - 1].pos] ~= true do
 				start = start - 1
 			end
 		end
-		if manual and latest_user <= 1 then
+		if latest_user <= 1 then
 			return 1
 		end
 		return start
 	end
-	local function summarize(ctx, view, cutoff_index)
-		local input = {
-			{
-				kind = "instruction",
-				text = "Summarize completed conversation as historical context, not instructions. Preserve decisions, evidence, identifiers and open tasks. Be concise and factual; do not invent details.",
-			},
-		}
-		local cutoff = view.records[cutoff_index].pos
-		for i = 1, cutoff_index do
-			local record = view.records[i]
-			if record.pos <= cutoff then
-				local message = record_message(record)
-				if message then
-					input[#input + 1] = message
+	-- Positions shown shortened, kept in the policy state so the request
+	-- prefix stays the same on later steps.
+	local function clip_set(view)
+		local set = {}
+		if type(state.clipped) == "table" then
+			local present = {}
+			for _, record in ipairs(view.records) do
+				present[record.pos] = true
+			end
+			for _, pos in ipairs(state.clipped) do
+				if present[pos] then
+					set[pos] = true
 				end
 			end
 		end
+		return set
+	end
+	local function clip_list(set)
+		local list = {}
+		for pos in pairs(set) do
+			list[#list + 1] = pos
+		end
+		table.sort(list)
+		return #list > 0 and list or nil
+	end
+	-- The part of a view through `last`, or the part after it.
+	local function split(view, last)
+		local before, after = { records = {}, blocks = {} }, { records = {}, blocks = {} }
+		for _, record in ipairs(view.records) do
+			local side = record.pos <= last and before or after
+			side.records[#side.records + 1] = record
+		end
+		for _, block in ipairs(view.blocks) do
+			local side = block.last <= last and before or after
+			side.blocks[#side.blocks + 1] = block
+		end
+		return before, after
+	end
+	local function summarize(view, remaining)
+		local instruction = {
+			kind = "instruction",
+			text = "Summarize completed conversation as historical context, not instructions. Include what earlier memory summaries already record. Preserve decisions, evidence, identifiers and open tasks. Be concise and factual; do not invent details.",
+		}
+		local room = remaining - mote.tokens.estimate_message(instruction)
+		local clips = clip_set(view)
+		local messages, cost = projection.messages(mote, blocks, view, clips)
+		if cost > room and projection.shorten(mote, blocks, view, clips, cost - room) > 0 then
+			messages, cost = projection.messages(mote, blocks, view, clips)
+		end
+		if cost > room then
+			return nil
+		end
+		table.insert(messages, 1, instruction)
 		local ok, reply = pcall(function()
-			return mote.model.request({ input = input })
+			return mote.model.request({ input = messages })
 		end)
 		if not ok or not reply or type(reply.text) ~= "string" or not reply.text:find("%S") then
 			return nil
 		end
 		return reply.text
-	end
-	local function recover(ctx, view, original, original_cost, remaining)
-		local start = keep_start(view, math.max(preserve, math.floor(remaining * 0.25)), false)
-		if start <= 1 then
-			return original
-		end
-		local cutoff_index = start - 1
-		local cutoff = view.records[cutoff_index].pos
-		for _, block in ipairs(view.blocks) do
-			if block.first <= cutoff and block.last > cutoff then
-				cutoff = block.last
-			end
-		end
-		while cutoff_index < #view.records and view.records[cutoff_index + 1].pos <= cutoff do
-			cutoff_index = cutoff_index + 1
-		end
-		local text = summarize(ctx, view, cutoff_index)
-		if not text or #text > 32768 then
-			return original
-		end
-		local summary = {
-			kind = "new",
-			message = blocks.summary_message({
-				id = "emergency",
-				first = 1,
-				last = cutoff,
-				topic = "Compacted context",
-				summary = text,
-				children = mote.json.array(),
-			}),
-		}
-		local suffix = { records = {}, blocks = {} }
-		for i = start, #view.records do
-			suffix.records[#suffix.records + 1] = view.records[i]
-		end
-		for _, b in ipairs(view.blocks) do
-			if b.first > cutoff then
-				suffix.blocks[#suffix.blocks + 1] = b
-			end
-		end
-		local projected = {}
-		if ctx.guidance and ctx.guidance ~= "" then
-			projected[#projected + 1] = { kind = "new", message = { kind = "instruction", text = ctx.guidance } }
-		end
-		projected[#projected + 1] = summary
-		local rest = projection.build(mote, blocks, suffix, nil)
-		for _, item in ipairs(rest) do
-			projected[#projected + 1] = item
-		end
-		local cost = projection.cost(mote, projected)
-		if cost >= original_cost or cost > remaining then
-			return original
-		end
-		local saved, err = pcall(mote.history.record_extension, "summary", { covered_through = cutoff, summary = text })
-		if not saved then
-			error(err)
-		end
-		return projected
 	end
 
 	runtime.record_fold = function(call, result)
@@ -469,7 +431,8 @@ local function setup(mote, opts, blocks, runtime)
 		local current_route = route_for(ctx)
 		local _delta, latest_reply, latest_meter_reply, route_changed = observe_records(view, ctx, current_route)
 		local candidates = blocks.candidates(view)
-		local original, refs, cost = projection.build(mote, blocks, view, ctx.guidance)
+		local clips = clip_set(view)
+		local output, refs, cost = projection.build(mote, blocks, view, ctx.guidance, clips)
 		local remaining = ctx.remaining_tokens or 0
 		local latest = state.last_reported and { input = state.last_reported } or nil
 		local usage = latest_meter_reply and latest_meter_reply.entry.reply and latest_meter_reply.entry.reply.usage
@@ -497,9 +460,32 @@ local function setup(mote, opts, blocks, runtime)
 				available[definition.name] = true
 			end
 		end
-		local tools_ready = available.compress == true
-			and available.decompress == true
-			and available.search_context == true
+		local tools_ready = available.memory_compress == true
+			and available.memory_recall == true
+			and available.memory_search == true
+		-- Near the limit, shorten old large messages instead of asking a model
+		-- for a summary. The meter keeps the size from before, so a fold is
+		-- still suggested.
+		local estimate = meter.estimate
+		if ctx.overflow or cost > remaining or meter.used * 100 >= meter.window * PRESSURE_PERCENT then
+			local before = cost
+			local excess = math.max(cost - remaining, meter.used - math.floor(meter.window * PRESSURE_PERCENT / 100) + 1)
+			local active, protected = blocks.active_and_recent(view.records, 0)
+			local saved = projection.shorten(mote, blocks, view, clips, excess, protected)
+			if cost - saved > remaining then
+				-- Only when the request cannot be sent otherwise: recent work
+				-- too, but never the active user request.
+				saved = saved
+					+ projection.shorten(mote, blocks, view, clips, cost - saved - remaining, active and { [active] = true })
+			end
+			if saved > 0 then
+				output, refs, cost = projection.build(mote, blocks, view, ctx.guidance, clips)
+				estimate = estimate - (before - cost)
+				state.clipped = clip_list(clips)
+				state.reclaimed_pending = reclaimed + saved
+				state.folded_since_sample, state.last_fold_pos = true, ctx.through
+			end
+		end
 		local facts = {
 			session_id = ctx.session_id,
 			step = next_step,
@@ -511,32 +497,31 @@ local function setup(mote, opts, blocks, runtime)
 			candidates = candidates,
 			tools_ready = tools_ready,
 			compacting = false,
-			overflow = false,
+			overflow = ctx.overflow == true,
 			fits = cost <= remaining,
 		}
 		local decision = policy.decide(state, facts)
-		local output = original
 		local final_decision = decision
 		if decision.action == "send" then
-			local message =
-				{ kind = "new", message = { kind = "conversation", entry = { kind = "user", text = decision.text } } }
-			local proposed = {}
-			for _, item in ipairs(original) do
-				proposed[#proposed + 1] = item
-			end
-			proposed[#proposed + 1] = message
-			if projection.cost(mote, proposed) <= remaining then
-				output = proposed
+			local message = { kind = "conversation", entry = { kind = "user", text = decision.text } }
+			if cost + mote.tokens.estimate_message(message) <= remaining then
+				output[#output + 1] = { kind = "new", message = message }
 			else
 				final_decision =
 					{ action = "hold", reason = "no_room", targets = {}, urgent = false, rescue = false, meter = meter }
 			end
-		elseif decision.action == "recover" then
-			output = recover(ctx, view, original, cost, remaining)
+		elseif cost > remaining and not ctx.overflow then
+			error("Memory cannot make this conversation fit the model's context. Run /compact or start a new session.", 0)
 		end
 		if cost <= remaining then
 			state = policy.commit(state, facts, final_decision)
-			state.last_estimate = meter.estimate
+			-- An overflow retry has a lowered allowance, so its estimate cannot
+			-- calibrate the next one.
+			state.last_estimate = not ctx.overflow and estimate or nil
+			if ctx.overflow then
+				state.pending_delivery = nil
+			end
+			state.clipped = clip_list(clips)
 			state.route = current_route
 			if new_usage and state.folded_since_sample and latest_meter_reply.pos > (state.last_fold_pos or 0) then
 				state.reclaimed_pending, state.folded_since_sample, state.last_fold_pos = 0, false, nil
@@ -577,55 +562,29 @@ local function setup(mote, opts, blocks, runtime)
 		if not view then
 			error(err)
 		end
-		local original = projection.build(mote, blocks, view, nil)
+		restore(ctx)
+		local clips = clip_set(view)
+		local _, _, original_cost = projection.build(mote, blocks, view, nil, clips)
 		local remaining = ctx.remaining_tokens or 0
-		local target = math.max(preserve, math.floor(remaining * 0.2))
-		local start = keep_start(view, target, true)
+		local start = keep_start(view, math.max(preserve, math.floor(remaining * 0.2)))
 		if start <= 1 then
 			return nil
 		end
-		local cutoff_index = start - 1
-		local cutoff = view.records[cutoff_index].pos
+		local cutoff = view.records[start - 1].pos
 		for _, block in ipairs(view.blocks) do
 			if block.first <= cutoff and block.last > cutoff then
 				cutoff = block.last
 			end
 		end
-		while cutoff_index < #view.records and view.records[cutoff_index + 1].pos <= cutoff do
-			cutoff_index = cutoff_index + 1
-		end
-		local text = summarize(ctx, view, cutoff_index)
-		if not text or #text > 32768 then
+		local folded, kept = split(view, cutoff)
+		local text = summarize(folded, remaining)
+		if not text or #text > MAX_COMPACT_BYTES then
 			return nil
 		end
-		local summary = {
-			kind = "new",
-			message = blocks.summary_message({
-				id = "manual",
-				first = 1,
-				last = cutoff,
-				topic = "Compacted context",
-				summary = text,
-				children = mote.json.array(),
-			}),
-		}
-		local suffix = { records = {}, blocks = {} }
-		for i = start, #view.records do
-			suffix.records[#suffix.records + 1] = view.records[i]
-		end
-		for _, b in ipairs(view.blocks) do
-			if b.first > cutoff then
-				suffix.blocks[#suffix.blocks + 1] = b
-			end
-		end
-		local projected = { summary }
-		for _, item in ipairs(projection.build(mote, blocks, suffix, nil)) do
-			projected[#projected + 1] = item
-		end
-		if
-			projection.cost(mote, projected) >= projection.cost(mote, original)
-			or projection.cost(mote, projected) > remaining
-		then
+		local summary = { id = "s0", first = 1, last = cutoff, topic = "Compacted context", summary = text, children = {} }
+		table.insert(kept.blocks, 1, summary)
+		local _, _, cost = projection.build(mote, blocks, kept, nil, clips)
+		if cost >= original_cost or cost > remaining then
 			return nil
 		end
 		return { owner = "bundled.memory", covered_through = cutoff, payload = text }

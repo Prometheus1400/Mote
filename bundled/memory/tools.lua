@@ -40,14 +40,14 @@ function M.setup(mote, opts, blocks, runtime)
 		end
 		local spans = candidates and candidates.spans or {}
 		if #spans == 0 then
-			out[#out + 1] = "Current alternatives: none; inspect with acp_status."
+			out[#out + 1] = "Current alternatives: none; inspect with memory_status."
 		else
 			local count = math.min(3, #spans)
 			for index = 1, count do
 				local span = spans[index]
 				out[#out + 1] = string.format("Current alternative T%s %s–%s tokens≈%s", tostring(span.tier), tostring(span.first), tostring(span.last), tostring(span.tokens))
 			end
-			if #spans > count then out[#out + 1] = string.format("INCOMPLETE: %d more alternatives; inspect with acp_status.", #spans - count) end
+			if #spans > count then out[#out + 1] = string.format("INCOMPLETE: %d more alternatives; inspect with memory_status.", #spans - count) end
 		end
 		return table.concat(out, "\n")
 	end
@@ -157,7 +157,7 @@ function M.setup(mote, opts, blocks, runtime)
 					if #row > byte_cap or bytes + #row + 1 + header_reserve > byte_cap
 						or (token_cap and tokens + (cost or 0) > token_cap) then
 						if emitted == 0 then
-							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, search_context can return a bounded matching excerpt."
+							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, memory_search can return a bounded matching excerpt."
 						end
 						page_stopped = true
 						break
@@ -199,8 +199,8 @@ function M.setup(mote, opts, blocks, runtime)
 	}, { "ranges" })
 
 	mote.register_tool({
-		name = "compress",
-		description = "Summarize completed history ranges into reversible memory blocks.",
+		name = "memory_compress",
+		description = "Fold completed history ranges into reversible memory blocks. Batch several ranges in one call.",
 		schema = compression_schema,
 		execute = function(call)
 			local ok, result, err = pcall(blocks.compress, call.args or {})
@@ -211,7 +211,7 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.register_tool({
-		name = "decompress",
+		name = "memory_recall",
 		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
 		schema = object({
 			block_id = { type = "string" }, full = { type = "boolean" }, first = { type = "integer" },
@@ -220,7 +220,7 @@ function M.setup(mote, opts, blocks, runtime)
 		execute = function(call) return recall(call.args or {}) end,
 	})
 	mote.register_tool({
-		name = "search_context",
+		name = "memory_search",
 		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
 		schema = object({ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } }, { "query" }),
 		execute = function(call)
@@ -231,7 +231,7 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.register_tool({
-		name = "acp_status",
+		name = "memory_status",
 		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
 		schema = object({ scope = { type = "string", enum = { "uncompressed", "compressed" } },
 			view = { type = "string", enum = { "ranges", "messages" } },
@@ -244,7 +244,7 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.register_tool({
-		name = "acp_cache",
+		name = "memory_cache",
 		description = "Inspect the bounded cache and fold economics report.",
 		schema = object({ detail = { type = "string", enum = { "summary", "full" } },
 			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),

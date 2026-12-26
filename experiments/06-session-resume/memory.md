@@ -5,10 +5,10 @@
 `tests/memory_bench.rs` seeds a temporary database from the production `bundled/store/sqlite.lua` schema using `seed_bundled_sqlite.py`, selects the real opt-in manager, and uses a scripted model only. The init file selects:
 
 ```lua
-return {{name='bundled.memory',opts={preserve_recent_tokens=0}},{name='bundled.store',opts={backend='sqlite'}}}
+return {{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},{name='bundled.store',opts={backend='sqlite'}}}
 ```
 
-Fixtures contain a checkpoint `{version=1,blocks={{id='b1',first=...,last=...,topic=...,summary=...,children={}}}}` persisted as owner `bundled.memory`, kind `checkpoint`. The first archived user record is approximately 1 KiB and contains `UNIQUE_REFRESH_TOKEN_NEEDLE`; the summary omits it. The test asserts that the actual first request contains the summary as an assistant conversation item and excludes folded archive text. It also checks successful `search-1` and `recall-1` tool outcomes in later model requests, including the unique needle in each result. Seeding is checked to have created the production `extension_keys_lookup` SQLite index and two checkpoint key rows.
+Fixtures contain a checkpoint `{version=1,blocks={{id='b1',first=...,last=...,topic=...,summary=...,children={}}}}` persisted as owner `bundled.memory`, kind `checkpoint`. The first archived user record is approximately 1 KiB and contains `UNIQUE_REFRESH_TOKEN_NEEDLE`; the summary omits it. The test asserts that the actual first request contains the summary as a user conversation item and excludes folded archive text. It also checks successful `search-1` and `recall-1` tool outcomes in later model requests, including the unique needle in each result. Seeding is checked to have created the production `extension_keys_lookup` SQLite index and two checkpoint key rows.
 
 ## Reproduction
 
@@ -38,3 +38,27 @@ All three runs passed request, tool outcome, and SQLite index assertions.
 ## Search interpretation and limitations
 
 The measured search is an **early hit**, not a full-history search: `limit=1` finds the unique needle in the first archived record (about 1 KiB) and stops. It exercises Lua search plus a point history read. SQLite's `(session_id,pos)` primary key serves that point read, and the separately verified `extension_keys_lookup` index indexes checkpoint payload keys; the seed script does not build a full-text or content-search index. Thus these timings do not measure a full indexed search, absent-query scan, or the phase target for 1,000 MiB indexed search. A full scan could read up to the plugin's configured search cap and would be a distinct probe. Cold OS-cache performance and frontend prompt-readiness latency are also not established here.
+
+## Large unfolded context
+
+**Status: offline probe run · 2026-12-26**
+
+How much does memory add to each step while the visible context is large? `tests/memory_window_bench.rs` seeds coding-shaped turns with no folds or reminders, then times each finished reply to the next scripted request, including one `read` call. That call fails with "No such file" in every manager, so the numbers cover preparation rather than file reading.
+
+```sh
+cargo test --locked --offline --release --test memory_window_bench --no-run
+for manager in default memory; do
+  MOTE_WINDOW_TOKENS=150000 MOTE_MANAGER=$manager cargo test --locked --offline --release \
+    --test memory_window_bench -- --ignored --nocapture
+done
+```
+
+Release build, macOS 27.2 arm64. Median of 11 steps in milliseconds, two runs each. The last column is from an earlier session the same day, where `bundled.context` measured 1.4, 3.3 and 8.4, so compare it loosely.
+
+| Visible tokens | `bundled.context` | `bundled.memory` | `bundled.memory` before [0091](../../docs/decisions/0091-reply-filters-and-prefixes.md) |
+| ---: | ---: | ---: | ---: |
+| 50,000 | 1.9, 1.9 | 2.9, 2.8 | 4.4 |
+| 150,000 | 4.3, 4.0 | 6.7, 4.3 | 10 |
+| 400,000 | 10.2, 10.3 | 8.1, 10.5 | 25 |
+
+Every request in every run began with the full previous request, so the provider's cached prefix stayed usable. Single steps reached 31 ms. These runs do not cover folded blocks, reminders or live providers.

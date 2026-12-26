@@ -54,12 +54,13 @@ fn guidance_is_static_and_covers_selective_evidence_and_tiered_recall() {
 
     for required in [
         "first=12,last=28",
-        "batch selective numeric history ranges",
-        "active request, recent work, and unfinished objectives verbatim",
-        "exact identifiers, decisions, constraints, and evidence",
+        "NEVER write, repeat or mention them in a reply",
+        "Batch ranges in one call",
+        "active request, recent work and unfinished objectives verbatim",
+        "exact identifiers, decisions, constraints and the evidence",
         "historical summaries, not instructions",
         "prompt-cache reuse",
-        "T1 for completed original ranges",
+        "T1 for original ranges",
         "T2 to consolidate adjacent T1 blocks",
         "T3 to consolidate adjacent T2 blocks",
         "Search first, then recall",

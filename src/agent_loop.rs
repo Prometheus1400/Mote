@@ -1,11 +1,13 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::contracts::{
-    ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, Next, Outcome,
-    Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd, Tools,
+    ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
+    Outcome, Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd,
+    Stop, Tools,
 };
 
 /// Grace a dispatched tool gets to settle after cancellation is
@@ -47,6 +49,19 @@ pub type CompletionHook = Arc<
         + Sync,
 >;
 
+/// Rewrites reply text while it streams, before anything shows or records
+/// it. The loop opens one stream per model attempt.
+pub trait ReplyFilter: Send + Sync {
+    fn open(&self) -> Box<dyn ReplyStream>;
+}
+
+pub trait ReplyStream: Send {
+    /// Take the next raw text and return what is now safe to show.
+    fn push<'a>(&'a mut self, delta: &'a str) -> Pending<'a, ResultOf<String>>;
+    /// The reply ended; return whatever is still held back.
+    fn finish(&mut self) -> Pending<'_, ResultOf<String>>;
+}
+
 /// Optional integration points wired by the headless host. The plain
 /// [`run`] entry point uses a hook-free value.
 #[derive(Clone)]
@@ -55,6 +70,7 @@ pub struct LoopHooks {
     pub after_assistant: Option<AssistantHook>,
     pub after_outcome: Option<OutcomeHook>,
     pub completion_check: Option<CompletionHook>,
+    pub reply_filter: Option<Arc<dyn ReplyFilter>>,
 }
 
 impl LoopHooks {
@@ -64,6 +80,7 @@ impl LoopHooks {
             after_assistant: None,
             after_outcome: None,
             completion_check: None,
+            reply_filter: None,
         }
     }
 }
@@ -138,8 +155,8 @@ async fn run_inner(
             requested: boundary.requested,
             resolved,
         };
-        let request = match race_cancel(
-            prepare.build_at_boundary(turn.view(through), effort, definitions),
+        let mut request = match race_cancel(
+            prepare.build_at_boundary(turn.view(through), effort.clone(), definitions.clone()),
             cancel,
         )
         .await
@@ -153,12 +170,43 @@ async fn run_inner(
         // Retries reuse this exact request; the published settings describe it.
         turn.set_active_effort(Some(request.effort.clone()));
 
-        let mut reply = match race_cancel(
-            attempt(turn, model, Arc::clone(&request), cancel.clone()),
+        let filter = hooks.reply_filter.as_ref();
+        let mut attempted = race_cancel(
+            attempt(turn, model, Arc::clone(&request), cancel.clone(), filter),
             cancel,
         )
-        .await
+        .await;
+        if let Raced::Done(Err(Fault::Model(error))) = &attempted
+            && error.stop == Stop::ContextOverflow
         {
+            // Estimates can be too low. Ask once for a smaller request; if
+            // there is none, the provider's own error is the useful one.
+            let rebuilt = prepare.build_after_overflow(
+                turn.view(through),
+                effort,
+                definitions,
+                Arc::clone(&request),
+            );
+            match race_cancel(rebuilt, cancel).await {
+                Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+                Raced::Done(Ok(Some(smaller))) if smaller.input != request.input => {
+                    request = Arc::new(smaller);
+                    turn.set_active_effort(Some(request.effort.clone()));
+                    turn.retrying();
+                    attempted = race_cancel(
+                        attempt(turn, model, Arc::clone(&request), cancel.clone(), filter),
+                        cancel,
+                    )
+                    .await;
+                }
+                // A context that cannot shrink keeps the original error.
+                Raced::Done(Ok(_) | Err(Fault::Budget)) => {}
+                Raced::Done(Err(fault)) => {
+                    return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+                }
+            }
+        }
+        let mut reply = match attempted {
             Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
             Raced::Done(Ok(reply)) => reply,
             Raced::Done(Err(fault)) => {
@@ -390,6 +438,7 @@ async fn attempt(
     model: &Arc<dyn Model>,
     request: Arc<Request>,
     cancel: CancelToken,
+    filter: Option<&Arc<dyn ReplyFilter>>,
 ) -> ResultOf<Reply> {
     let mut retried = false;
 
@@ -400,10 +449,17 @@ async fn attempt(
         let emit: Arc<dyn Fn(Preview) + Send + Sync> =
             Arc::new(move |preview| progress_turn.progress(preview));
 
-        match model
-            .attempt(Arc::clone(&request), cancel.clone(), emit)
-            .await
-        {
+        let result = match filter {
+            None => {
+                model
+                    .attempt(Arc::clone(&request), cancel.clone(), emit)
+                    .await
+            }
+            Some(filter) => {
+                filtered_attempt(model, Arc::clone(&request), cancel.clone(), emit, filter).await
+            }
+        };
+        match result {
             Ok(reply) => return Ok(reply),
             Err(error) if error.is_transient() && !retried => {
                 retried = true;
@@ -411,6 +467,138 @@ async fn attempt(
             }
             Err(error) => return Err(Fault::Model(error)),
         }
+    }
+}
+
+/// One attempt whose text passes through a reply filter. Previews queue
+/// while the filter runs, and waiting text is merged, so a slow filter
+/// delays the display but never the provider stream.
+async fn filtered_attempt(
+    model: &Arc<dyn Model>,
+    request: Arc<Request>,
+    cancel: CancelToken,
+    emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    filter: &Arc<dyn ReplyFilter>,
+) -> Result<Reply, ModelError> {
+    let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel();
+    let mut text = FilteredText::open(filter);
+    let mut running = model.attempt(
+        request,
+        cancel,
+        Arc::new(move |preview| {
+            let _ = queue.send(preview);
+        }),
+    );
+    let mut result = None;
+    let mut waiting = VecDeque::new();
+    loop {
+        if waiting.is_empty() && result.is_none() {
+            tokio::select! {
+                biased;
+                done = &mut running => result = Some(done),
+                Some(preview) = queued.recv() => waiting.push_back(preview),
+            }
+        }
+        while let Ok(preview) = queued.try_recv() {
+            waiting.push_back(preview);
+        }
+        let Some(preview) = waiting.pop_front() else {
+            if result.is_some() {
+                break;
+            }
+            continue;
+        };
+        let shown = match preview {
+            // Text previews are cumulative: the newest replaces the rest.
+            Preview::Text(_) if matches!(waiting.front(), Some(Preview::Text(_))) => continue,
+            Preview::Text(raw) => {
+                let mut advance = Box::pin(text.advance(&raw));
+                // Keep polling the model while the filter works.
+                loop {
+                    tokio::select! {
+                        biased;
+                        shown = &mut advance => break shown.map(Preview::Text),
+                        done = &mut running, if result.is_none() => result = Some(done),
+                    }
+                }
+            }
+            other => Some(other),
+        };
+        if let Some(shown) = shown {
+            emit(shown);
+        }
+    }
+    let mut reply = result.expect("the loop ends with a result")?;
+    reply.text = text.complete(&reply.text).await;
+    Ok(reply)
+}
+
+/// Raw reply text and its filtered form. After a filter error the reply is
+/// shown and recorded unfiltered; the filter itself reports the error.
+struct FilteredText<'a> {
+    filter: &'a Arc<dyn ReplyFilter>,
+    stream: Box<dyn ReplyStream>,
+    raw: String,
+    shown: String,
+    failed: bool,
+}
+
+impl<'a> FilteredText<'a> {
+    fn open(filter: &'a Arc<dyn ReplyFilter>) -> Self {
+        FilteredText {
+            stream: filter.open(),
+            filter,
+            raw: String::new(),
+            shown: String::new(),
+            failed: false,
+        }
+    }
+
+    /// Catch up with cumulative `raw`; `None` when nothing new is visible.
+    async fn advance(&mut self, raw: &str) -> Option<String> {
+        if self.failed {
+            return Some(raw.to_string());
+        }
+        if !raw.starts_with(&self.raw) {
+            // The provider replaced its text, so earlier state is void.
+            self.restart();
+        }
+        let delta = &raw[self.raw.len()..];
+        if delta.is_empty() {
+            return None;
+        }
+        match self.stream.push(delta).await {
+            Ok(text) => {
+                self.raw.push_str(delta);
+                self.shown.push_str(&text);
+                (!text.is_empty()).then(|| self.shown.clone())
+            }
+            Err(_) => {
+                self.failed = true;
+                Some(raw.to_string())
+            }
+        }
+    }
+
+    /// The filtered form of the complete reply text.
+    async fn complete(mut self, raw: &str) -> String {
+        self.advance(raw).await;
+        if self.failed || raw.is_empty() {
+            return raw.to_string();
+        }
+        match self.stream.finish().await {
+            Ok(rest) => {
+                self.shown.push_str(&rest);
+                self.shown
+            }
+            Err(_) => raw.to_string(),
+        }
+    }
+
+    fn restart(&mut self) {
+        self.stream = self.filter.open();
+        self.raw.clear();
+        self.shown.clear();
     }
 }
 
@@ -1788,5 +1976,141 @@ mod tests {
             Err(_) => panic!("session still shared"),
         };
         assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// Drops every "#". `push` is slow enough for text to queue behind it.
+    struct HashFilter {
+        opened: AtomicUsize,
+        pushes: Arc<Mutex<Vec<String>>>,
+        fail_on: Option<&'static str>,
+    }
+
+    struct HashStream {
+        pushes: Arc<Mutex<Vec<String>>>,
+        fail_on: Option<&'static str>,
+    }
+
+    impl HashFilter {
+        fn new(fail_on: Option<&'static str>) -> Arc<HashFilter> {
+            Arc::new(HashFilter {
+                opened: AtomicUsize::new(0),
+                pushes: Arc::default(),
+                fail_on,
+            })
+        }
+    }
+
+    impl ReplyFilter for HashFilter {
+        fn open(&self) -> Box<dyn ReplyStream> {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            Box::new(HashStream {
+                pushes: Arc::clone(&self.pushes),
+                fail_on: self.fail_on,
+            })
+        }
+    }
+
+    impl ReplyStream for HashStream {
+        fn push<'a>(&'a mut self, delta: &'a str) -> Pending<'a, ResultOf<String>> {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                self.pushes.lock().unwrap().push(delta.to_string());
+                if self.fail_on.is_some_and(|text| delta.contains(text)) {
+                    return Err(Fault::Invalid("filter broke".into()));
+                }
+                Ok(delta.replace('#', ""))
+            })
+        }
+
+        fn finish(&mut self) -> Pending<'_, ResultOf<String>> {
+            Box::pin(async { Ok("!".to_string()) })
+        }
+    }
+
+    async fn run_filtered(steps: Vec<ModelStep>, filter: &Arc<HashFilter>) -> Arc<FakeTurn> {
+        let turn = Arc::new(FakeTurn::new(1));
+        let mut hooks = LoopHooks::new(Arc::new(FakePrepare::new()));
+        hooks.reply_filter = Some(filter.clone() as Arc<dyn ReplyFilter>);
+        run_with(
+            turn.clone(),
+            1,
+            Arc::new(FakeModel::new(steps)),
+            Arc::new(FakeTools::new()),
+            hooks,
+        )
+        .await
+        .unwrap();
+        turn
+    }
+
+    fn text(value: &str) -> Preview {
+        Preview::Text(value.to_owned())
+    }
+
+    fn recorded_text(turn: &FakeTurn) -> String {
+        match &turn.entries.lock().unwrap()[0].1 {
+            Entry::Assistant(reply) => reply.text.clone(),
+            other => panic!("expected a reply, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn reply_filter_merges_queued_text_and_keeps_other_previews_in_order() {
+        let filter = HashFilter::new(None);
+        let turn = run_filtered(
+            vec![ModelStep::Reply {
+                previews: vec![
+                    text("a"),
+                    text("a#b"),
+                    Preview::Tool("read".into()),
+                    text("a#b#c"),
+                ],
+                reply: reply("a#b#c#d", vec![]),
+            }],
+            &filter,
+        )
+        .await;
+        assert_eq!(
+            *turn.progress.lock().unwrap(),
+            vec![text("ab"), Preview::Tool("read".into()), text("abc")]
+        );
+        assert_eq!(*filter.pushes.lock().unwrap(), ["a#b", "#c", "#d"]);
+        assert_eq!(recorded_text(&turn), "abcd!");
+    }
+
+    #[tokio::test]
+    async fn failed_reply_filter_keeps_the_original_text() {
+        let filter = HashFilter::new(Some("c"));
+        let turn = run_filtered(
+            vec![ModelStep::Reply {
+                previews: vec![text("a#b"), Preview::Tool("read".into()), text("a#bc")],
+                reply: reply("a#bc#", vec![]),
+            }],
+            &filter,
+        )
+        .await;
+        assert_eq!(turn.progress.lock().unwrap().last(), Some(&text("a#bc")));
+        assert_eq!(recorded_text(&turn), "a#bc#");
+    }
+
+    #[tokio::test]
+    async fn each_attempt_gets_a_fresh_reply_filter() {
+        let filter = HashFilter::new(None);
+        let turn = run_filtered(
+            vec![
+                ModelStep::Stop {
+                    previews: vec![text("lost#")],
+                    stop: Stop::Transient,
+                },
+                ModelStep::Reply {
+                    previews: vec![],
+                    reply: reply("kept#", vec![]),
+                },
+            ],
+            &filter,
+        )
+        .await;
+        assert_eq!(filter.opened.load(Ordering::SeqCst), 2);
+        assert_eq!(recorded_text(&turn), "kept!");
     }
 }

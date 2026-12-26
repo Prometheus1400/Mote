@@ -458,6 +458,10 @@ pub struct CallbackFailure {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     History(Pos, Pos),
+    /// One accepted entry with request-only text placed before its own
+    /// text. The host never interprets the prefix, and history keeps the
+    /// original entry.
+    Prefixed(Pos, String),
     New(Message),
 }
 
@@ -810,8 +814,16 @@ impl From<MessageData> for Message {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemData {
-    History { first: Pos, last: Pos },
-    New { message: MessageData },
+    History {
+        first: Pos,
+        last: Pos,
+        /// Request-only text for a single-entry reference.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+    },
+    New {
+        message: MessageData,
+    },
 }
 
 impl From<&Item> for ItemData {
@@ -820,6 +832,12 @@ impl From<&Item> for ItemData {
             Item::History(first, last) => ItemData::History {
                 first: *first,
                 last: *last,
+                prefix: None,
+            },
+            Item::Prefixed(pos, prefix) => ItemData::History {
+                first: *pos,
+                last: *pos,
+                prefix: Some(prefix.clone()),
             },
             Item::New(message) => ItemData::New {
                 message: MessageData::from(message),
@@ -828,11 +846,25 @@ impl From<&Item> for ItemData {
     }
 }
 
-impl From<ItemData> for Item {
-    fn from(data: ItemData) -> Item {
+impl TryFrom<ItemData> for Item {
+    type Error = Fault;
+
+    fn try_from(data: ItemData) -> ResultOf<Item> {
         match data {
-            ItemData::History { first, last } => Item::History(first, last),
-            ItemData::New { message } => Item::New(message.into()),
+            ItemData::History {
+                first,
+                last,
+                prefix: None,
+            } => Ok(Item::History(first, last)),
+            ItemData::History {
+                first,
+                last,
+                prefix: Some(prefix),
+            } if first == last => Ok(Item::Prefixed(first, prefix)),
+            ItemData::History { first, last, .. } => Err(Fault::Invalid(format!(
+                "a history prefix needs a single entry, not {first}..={last}"
+            ))),
+            ItemData::New { message } => Ok(Item::New(message.into())),
         }
     }
 }
@@ -1268,6 +1300,19 @@ pub trait Prepare: Send + Sync {
             request.effort = boundary.resolved;
             Ok(request)
         })
+    }
+
+    /// Prepare a smaller replacement after the provider rejected `rejected`
+    /// as longer than its context. `None` means this preparation cannot
+    /// produce one, and the original failure stands.
+    fn build_after_overflow<'a>(
+        &'a self,
+        _view: Arc<dyn HistoryView>,
+        _boundary: EffortBoundary,
+        _tools: Vec<Definition>,
+        _rejected: Arc<Request>,
+    ) -> Pending<'a, ResultOf<Option<Request>>> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -1736,6 +1781,9 @@ pub struct PrepareContext {
     pub through: Pos,
     pub guidance: String,
     pub remaining_tokens: usize,
+    /// The provider rejected this step's previous request as too long.
+    /// `remaining_tokens` is already lowered below that request's size.
+    pub overflow: bool,
     pub estimator: Arc<dyn TokenEstimator>,
     pub tools: Vec<Definition>,
     pub direct_model: Arc<dyn DirectModel>,
@@ -2184,7 +2232,16 @@ mod tests {
     #[test]
     fn item_data_round_trip() {
         let items = vec![
-            ItemData::History { first: 1, last: 2 },
+            ItemData::History {
+                first: 1,
+                last: 2,
+                prefix: None,
+            },
+            ItemData::History {
+                first: 3,
+                last: 3,
+                prefix: Some("[3] ".into()),
+            },
             ItemData::New {
                 message: MessageData::Instruction {
                     text: "be brief".into(),
@@ -2192,9 +2249,19 @@ mod tests {
             },
         ];
         for data in &items {
-            let item: Item = data.clone().into();
+            let item = Item::try_from(data.clone()).unwrap();
             assert_eq!(ItemData::from(&item), *data);
         }
+    }
+
+    #[test]
+    fn history_prefix_needs_a_single_entry() {
+        let data = ItemData::History {
+            first: 1,
+            last: 2,
+            prefix: Some("[1] ".into()),
+        };
+        assert!(matches!(Item::try_from(data), Err(Fault::Invalid(_))));
     }
 
     #[tokio::test]

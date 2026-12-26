@@ -91,7 +91,11 @@ impl ManagerFixture {
             control_fixture.token_cost=1
             local mote={json={},tokens={},history={},model={}}
             mote.json.array=function() return {} end
-            mote.tokens.estimate_message=function(_) return control_fixture.token_cost end
+            mote.tokens.estimate_message=function(message)
+                local cost=control_fixture.token_cost
+                return type(cost)=='function' and cost(message) or cost
+            end
+            mote.tokens.estimate=function(_) return 0 end
             mote.history.bound=function() return #records end
             mote.history.latest=function(_,_) return control_fixture.policy_record end
             mote.history.read=function(first,last) local out={}; for i=first,last do if records[i] then out[#out+1]=records[i] end end; return out end
@@ -104,7 +108,9 @@ impl ManagerFixture {
             local blocks={set_budget=function() return true end,
                 view=function() return {records=records,blocks={},edges=edges} end,
                 candidates=function() return control_fixture.candidates end,
-                summary_message=function(block) return {kind='conversation',entry={kind='assistant',reply={text=block.summary,calls={}}}} end}
+                token_cost=function(record) return mote.tokens.estimate_message({kind='conversation',entry=record.entry}) end,
+                active_and_recent=function() return nil,{} end,
+                summary_message=function(block) return {kind='conversation',entry={kind='user',text=block.summary}} end}
             package.preload['bundled.memory.projection']=function() return assert(load(projection_source))() end
             package.preload['bundled.memory.policy']=function() return assert(load(policy_source))() end
             package.preload['bundled.memory.ledger']=function() return assert(load(ledger_source))() end
@@ -126,7 +132,7 @@ impl ManagerFixture {
     }
 
     fn context_window(&self, through: usize, remaining: i64, window: i64) -> Table {
-        self.lua.load(format!("return {{session_id='s1',generation=1,owner='bundled.memory',through={through},guidance='Stable guidance prefix',remaining_tokens={remaining},tools={{{{name='compress'}},{{name='decompress'}},{{name='search_context'}}}},model={{model='test-model',connection='test-connection',limits={{window={window},reserve=0,framing=0}}}}}}"))
+        self.lua.load(format!("return {{session_id='s1',generation=1,owner='bundled.memory',through={through},guidance='Stable guidance prefix',remaining_tokens={remaining},tools={{{{name='memory_compress'}},{{name='memory_recall'}},{{name='memory_search'}}}},model={{model='test-model',connection='test-connection',limits={{window={window},reserve=0,framing=0}}}}}}"))
             .eval().unwrap()
     }
 
@@ -135,12 +141,18 @@ impl ManagerFixture {
             .sequence_values::<Table>()
             .map(|item| {
                 let item = item.unwrap();
-                assert_eq!(item.get::<String>("kind").unwrap(), "new");
-                let msg: Table = item.get("message").unwrap();
-                if msg.get::<String>("kind").unwrap() == "instruction" {
-                    return Message::Instruction(msg.get("text").unwrap());
-                }
-                let entry: Table = msg.get("entry").unwrap();
+                // Resolve references the way the host does, without the tag.
+                let entry: Table = if item.get::<String>("kind").unwrap() == "history" {
+                    let records: Table = self.control.get("records").unwrap();
+                    let record: Table = records.get(item.get::<i64>("first").unwrap()).unwrap();
+                    record.get("entry").unwrap()
+                } else {
+                    let msg: Table = item.get("message").unwrap();
+                    if msg.get::<String>("kind").unwrap() == "instruction" {
+                        return Message::Instruction(msg.get("text").unwrap());
+                    }
+                    msg.get("entry").unwrap()
+                };
                 match entry.get::<String>("kind").unwrap().as_str() {
                     "user" => Message::Conversation(Entry::User(entry.get("text").unwrap())),
                     "assistant" => {
@@ -378,12 +390,27 @@ fn no_room_omits_only_nudge_and_suppression_does_not_disable_budget_recovery() {
     ));
 
     let recovery = ManagerFixture::with_muted(10, true);
-    let items: Table = recovery.select.call(recovery.context(11, 10)).unwrap();
-    assert_eq!(no_room.model_calls.get::<i64>("count").unwrap(), 0);
-    assert_eq!(recovery.model_calls.get::<i64>("count").unwrap(), 1);
+    recovery.append(
+        "control_fixture.records[1].entry.outcome.content=string.rep('large evidence ',1000)
+         control_fixture.token_cost=function(message)
+            local outcome=message.entry and message.entry.outcome
+            return outcome and math.max(1,#outcome.content//4) or 1
+         end",
+    );
+    let items: Table = recovery
+        .select
+        .call(recovery.context_window(11, 1200, 2000))
+        .unwrap();
+    assert_eq!(
+        recovery.model_calls.get::<i64>("count").unwrap(),
+        0,
+        "budget recovery never asks a model for a summary"
+    );
+    let shortened = recovery.messages(items.clone());
     assert!(
-        items.raw_len() < 11,
-        "recovery projection is strictly smaller than original"
+        matches!(&shortened[1], Message::Conversation(Entry::Tool(o))
+            if o.content.contains("[truncated for context space") && o.content.len() < 5_000),
+        "the old large tool result is shortened"
     );
     assert!(!recovery.messages(items).iter().any(
         |m| matches!(m,Message::Conversation(Entry::User(t)) if t.starts_with("Memory suggestion"))
@@ -401,7 +428,7 @@ fn successful_fold_evidence_retires_breaker_and_uses_post_fold_usage_once() {
     fx.append(r#"
         local r=control_fixture.records
         local pos=#r+1
-        r[pos]={pos=pos,entry={kind='assistant',reply={text='',metadata={connection='test-connection',model='test-model'},usage={input_tokens=usage_input,cached_tokens=20,output_tokens=10},calls={{id='f1',name='compress',args='{}'},{id='f2',name='compress',args='{}'},{id='f3',name='compress',args='{}'}}}}}
+        r[pos]={pos=pos,entry={kind='assistant',reply={text='',metadata={connection='test-connection',model='test-model'},usage={input_tokens=usage_input,cached_tokens=20,output_tokens=10},calls={{id='f1',name='memory_compress',args='{}'},{id='f2',name='memory_compress',args='{}'},{id='f3',name='memory_compress',args='{}'}}}}}
         for _,id in ipairs({'f1','f2','f3'}) do local p=#r+1; r[p]={pos=p,entry={kind='tool',outcome={id=id,status='succeeded',content='Compression failed: rejected'}}} end
     "#);
     let failed: Table = fx
@@ -423,7 +450,7 @@ fn successful_fold_evidence_retires_breaker_and_uses_post_fold_usage_once() {
     ));
 
     let callback: Function = runtime.get("record_fold").unwrap();
-    fx.append("local r=control_fixture.records; local p=#r+1; r[p]={pos=p,entry={kind='assistant',reply={text='',metadata={connection='test-connection',model='test-model'},usage={input_tokens=usage_input,cached_tokens=50,output_tokens=10},calls={{id='fold-1',name='compress',args='{}'}}}}}");
+    fx.append("local r=control_fixture.records; local p=#r+1; r[p]={pos=p,entry={kind='assistant',reply={text='',metadata={connection='test-connection',model='test-model'},usage={input_tokens=usage_input,cached_tokens=50,output_tokens=10},calls={{id='fold-1',name='memory_compress',args='{}'}}}}}");
     let call: Table = fx.lua.load("return {id='fold-1'}").eval().unwrap();
     let result: Table = fx
         .lua
@@ -479,7 +506,7 @@ fn route_scale_resets_stamps_when_history_event_cursor_matches_through() {
     fx.append(r#"
         local r=control_fixture.records
         local a=#r+1
-        r[a]={pos=a,entry={kind='assistant',reply={text='',calls={{id='old-failure',name='compress',args='{}'}},metadata={connection='old-connection',model='old-model'},usage={input_tokens=150,cached_tokens=20,output_tokens=10}}}}
+        r[a]={pos=a,entry={kind='assistant',reply={text='',calls={{id='old-failure',name='memory_compress',args='{}'}},metadata={connection='old-connection',model='old-model'},usage={input_tokens=150,cached_tokens=20,output_tokens=10}}}}
         local t=#r+1
         r[t]={pos=t,entry={kind='tool',outcome={id='old-failure',status='failed',content='Compression failed: rejected'}}}
         local p=#r+1
@@ -622,7 +649,7 @@ fn metadata_less_accepted_reply_counts_ignored_once_without_meter_calibration() 
 }
 
 #[test]
-fn historical_summary_between_users_remains_assistant_on_provider_wires() {
+fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     let summary = "Historical summary: the user is investigating memory wire format.";
     let input = vec![
         Message::Conversation(Entry::User("first user entry".into())),

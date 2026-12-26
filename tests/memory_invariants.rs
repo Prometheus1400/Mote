@@ -44,6 +44,13 @@ fn fixture() -> (Lua, Table, Table, Table) {
             .unwrap(),
         )
         .unwrap();
+    tokens
+        .set(
+            "estimate",
+            lua.create_function(|_, text: String| Ok(text.len().div_ceil(4)))
+                .unwrap(),
+        )
+        .unwrap();
     mote.set("tokens", tokens).unwrap();
     let history = lua.create_table().unwrap();
     history
@@ -148,7 +155,14 @@ fn fixture() -> (Lua, Table, Table, Table) {
     mote.set("history", history.clone()).unwrap();
     let factory: mlua::Function = lua.load(BLOCKS).eval().unwrap();
     let opts = lua.create_table().unwrap();
-    opts.set("preserve_recent_tokens", 0).unwrap();
+    for name in [
+        "preserve_recent_messages",
+        "preserve_recent_tokens",
+        "min_range_chars",
+        "min_summary_chars",
+    ] {
+        opts.set(name, 0).unwrap();
+    }
     let blocks: Table = factory.call((mote.clone(), opts)).unwrap();
     (lua, mote, blocks, history)
 }
@@ -182,15 +196,22 @@ fn b01_projection_keeps_numeric_positions_and_does_not_mutate_sources() {
         block_message
             .get::<Table>("entry")
             .unwrap()
-            .get::<Table>("reply")
-            .unwrap()
             .get::<String>("text")
             .unwrap()
-            .contains("first=42 last=58 depth=1")
+            .starts_with(
+                "<mem tokens=\"100\" type=\"block\" range=\"42-58\" depth=\"1\">b3</mem>\n"
+            )
     );
     assert_eq!(refs.get::<Table>(2).unwrap().get::<i64>("pos").unwrap(), 42);
     assert_eq!(refs.get::<Table>(3).unwrap().get::<i64>("pos").unwrap(), 59);
-    assert!(!refs.get::<Table>(3).unwrap().get::<bool>("tagged").unwrap());
+    assert!(refs.get::<Table>(3).unwrap().get::<bool>("tagged").unwrap());
+    let user: Table = items.get(2).unwrap();
+    assert_eq!(user.get::<String>("kind").unwrap(), "history");
+    assert_eq!(user.get::<i64>("first").unwrap(), 42);
+    assert_eq!(
+        user.get::<String>("prefix").unwrap(),
+        "<mem tokens=\"100\" type=\"user\">42</mem>\n"
+    );
     assert_eq!(
         before,
         lua.load("return tostring(...)")
@@ -580,7 +601,7 @@ fn successful_compression_returns_savings_and_notifies_optional_runtime_only_aft
             runtime,
         ))
         .unwrap();
-    let execute: mlua::Function = registry.get("compress").unwrap();
+    let execute: mlua::Function = registry.get("memory_compress").unwrap();
     let bad: Table = lua
         .load("return {args={ranges={{first=1,last=5,topic='bad',summary='bad'}}}}")
         .eval()
@@ -648,7 +669,7 @@ fn rejected_compression_shows_bounded_fresh_alternatives_without_side_effects() 
     setup
         .call::<()>((mote, lua.create_table().unwrap(), blocks, runtime))
         .unwrap();
-    let compress: mlua::Function = registry.get("compress").unwrap();
+    let compress: mlua::Function = registry.get("memory_compress").unwrap();
     let call: Table = lua
         .load("return {args={ranges={{first=99,last=100,topic='stale',summary='stale'}}}}")
         .eval()
@@ -722,7 +743,7 @@ fn recall_preserves_multiline_code_and_bounds_pages() {
     let opts = lua.create_table().unwrap();
     opts.set("recall_max_bytes", 512).unwrap();
     setup.call::<()>((mote.clone(), opts, blocks)).unwrap();
-    let decompress: mlua::Function = tool_registry.get("decompress").unwrap();
+    let decompress: mlua::Function = tool_registry.get("memory_recall").unwrap();
     let default_recall: String = decompress
         .call(
             lua.load("return {args={block_id='b1'}}")
@@ -778,7 +799,7 @@ fn recall_preserves_multiline_code_and_bounds_pages() {
     let huge_roots = lua.create_table().unwrap();
     huge_roots.set(1, huge).unwrap();
     status_handle.set("blocks", huge_roots).unwrap();
-    let search: mlua::Function = tool_registry.get("search_context").unwrap();
+    let search: mlua::Function = tool_registry.get("memory_search").unwrap();
     let result: String = search
         .call(
             lua.load("return {args={query='never-matches'}}")
@@ -789,5 +810,42 @@ fn recall_preserves_multiline_code_and_bounds_pages() {
     assert!(
         result.contains("INCOMPLETE: search cap reached; continue with first=2001"),
         "{result}"
+    );
+}
+
+#[test]
+fn default_limits_protect_recent_messages_and_reject_small_folds() {
+    let (lua, mote, _blocks, _history) = fixture();
+    let factory: mlua::Function = lua.load(BLOCKS).eval().unwrap();
+    let blocks = |opts: &str| -> Table {
+        let opts: Table = lua.load(format!("return {opts}")).eval().unwrap();
+        factory.call((mote.clone(), opts)).unwrap()
+    };
+    let rejection = |blocks: &Table, last: usize, summary: String| -> String {
+        let args: Table = lua
+            .load(format!(
+                "return {{ranges={{{{first=2,last={last},topic='t',summary='{summary}'}}}}}}"
+            ))
+            .eval()
+            .unwrap();
+        let compress: mlua::Function = blocks.get("compress").unwrap();
+        let (result, error): (mlua::Value, Option<String>) = compress.call(args).unwrap();
+        assert!(result.is_nil());
+        error.unwrap()
+    };
+    let enough = "key fact ".repeat(8);
+    let recent = blocks("{preserve_recent_tokens=0}");
+    assert_eq!(
+        rejection(&recent, 4, enough.clone()),
+        "range touches protected recent work",
+        "positions 4 to 6 are the last three messages"
+    );
+    assert!(rejection(&recent, 3, enough.clone()).starts_with("ranges too small"));
+    assert!(rejection(&recent, 3, "short".into()).starts_with("summary too short"));
+    assert!(rejection(&recent, 3, "x".repeat(20_001)).starts_with("summary too long"));
+    let tokens = blocks("{preserve_recent_messages=0,preserve_recent_tokens=150}");
+    assert_eq!(
+        rejection(&tokens, 4, enough),
+        "range touches protected recent work"
     );
 }

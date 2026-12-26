@@ -44,12 +44,12 @@ impl Model for ScriptedModel {
         let calls = match index {
             3 => vec![Call {
                 id: "search-1".into(),
-                name: "search_context".into(),
+                name: "memory_search".into(),
                 args: r#"{"query":"refresh_token","limit":1}"#.into(),
             }],
             5 => vec![Call {
                 id: "recall-1".into(),
-                name: "decompress".into(),
+                name: "memory_recall".into(),
                 args: r#"{"block_id":"b1","first":1,"last":1,"page_size":1}"#.into(),
             }],
             _ => vec![],
@@ -186,7 +186,7 @@ async fn benchmark_memory_resume_sizes() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let init = work.join("init.lua");
-    std::fs::write(&init, "return {{name='bundled.memory',opts={preserve_recent_tokens=0}},{name='bundled.store',opts={backend='sqlite'}}}\n").unwrap();
+    std::fs::write(&init, "return {{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},{name='bundled.store',opts={backend='sqlite'}}}\n").unwrap();
     let model = Arc::new(ScriptedModel {
         turn_started: Mutex::new(None),
         attempt_ns: Mutex::new(vec![]),
@@ -220,7 +220,7 @@ async fn benchmark_memory_resume_sizes() {
         .await
         .expect("scripted cold request");
     let cold_req = model.requests.lock().unwrap()[0].clone();
-    assert!(cold_req.iter().any(|m| matches!(m, Message::Conversation(Entry::Assistant(reply)) if reply.text.contains("A bounded fixture summary"))), "actual request omitted assistant checkpoint summary");
+    assert!(cold_req.iter().any(|m| matches!(m, Message::Conversation(Entry::User(text)) if text.contains("A bounded fixture summary"))), "actual request omitted checkpoint summary");
     assert!(!cold_req.iter().any(|m| matches!(m, Message::Conversation(Entry::User(s)) if s.contains("refresh_token evidence"))), "folded archive text leaked into request");
     let cold_to_attempt_ns = model.attempt_ns.lock().unwrap()[0];
 

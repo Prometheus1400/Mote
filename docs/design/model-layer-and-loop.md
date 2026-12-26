@@ -56,7 +56,9 @@ The active conversation model is the default. An extension can name another conf
 
 For example, the context manager can summarize older entries with a cheaper model while the loop waits. The next edit still uses the conversation model. The summary request bypasses the usual prompt builder, context preparation, tool dispatch and completion checks. The manager saves a summary only after success. A failure, cancellation or truncated reply leaves the previous context intact.
 
-The [bounded retry policy](../decisions/0037-bounded-model-retries.md) belongs to the loop. A truncation or context overflow returns a specific error, dispatches no tools, and does not retry the same oversized request.
+The [bounded retry policy](../decisions/0037-bounded-model-retries.md) belongs to the loop. A truncation or context overflow returns a specific error, dispatches no tools, and does not retry the same oversized request. After an overflow the loop [prepares one smaller request](../decisions/0092-overflow-retry.md).
+
+Reply text passes through any [registered reply filters](../decisions/0091-reply-filters-and-prefixes.md) before it is shown or saved.
 
 ### What the loop sees
 

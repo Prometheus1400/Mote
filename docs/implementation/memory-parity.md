@@ -1,12 +1,12 @@
 # Phase 10 · Match Billion Context’s working-memory behavior
 
-**Accepted-scope parity implemented · Offline verified · 2026-12-25** · [Phase 10 baseline and remaining checks](reversible-memory.md) · [Source trace](../research/references/context-reuse.md#what-triggers-a-reminder-in-pi) · [Orchestration rules](../implementation-plan.md#how-the-orchestrator-runs-a-batch)
+**Default behavior matched except reminder echoes · Offline verified · 2026-12-26** · [Phase 10 baseline and remaining checks](reversible-memory.md) · [Source trace](../research/references/context-reuse.md#what-triggers-a-reminder-in-pi) · [Orchestration rules](../implementation-plan.md#how-the-orchestrator-runs-a-batch)
 
 The [verification record](memory-parity-runbook.md#completion-record) lists matched behavior, adaptations and remaining gaps. The [dispatch runbook](memory-parity-runbook.md) retains bounded assignments and gates; the [Lua contracts and algorithms](memory-parity-contracts.md) and [offline acceptance vectors](memory-parity-cases.md) define the implementation.
 
 The opt-in manager gives the model stable references to finished work, recommends useful folds, and preserves exact evidence for later recall. Its policy also decides when to leave the conversation alone. Long-session performance remains a separate validation target.
 
-Match the behavior of `billion-context@0.1.219` by default. For each row below, record an offline fixture and either **matched**, **adapted** with a reason, or **open**. A similar tool name or a passing storage test does not close a row. Keep `bundled.memory` opt-in. Do not port a proxy, add a second agent loop or change the default manager. **Approved scope:** use existing public host APIs; automatic terminal nudge echoes and forwarding provider overflow into the next preparation remain open.
+Match the behavior of `billion-context@0.1.219` by default. For each row below, record an offline fixture and either **matched**, **adapted** with a reason, or **open**. A similar tool name or a passing storage test does not close a row. Keep `bundled.memory` opt-in. Do not port a proxy, add a second agent loop or change the default manager. **Scope:** the first pass used existing public host APIs. The [follow-up](memory-parity-runbook.md#follow-up--2026-12-26) added [reply filters](../decisions/0091-reply-filters-and-prefixes.md) and [overflow retry](../decisions/0092-overflow-retry.md); automatic terminal nudge echoes remain open.
 
 ## Parity scope
 
@@ -20,7 +20,7 @@ Match the behavior of `billion-context@0.1.219` by default. For each row below, 
 | Delivery | `manager.lua` appends an instruction; adapters collect instructions into system text | Send a request-only user reminder at the tail. Leave standing instructions and historical messages stable. | F |
 | Tiers | Nested checkpoints and exact-range revisions exist | Select profitable T2/T3 targets, retain ancestry and prevent useless top-tier rewrites. | B, D |
 | Recovery | Above 85% the manager tries a direct summary if a cutoff exists | Bound budget-triggered recovery independently of advisory suppression. Provider-overflow forwarding is open under the approved narrow scope. | F |
-| Diagnostics | `acp_status` and `/memory` show blocks, budget and ranges | Explain the prepared decision, including suppression. Automatic terminal echoes are open under the approved narrow scope. | F, G |
+| Diagnostics | `memory_status` and `/memory` show blocks, budget and ranges | Explain the prepared decision, including suppression. Automatic terminal echoes are open under the approved narrow scope. | F, G |
 | Cache costs | Latest available input and cached counts | Reconcile session usage with folds, including unknowns, repayment and estimated break-even. | E, G |
 | Recall | Bounded search and paged recall already keep blocks folded | Prove exact, prefix-preserving recovery after tier changes, restart and fork. | H |
 

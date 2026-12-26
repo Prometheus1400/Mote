@@ -158,4 +158,22 @@ Results distinguish matched fixture behavior from Mote-specific adaptations. The
 | Inspection and cache commands | G · `M/tools.lua`, `M/presentation.lua` | G01 | Adapted to tool/command output: `memory_status` 6 passed, including `g01_every_status_collection_is_paged_and_large_cache_reports_are_capped` and `g01_protected_reasons_and_topic_previews_are_bounded`. |
 | Exact recall, resume, fork and opt-out | H · `tests/reversible_memory.rs`, `M/init.lua` | H01–H02, [combined gate](memory-parity.md#exit-and-rollback) | Matched offline: `reversible_memory` 5 passed, covering exact evidence, both stores, reload/fork, durable accounting, opt-out, manual compact and failed emergency summaries. Status/cache commands leave history unchanged. |
 | Automatic terminal echoes | Host/UI | Public notification surface | Open by accepted scope; status supplies diagnostics. |
-| Provider-reported overflow forwarding | Host/loop | Typed notification into preparation | Open by accepted scope; current recovery is budget-triggered. |
+| Provider-reported overflow forwarding | Host/loop | Typed notification into preparation | Implemented in the [follow-up](#follow-up--2026-12-26). |
+
+### Follow-up · 2026-12-26
+
+Copied position tags appeared in replies. Checking that against the installed `billion-context@0.1.219` source found more differences. These rows replace the matching rows above. The evidence is source reading and offline fixtures, not a live side-by-side run.
+
+| Behavior | Upstream | Mote now | Result |
+| --- | --- | --- | --- |
+| Tags | `<acp tokens type>m00175</acp>` on text and, on its OpenAI path, tool results | `<mem tokens type>175</mem>` on both, for every provider | Adapted: own name and numeric positions |
+| Copied tags | Never-echo instruction and streaming filter, including misspellings | The same, through [`register_reply_filter`](../decisions/0091-reply-filters-and-prefixes.md) | Matched for the shapes in `memory_echo` |
+| Limits | 3 recent messages, 5,000 recent tokens, 5,000 characters per call, 50–20,000 per summary | The same defaults, all configurable | Matched |
+| Summary placement | In-place system message | In-place user message | Adapted: adapters move instructions out of place |
+| Accepted fold calls | Summary clipped to 200 characters | Clipped to 200 bytes | Matched |
+| 95% pressure | Shorten large tool results, then texts; no model call | The same, also when a request does not fit | Matched; recent messages are shortened only when nothing else fits |
+| Provider overflow | Detects it and has recovery paths | [One smaller retry](../decisions/0092-overflow-retry.md) | Adapted |
+| Tool names | `compress`, `decompress`, `search_context`, `acp_status`, `acp_cache` | `memory_compress`, `memory_recall`, `memory_search`, `memory_status`, `memory_cache` | Renamed, no aliases |
+| Terminal reminder echoes | Yes | Status only | Open |
+
+Upstream features that are off by default (external summaries, absorb, retire/restore/rewrite, saved rules) and its proxy and subagents are out of scope.

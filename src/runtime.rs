@@ -39,6 +39,7 @@ pub enum CallbackKind {
     ContextCompact,
     Tool,
     CompletionCheck,
+    ReplyFilter,
     Event,
     StoreList,
     StoreCreate,

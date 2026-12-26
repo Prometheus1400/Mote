@@ -142,6 +142,13 @@ pub struct ToolFilterRef {
     pub export: String,
 }
 
+/// One `mote.register_reply_filter` registration, in load order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplyFilterRef {
+    pub owner: String,
+    pub export: String,
+}
+
 /// Schema recorded for a tool registered through `mote.register_tool`.
 /// `schema` is JSON text (`"{}"` when the plugin supplied none).
 /// `availability` defaults to [`Availability::Everywhere`].
@@ -181,6 +188,7 @@ pub struct Loaded {
     owners: Vec<String>,
     tool_checks: Vec<ToolCheckRef>,
     tool_filters: Vec<ToolFilterRef>,
+    reply_filters: Vec<ReplyFilterRef>,
     tool_defs: Vec<ToolDef>,
     shared: Arc<Shared>,
     _handle_guard: Arc<HostHandle>,
@@ -240,6 +248,12 @@ impl Loaded {
     /// not subject to role selection.
     pub fn tool_filters(&self) -> &[ToolFilterRef] {
         &self.tool_filters
+    }
+
+    /// Every registered reply filter, in load order. Each sees the text the
+    /// one before it released.
+    pub fn reply_filters(&self) -> &[ReplyFilterRef] {
+        &self.reply_filters
     }
 
     /// Schemas recorded by `mote.register_tool` at load.
@@ -957,6 +971,7 @@ struct PendingRegs {
     contributions: Vec<(String, Value)>,
     tool_checks: Vec<(String, Value)>,
     tool_filters: Vec<Value>,
+    reply_filters: Vec<Value>,
     tool_defs: Vec<(String, String, Availability)>,
     tool_detail_defaults: Vec<(String, Value, UiRank)>,
     tool_displays: Vec<(String, ToolDisplay, bool, UiRank)>,
@@ -1017,7 +1032,7 @@ struct Looks {
 
 /// `mote` functions that register something other than UI, which
 /// `mote.ui.set_look` refuses, as `(subtable, name)`.
-const NOT_IN_A_LOOK: [(&str, &str); 19] = [
+const NOT_IN_A_LOOK: [(&str, &str); 20] = [
     ("", "on"),
     ("", "register_export"),
     ("", "register_check"),
@@ -1029,6 +1044,7 @@ const NOT_IN_A_LOOK: [(&str, &str); 19] = [
     ("", "register_store"),
     ("", "register_prompt_builder"),
     ("", "register_prompt_contributor"),
+    ("", "register_reply_filter"),
     ("", "register_theme"),
     ("", "register_action"),
     ("", "register_editor"),
@@ -1448,6 +1464,7 @@ struct Shared {
     committed_owners: Mutex<BTreeSet<String>>,
     tool_checks: Mutex<Vec<ToolCheckRef>>,
     tool_filters: Mutex<Vec<ToolFilterRef>>,
+    reply_filters: Mutex<Vec<ReplyFilterRef>>,
     tool_defs: Mutex<Vec<ToolDef>>,
     tool_detail_defaults: Mutex<Vec<ToolDetailDefault>>,
     tool_displays: Mutex<Vec<ToolDisplayEntry>>,
@@ -1509,6 +1526,7 @@ impl Shared {
             committed_owners: Mutex::new(BTreeSet::new()),
             tool_checks: Mutex::new(Vec::new()),
             tool_filters: Mutex::new(Vec::new()),
+            reply_filters: Mutex::new(Vec::new()),
             tool_defs: Mutex::new(Vec::new()),
             tool_detail_defaults: Mutex::new(Vec::new()),
             tool_displays: Mutex::new(Vec::new()),
@@ -1607,6 +1625,14 @@ impl Shared {
             let export = format!("tool-filter:{}", self.next_id());
             self.insert_function(owner, &export, value);
             self.tool_filters.lock().unwrap().push(ToolFilterRef {
+                owner: owner.to_string(),
+                export,
+            });
+        }
+        for value in pending.reply_filters {
+            let export = format!("reply-filter:{}", self.next_id());
+            self.insert_function(owner, &export, value);
+            self.reply_filters.lock().unwrap().push(ReplyFilterRef {
                 owner: owner.to_string(),
                 export,
             });
@@ -2305,6 +2331,23 @@ impl PluginCtx {
                     &self.owner,
                     PendingRegs {
                         tool_filters: vec![value],
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_reply_filter(&self, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.reply_filters.push(value),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        reply_filters: vec![value],
                         ..PendingRegs::default()
                     },
                 );
@@ -3364,6 +3407,38 @@ fn make_mote_table(
             "register_tool_filter",
             lua.create_function(move |_lua, func: Function| {
                 c.add_tool_filter(Value::Function(func));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_reply_filter",
+            lua.create_function(move |lua, factory: Function| {
+                // Only the newest reply is live. A new id means the last one
+                // ended or was abandoned, so its filter state is dropped.
+                let dispatch: Function = lua
+                    .load(
+                        r#"local factory = ...
+local current, stream
+return function(op, id, text)
+    if id ~= current then
+        current, stream = nil, factory()
+        if type(stream) ~= "table" or type(stream.push) ~= "function" or type(stream.flush) ~= "function" then
+            error("a reply filter factory must return push and flush functions")
+        end
+        current = id
+    end
+    if op == "push" then return stream.push(text) end
+    local rest = stream.flush()
+    current, stream = nil, nil
+    return rest
+end"#,
+                    )
+                    .set_name("reply-filter")
+                    .call(factory)?;
+                c.add_reply_filter(Value::Function(dispatch));
                 Ok(())
             })?,
         )?;
@@ -6108,6 +6183,7 @@ async fn load_inner(
 
     let tool_checks = shared.tool_checks.lock().unwrap().clone();
     let tool_filters = shared.tool_filters.lock().unwrap().clone();
+    let reply_filters = shared.reply_filters.lock().unwrap().clone();
     let tool_defs = shared.tool_defs.lock().unwrap().clone();
 
     let owner = LuaHostOwner::with_shared(lua, shared.clone());
@@ -6131,6 +6207,7 @@ async fn load_inner(
         owners,
         tool_checks,
         tool_filters,
+        reply_filters,
         tool_defs,
         shared,
         _handle_guard: handle_guard,
@@ -6188,7 +6265,8 @@ mote.register_export("api_probe", {
            and has(mote.register_autocomplete_contributor)
            and has(mote.register_autocomplete_filter)
            and has(mote.register_autocomplete_ranker)
-           and has(mote.register_tool_filter) and has(mote.register_prompt_contributor)
+           and has(mote.register_tool_filter) and has(mote.register_reply_filter)
+           and has(mote.register_prompt_contributor)
            and has(mote.register_prompt_builder)
            and mote.record_extension == nil and mote.request_refresh == nil
            and mote.array == nil and mote.estimate == nil

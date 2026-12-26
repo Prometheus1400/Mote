@@ -198,9 +198,9 @@ function M.render(decision_value, candidates)
 	local example = targets[1]
 	if example then
 		local block_id = example.block_id and string.format(',"block_id":"%s"', tostring(example.block_id)) or ""
-		lines[#lines + 1] = string.format('Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"working-memory","summary":"Concise factual historical summary."%s}]}', example.first, example.last, block_id)
+		lines[#lines + 1] = string.format('Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"working-memory","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}', example.first, example.last, block_id)
 	end
-	lines[#lines + 1] = "Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; search_context before decompressing exact evidence."
+	lines[#lines + 1] = "Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use memory_search before memory_recall."
 	if decision_value.rescue then
 		if decision_value.short_rescue then
 			lines[#lines + 1] = "One attempt: compress only the exact range(s) above. Stop on failure; do not retry."

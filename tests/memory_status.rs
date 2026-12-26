@@ -35,6 +35,12 @@ fn fixture() -> (Lua, Table, Table, Table, Table) {
             lua.create_function(|_, _: Table| Ok(10)).unwrap(),
         )
         .unwrap();
+    tokens
+        .set(
+            "estimate",
+            lua.create_function(|_, _: String| Ok(1)).unwrap(),
+        )
+        .unwrap();
     mote.set("tokens", tokens).unwrap();
     let history = lua.create_table().unwrap();
     history
@@ -102,9 +108,23 @@ fn fixture() -> (Lua, Table, Table, Table, Table) {
                 .unwrap(),
         )
         .unwrap();
-    blocks.set("summary_message", lua.create_function(|lua, _block: Table| {
-        Ok(lua.load("return {kind='conversation',entry={kind='assistant',reply={text='summary',calls={}}}}").eval::<Table>()?)
-    }).unwrap()).unwrap();
+    blocks
+        .set(
+            "token_cost",
+            lua.create_function(|_, _record: Table| Ok(1)).unwrap(),
+        )
+        .unwrap();
+    blocks
+        .set(
+            "summary_message",
+            lua.create_function(|lua, _block: Table| {
+                Ok(lua
+                    .load("return {kind='conversation',entry={kind='user',text='summary'}}")
+                    .eval::<Table>()?)
+            })
+            .unwrap(),
+        )
+        .unwrap();
     blocks
         .set(
             "load",
@@ -147,7 +167,7 @@ fn g01_status_pages_ranges_and_shows_snapshot_refs_and_current_candidates() {
     let result = invoke(
         &lua,
         &registry,
-        "acp_status",
+        "memory_status",
         "{scope='uncompressed',view='ranges',first=1,limit=1}",
     );
     assert!(
@@ -159,7 +179,7 @@ fn g01_status_pages_ranges_and_shows_snapshot_refs_and_current_candidates() {
     let structured = invoke(
         &lua,
         &registry,
-        "acp_status",
+        "memory_status",
         "{scope='uncompressed',view='ranges',limit=20}",
     );
     assert!(
@@ -175,11 +195,11 @@ fn g01_status_pages_ranges_and_shows_snapshot_refs_and_current_candidates() {
     let messages = invoke(
         &lua,
         &registry,
-        "acp_status",
+        "memory_status",
         "{scope='uncompressed',view='messages'}",
     );
     assert!(messages.contains("position 9 (tool): json-only evidence"));
-    let execute: mlua::Function = registry.get("acp_status").unwrap();
+    let execute: mlua::Function = registry.get("memory_status").unwrap();
     let mismatched: Table = lua
         .load("return {session_id='other',args={}}")
         .eval()
@@ -192,7 +212,7 @@ fn g01_status_pages_ranges_and_shows_snapshot_refs_and_current_candidates() {
 fn g01_stale_snapshot_is_hidden_but_current_status_still_renders() {
     let (lua, registry, _, _, _) = fixture();
     // A session mismatch hides historical diagnostics without hiding fresh status.
-    let execute: mlua::Function = registry.get("acp_status").unwrap();
+    let execute: mlua::Function = registry.get("memory_status").unwrap();
     let stale_context: Table = lua
         .load("return {session_id='other',args={}}")
         .eval()
@@ -200,8 +220,8 @@ fn g01_stale_snapshot_is_hidden_but_current_status_still_renders() {
     let rendered: String = execute.call(stale_context).unwrap();
     assert!(rendered.contains("Decision: unavailable"));
     assert!(rendered.contains("Current alternatives (first=1 limit=20 total=1):"));
-    let a = invoke(&lua, &registry, "acp_status", "{}");
-    let b = invoke(&lua, &registry, "acp_status", "{}");
+    let a = invoke(&lua, &registry, "memory_status", "{}");
+    let b = invoke(&lua, &registry, "memory_status", "{}");
     assert_eq!(a, b);
 }
 
@@ -211,7 +231,7 @@ fn g01_last_preparation_survives_accepted_history_advance_but_future_bound_is_hi
     history
         .set("bound", lua.create_function(|_, ()| Ok(11)).unwrap())
         .unwrap();
-    let result = invoke(&lua, &registry, "acp_status", "{}");
+    let result = invoke(&lua, &registry, "memory_status", "{}");
     assert!(result.contains("Last preparation snapshot (historical): bound=10"));
     assert!(result.contains("Current numeric references (first=1 limit=20 total=2):"));
     assert!(result.contains("Last preparation references (historical; first=1 limit=20 total=1):"));
@@ -220,7 +240,7 @@ fn g01_last_preparation_survives_accepted_history_advance_but_future_bound_is_hi
         .eval()
         .unwrap();
     runtime.set("snapshot", future).unwrap();
-    let hidden = invoke(&lua, &registry, "acp_status", "{}");
+    let hidden = invoke(&lua, &registry, "memory_status", "{}");
     assert!(hidden.contains("Decision: unavailable"));
 }
 
@@ -301,14 +321,14 @@ fn g01_protected_reasons_and_topic_previews_are_bounded() {
 #[test]
 fn g01_cache_tool_and_command_share_summary_and_full_formatter() {
     let (lua, registry, commands, _, _) = fixture();
-    let tool_summary = invoke(&lua, &registry, "acp_cache", "{detail='summary'}");
+    let tool_summary = invoke(&lua, &registry, "memory_cache", "{detail='summary'}");
     let command: mlua::Function = commands.get("memory").unwrap();
     let ctx: Table = lua.load("return {args='cache'}").eval().unwrap();
     let command_summary: String = command.call(ctx).unwrap();
     assert_eq!(tool_summary, command_summary);
     assert!(tool_summary.contains("unknown"));
     assert!(tool_summary.contains("relative token-cost assumptions"));
-    let full = invoke(&lua, &registry, "acp_cache", "{detail='full'}");
+    let full = invoke(&lua, &registry, "memory_cache", "{detail='full'}");
     let full_ctx: Table = lua.load("return {args='cache full'}").eval().unwrap();
     let command_full: String = command.call(full_ctx).unwrap();
     assert_eq!(full, command_full);

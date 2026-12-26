@@ -4,5 +4,6 @@ return function(opts)
 	require("bundled.memory.manager").setup(mote, opts, blocks, runtime)
 	require("bundled.memory.tools").setup(mote, opts, blocks, runtime)
 	require("bundled.memory.guidance").setup(mote, opts)
+	mote.register_reply_filter(require("bundled.memory.echo"))
 	return true
 end

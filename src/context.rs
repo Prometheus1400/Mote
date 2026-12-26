@@ -391,12 +391,15 @@ fn clean_metadata_value(value: &str) -> String {
 
 pub fn validate_items(items: &[Item], through: Pos) -> ResultOf<()> {
     for item in items {
-        if let Item::History(first, last) = item {
-            if *first == 0 || last < first || *last > through {
-                return Err(Fault::Invalid(format!(
-                    "context manager selected history {first}..={last} outside bound {through}"
-                )));
-            }
+        let (first, last) = match item {
+            Item::History(first, last) => (*first, *last),
+            Item::Prefixed(pos, _) => (*pos, *pos),
+            Item::New(_) => continue,
+        };
+        if first == 0 || last < first || last > through {
+            return Err(Fault::Invalid(format!(
+                "context manager selected history {first}..={last} outside bound {through}"
+            )));
         }
     }
     Ok(())
@@ -553,6 +556,7 @@ impl ContextManager for LuaContextManager {
             "through": ctx.through,
             "guidance": ctx.guidance,
             "remaining_tokens": ctx.remaining_tokens,
+            "overflow": ctx.overflow,
             "tools": ctx.tools,
             "model": self.model_json(),
         })];
@@ -573,7 +577,10 @@ impl ContextManager for LuaContextManager {
                     format!("manager returned invalid selection: {err}"),
                 )
             })?;
-            let items: Vec<Item> = data.into_iter().map(Item::from).collect();
+            let items = data
+                .into_iter()
+                .map(Item::try_from)
+                .collect::<ResultOf<Vec<Item>>>()?;
             validate_items(&items, through)?;
             Ok(items)
         })

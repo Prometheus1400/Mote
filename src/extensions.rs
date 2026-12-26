@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod host;
+pub mod reply_filter;
 pub mod settings;
 
 pub use assets::{AssetMode, BUNDLED_ASSETS, BundledAsset, BundledSources};

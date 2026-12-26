@@ -167,6 +167,7 @@
 ---@field kind "history"
 ---@field first number
 ---@field last number
+---@field prefix? string Request-only text placed before a single entry's own text.
 
 ---@class MoteNewItem
 ---@field kind "new"
@@ -259,6 +260,7 @@
 ---@field through number
 ---@field guidance string
 ---@field remaining_tokens number
+---@field overflow boolean The provider rejected this step's last request as too long.
 ---@field tools MoteDefinition[]
 ---@field model MoteModelInfo|nil
 
@@ -1435,6 +1437,16 @@ function mote.register_tool_check(tool, callback) end
 ---@param callback MoteToolFilterCallback
 ---@return nil
 function mote.register_tool_filter(callback) end
+
+---@class MoteReplyFilter
+---@field push fun(delta: string): string Return the text that is safe to show now.
+---@field flush fun(): string The reply ended; return any text still held back.
+
+---Rewrite reply text while it streams, before the UI shows it or history keeps it.
+---The factory runs once per model attempt. After an error the original text is kept.
+---@param factory fun(): MoteReplyFilter
+---@return nil
+function mote.register_reply_filter(factory) end
 
 ---@param name string
 ---@param execute MoteToolHandler

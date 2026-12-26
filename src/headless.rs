@@ -1598,6 +1598,11 @@ impl HeadlessCore {
             after_assistant: Some(after_assistant),
             after_outcome: Some(after_outcome),
             completion_check,
+            reply_filter: crate::extensions::reply_filter::LuaReplyFilter::new(
+                loaded.host.clone(),
+                loaded.reply_filters(),
+                Arc::clone(&self.check_diagnostics),
+            ),
         };
         // Box-pinned (not `tokio::pin!`) so the save-fault path can
         // actually drop the in-flight future — and with it the live

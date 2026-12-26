@@ -21,7 +21,7 @@ struct Script {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Request>>,
     attempts: Mutex<usize>,
-    fail_at: Mutex<Option<usize>>,
+    overflow_at: Mutex<Option<usize>>,
 }
 impl Script {
     fn new(replies: Vec<Reply>) -> Arc<Self> {
@@ -29,14 +29,14 @@ impl Script {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(vec![]),
             attempts: Mutex::new(0),
-            fail_at: Mutex::new(None),
+            overflow_at: Mutex::new(None),
         })
     }
     fn remaining(&self) -> usize {
         self.replies.lock().unwrap().len()
     }
-    fn fail_on_attempt(&self, attempt: usize) {
-        *self.fail_at.lock().unwrap() = Some(attempt);
+    fn overflow_on_attempt(&self, attempt: usize) {
+        *self.overflow_at.lock().unwrap() = Some(attempt);
     }
 }
 impl Model for Script {
@@ -44,7 +44,7 @@ impl Model for Script {
         &self,
         req: Arc<Request>,
         _: CancelToken,
-        _: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
+        emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         self.requests.lock().unwrap().push((*req).clone());
         let attempt = {
@@ -53,12 +53,22 @@ impl Model for Script {
             *count += 1;
             current
         };
-        if *self.fail_at.lock().unwrap() == Some(attempt) {
-            return Box::pin(async { Err(ModelError::new(mote::contracts::Stop::Failed)) });
+        if *self.overflow_at.lock().unwrap() == Some(attempt) {
+            return Box::pin(async {
+                Err(ModelError::new(mote::contracts::Stop::ContextOverflow))
+            });
         }
         let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
             panic!("unexpected model attempt {attempt}: {}", request_text(&req))
         });
+        // Stream the way providers do: cumulative text, a few bytes at a time.
+        for end in (0..=reply.text.len()).step_by(3) {
+            if end > 0 && reply.text.is_char_boundary(end) {
+                emit(mote::contracts::Preview::Text(
+                    reply.text[..end].to_string(),
+                ));
+            }
+        }
         Box::pin(async move { Ok(reply) })
     }
 }
@@ -120,7 +130,7 @@ impl Fixture {
     }
     fn init(&self, memory: bool, backend: &str) -> PathBuf {
         let plugin = if memory {
-            "{name='bundled.memory',opts={preserve_recent_tokens=0}},"
+            "{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},"
         } else {
             ""
         };
@@ -196,7 +206,11 @@ fn tool_outcomes(req: &Request) -> Vec<&str> {
         .iter()
         .filter_map(|m| match m {
             mote::contracts::Message::Conversation(mote::contracts::Entry::Tool(o)) => {
-                Some(o.content.as_str())
+                // Drop the position tag that memory puts on its own line.
+                Some(match o.content.split_once('\n') {
+                    Some((tag, content)) if tag.starts_with("<mem ") => content,
+                    _ => o.content.as_str(),
+                })
             }
             _ => None,
         })
@@ -213,11 +227,11 @@ async fn selected_memory_tools_are_opt_in() {
         hl.turn("inspect".into()).await.unwrap();
         let reqs = script.requests.lock().unwrap();
         for name in [
-            "compress",
-            "decompress",
-            "search_context",
-            "acp_status",
-            "acp_cache",
+            "memory_compress",
+            "memory_recall",
+            "memory_search",
+            "memory_status",
+            "memory_cache",
         ] {
             assert_eq!(
                 reqs[0].tools.iter().any(|t| t.name == name),
@@ -231,7 +245,7 @@ async fn selected_memory_tools_are_opt_in() {
                 &reqs[0]
                     .tools
                     .iter()
-                    .find(|t| t.name == "acp_status")
+                    .find(|t| t.name == "memory_status")
                     .unwrap()
                     .schema,
             )
@@ -239,14 +253,14 @@ async fn selected_memory_tools_are_opt_in() {
             for field in ["scope", "view", "first", "limit"] {
                 assert!(
                     status_schema["properties"].get(field).is_some(),
-                    "acp_status schema missing {field}"
+                    "memory_status schema missing {field}"
                 );
             }
             let cache_schema: Value = serde_json::from_str(
                 &reqs[0]
                     .tools
                     .iter()
-                    .find(|t| t.name == "acp_cache")
+                    .find(|t| t.name == "memory_cache")
                     .unwrap()
                     .schema,
             )
@@ -254,7 +268,7 @@ async fn selected_memory_tools_are_opt_in() {
             for field in ["detail", "first", "limit"] {
                 assert!(
                     cache_schema["properties"].get(field).is_some(),
-                    "acp_cache schema missing {field}"
+                    "memory_cache schema missing {field}"
                 );
             }
             assert!(
@@ -289,21 +303,21 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             reply("investigation complete", vec![]),
         ];
         replies.push(reply("child before fold", vec![]));
-        replies.extend(memory_call("compress", json!({"ranges":[{"first":3,"last":4,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
+        replies.extend(memory_call("memory_compress", json!({"ranges":[{"first":3,"last":4,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
         replies.push(reply("child after fold", vec![]));
         replies.extend(memory_call(
-            "search_context",
+            "memory_search",
             json!({"query":"refresh_token","limit":5}),
         ));
         replies.extend(memory_call(
-            "decompress",
+            "memory_recall",
             json!({"block_id":"b1","page_size":1,"offset":1}),
         ));
         replies.push(reply(
             "",
             vec![
-                call("memory-status", "acp_status", json!({})),
-                call("memory-cache", "acp_cache", json!({"detail":"full"})),
+                call("memory-status", "memory_status", json!({})),
+                call("memory-cache", "memory_cache", json!({"detail":"full"})),
             ],
         ));
         replies.push(reply("continued after inspection", vec![]));
@@ -311,7 +325,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             "",
             vec![call(
                 "restored-cache",
-                "acp_cache",
+                "memory_cache",
                 json!({"detail":"full"}),
             )],
         ));
@@ -386,12 +400,13 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             .await
             .unwrap();
         let requests = script.requests.lock().unwrap().clone();
-        assert_eq!(requests[4].input.iter().filter(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::Assistant(a)) if a.text.contains("Refresh flow rejected"))).count(), 1, "summary conversation placement once");
+        assert_eq!(requests[4].input.iter().filter(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::User(text)) if text.contains("Refresh flow rejected"))).count(), 1, "summary conversation placement once");
         assert_eq!(
             request_text(&requests[4])
                 .matches("Refresh flow rejected an authentication request.")
                 .count(),
-            1
+            2,
+            "once in the block and once in the short call that wrote it"
         );
         assert!(!request_text(&requests[4]).contains("Detailed trace"));
         assert!(
@@ -447,7 +462,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             saved >= 500,
             "accepted fold must retain ≥500 net saved units: {cache}"
         );
-        assert_eq!(requests[12].input.iter().filter(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::Assistant(a)) if a.text.contains("Refresh flow rejected"))).count(), 1, "restart projects one summary");
+        assert_eq!(requests[12].input.iter().filter(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::User(text)) if text.contains("Refresh flow rejected"))).count(), 1, "restart projects one summary");
         assert!(!requests[12].input.iter().any(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::Tool(o)) if o.id == "read-evidence")), "restart does not project original tool entry; recall result remains separate");
         let restored_cache = tool_outcomes(&requests[13]).join("\n");
         assert!(
@@ -493,7 +508,7 @@ async fn three_rejected_folds_count_once_then_successful_savings_reset_failures(
         let invalid = |id| {
             call(
                 id,
-                "compress",
+                "memory_compress",
                 json!({"ranges":[{"first":99,"last":100,"topic":"stale","summary":"not applicable"}]}),
             )
         };
@@ -521,7 +536,7 @@ async fn three_rejected_folds_count_once_then_successful_savings_reset_failures(
                 "",
                 vec![call(
                     "good-fold",
-                    "compress",
+                    "memory_compress",
                     json!({"ranges":[{"first":3,"last":4,"topic":"evidence","summary":"Large evidence was read and retained as a concise verified finding."}]}),
                 )],
             ),
@@ -629,11 +644,30 @@ async fn manual_compact_uses_the_scripted_offline_model() {
     hl.shutdown().await;
 }
 
+/// Small-window client over the JSONL store, so tests can read what was saved.
+fn small_window(fx: &Fixture, script: &Arc<Script>, init: PathBuf) -> Arc<PersistentHeadless> {
+    Arc::new(PersistentHeadless::new(PersistentConfig {
+        init: Some(init),
+        home: Some(fx.home.clone()),
+        store_root: fx.store.clone(),
+        directory: fx.work.clone(),
+        model: Arc::clone(script) as Arc<dyn Model>,
+        resolver: Arc::new(Resolver),
+        model_alias: None,
+        limits: Limits {
+            window: 12_000,
+            reserve: 100,
+            framing: 10,
+        },
+        observe: Arc::new(|_, _| {}),
+    }))
+}
+
 #[tokio::test]
-async fn emergency_summary_failure_preserves_older_records_and_surfaces_budget() {
+async fn oversized_evidence_is_shortened_without_a_model_call_and_stays_shortened() {
     let fx = Fixture::new();
     let evidence = format!(
-        "refresh_token failure evidence. {}",
+        "refresh_token failure evidence. {}end of trace",
         "Large provider trace. ".repeat(2_000)
     );
     std::fs::write(fx.work.join("evidence.txt"), &evidence).unwrap();
@@ -647,8 +681,88 @@ async fn emergency_summary_failure_preserves_older_records_and_surfaces_budget()
                 json!({"path":"evidence.txt"}),
             )],
         ),
+        reply("read it", vec![]),
+        reply("still here", vec![]),
     ]);
-    script.fail_on_attempt(2);
+    let hl = small_window(&fx, &script, fx.init_memory_default());
+    hl.create("emergency").await.unwrap();
+    hl.turn("earlier".into()).await.unwrap();
+    hl.turn("Read the evidence file".into()).await.unwrap();
+    hl.turn("Continue".into()).await.unwrap();
+    let requests = script.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "shortening makes no extra model call");
+    let shown = tool_outcomes(&requests[2])[0];
+    assert!(
+        shown.starts_with("refresh_token failure evidence.")
+            && shown.contains("[truncated for context space")
+            && shown.ends_with("end of trace")
+            && shown.len() < 5_000,
+        "{shown}"
+    );
+    assert_eq!(
+        shown,
+        tool_outcomes(&requests[3])[0],
+        "later requests repeat the same shortened bytes"
+    );
+    let stored = std::fs::read_to_string(fx.store.join("emergency.jsonl")).unwrap();
+    assert!(stored.contains(evidence.trim_end()), "history keeps it all");
+    hl.shutdown().await;
+}
+
+#[tokio::test]
+async fn provider_overflow_retries_once_with_a_smaller_request() {
+    let fx = Fixture::new();
+    let evidence = "Large provider trace. ".repeat(900);
+    std::fs::write(fx.work.join("evidence.txt"), &evidence).unwrap();
+    let script = Script::new(vec![
+        reply(
+            "",
+            vec![call(
+                "read-evidence",
+                "read",
+                json!({"path":"evidence.txt"}),
+            )],
+        ),
+        reply("recovered", vec![]),
+    ]);
+    // The estimate fits the window, but the provider disagrees.
+    script.overflow_on_attempt(1);
+    let hl = small_window(&fx, &script, fx.init_memory_default());
+    hl.create("overflow").await.unwrap();
+    hl.turn("Read the evidence file".into()).await.unwrap();
+    let requests = script.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(tool_outcomes(&requests[1])[0], evidence);
+    assert!(tool_outcomes(&requests[2])[0].contains("[truncated for context space"));
+    hl.shutdown().await;
+
+    // A conversation with nothing to shorten keeps the provider's error.
+    let script = Script::new(vec![]);
+    script.overflow_on_attempt(0);
+    let hl = small_window(&fx, &script, fx.init_memory_default());
+    hl.create("stuck").await.unwrap();
+    let result = hl.turn("hello".into()).await;
+    assert!(
+        matches!(&result, Err(mote::contracts::Fault::Model(error))
+            if error.stop == mote::contracts::Stop::ContextOverflow),
+        "{result:?}"
+    );
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
+    hl.shutdown().await;
+}
+
+#[tokio::test]
+async fn copied_tags_never_reach_the_display_or_history() {
+    let fx = Fixture::new();
+    let script = Script::new(vec![
+        reply(
+            "<mem tokens=\"18\" type=\"assistant\">2</mem>\nNo worries. a < b, <b>bold</b>.",
+            vec![],
+        ),
+        reply("ok", vec![]),
+    ]);
+    let previews = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&previews);
     let hl = Arc::new(PersistentHeadless::new(PersistentConfig {
         init: Some(fx.init_memory_default()),
         home: Some(fx.home.clone()),
@@ -658,44 +772,123 @@ async fn emergency_summary_failure_preserves_older_records_and_surfaces_budget()
         resolver: Arc::new(Resolver),
         model_alias: None,
         limits: Limits {
-            window: 12_000,
-            reserve: 100,
-            framing: 10,
+            window: 100_000,
+            reserve: 1_000,
+            framing: 100,
         },
-        observe: Arc::new(|_, _| {}),
+        observe: Arc::new(move |_, event| {
+            if let mote::contracts::Event::Preview(mote::contracts::Preview::Text(text)) = event {
+                seen.lock().unwrap().push(text.clone());
+            }
+        }),
     }));
-    hl.create("emergency").await.unwrap();
-    hl.turn("earlier".into()).await.unwrap();
-    let result = hl.turn("Read the evidence file".into()).await;
-    assert!(
-        matches!(result, Err(mote::contracts::Fault::Budget)),
-        "fallback failure should surface budget: {result:?}"
-    );
-    let requests = script.requests.lock().unwrap().clone();
+    hl.create("echo").await.unwrap();
+    hl.turn("thanks".into()).await.unwrap();
+    hl.turn("again".into()).await.unwrap();
+    let previews = previews.lock().unwrap().clone();
+    assert!(!previews.is_empty(), "filtered text still streams");
+    for text in &previews {
+        assert!(
+            "No worries. a < b, <b>bold</b>.".starts_with(text.as_str()) || "ok".starts_with(text),
+            "{text:?}"
+        );
+    }
+    let stored = std::fs::read_to_string(fx.store.join("echo.jsonl")).unwrap();
+    assert!(stored.contains("No worries.") && !stored.contains("<mem "));
+    let second = request_text(&script.requests.lock().unwrap()[1]);
     assert_eq!(
-        requests.len(),
-        3,
-        "two regular attempts plus emergency summary request"
+        second
+            .matches("type=\\\"assistant\\\">3</mem>\\nNo worries.")
+            .count(),
+        1,
+        "the next request tags the clean reply once: {second}"
     );
-    let fallback_input = request_text(&requests[2]);
+    assert!(hl.diagnostics().is_empty(), "{:?}", hl.diagnostics());
+    hl.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_compact_summarizes_earlier_folds_and_old_fold_calls_are_clipped() {
+    let fx = Fixture::new();
+    std::fs::write(
+        fx.work.join("evidence.txt"),
+        "trace evidence for compaction. ".repeat(150),
+    )
+    .unwrap();
+    let read = |id: &str| {
+        vec![
+            reply("", vec![call(id, "read", json!({"path":"evidence.txt"}))]),
+            reply("noted", vec![]),
+        ]
+    };
+    let summary = format!("BLOCK FACT: port 4177. {}THE END", "detail ".repeat(60));
+    let mut replies = read("r1");
+    // Position 4 is the tool result. Its untagged call is folded with it.
+    replies.extend(memory_call(
+        "memory_compress",
+        json!({"ranges":[{"first":4,"last":4,"topic":"ports","summary":summary}]}),
+    ));
+    for id in ["r2", "r3", "r4"] {
+        replies.extend(read(id));
+    }
+    replies.push(reply("Compacted: port 4177 and later reads.", vec![]));
+    replies.push(reply("done", vec![]));
+    let script = Script::new(replies);
+    let hl = small_window(&fx, &script, fx.init(true, "jsonl"));
+    hl.create("folds").await.unwrap();
+    for text in ["one", "fold it", "two", "three", "four"] {
+        hl.turn(text.into()).await.unwrap();
+    }
+    let after_fold = script.requests.lock().unwrap()[3].clone();
     assert!(
-        fallback_input.contains("Summarize")
-            && fallback_input.contains("earlier")
-            && fallback_input.contains("older answer"),
-        "fallback summarizes completed earlier turn: {fallback_input}"
+        !tool_outcomes(&after_fold)
+            .iter()
+            .any(|text| text.contains("trace evidence")),
+        "the fold replaced its evidence"
     );
+    let shown = request_text(&after_fold);
     assert!(
-        !fallback_input.contains("Large provider trace"),
-        "oversized recent tool result remains protected"
+        shown.contains("type=\\\"block\\\" range=\\\"3-4\\\""),
+        "{shown}"
     );
-    let stored = std::fs::read_to_string(fx.store.join("emergency.jsonl")).unwrap();
+    assert_eq!(shown.matches("BLOCK FACT").count(), 2, "block and its call");
+    assert_eq!(shown.matches("THE END").count(), 1, "the call is clipped");
+
+    assert!(hl.compact().await.unwrap().is_some());
+    let compact = request_text(script.requests.lock().unwrap().last().unwrap());
     assert!(
-        stored.contains("Large provider trace") && stored.contains("refresh_token"),
-        "original evidence remains durable"
+        compact.contains("Summarize") && compact.contains("BLOCK FACT: port 4177"),
+        "earlier fold reaches the summarizer: {compact}"
     );
-    assert!(
-        !stored.contains("entry_kind\":\"summary\""),
-        "failed fallback did not save a partial summary"
-    );
+    assert!(!compact.contains("<mem "), "summaries see no tags");
+    hl.turn("five".into()).await.unwrap();
+    let last = request_text(script.requests.lock().unwrap().last().unwrap());
+    assert!(last.contains("Compacted: port 4177") && !last.contains("BLOCK FACT"));
+    assert_eq!(script.remaining(), 0);
+    hl.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_manager_summarizes_after_a_provider_overflow() {
+    let fx = Fixture::new();
+    let answer = "older detailed answer. ".repeat(300);
+    let script = Script::new(vec![
+        reply(&answer, vec![]),
+        reply(&answer, vec![]),
+        reply("Summary of the older answers.", vec![]),
+        reply("recovered", vec![]),
+    ]);
+    script.overflow_on_attempt(2);
+    let hl = small_window(&fx, &script, fx.init(false, "jsonl"));
+    hl.create("default").await.unwrap();
+    for text in ["one", "two", "three"] {
+        hl.turn(text.into()).await.unwrap();
+    }
+    let requests = script.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5, "overflow, summary, then the retry");
+    let retry = request_text(&requests[4]);
+    assert!(retry.contains("Summary of the older answers.") && retry.contains("three"));
+    assert!(retry.len() < request_text(&requests[2]).len());
+    assert_eq!(script.remaining(), 0);
     hl.shutdown().await;
 }

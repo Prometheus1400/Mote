@@ -948,6 +948,7 @@ fn bundled_memory_modules_are_present_in_embedded_and_selected_sources() {
         "bundled.memory.projection",
         "bundled.memory.policy",
         "bundled.memory.ledger",
+        "bundled.memory.echo",
     ] {
         let asset = embedded_modules()
             .find(|asset| asset.owner == owner)
