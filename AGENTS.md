@@ -14,6 +14,7 @@ Keep the main checkout (`~/Projects/Mote`) on `main`. Do all work in a separate 
 - Maintain the coherent system proposal in `docs/design/architecture.md`. Add `docs/design/proposals/` when a substantial alternative needs a separate discussion.
 - Record settled architectural choices in `docs/decisions/`, with rationale and evidence. A recommendation in research is not an accepted decision.
 - Put runnable prototypes in `experiments/`, each with a question, run instructions, and results. Let findings inform production crate boundaries.
+- Put non-bundled plugins in the top-level `plugins/` directory. Bundle only essential plugins.
 
 ## Evidence and status
 
