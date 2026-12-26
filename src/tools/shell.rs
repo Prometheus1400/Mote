@@ -953,7 +953,7 @@ mod tests {
             }
         })
         .await
-        .expect("deadlock waiting for pid to die");
+        .unwrap_or_else(|_| panic!("pid {pid} is still running"));
     }
 
     /// The process-group leader is our direct child: once reaped it
@@ -970,14 +970,12 @@ mod tests {
     /// even though the process has terminated. Zombie state on Linux
     /// therefore counts as dead for the grandchild only — it proves
     /// the process exited; only its adoptive parent's reap is
-    /// outstanding, which this test cannot force.
+    /// outstanding, which this test cannot force. The wait is the whole
+    /// check: looking again could see the zombie reaped between the two
+    /// tests and take it for a running process.
     #[cfg(unix)]
     async fn assert_grandchild_dead(pid: i32) {
         wait_pid_dead(pid, true).await;
-        assert!(
-            pid_gone(pid) || pid_is_zombie(pid),
-            "grandchild pid {pid} is still running"
-        );
     }
 
     #[test]
