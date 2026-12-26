@@ -1,6 +1,7 @@
 node_modules/
 dist/
 /target/
+/.worktrees/
 
 # Local reviewer notes
 /FEEDBACK.md

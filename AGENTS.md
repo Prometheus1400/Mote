@@ -4,6 +4,10 @@ Mote has a working headless core. Start with the [implementation plan](docs/impl
 
 Follow the [reference strategy](docs/brief.md#reference-strategy): Codex for TUI architecture and reusable Rust infrastructure; Pi as the starting point for extensibility and plugin/extension architecture. Explain departures against Mote's requirements.
 
+## Branches and worktrees
+
+Keep the main checkout (`~/Projects/Mote`) on `main`. Do all work in a separate git worktree on its own branch, under the ignored `.worktrees/` directory: `git worktree add .worktrees/<topic> -b <branch>`. Do not switch the main checkout to another branch.
+
 ## Where work belongs
 
 - Put question-driven investigations in `docs/research/`. Keep upstream walkthroughs in `docs/research/references/` and link them from the relevant question.
