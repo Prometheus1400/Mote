@@ -1,0 +1,25 @@
+# Alma postmortems relevant to Mote
+
+**Status: Reference review · 2026-12-25**
+
+## Provenance and scope
+
+Reviewed the `postmortem/` directory in `yetone/alma` at commit [`e54f42c267d4672a7503aa1df685b94606b93a99`](https://github.com/yetone/alma/commit/e54f42c267d4672a7503aa1df685b94606b93a99), accessed 2026-12-25. The notes below summarize incident reports, not independently reproduced findings. Alma's architecture and deployment differ from Mote; use these as failure cases to test against Mote's contracts, not as implementation instructions.
+
+## Findings that transfer
+
+| Alma postmortem | Failure mechanism | Mote implication |
+| --- | --- | --- |
+| [357 · Compaction drops active task](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/357-compaction-drops-active-task.md) and [358 · Compaction summaries messy and lossy](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/358-compaction-summaries-messy-and-lossy.md) | Repeated model-written summaries dropped active work and exact identifiers; prompt-only preservation was unreliable. | Strong match for Mote's reversible-memory direction. The existing preservation of original records and exact recall is a useful defense, but does not itself ensure that a model resumes the unfinished task. Consider active-work continuity as a distinct acceptance case, with repeated folds and exact path/ID retention—not just one-fold recall. See [Phase 10](../../implementation/memory-parity.md). |
+| [248 · Manual compaction left a giant turn over budget](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/248-manual-compaction-513-percent-giant-turn.md) | “Keep the last turn” preserved an oversized assistant/tool loop as one indivisible item; compaction also used an input cap unrelated to the summarizer's window. | Test a single huge agent turn and tool-call group against Mote's budget and cutoff rules. Confirm that a protected/recent tail cannot make emergency recovery ineffective, and that summary input is bounded against the actual summary model limit. Existing Phase 10 emergency-failure checks do not alone establish this oversized-input behavior. |
+| [412 · Stopped turn dropped its compaction](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/412-stopped-turn-dropped-its-compaction.md) and [469 · A stop left compaction open](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/469-a-stop-left-the-compaction-open.md) | Results and lifecycle-close notifications were attached to happy paths; cancellation could lose completed compaction or leave a lock/UI state open. Stop was sometimes counted as a real failure. | Exercise compaction at every turn exit: success, cancel, error, retry and interruption. Assert checkpoint persistence where appropriate, lock release, balanced start/end events, and that cancellation does not poison failure/suspension counters. Mote already has interruption and checkpoint tests; this is a concrete cross-path audit, not evidence that those paths are missing. |
+| [474 · Memory silently failed without an embedding model](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/474-five-days-of-chat-and-nothing-remembered.md) | A missing embedding capability caused text memories to be discarded; “skipped”, “nothing to store” and “failed” shared a completion marker; a progress field was dropped at a cross-component boundary. | Preserve useful text when an optional index/model is unavailable; distinguish no-op, failure and completed states; verify status fields end to end. Mote's original-record retention and offline host/adapter checks already align with the first and last lessons. |
+| [228 · Compaction preserved a false completeness receipt](https://github.com/yetone/alma/blob/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem/228-compaction-preserves-false-complete-receipt.md) | A second output-cleaning pass truncated text but retained a stale `complete=true` receipt. | If Mote later exposes summaries, excerpts or search completeness metadata, derive the receipt after the final transformation and test nested truncation. Do not infer complete evidence from a surviving marker. |
+
+## Practical prioritization
+
+1. **Highest fit now:** add active-task continuity and repeated-fold exact-identifier cases to the Phase 10 acceptance set; treat the reports as failure examples for policy, not a request to copy Alma's multi-pass summary pipeline.
+2. **Cross-cutting test:** audit cancellation and failure exits for compaction persistence, event closure, lock release, and distinct stop-vs-failure accounting.
+3. **Keep as future guardrails:** oversized single-turn compaction and truthful completeness receipts. These are useful regression scenarios if the related interfaces evolve.
+
+These reports do not establish that Mote has the same bugs. They identify failure modes worth disproving with Mote's offline tests.

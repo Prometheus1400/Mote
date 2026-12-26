@@ -79,6 +79,7 @@ The [roadmap](../roadmap.md) links the earlier comparisons. Checks below refer t
 - [Bundled defaults](references/bundled-defaults.md) traces first launch, packaging and overrides in Pi, Neovim, Yazi and WezTerm.
 
 - [Reusing context](references/context-reuse.md) compares Pi, Pi Durable, Codex and Bili on history access, recovery and selecting relevant ranges.
+- [Alma postmortems](references/alma-postmortems.md) extracts failure cases for compaction continuity, cancellation, memory fallback and truthful completeness receipts.
 
 - [Codex](references/codex.md): primary reference for TUI architecture, streaming/scrollback rendering, frontend–runtime separation, and reusable Rust infrastructure.
 - [Pi](references/pi.md): starting point for modular agent libraries, extensibility, and plugin/extension architecture.
