@@ -121,10 +121,10 @@ cargo test --locked --test effort_routes         # 2 passed
 cargo test --locked --test effort_contract       # 4 passed (full run)
 cargo test --locked --lib bundled_shift_tab      # 2 passed
 cargo test --locked --lib user_shift_tab_action  # 1 passed
-cargo test --locked --no-fail-fast               # 1128 passed, 1 failed, 6 ignored (rerun after orchestrator fixes)
+cargo test --locked --no-fail-fast               # 1129 passed, 0 failed, 6 ignored (rerun after orchestrator fixes)
 ```
 
-The final full run had one failure, `extensions::assets::tests::specs_for_filters_in_argument_order_and_covers_every_owner` (lib target: 641 passed, 1 failed). It is the known pre-existing failure and is unrelated to effort. The 6 ignored tests are existing PTY probes and sized benchmarks that run only by hand. The first full run also exposed a real bug (the bundled action treated JSON null as pending); it is fixed and the view test passes.
+The `extensions::assets` owner-list test, which was already failing on `main`, had a stale expected list; with it updated the full run has no failures. The 6 ignored tests are existing PTY probes and sized benchmarks that run only by hand. The first full run also exposed a real bug (the bundled action treated JSON null as pending); it is fixed and the view test passes.
 
 ### Orchestrator check in the running app
 

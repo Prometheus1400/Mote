@@ -477,6 +477,7 @@ mod tests {
                 "bundled.skill-guidance",
                 "bundled.store",
                 "bundled.status",
+                "bundled.effort",
                 "bundled.theme.default-dark",
                 "bundled.theme.default-light",
                 "bundled.theme.terminal",
@@ -496,6 +497,9 @@ mod tests {
                 "bundled.memory.search",
                 "bundled.memory.presentation",
                 "bundled.memory.guidance",
+                "bundled.memory.projection",
+                "bundled.memory.policy",
+                "bundled.memory.ledger",
             ]
         );
         assert!(sources.specs_for(&["no-such-owner"]).is_empty());
