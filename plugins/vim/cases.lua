@@ -84,17 +84,21 @@ normal("|abc", "Vv", nil, VISUAL)
 normal("|abc", "vlv", "a|bc", NORMAL)
 normal("|abc", "vl<Esc>", "a|bc", NORMAL)
 
--- The chord.
-add("jj leaves Insert", "|", "abjj", "a|b", NORMAL)
-add("jj after a pause is text", "|", "aj<timers>j", "ajj|", INSERT)
-add("a key between is text", "|", "jkj", "jkj|", INSERT)
-add("a third j after a pause pair starts again", "|", "j<timers>jj", "|j", NORMAL)
-add("pasted jj is text", "|", { "paste:jj" }, "jj|", INSERT)
-add("j then a pasted j is text", "|", { "j", "paste:j" }, "jj|", INSERT)
-add("jj in the middle", "a|b", "jj", "|ab", NORMAL)
-add("jj undoes with the text typed before it", "|", "abjju", "|")
-add("another chord", "|", "ajk", "|a", { opts = { escape_chord = "jk" }, want = { label = "NORMAL" } })
-add("no chord", "|", "jj", "jj|", { opts = { escape_chord = false }, want = { label = false } })
+-- `escape_keys`, which is off by default.
+local JJ = { escape_keys = "jj" }
+local NORMAL_JJ = { opts = JJ, want = NORMAL.want }
+local INSERT_JJ = { opts = JJ, want = INSERT.want }
+add("jj leaves Insert", "|", "abjj", "a|b", NORMAL_JJ)
+add("jj after a pause is text", "|", "aj<timers>j", "ajj|", INSERT_JJ)
+add("a key between is text", "|", "jkj", "jkj|", INSERT_JJ)
+add("a third j after a pause pair starts again", "|", "j<timers>jj", "|j", NORMAL_JJ)
+add("pasted jj is text", "|", { "paste:jj" }, "jj|", INSERT_JJ)
+add("j then a pasted j is text", "|", { "j", "paste:j" }, "jj|", INSERT_JJ)
+add("jj in the middle", "a|b", "jj", "|ab", NORMAL_JJ)
+add("jj undoes with the text typed before it", "|", "abjju", "|", { opts = JJ })
+add("other escape keys", "|", "ajk", "|a", { opts = { escape_keys = "jk" }, want = { label = "NORMAL" } })
+add("jj is text by default", "|", "jj", "jj|", INSERT)
+add("jj is text when turned off", "|", "jj", "jj|", { opts = { escape_keys = false }, want = INSERT.want })
 
 -- Escape and Enter.
 normal("|ab", "<Esc>", "|ab", { want = { last = "handled", label = "NORMAL" } })

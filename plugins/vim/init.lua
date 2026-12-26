@@ -62,23 +62,22 @@ local LABELS = { normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }
 
 local DEFER = { handled = false }
 
----@param opts? {escape_chord?: string|false, chord_timeout_ms?: integer}
+---@param opts? {escape_keys?: string|false, escape_timeout_ms?: integer}
 local function read_options(opts)
     opts = opts or {}
-    local chord = opts.escape_chord
-    if chord == nil then chord = "jj" end
-    if chord ~= false and (type(chord) ~= "string" or not chord:match("^[!-~][!-~]$")) then
-        error("vim: escape_chord must be two characters, such as \"jj\", or false")
+    local keys = opts.escape_keys or false
+    if keys and (type(keys) ~= "string" or not keys:match("^[!-~][!-~]$")) then
+        error("vim: escape_keys must be two characters, such as \"jj\", or false")
     end
-    local timeout = opts.chord_timeout_ms or 250
+    local timeout = opts.escape_timeout_ms or 250
     if type(timeout) ~= "number" or timeout < 1 or timeout % 1 ~= 0 then
-        error("vim: chord_timeout_ms must be a whole number of milliseconds above 0")
+        error("vim: escape_timeout_ms must be a whole number of milliseconds above 0")
     end
-    return chord, timeout
+    return keys, timeout
 end
 
 local function setup(opts)
-    local chord, chord_timeout = read_options(opts)
+    local escape_keys, escape_timeout = read_options(opts)
 
     ---@type "insert"|"normal"|"visual"|"lines"
     local mode = "insert"
@@ -90,7 +89,7 @@ local function setup(opts)
     local session = nil ---@type {command: VimCommand, before: string, after: string, count: integer, separator: string}?
     local anchor = 0 -- the end of a Visual selection that stays put
     local column = nil ---@type number? the column `j` and `k` aim for
-    local first_key = nil ---@type {draft: string, cursor: integer}? the chord's first key
+    local first_key = nil ---@type {draft: string, cursor: integer}? the first of `escape_keys`
 
     local cached = nil ---@type VimBuffer?
     local function buffer(text)
@@ -180,16 +179,16 @@ local function setup(opts)
         if key == "escape" then return leave_insert(ctx, false) end
         local pressed = first_key
         first_key = nil
-        if not chord or text == nil or ctx.selection then return DEFER end
-        if text == chord:sub(2, 2) and pressed and ctx.draft == pressed.draft and ctx.cursor == pressed.cursor then
+        if not escape_keys or text == nil or ctx.selection then return DEFER end
+        if text == escape_keys:sub(2, 2) and pressed and ctx.draft == pressed.draft and ctx.cursor == pressed.cursor then
             return leave_insert(ctx, true)
         end
-        if text == chord:sub(1, 1) then
+        if text == escape_keys:sub(1, 1) then
             -- Let it be typed. If the second key follows in time, it is
             -- taken back.
             local at = utf8.offset(ctx.draft, ctx.cursor + 1)
             first_key = { draft = ctx.draft:sub(1, at - 1) .. text .. ctx.draft:sub(at), cursor = ctx.cursor + 1 }
-            mote.ui.after("escape-chord", chord_timeout, function() first_key = nil end)
+            mote.ui.after("escape-keys", escape_timeout, function() first_key = nil end)
         end
         return DEFER
     end

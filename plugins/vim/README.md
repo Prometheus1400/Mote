@@ -13,13 +13,13 @@ A path that starts with `./` is relative to `init.lua`. Copy or link the whole f
 ## Options
 
 ```lua
-{ "/path/to/mote/plugins/vim/init.lua", opts = { escape_chord = "jk", chord_timeout_ms = 200 } }
+{ "/path/to/mote/plugins/vim/init.lua", opts = { escape_keys = "jj" } }
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `escape_chord` | `"jj"` | Two characters that act as Escape in Insert mode when typed quickly. `false` turns it off |
-| `chord_timeout_ms` | `250` | How quickly. It can run up to about 120 ms longer, because Mote checks timers that often |
+| `escape_keys` | `false` | Two characters, such as `"jj"`, that act as Escape in Insert mode when typed quickly. Off by default |
+| `escape_timeout_ms` | `250` | How quickly. It can run up to about 120 ms longer, because Mote checks timers that often |
 
 ## Keys
 
