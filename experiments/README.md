@@ -132,7 +132,7 @@ Begin with upstream Ratatui/Crossterm inline viewport and history insertion APIs
 
 ## 07 Vim editor contract
 
-[Results and reproduction](07-vim-editor-contract/README.md) show what a Lua editor can and cannot do for Vim motions today.
+[Results and reproduction](07-vim-editor-contract/README.md) show what a Lua editor could not do for Vim motions before [Decision 0093](../docs/decisions/0093-editor-contract.md), and what the finished plugin costs per key.
 
 ## Further implementation candidates
 

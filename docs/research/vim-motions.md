@@ -1,10 +1,10 @@
 # What does a Vim motions plugin need from Mote?
 
-**Proposed, not accepted · 2026-12-26** · [Reference notes](references/vim-editors.md) · [Probe results](../../experiments/07-vim-editor-contract/README.md) · [Implementation plan](../implementation/vim-motions.md)
+**Answered · 2026-12-26** · Closed by [Decision 0093](../decisions/0093-editor-contract.md) · [Reference notes](references/vim-editors.md) · [Probe results](../../experiments/07-vim-editor-contract/README.md) · [Implementation plan](../implementation/vim-motions.md)
 
 [Decision 0026](../decisions/0026-composer-editing-behavior.md) says a Lua extension can implement Vim over the Rust draft. The hook exists: `mote.register_editor` sees every composer key first, returns edit, undo, menu and submit requests, and falls back to default editing when it defers or fails. Operators, motions on logical lines, text objects, counts, registers, repeat and a timed `jj` can all be written against it today.
 
-It is not yet enough for a plugin that behaves properly.
+It was not enough for a plugin that behaves properly. The gaps below are as found before the work; 0093 has what was built, which differs in places.
 
 ## Gaps
 
@@ -42,9 +42,9 @@ G8, a clock for the `jj` chord, is closed. `mote.ui.after` ([Decision 0089](../d
 - **System clipboard.** `io.popen("pbcopy")` works but blocks input and is macOS only. A small host copy function would be better.
 - **Prompt history on `j`/`k`.** The composer has no prompt recall yet. [Prompt history](../implementation/ux/prompt-history.md) is proposed, and the plugin should use it once it exists.
 
-## Choices left open
+## Choices made
 
-| Choice | Recommendation |
+| Choice | Result |
 | --- | --- |
 | Where the plugin lives | `plugins/vim/`, loaded by path and not embedded, so Rust never names it |
 | Stopping a turn | Escape from Insert enters Normal, and Escape in Normal stops the turn. Ctrl+C is unchanged |

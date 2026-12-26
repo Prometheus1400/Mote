@@ -1,4 +1,4 @@
-# 07 Can the current editor contract carry Vim motions?
+# 07 Can the editor contract carry Vim motions?
 
 **Run · 2026-12-26 · Partly. See [the gap list](../../docs/research/vim-motions.md#gaps)**
 
@@ -16,7 +16,7 @@ cargo test --offline --test vim_probe --test vim_undo_probe --test vim_timer_pro
 rm tests/vim_probe.rs tests/vim_undo_probe.rs tests/vim_timer_probe.rs
 ```
 
-## Results
+## Results before Decision 0093
 
 Environment: macOS (Darwin 27.2.0), debug profile. Output was from `main` at `ba48585`. The first six cases and both undo cases printed the same before the UX and plugin work, at `403bcae`. The timer case needs `ba48585`.
 
@@ -33,3 +33,23 @@ Environment: macOS (Darwin 27.2.0), debug profile. Output was from `main` at `ba
 | Editor calls `mote.ui.after` on `j`, and the test then runs the queued callback | One request is queued. The pending flag is true before the callback and false after |
 
 The timer case drives `take_after_requests` and `run_after` itself. It does not show that the frontend loop schedules them; that was read from `src/frontend/ui.rs` and `loop.rs`.
+
+## Typing latency
+
+**Run · 2026-12-26.** [Decision 0093](../../docs/decisions/0093-editor-contract.md) sends an editor the whole draft on every key. `latency.rs` times `route_key` with the finished plugin: 21 keys per case after one frame at 80 columns, with the cursor mid-draft.
+
+```sh
+cp experiments/07-vim-editor-contract/latency.rs tests/vim_latency.rs
+cargo test --release --offline --locked --test vim_latency -- --nocapture
+rm tests/vim_latency.rs
+```
+
+Median (maximum) milliseconds per key:
+
+| Draft | No plugin, typing | Insert, typing | `l` `h` | `j` `k` | `x` |
+| --- | --- | --- | --- | --- | --- |
+| 200 B | 0.00 (0.01) | 0.03 (0.11) | 0.04 (0.05) | 0.03 (0.05) | 0.06 (0.11) |
+| 10 KB | 0.01 (0.04) | 0.40 (1.39) | 0.38 (0.82) | 0.38 (0.77) | 1.23 (1.40) |
+| 100 KB | 0.13 (0.14) | 3.39 (11.90) | 3.33 (6.27) | 2.88 (4.81) | 10.48 (12.61) |
+
+One run on an Apple M3, macOS (Darwin 27.2.0), with other builds possibly running. It excludes drawing.

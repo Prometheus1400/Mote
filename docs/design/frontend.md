@@ -172,7 +172,7 @@ Ordinary submission comes last. If Vim consumes Enter after a pending `d`, the p
 
 ## Composer input
 
-[Decision 0050](../decisions/0050-composer-menu-input.md) lets the [selected editor](../decisions/0026-composer-editing-behavior.md) handle autocomplete keys while the composer has focus. Rust reports whether the menu is open and whether a match is selected. The editor can request navigation, acceptance or dismissal. If it defers a key, Rust applies the standard menu controls.
+[Decision 0050](../decisions/0050-composer-menu-input.md) lets the [selected editor](../decisions/0026-composer-editing-behavior.md) handle autocomplete keys while the composer has focus. Rust reports whether the menu is open and whether a match is selected. The editor can request navigation, acceptance or dismissal. If it defers a key, Rust applies the standard menu controls. [Decision 0093](../decisions/0093-editor-contract.md) adds what a modal editor needs: whether a turn runs, when the draft is replaced, the rows on screen, and a block cursor and label.
 
 In the [Escape example](../research/input-routing.md), Vim ends Insert mode and requests dismissal in one handled input. Rust keeps the typed draft. Dispatch ends there. Only an explicit interrupt action sends `Cancel(turn)` to the session.
 
