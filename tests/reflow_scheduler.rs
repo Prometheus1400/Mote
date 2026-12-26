@@ -816,12 +816,12 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
 }
 
 const THEME_OWNERS: [&str; 6] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
-    "mote.theme.catppuccin",
-    "mote.theme.tokyo-night",
-    "mote.theme.rose-pine",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
+    "bundled.theme.catppuccin",
+    "bundled.theme.tokyo-night",
+    "bundled.theme.rose-pine",
 ];
 
 async fn load_theme_host() -> Arc<Loaded> {

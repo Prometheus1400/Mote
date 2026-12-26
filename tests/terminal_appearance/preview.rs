@@ -620,7 +620,7 @@ async fn load_appearance_host() -> Arc<Loaded> {
         .filter(|(owner, _)| {
             owner == "mote.ui.status"
                 || owner == "mote.ui.quiet"
-                || owner.starts_with("mote.theme.")
+                || owner.starts_with("bundled.theme.")
                 || mote::extensions::assets::EMBEDDED_MODULES
                     .iter()
                     .any(|module| owner == module.owner)

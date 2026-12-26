@@ -50,7 +50,7 @@ The CLI resolves per-user roots independently using the XDG Base Directory varia
 
 | Contents | Override | Default |
 | --- | --- | --- |
-| `init.lua`, `settings.json`, `theme.json`, configured plugins/themes | `XDG_CONFIG_HOME` + `/mote` | `~/.config/mote` |
+| `init.lua`, `settings.json`, `theme.json`, configured bundled/themes | `XDG_CONFIG_HOME` + `/mote` | `~/.config/mote` |
 | Private credentials and accounts | `XDG_DATA_HOME` + `/mote` | `~/.local/share/mote` |
 | Model catalog cache | `XDG_CACHE_HOME` + `/mote` | `~/.cache/mote` |
 

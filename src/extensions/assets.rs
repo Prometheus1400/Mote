@@ -3,9 +3,13 @@
 //!
 //! Two directories, two promises:
 //!
-//! - `bundled/` holds what a session cannot open without: the context
-//!   manager, the prompt pieces it feeds and the session store.
-//! - `plugins/` holds first-party plugins. They use the same public API as
+//! - `bundled/` holds what a session cannot open without (the context
+//!   manager, the prompt pieces it feeds and the session store), the opt-in
+//!   memory strategy (which keeps its ID because saved sessions name it) and
+//!   the colour themes, which the built-in `/theme` command and the native
+//!   look read. Themes ship with Mote and default to on.
+//! - `plugins/` holds everything else first-party: UI presets, the status
+//!   widgets, the effort key and examples. They use the same public API as
 //!   any user plugin and nothing in the core depends on them. [`Load`]
 //!   says whether a fresh install starts one or a user has to name it.
 //!
@@ -84,33 +88,33 @@ pub const ASSET_SESSION_STORE: BundledAsset =
     asset!("bundled.store", "bundled/store/sqlite.lua", Required);
 pub const ASSET_MEMORY: BundledAsset = asset!("bundled.memory", "bundled/memory/init.lua", OptIn);
 pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = asset!(
-    "mote.theme.default-dark",
-    "plugins/themes/default-dark.lua",
+    "bundled.theme.default-dark",
+    "bundled/themes/default-dark.lua",
     Default
 );
 pub const ASSET_THEME_DEFAULT_LIGHT: BundledAsset = asset!(
-    "mote.theme.default-light",
-    "plugins/themes/default-light.lua",
+    "bundled.theme.default-light",
+    "bundled/themes/default-light.lua",
     Default
 );
 pub const ASSET_THEME_TERMINAL: BundledAsset = asset!(
-    "mote.theme.terminal",
-    "plugins/themes/terminal.lua",
+    "bundled.theme.terminal",
+    "bundled/themes/terminal.lua",
     Default
 );
 pub const ASSET_THEME_CATPPUCCIN: BundledAsset = asset!(
-    "mote.theme.catppuccin",
-    "plugins/themes/catppuccin.lua",
+    "bundled.theme.catppuccin",
+    "bundled/themes/catppuccin.lua",
     Default
 );
 pub const ASSET_THEME_TOKYO_NIGHT: BundledAsset = asset!(
-    "mote.theme.tokyo-night",
-    "plugins/themes/tokyo-night.lua",
+    "bundled.theme.tokyo-night",
+    "bundled/themes/tokyo-night.lua",
     Default
 );
 pub const ASSET_THEME_ROSE_PINE: BundledAsset = asset!(
-    "mote.theme.rose-pine",
-    "plugins/themes/rose-pine.lua",
+    "bundled.theme.rose-pine",
+    "bundled/themes/rose-pine.lua",
     Default
 );
 pub const ASSET_EFFORT_KEYS: BundledAsset =
@@ -400,7 +404,13 @@ mod tests {
             let required = asset.load == Load::Required;
             // The opt-in memory strategy keeps its `bundled.memory` ID: saved
             // sessions name it as the owner of their context records.
-            let kept_in_bundled = required || asset.owner == ASSET_MEMORY.owner;
+            // Themes are colour data that the built-in `/theme` command and
+            // the native look use, so they ship in `bundled/` on by default.
+            let theme = asset.owner.starts_with("bundled.theme.");
+            if theme {
+                assert_eq!(asset.load, Load::Default, "{}", asset.owner);
+            }
+            let kept_in_bundled = required || asset.owner == ASSET_MEMORY.owner || theme;
             assert_eq!(
                 asset.relative_path.starts_with("bundled/"),
                 kept_in_bundled,

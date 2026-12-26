@@ -24,9 +24,9 @@ const TOOL_SUCCESS_BACKGROUND: &str = "tool.successBackground";
 const TOOL_ERROR_BACKGROUND: &str = "tool.errorBackground";
 
 const UI_OWNERS: [&str; 4] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
     "mote.ui.quiet",
 ];
 

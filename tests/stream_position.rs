@@ -19,9 +19,9 @@ mod writer;
 use writer::SharedWriter;
 
 const UI_OWNERS: [&str; 4] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
     "mote.ui.quiet",
 ];
 

@@ -34,12 +34,12 @@ mod writer;
 use writer::SharedWriter;
 
 const THEME_OWNERS: [&str; 6] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
-    "mote.theme.catppuccin",
-    "mote.theme.tokyo-night",
-    "mote.theme.rose-pine",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
+    "bundled.theme.catppuccin",
+    "bundled.theme.tokyo-night",
+    "bundled.theme.rose-pine",
 ];
 
 fn bundled_specs(extra: Option<(&str, &str)>) -> Vec<(String, String)> {
@@ -2073,7 +2073,7 @@ async fn slash_theme_cancels_confirms_and_restarts_every_bundled_variant() {
 
 #[test]
 fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
-    let catppuccin = include_str!("../plugins/themes/catppuccin.lua");
+    let catppuccin = include_str!("../bundled/themes/catppuccin.lua");
     assert!(catppuccin.contains(
         "https://github.com/catppuccin/palette at 07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd"
     ));
@@ -2081,7 +2081,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(catppuccin.contains("third_party/themes/catppuccin/"));
     assert!(catppuccin.contains("mote.register_theme"));
 
-    let tokyo = include_str!("../plugins/themes/tokyo-night.lua");
+    let tokyo = include_str!("../bundled/themes/tokyo-night.lua");
     assert!(tokyo.contains(
         "https://github.com/folke/tokyonight.nvim at 590951094a8f0b422b17c45788500fd719de86aa"
     ));
@@ -2090,7 +2090,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(tokyo.contains("third_party/themes/tokyo-night/"));
     assert!(tokyo.contains("mote.register_theme"));
 
-    let rose_pine = include_str!("../plugins/themes/rose-pine.lua");
+    let rose_pine = include_str!("../bundled/themes/rose-pine.lua");
     assert!(rose_pine.contains(
         "https://github.com/rose-pine/palette at 92af52b465ab6e47437aca223c9b8d3009a2023b"
     ));

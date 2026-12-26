@@ -28,9 +28,9 @@ use mote::terminal::{OutputSink, RatatuiSink, StyledLine, render_record_styled};
 const BEFORE: &str = "before-marker";
 const AFTER: &str = "after-marker";
 const THEMES: [&str; 3] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
 ];
 /// No plugin, then each bundled preset.
 const PRESETS: [Option<&str>; 4] = [

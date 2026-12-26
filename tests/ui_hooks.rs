@@ -18,9 +18,9 @@ use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
 
 const UI_OWNERS: [&str; 4] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
     "mote.ui.quiet",
 ];
 
@@ -136,9 +136,9 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
     let sources = BundledSources::embedded_only();
     assert!(sources.is_embedded_only());
     for owner in [
-        "mote.theme.default-dark",
-        "mote.theme.default-light",
-        "mote.theme.terminal",
+        "bundled.theme.default-dark",
+        "bundled.theme.default-light",
+        "bundled.theme.terminal",
         "mote.ui.quiet",
     ] {
         let source = sources.source_for(owner).expect("embedded UI asset");

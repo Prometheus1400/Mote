@@ -14,9 +14,9 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::views::ToolGroupTracker;
 
 const THEMES: [&str; 3] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
 ];
 
 /// Loads one plugin file through an init.lua that lists it, the way a user

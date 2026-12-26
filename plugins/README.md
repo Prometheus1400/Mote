@@ -2,7 +2,7 @@
 
 **Current · 2026-12-26** · [Plugin load policy](../docs/decisions/0086-required-components-and-plugins.md) · [Terminal appearance](../docs/design/terminal-appearance.md) · [Extension host](../docs/design/extension-host.md)
 
-These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.lua` can do everything they do. Nothing here is needed for Mote's default look, which is drawn in Rust ([visual language](../docs/design/visual-language.md)). The required pieces (context, prompt, session store) live in [`bundled/`](../bundled).
+These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.lua` can do everything they do. Nothing here is needed for Mote's default look, which is drawn in Rust ([visual language](../docs/design/visual-language.md)). The required pieces (context, prompt, session store) and the colour themes live in [`bundled/`](../bundled). Themes ship with Mote and start by default, so they are not listed here.
 
 ## What is here
 
@@ -14,7 +14,6 @@ These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.
 | `ui/status/` | `mote.ui.status` | OptIn | Working indicator and queue preview above the composer, and the footer below it |
 | `examples/notice-footer/` | `mote.examples.notice-footer` | OptIn | Example, not a preset: shows each notice in the footer for four seconds instead of the transcript. Uses only the public API, so copy it as a starting point |
 | `ui/kit.lua` | `mote.ui.kit` | module | Text and layout helpers for presets. Requirable from any plugin |
-| `themes/` | `mote.theme.*` | Default | 14 colour themes in six files |
 | `effort/` | `mote.keys.effort` | Default | Shift+Tab cycles reasoning effort |
 
 **Default** plugins start on a fresh install. **OptIn** plugins start only when `init.lua` names them. At most one UI preset runs. If you enable two, Mote reports a diagnostic and keeps the native look.
@@ -42,7 +41,7 @@ Use the current owner IDs. Old names such as `bundled.preset.default` no longer 
 
 ## Pick a theme
 
-Themes need no entry. `/theme` opens the picker and saves the choice to `theme.json`, which takes priority. Without a saved choice, `init.lua` may choose one:
+Themes need no entry; they are bundled in [`bundled/themes/`](../bundled/themes). `/theme` opens the picker and saves the choice to `theme.json`, which takes priority. Without a saved choice, `init.lua` may choose one:
 
 ```lua
 mote.ui.set_theme("terminal")

@@ -35,7 +35,7 @@ Own the shared types, `src/frontend/{render,writer,core}.rs` integration and `te
 
 ### 8B · Theme engine
 
-Own theme resolution, first-party palettes under `plugins/themes/` (formerly `bundled/ui/themes/`, see [0086](../decisions/0086-required-components-and-plugins.md)) and `/theme` through the shared command registry. Implement the [semantic tokens and terminal fallbacks](../design/terminal-appearance.md#initial-semantic-tokens), named themes, inheritance and partial overrides. Reuse the picker and user preference mechanisms where appropriate. Define selection precedence, malformed-theme diagnostics and fallback behavior before exposing the API.
+Own theme resolution, first-party palettes under `bundled/themes/` (formerly `bundled/ui/themes/`, see [0086](../decisions/0086-required-components-and-plugins.md)) and `/theme` through the shared command registry. Implement the [semantic tokens and terminal fallbacks](../design/terminal-appearance.md#initial-semantic-tokens), named themes, inheritance and partial overrides. Reuse the picker and user preference mechanisms where appropriate. Define selection precedence, malformed-theme diagnostics and fallback behavior before exposing the API.
 
 Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-look), including Catppuccin, Tokyo Night and Rosé Pine, through the public Lua 5.4 API. Record source revisions, palette adaptations and licenses.
 

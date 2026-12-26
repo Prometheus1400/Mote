@@ -12,7 +12,7 @@ The [visual language](../design/visual-language.md) sets the default look as Rus
 
 ## Decision
 
-Split embedded Lua by role. The `bundled/` directory keeps only what a session cannot open without (`bundled.context`, `bundled.prompt`, `bundled.project-guidance`, `bundled.skill-guidance`, `bundled.store`) and the opt-in memory strategy `bundled.memory`, which keeps its ID because saved sessions name it. First-party plugins live under `plugins/`: UI presets, the shared `mote.ui.kit` module, the activity and queue widgets `mote.ui.status`, themes and the effort key. They use the same public API as user plugins, and the core does not need them to open a session.
+Split embedded Lua by role. The `bundled/` directory keeps what a session cannot open without (`bundled.context`, `bundled.prompt`, `bundled.project-guidance`, `bundled.skill-guidance`, `bundled.store`), the opt-in memory strategy `bundled.memory`, which keeps its ID because saved sessions name it, and the colour themes `bundled.theme.*` under `bundled/themes/`. Themes are colour data that the built-in `/theme` command and the native look use, so they ship with Mote and start by default. First-party plugins live under `plugins/`: UI presets, the shared `mote.ui.kit` module, the activity and queue widgets `mote.ui.status`, and the effort key. They use the same public API as user plugins, and the core does not need them to open a session.
 
 Every embedded entry declares one load policy in `src/extensions/assets.rs`:
 
@@ -38,12 +38,12 @@ Old paths are from `HEAD` unless marked. "Why" gives the reason the code gives, 
 | `bundled/store/jsonl.lua` | unchanged | `bundled.store.jsonl` (module) | OptIn | Used only when `bundled.store` selects the JSONL backend. |
 | `bundled/memory/init.lua` | unchanged | `bundled.memory` | OptIn | Alternative context strategy. Keeps its ID because saved sessions name it. |
 | `bundled/memory/{blocks,manager,tools,search,presentation,guidance,projection,policy,ledger}.lua` | unchanged | `bundled.memory.*` (modules) | OptIn | Helpers for `bundled.memory` only. |
-| `bundled/ui/themes/default-dark.lua` | `plugins/themes/default-dark.lua` | `mote.theme.default-dark` | Default | A palette, not a requirement. `ThemeSession::load` falls back through its candidates and reports the miss. Previously `bundled.theme.default-dark`. |
-| `bundled/ui/themes/default-light.lua` | `plugins/themes/default-light.lua` | `mote.theme.default-light` | Default | Palette. Previously `bundled.theme.default-light`. |
-| `bundled/ui/themes/terminal.lua` | `plugins/themes/terminal.lua` | `mote.theme.terminal` | Default | Palette that defers to the terminal's own colours. Previously `bundled.theme.terminal`. |
-| `bundled/ui/themes/catppuccin.lua` | `plugins/themes/catppuccin.lua` | `mote.theme.catppuccin` | Default | Four palettes in one file. Previously `bundled.theme.catppuccin`. |
-| `bundled/ui/themes/tokyo-night.lua` | `plugins/themes/tokyo-night.lua` | `mote.theme.tokyo-night` | Default | Four palettes in one file. Previously `bundled.theme.tokyo-night`. |
-| `bundled/ui/themes/rose-pine.lua` | `plugins/themes/rose-pine.lua` | `mote.theme.rose-pine` | Default | Three palettes in one file. Previously `bundled.theme.rose-pine`. |
+| `bundled/ui/themes/default-dark.lua` | `bundled/themes/default-dark.lua` | `bundled.theme.default-dark` | Default | Palette read by `/theme` and the native look. Not a requirement: `ThemeSession::load` falls back through its candidates and reports the miss. |
+| `bundled/ui/themes/default-light.lua` | `bundled/themes/default-light.lua` | `bundled.theme.default-light` | Default | Palette read by `/theme` and the native look. |
+| `bundled/ui/themes/terminal.lua` | `bundled/themes/terminal.lua` | `bundled.theme.terminal` | Default | Palette that defers to the terminal's own colours. |
+| `bundled/ui/themes/catppuccin.lua` | `bundled/themes/catppuccin.lua` | `bundled.theme.catppuccin` | Default | Four palettes in one file. |
+| `bundled/ui/themes/tokyo-night.lua` | `bundled/themes/tokyo-night.lua` | `bundled.theme.tokyo-night` | Default | Four palettes in one file. |
+| `bundled/ui/themes/rose-pine.lua` | `bundled/themes/rose-pine.lua` | `bundled.theme.rose-pine` | Default | Three palettes in one file. |
 | `bundled/effort/cycle.lua` (uncommitted in the `feat/reasoning-effort` tree, not in `HEAD`) | `plugins/effort/init.lua` | `mote.keys.effort` | Default | Shift+Tab through the public action API. Effort state is host-owned ([0085](0085-first-class-effort.md)), so disabling this removes only the key. Previously `bundled.effort`. |
 | `bundled/ui/status.lua` | `plugins/ui/status/init.lua` | `mote.ui.status` | OptIn | Working indicator, queue preview and footer. The native look draws no activity row and no footer ([0089](0089-minimal-native-look-and-notices.md)), so the widgets start only when named. Quiet requires this module. Previously `bundled.status`. |
 | `bundled/ui/presets/default/init.lua` | `plugins/ui/quiet/init.lua` | `mote.ui.quiet` | OptIn | Complete look, one preset at a time. Previously `bundled.preset.default`. |
@@ -61,7 +61,7 @@ Old paths are from `HEAD` unless marked. "Why" gives the reason the code gives, 
 - **Renamed owners.** Old `init.lua` entries such as `bundled.preset.default` and `bundled.status` no longer match a spec. The loader reads them as file paths and reports `cannot load extension`. Replace them with the new IDs in the table.
 - **Coupling that remains.** The host names the preset family (`UI_PRESETS`) for exclusivity, and `specs_for` loads the status module whenever a preset runs, because quiet `require`s it. So the core knows these names. The plugins are still ordinary extensions with no special API, but the claim that nothing in the core depends on them holds only for loading, not for exclusivity.
 - **Same mechanism for both directories.** Release builds embed `plugins/` as they embed `bundled/`. Debug builds read both from the tree on idle reload ([0057](0057-embedded-luau-defaults.md)).
-- **Tests.** `directory_matches_load_policy` in `src/extensions/assets.rs` fails if a `bundled/` file is not Required or the memory owner, or if a preset is not OptIn.
+- **Tests.** `directory_matches_load_policy` in `src/extensions/assets.rs` fails if a `bundled/` file is not Required, the memory owner or a `bundled.theme.*` theme, if a theme is not Default, or if a preset is not OptIn.
 
 ## Rejected alternatives
 

@@ -17,9 +17,9 @@ use mote::terminal::frontend::views::parse_ui_lines;
 
 const PRESETS: [&str; 3] = ["mote.ui.quiet", "mote.ui.codex", "mote.ui.claude-code"];
 const THEMES: [&str; 3] = [
-    "mote.theme.default-dark",
-    "mote.theme.default-light",
-    "mote.theme.terminal",
+    "bundled.theme.default-dark",
+    "bundled.theme.default-light",
+    "bundled.theme.terminal",
 ];
 const WIDTHS: [usize; 3] = [20, 40, 100];
 
@@ -759,7 +759,7 @@ const EXPECTED_CLAUDE_100: &[&str] = &[
 fn footer_context(width: usize, fields: Value) -> Value {
     let mut ctx = json!({
         "surface": "status", "width": width, "height": 1,
-        "theme": "mote.theme.default-dark", "active": false, "phase": "idle",
+        "theme": "bundled.theme.default-dark", "active": false, "phase": "idle",
         "step": 0, "attempt": 1, "status_widgets": true,
         "queued_count": 0, "cwd": "/work/mote", "model": "gpt-5",
         "effort": "medium", "effort_effective": "medium",
