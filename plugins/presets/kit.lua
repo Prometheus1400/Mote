@@ -136,6 +136,45 @@ return function(mote)
         return mote.ui.truncate_spans(candidates[#candidates], width, true)
     end
 
+    --- Split `text` into rows no wider than `width` columns. Words wrap at
+    --- spaces; a word wider than a row is cut between characters. Every
+    --- character is kept, so nothing is lost. Always returns one row.
+    ---@param text any
+    ---@param width integer
+    ---@return string[]
+    function kit.wrap(text, width)
+        local cols = math.max(1, width)
+        local function fits(value)
+            return mote.ui.spans_width(value) <= cols
+        end
+        local rows, line = {}, ""
+        for word in clean(text):gmatch("%S+") do
+            while not fits(word) do
+                local head = ""
+                for _, code in utf8.codes(word) do
+                    local char = utf8.char(code)
+                    if head ~= "" and not fits(head .. char) then break end
+                    head = head .. char
+                end
+                if line ~= "" then
+                    rows[#rows + 1] = line
+                    line = ""
+                end
+                rows[#rows + 1] = head
+                word = word:sub(#head + 1)
+            end
+            local candidate = line == "" and word or (line .. " " .. word)
+            if fits(candidate) then
+                line = candidate
+            else
+                rows[#rows + 1] = line
+                line = word
+            end
+        end
+        if line ~= "" or #rows == 0 then rows[#rows + 1] = line end
+        return rows
+    end
+
     kit.clean = clean
 
     --- Single-line state for a recorded call.

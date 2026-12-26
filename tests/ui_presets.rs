@@ -1292,3 +1292,59 @@ async fn a_switch_that_cannot_be_saved_still_switches_and_warns() {
     assert!(has(&switched, "warning", "not saved"), "{switched:?}");
     assert_eq!(drawn(&hl).await, Some(expected("codex").await));
 }
+
+#[tokio::test]
+async fn with_no_choice_the_native_look_is_listed_as_current() {
+    let home = Home::new();
+    let hl = home.open("s1", ENABLE).await;
+    let listed = preset(&hl, &[]).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let (level, text) = &listed[0];
+    assert_eq!(level, "info");
+    assert!(text.contains("mote (current)"), "{text}");
+    assert!(!text.contains("no preset is on"), "{text}");
+    assert!(!text.contains("quiet (current)"), "{text}");
+
+    let again = preset(&hl, &["mote"]).await;
+    assert!(
+        has(&again, "info", "preset mote is already on"),
+        "{again:?}"
+    );
+    assert_eq!(drawn(&hl).await, None, "still the native look");
+}
+
+#[tokio::test]
+async fn preset_notices_wrap_onto_indented_rows_at_a_narrow_width() {
+    const NOTICE: &str = "presets: mote (current), mote-status, quiet, codex, claude-code. Switch with /preset <name>.";
+    let wanted_words: Vec<&str> = NOTICE.split_whitespace().collect();
+    for preset in ["codex", "claude-code"] {
+        let loaded = load_with(preset).await;
+        let component = loaded.ui_component("notice").expect("notice component");
+        for width in [24usize, 40] {
+            let notice = json!({ "text": NOTICE, "level": "info", "persist": false });
+            let ctx =
+                json!({ "width": width, "theme": "default-dark", "replay": false, "now_ms": 0 });
+            let value = loaded
+                .invoke_ui_component(&component, vec![notice, ctx], None)
+                .await
+                .expect("notice render");
+            let rows = text_of(&parse_ui_lines(&value).expect("notice returns rows"));
+            assert!(rows.len() > 1, "{preset} at {width} wraps: {rows:?}");
+            for row in &rows {
+                assert!(row.width() <= width, "{preset} at {width}: {row:?}");
+            }
+            // Nothing is lost: the words come back in order once the glyphs
+            // that lead each row are dropped.
+            let words: Vec<&str> = rows
+                .iter()
+                .flat_map(|row| row.split_whitespace())
+                .filter(|word| word.chars().any(char::is_alphanumeric))
+                .collect();
+            assert_eq!(words, wanted_words, "{preset} at {width}: {rows:?}");
+            assert!(
+                rows.iter().skip(1).all(|row| row.starts_with(' ')),
+                "{preset}: {rows:?}"
+            );
+        }
+    }
+}

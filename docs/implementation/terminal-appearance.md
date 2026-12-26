@@ -43,13 +43,13 @@ Bundle the 14 [theme choices](../design/terminal-appearance.md#configuring-a-loo
 
 ### 8C · Public UI hooks and default preset
 
-Own presentation registration in the Lua 5.4 host, `src/frontend/views.rs`, bundled asset loading and the quiet preset under `plugins/ui/quiet/` (formerly `bundled/ui/presets/default/`, see [0086](../decisions/0086-required-components-and-plugins.md)). Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.lua`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
+Own presentation registration in the Lua 5.4 host, `src/frontend/views.rs`, bundled asset loading and the quiet preset under `plugins/presets/quiet/` (formerly `bundled/ui/presets/default/`, see [0086](../decisions/0086-required-components-and-plugins.md)). Make the preset an ordinary plugin that calls `mote.ui` hooks. Give callbacks structured, read-only presentation data and let them return components and styled lines. Support per-surface overrides in plugins and `init.lua`, with a readable fallback if rendering fails. Reuse the existing status widgets. Keep parsing, layout, input and terminal writes in Rust.
 
 **Gate:** Run the default, a footer-only override and a substantially different test preset through the same public API. Render each with two different themes. Verify independent widgets, editor replacements, custom tool views, reload and error recovery. Check the embedded default outside the source tree.
 
 ### 8D · Composer, status and model picker
 
-Own `src/frontend/{composer,picker,ui}.rs` and the corresponding quiet preset modules under `plugins/ui/quiet/`. Review the [idle and working sketches](../design/terminal-appearance.md#the-quiet-preset) in a terminal. Give the composer clear boundaries, an empty state, bounded multiline growth, paste presentation and autocomplete. Distinguish idle, working and interrupted states. Keep the active cursor line visible.
+Own `src/frontend/{composer,picker,ui}.rs` and the corresponding quiet preset modules under `plugins/presets/quiet/`. Review the [idle and working sketches](../design/terminal-appearance.md#the-quiet-preset) in a terminal. Give the composer clear boundaries, an empty state, bounded multiline growth, paste presentation and autocomplete. Distinguish idle, working and interrupted states. Keep the active cursor line visible.
 
 Show directory, branch, provider, model, context usage, elapsed work and queued input when known and space permits. Do not invent usage or run Git on each frame. Group models by provider and account, highlight search matches, distinguish highlighted, active, default and unavailable rows, and show relevant keys.
 

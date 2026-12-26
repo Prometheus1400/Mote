@@ -114,7 +114,7 @@ No saved format changes. Failures are display-only notices, so a resumed session
 | A | Types, policy, wait loop | `contracts.rs`, `agent_loop.rs`, `session.rs` | Interrupt and queue |
 | B | Header capture and parsing | `providers.rs`, `providers/**` | A's `retry_after` |
 | C | `retry_turn` and headless output | `session.rs`, `headless.rs`, `main.rs`, `commands.rs` | A |
-| D | Report, countdown, replay | `render.rs`, `core.rs`, `ui.rs`, `plugins/ui/**` | A |
+| D | Report, countdown, replay | `render.rs`, `core.rs`, `ui.rs`, `plugins/presets/**` | A |
 
 ## Tests
 

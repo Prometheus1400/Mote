@@ -231,9 +231,11 @@ return function(mote, opts)
             if notice.level == "error" then mark, token = "■ ", "text.error" end
             local out = {}
             for text in tostring(notice.text):gmatch("[^\n]*") do
-                local spans = { kit.span(mark, token), kit.span(text, "text.primary") }
-                out[#out + 1] = kit.line(kit.fit(spans, width))
-                mark = "  "
+                for _, row in ipairs(kit.wrap(text, width - mote.ui.spans_width(mark))) do
+                    local spans = { kit.span(mark, token), kit.span(row, "text.primary") }
+                    out[#out + 1] = kit.line(kit.fit(spans, width))
+                    mark = "  "
+                end
             end
             return { lines = out }
         end)

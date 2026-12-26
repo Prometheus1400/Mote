@@ -582,8 +582,8 @@ async fn a_switch_during_an_open_tool_call_keeps_the_call() {
     let terminal = Terminal::start(&hl);
     terminal.shows("ALPHA-FOOTER").await;
     let running = turn(&hl, "run it");
-    // The call is running. Mote lists no running native call above the
-    // composer, so its row is checked once it has finished.
+    // The call is running. Its waiting row is checked in running_tool_rows.rs;
+    // here the look switch is checked once the call has finished.
     within(async {
         while !fixture.path("work/started").exists() {
             tokio::time::sleep(Duration::from_millis(2)).await;

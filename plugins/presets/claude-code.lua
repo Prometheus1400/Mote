@@ -15,6 +15,8 @@ local make_kit = require('./kit.lua')
 local OUTPUT_ROWS = 3
 local DIFF_ROWS = 6
 local RESULT = "  ⎿  "
+-- Continuation rows of a notice line up under the text after RESULT.
+local CONTINUATION = "       "
 local INDENT = "     "
 local SUFFIX = " (ctrl+o to expand)"
 local SPINNER_FRAMES = { "✻", "✽", "✶", "✳", "✢" }
@@ -193,9 +195,13 @@ return function(mote, opts)
             if notice.level == "error" then token = "text.error" elseif notice.level == "warning" then token = "text.warning" end
             local out = {}
             local lead = RESULT
+            -- Rows after the first start at the wider of the two leads, so every row fits.
+            local cols = width - mote.ui.spans_width(CONTINUATION)
             for text in tostring(notice.text):gmatch("[^\n]*") do
-                out[#out + 1] = kit.line(kit.fit({ kit.span(lead, "text.muted"), kit.span(text, token) }, width))
-                lead = "       "
+                for _, row in ipairs(kit.wrap(text, cols)) do
+                    out[#out + 1] = kit.line(kit.fit({ kit.span(lead, "text.muted"), kit.span(row, token) }, width))
+                    lead = CONTINUATION
+                end
             end
             return { lines = out }
         end)

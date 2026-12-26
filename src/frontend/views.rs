@@ -464,7 +464,9 @@ impl OpenGroup {
         Some(carried)
     }
 
-    fn feed_record(&mut self, record: &Record, now: Option<Instant>) -> bool {
+    /// `committed` names calls whose rows an earlier close already printed;
+    /// a reply naming them again must not print them a second time.
+    fn feed_record(&mut self, record: &Record, now: Option<Instant>, committed: &[String]) -> bool {
         match &record.entry {
             Entry::User(_) => {
                 let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
@@ -479,6 +481,20 @@ impl OpenGroup {
                 for call in &reply.calls {
                     self.observe_live_start(&call.id, now);
                     self.accepted_calls.insert(call.id.clone(), call.clone());
+                    // A top-level call is named by the accepted reply before
+                    // it runs, so it gets its row now (waiting, no outcome).
+                    // Its outcome later fills this row in place.
+                    let known = self.calls.iter().any(|known| known.id == call.id);
+                    if !known && !committed.contains(&call.id) {
+                        self.calls.push(CallActivity {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            parent: None,
+                            state: crate::contracts::CallState::Accepted,
+                            preview: None,
+                            outcome: None,
+                        });
+                    }
                 }
                 true
             }
@@ -486,6 +502,7 @@ impl OpenGroup {
                 if let Some(activity) = self.calls.iter_mut().find(|call| call.id == outcome.id) {
                     self.outcomes.insert(outcome.id.clone(), outcome.clone());
                     activity.outcome = Some(outcome.clone());
+                    activity.state = crate::contracts::CallState::Settled;
                     self.observe_settled(&outcome.id, now);
                     return true;
                 }
@@ -794,15 +811,25 @@ impl ToolGroupTracker {
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
-                let changed = open.feed_record(record, now);
+                let changed = open.feed_record(record, now, &[]);
                 if changed {
                     self.cached_open = None;
                 }
                 changed
             }
             Entry::Assistant(reply) if !reply.calls.is_empty() => {
+                let committed: Vec<String> = reply
+                    .calls
+                    .iter()
+                    .filter(|call| {
+                        self.closed
+                            .iter()
+                            .any(|group| group.calls.iter().any(|known| known.id == call.id))
+                    })
+                    .map(|call| call.id.clone())
+                    .collect();
                 let open = self.open.get_or_insert_with(OpenGroup::new);
-                let changed = open.feed_record(record, now);
+                let changed = open.feed_record(record, now, &committed);
                 if changed {
                     self.cached_open = None;
                 }
@@ -812,7 +839,7 @@ impl ToolGroupTracker {
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
-                let changed = open.feed_record(record, now);
+                let changed = open.feed_record(record, now, &[]);
                 if changed {
                     self.cached_open = None;
                 }
@@ -3471,7 +3498,11 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             rendered,
-            vec!["render#1 read=nil shell=nil edit=1250 read=1250"]
+            // Calls are listed in the order they were named: the seeded read,
+            // then the accepted reply's calls, then the live shell that
+            // arrived after them. (Was "shell=nil edit=1250 read=1250" when
+            // a named call was listed only once its outcome arrived.)
+            vec!["render#1 read=nil read=1250 edit=1250 shell=nil"]
         );
         clock.advance(Duration::from_millis(1000));
         let cached = bridge.drain_tool_live_rows_styled(&loaded).await;
@@ -3483,5 +3514,85 @@ mod tests {
             rendered,
             "tick drains reuse cached rows and never restart or recompute timers"
         );
+    }
+
+    fn accepted(calls: Vec<Call>) -> Record {
+        Record {
+            pos: 1,
+            entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+                text: String::new(),
+                calls,
+                usage: None,
+                metadata: None,
+            }),
+        }
+    }
+
+    fn named_call(id: &str, name: &str, args: serde_json::Value) -> Call {
+        Call {
+            id: id.into(),
+            name: name.into(),
+            args: args.to_string(),
+        }
+    }
+
+    #[test]
+    fn accepted_calls_show_waiting_rows_in_order_and_settle_in_place() {
+        let mut tracker = ToolGroupTracker::new(80);
+        assert!(tracker.feed_record(&accepted(vec![
+            named_call("a", "read", json!({"path": "one.rs"})),
+            named_call("b", "read", json!({"path": "two.rs"})),
+        ])));
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows[0].starts_with(" · ") && rows[0].contains("one.rs"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].starts_with(" · ") && rows[1].contains("two.rs"),
+            "{rows:?}"
+        );
+
+        // The second call settles first: its row turns done in place and the
+        // first keeps its waiting row. Neither row is duplicated.
+        assert!(tracker.feed_record(&Record {
+            pos: 2,
+            entry: Entry::Tool(Outcome::new("b", Status::Succeeded, "second")),
+        }));
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows[0].starts_with(" · ") && rows[0].contains("one.rs"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].starts_with(" • ") && rows[1].contains("two.rs"),
+            "{rows:?}"
+        );
+
+        assert!(tracker.feed_record(&Record {
+            pos: 3,
+            entry: Entry::Tool(Outcome::new("a", Status::Succeeded, "first")),
+        }));
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|row| row.starts_with(" • ")), "{rows:?}");
+    }
+
+    #[test]
+    fn running_row_masks_credential_arguments_like_a_finished_row() {
+        let mut tracker = ToolGroupTracker::new(80);
+        assert!(tracker.feed_record(&accepted(vec![named_call(
+            "t",
+            "ticket",
+            json!({"id": "7", "token": "SECRETVALUE123"}),
+        )])));
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("•••"), "{rows:?}");
+        assert!(!rows[0].contains("SECRETVALUE123"), "{rows:?}");
     }
 }

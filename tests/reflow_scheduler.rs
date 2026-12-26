@@ -698,8 +698,8 @@ async fn session_switch_discards_inflight_replacement_and_replaces_with_new_hist
     assert_eq!(state.attach_count.load(Ordering::SeqCst), 2);
     assert_eq!(
         committed_count(&entries),
-        3,
-        "initial history, the /fork notice and the session-switch banner"
+        2,
+        "initial history and the session-switch banner; /fork posts no notice of its own"
     );
     assert_eq!(replaced_count(&entries), 1, "switch replaces once");
     let requests = state.requests();

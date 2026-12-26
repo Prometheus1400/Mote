@@ -16,7 +16,7 @@ Expose view registration, refresh requests and named actions through the public 
 
 ## 6B · Editor and extension views
 
-Own `src/frontend/composer.rs`, `src/frontend/views.rs`, `plugins/ui/` (formerly `bundled/ui/`, see [0086](../decisions/0086-required-components-and-plugins.md)) and `tests/support/extensions.rs`. Route each key through local shortcuts, focused input, global shortcuts and default behavior. Stop on a handled key or binding tie. Expose a shared draft, selection and grouped undo. Implement a fixture Vim plugin in Lua 5.4. Allow independent suggestion contributors and filters, then run one selected ranker.
+Own `src/frontend/composer.rs`, `src/frontend/views.rs`, `plugins/presets/` (formerly `bundled/ui/`, see [0086](../decisions/0086-required-components-and-plugins.md)) and `tests/support/extensions.rs`. Route each key through local shortcuts, focused input, global shortcuts and default behavior. Stop on a handled key or binding tie. Expose a shared draft, selection and grouped undo. Implement a fixture Vim plugin in Lua 5.4. Allow independent suggestion contributors and filters, then run one selected ranker.
 
 Use the [view contract](../design/frontend.md#what-a-view-returns). Cache unchanged views, redraw the live area and route actions against the displayed identity. Exercise these cases with captured input.
 

@@ -41,7 +41,8 @@ return {
         ---@type table<string, fun(mote: table, opts: table)>
         local builds = {}
         ---@type string|nil
-        local current = nil
+        -- The native look is on until a preset is applied.
+        local current = NATIVE
         -- A name from startup that no preset had yet; `add` applies it.
         ---@type string|nil
         local pending = nil
@@ -103,8 +104,7 @@ return {
                 for _, name in ipairs(order) do
                     parts[#parts + 1] = name == current and (name .. " (current)") or name
                 end
-                local head = current == nil and "no preset is on. " or ""
-                say(head .. "presets: " .. table.concat(parts, ", ") .. ". Switch with /preset <name>.")
+                say("presets: " .. table.concat(parts, ", ") .. ". Switch with /preset <name>.")
                 return
             end
             if #args > 1 then

@@ -116,6 +116,16 @@ A cut is always announced: `… 12 earlier lines (ctrl+o to expand)` before a
 tail or `… 12 more lines (ctrl+o to expand)` after a head. Child calls appear
 as one-row calls indented under their parent.
 
+**Running calls.** A call gets its row as soon as the model names it, before it
+runs: the same header with `·` and no body, one row, cut to fit like a finished
+header. Calls in one reply keep their order; a call that is still waiting behind
+an earlier one shows `·` too. When the outcome arrives the row turns `•` or `×`
+in place, so a call never shows twice and never vanishes. The running row never
+grows taller than the finished result, so the composer does not jump. Esc marks
+an interrupted call cancelled. Ctrl+O, a resize or a preset switch redraws the
+same rows. A preset that draws its own tool groups replaces these rows; they
+are not drawn twice.
+
 Argument values under names that look like credentials (`token`, `password`,
 `secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are
 shown as run.
@@ -148,6 +158,10 @@ selection and search keep working.
   (OptIn) adds the working indicator, the queue preview and the footer. The
   other looks bring their own.
 - Queued messages are muted rows under the activity area: ` ↳ 1. text`.
+- **Command outcomes.** A command that succeeds with no message of its own posts
+  nothing. A built-in that would otherwise be silent says one thing, such as
+  `reloaded`. Errors always post. Notices wrap onto indented rows rather than
+  being cut. The list is in [0089](../decisions/0089-minimal-native-look-and-notices.md#command-feedback).
 - Notices are the one way Mote tells you about an outcome. They sit in the
   transcript and carry a level: ` ! ` for warnings and errors, ` · ` for
   information. A notifier (`mote.register_ui_notice`) can draw them; without

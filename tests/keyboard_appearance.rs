@@ -741,7 +741,11 @@ async fn actual_loop_explicit_builtin_command_does_not_invoke_plugin_replacement
     assert_eq!(*ui_calls.lock().unwrap(), ["help"]);
     let text = typed_plain(&typed);
     assert!(!text.contains("plugin help draft"), "{text}");
-    assert!(text.contains("/help done"), "{text}");
+    assert!(!text.contains("/help done"), "{text}");
+    assert!(
+        text.contains("commands"),
+        "the help report is the feedback: {text}"
+    );
 }
 
 #[tokio::test]

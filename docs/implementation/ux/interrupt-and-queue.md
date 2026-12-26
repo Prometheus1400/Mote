@@ -105,7 +105,7 @@ mote.register_action("edit-queue", function() return { command = "/edit-queue" }
 
 `after_action` (`src/frontend/ui.rs:1323`) already treats a global action named `interrupt` as an interrupt. Vim-style editors still see Esc first.
 
-The queue widget (`plugins/ui/status/init.lua` `render_queue`) receives `steering`, `follow_ups` and `paused`. Keep the flat `pending_input` array in its data for one release so existing user widgets work.
+The queue widget (`plugins/presets/activity.lua` `render_queue`) receives `steering`, `follow_ups` and `paused`. Keep the flat `pending_input` array in its data for one release so existing user widgets work.
 
 ## Files
 
@@ -118,7 +118,7 @@ The queue widget (`plugins/ui/status/init.lua` `render_queue`) receives `steerin
 | `src/frontend/composer.rs` | `clear_undoable` |
 | `src/frontend/ui.rs:906` | Queue view data |
 | `src/commands.rs:337` | `/edit-queue` definition, frontend target |
-| `plugins/keys/init.lua`, `plugins/ui/status/init.lua`, preset queue rendering | Defaults |
+| `plugins/presets/activity.lua` (queue rows in the presets), `src/frontend/native.rs` (queue rows with no preset) | Defaults |
 
 No saved format changes. The queue stays in memory.
 

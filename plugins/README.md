@@ -30,9 +30,9 @@ Without `opts.preset`, the look you last chose with `/preset` is used. With neit
 
 Use `/preset` to list the looks, with the current one marked, or to switch:
 
-- `/preset` lists them.
+- `/preset` lists them. The one on is marked `(current)`; with no choice made that is `mote`, the native look.
 - `/preset codex` switches and remembers the choice for the next start. If the switch fails, the previous look stays.
-- `/preset mote` returns to the native look.
+- `/preset mote` returns to the native look. When it is already on, Mote says so and changes nothing.
 
 Pass options with `opts`, or switch a plugin off with `enabled = false`. Options such as `composer`, `startup` and `status` belong to the look you chose, and go in the same table:
 

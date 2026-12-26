@@ -10,7 +10,7 @@ The native look drew several things by default: a working row while a turn ran, 
 
 ## Decision
 
-1. **Minimal native default.** With no plugin loaded, the native look draws no activity row and no footer. Idle activity hooks return one blank row, so the composer keeps its place. the `mote-status` look (OptIn) offers the working indicator and the footer. Quiet and the presets use it.
+1. **Minimal native default.** With no plugin loaded, the native look draws no activity row and no footer. Idle activity hooks return one blank row, so the composer keeps its place. the `mote-status` look (OptIn) offers the working indicator and the footer. The other looks bring their own.
 2. **One notice path.** Everything the user is told about an outcome is a notice. Rust commits it to the transcript as a recorded block and draws it through the registered notifier when there is one. A notice has a level (`info`, `warning`, `error`) and an owner (`nil` for Mote).
    - `mote.ui.notify(text, { level, persist })` posts a notice from an extension. Per owner it is rate limited to 8 notices in 5 s. Further notices in that window are dropped, and Mote posts one warning.
    - `persist = true` saves the original text, level and owner with the session as an extension record of kind `notice`. The record is never sent to the model or counted in its context, and sessions without it are unaffected. Resume and fork draw it again through the notifier with `ctx.replay = true`. Without an open session the notice is shown for this run only, and the owner gets a diagnostic.
@@ -26,12 +26,34 @@ The native look drew several things by default: a working row while a turn ran, 
    - When live content goes away and less is committed than was removed (a discarded preview after a retry, failure or cancel, or a queue row), blank rows hold the composer in place until later commits absorb them. Resize, a redrawn transcript, the startup view going away and a plugin action release the hold.
    - **Known exception.** A turn whose reply has no text commits nothing. On looks with a gap above the running line (the `quiet` and `codex` looks) the composer moves up one row when it ends. Holding it would leave two blank rows above the idle composer.
 
+## Command feedback
+
+A command that succeeds posts a notice only when it has something to say. Silence is the default; `/<name> done` is gone.
+
+| Command | Success shows | Error shows |
+| --- | --- | --- |
+| `/reload` | `reloaded` (info), then the transcript is redrawn | its fault |
+| `/compact` | `history compacted` (info) | its fault |
+| `/fork` | the session banner `── session … ──`, which the switch posts | its fault |
+| `/models`, `/model` (no argument), `/theme`, `/login` | the picker or login flow, which is the feedback; a selected model or saved theme posts its own notice | its fault |
+| `/logout`, `/effort`, `/interrupt`, `/remove-followup`, `/resume-followups` | the command's own message (for example `/effort` status, `interrupted`, `follow-ups updated`) | its fault or usage |
+| `/history` | the redrawn older history | its usage or cap message |
+| `/steer`, `/followup` | the queued row in the activity area | its usage or fault |
+| `/help`, `/commands` | the help report | none |
+| `/editor` | the edited text replaces the draft | `editor: …; draft kept` |
+| `/preset` (presets plugin) | `preset: <name>` or the list | its own warning |
+
+A plugin command that succeeds without a message posts nothing either.
+
 ## Status mapping
 
 | Old status | New behaviour |
 | --- | --- |
 | `loading`, `queueing`, `steering`, `stopping`, `cycling`, `switching`, `connecting`, `signing out`, `submitting`, `saving`, `retrying`, effort progress | removed (progress only) |
-| `saved`, `selected and saved as default`, `theme saved: …`, `/reload done`, `/fork done`, `/name` success | notice (info) |
+| `saved`, `selected and saved as default`, `theme saved: …`, `/reload` success | notice `reloaded` (info) |
+| `/compact` success | notice `history compacted` (info) |
+| `/fork` success | none: the session banner `── session … ──` it switches to is the feedback |
+| `/name` success, and `/<name> done` for any other command with no message of its own | removed: a silent success posts nothing |
 | `interrupted` (turn ended) | notice (info); a discarded preview also gets `[interrupted]` |
 | `/steer needs text`, `/steer needs an active turn`, `/name needs arguments`, `no matching themes`, `/history` usage | notice (warning) |
 | `/history` cap message, `/help` report, usage line | notice (info) |

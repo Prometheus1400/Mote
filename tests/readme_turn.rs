@@ -23,7 +23,8 @@ use mote::{
 use tokio::sync::mpsc;
 
 use local::local_prepare;
-use support::{ControlledStore, ExpectedAttempt, Gate, ScriptedModel, call, gate};
+use support::store::ControlledStore;
+use support::{ExpectedAttempt, Gate, ScriptedModel, call, gate};
 
 const PROMPT: &str = "Fix the typo in README and tell me what changed.";
 const ORIGINAL: &str = "I recieve updates.\n";

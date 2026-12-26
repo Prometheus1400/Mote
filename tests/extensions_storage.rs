@@ -2909,7 +2909,7 @@ end }"#,
         input.push(InputEvent::Char(c));
     }
     input.push(InputEvent::Enter);
-    wait_trace(&trace, "the reload", committed("/reload done")).await;
+    wait_trace(&trace, "the reload", committed("reloaded")).await;
     clock.advance(Duration::from_millis(5_000));
     post_from_host(&headless, &input, "flush").await;
     wait_trace(&trace, "a frame after the reload", |entries| {

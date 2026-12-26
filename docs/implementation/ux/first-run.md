@@ -8,7 +8,7 @@
 
 - With no provider, Mote installs a scripted model that answers `(scripted) <your prompt>` (`src/main.rs:402` `scripted_reply`, `:430` `ScriptedModel`).
 - The text explaining this is printed in headless mode only (`:932` `startup_lines`), so an interactive user sees an echo with no explanation.
-- The startup screen says "model not configured" and offers `/model` and `/help`, but not `/login` (`plugins/ui/quiet/startup.lua`).
+- The startup screen says "model not configured" and offers `/model` and `/help`, but not `/login` (`plugins/presets/startup.lua`).
 - `/login` without an argument prints `usage: /login chatgpt|api-key|anthropic|opencode-go` as a status (`src/launcher/runtime.rs:1218` `login_inner`).
 - After signing in, the user must still know to run `/model`.
 
@@ -104,7 +104,7 @@ No saved format changes.
 | A | Readiness, `--offline`, session guard | `main.rs`, `headless.rs`, `session_port.rs` | — |
 | B | Login choices | `launcher/runtime.rs`, `frontend/picker.rs` | — |
 | C | Submit gate, picker, after-login flow | `frontend/core.rs`, `frontend/loop.rs` | A, B, F2 |
-| D | Startup line, footer, docs | `plugins/ui/**`, `types/mote.lua`, README usage | A |
+| D | Startup line, footer, docs | `plugins/presets/**`, `types/mote.lua`, README usage | A |
 
 ## Tests
 

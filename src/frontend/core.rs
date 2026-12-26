@@ -3402,7 +3402,13 @@ impl TerminalCore {
             Ok(InvokeOutcome::Handled) => {
                 self.invoking = None;
                 self.submitted_text = None;
-                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
+                // A command that succeeds with no message of its own posts
+                // nothing. /fork is shown by the session banner it switches to.
+                match name {
+                    "reload" => self.post_notice("reloaded", NoticeLevel::Info),
+                    "compact" => self.post_notice("history compacted", NoticeLevel::Info),
+                    _ => {}
+                }
                 reattach = matches!(name, "reload" | "fork");
             }
             Ok(InvokeOutcome::MissingArgs) => {
@@ -3478,17 +3484,15 @@ impl TerminalCore {
 
     /// Reply to a UI-only command. `Ok(Some(draft))` replaces the
     /// composer draft; `Err` restores the submitted text.
-    pub fn on_ui_reply(&mut self, name: &str, reply: ResultOf<Option<String>>) -> Vec<Effect> {
+    pub fn on_ui_reply(&mut self, _name: &str, reply: ResultOf<Option<String>>) -> Vec<Effect> {
         match reply {
             Ok(Some(draft)) => {
                 self.submitted_text = None;
                 self.collecting = None;
                 self.set_draft(&draft);
-                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
             }
             Ok(None) => {
                 self.submitted_text = None;
-                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
@@ -5114,6 +5118,27 @@ mod tests {
                 .any(|e| matches!(e, Effect::Fatal(Fault::Save(_)))),
             "a save failure must exit the terminal erroring: {effects:?}"
         );
+    }
+
+    #[test]
+    fn builtin_commands_post_only_the_notice_they_own() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let posted = |core: &mut TerminalCore| -> Vec<String> {
+            core.pending_notices.drain(..).map(|n| n.text).collect()
+        };
+        // Succeeding without a message of their own: nothing.
+        let _ = core.on_invoke_reply("fork", Ok(InvokeOutcome::Handled));
+        let _ = core.on_ui_reply("theme", Ok(None));
+        let _ = core.on_ui_reply("editor", Ok(Some("draft".to_string())));
+        assert!(posted(&mut core).is_empty());
+        // Built-ins whose success is otherwise silent say so once.
+        let _ = core.on_invoke_reply("reload", Ok(InvokeOutcome::Handled));
+        let _ = core.on_invoke_reply("compact", Ok(InvokeOutcome::Handled));
+        assert_eq!(posted(&mut core), vec!["reloaded", "history compacted"]);
+        // Errors still post.
+        let _ = core.on_ui_reply("theme", Err(Fault::Invalid("nope".to_string())));
+        assert_eq!(posted(&mut core).len(), 1);
     }
 
     #[test]

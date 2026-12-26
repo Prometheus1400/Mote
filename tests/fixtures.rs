@@ -7,7 +7,8 @@ use mote::contracts::{
     CancelToken, Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop,
     Store,
 };
-use support::{ControlledStore, ExpectedAttempt, ScriptedModel, gate};
+use support::store::ControlledStore;
+use support::{ExpectedAttempt, ScriptedModel, gate};
 
 fn request(tag: &str) -> Request {
     Request {

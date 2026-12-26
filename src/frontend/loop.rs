@@ -1650,6 +1650,10 @@ where
                         // Page replies never reach the tracker; replay
                         // presents accepted source without rerunning it.
                         let mut effects: Vec<Effect> = Vec::new();
+                        // A look can change while a call runs (a tool sets it). Adopt
+                        // the current host before this event closes or styles rows, so a
+                        // group is never drawn by the host that was replaced.
+                        bridge.sync_host(port.ui_host(), &mut core);
                         let loaded = bridge.host().cloned();
                         let track_live = loaded.is_some() && core.paging_done();
                         let tracker_owns_record = if track_live {

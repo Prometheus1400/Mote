@@ -108,7 +108,7 @@ Thresholds and colours in the default footer are presentation. Keep them in the 
 | `src/frontend/ui.rs` | Merge, new states, colours, Lua fields |
 | `src/headless.rs` | `usage()`; remove the hard-coded `None` |
 | `src/providers/**` | Only if a fixture shows a different meaning |
-| `types/mote.lua`, `plugins/ui/**` | Types and preset rendering |
+| `types/mote.lua`, `plugins/presets/**` | Types and preset rendering |
 
 No saved format changes. Sessions recorded before usage existed show the window only.
 
