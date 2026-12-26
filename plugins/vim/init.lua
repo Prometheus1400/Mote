@@ -62,22 +62,41 @@ local LABELS = { normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }
 
 local DEFER = { handled = false }
 
----@param opts? {escape_keys?: string|false, escape_timeout_ms?: integer}
+-- What `opts.keys` can bind, by mode.
+local BINDABLE = { insert = { normal_mode = true } }
+
+---@param opts? {keys?: {insert?: table<string, "normal_mode">}, key_timeout_ms?: integer}
+---@return table<string, table<string, string>> bindings by mode, then by keys
+---@return integer timeout
 local function read_options(opts)
     opts = opts or {}
-    local keys = opts.escape_keys or false
-    if keys and (type(keys) ~= "string" or not keys:match("^[!-~][!-~]$")) then
-        error("vim: escape_keys must be two characters, such as \"jj\", or false")
+    local bindings = { insert = {} }
+    if opts.keys ~= nil and type(opts.keys) ~= "table" then error("vim: keys must be a table of modes") end
+    for mode, keys in pairs(opts.keys or {}) do
+        local actions_here = BINDABLE[mode]
+        if not actions_here then error(("vim: keys has no mode %q; use insert"):format(tostring(mode))) end
+        if type(keys) ~= "table" then error(("vim: keys.%s must be a table"):format(mode)) end
+        for pair, action in pairs(keys) do
+            if type(pair) ~= "string" or not pair:match("^[!-~][!-~]$") then
+                error(("vim: keys.%s: %q must be two characters, such as \"jj\""):format(mode, tostring(pair)))
+            end
+            if not actions_here[action] then
+                error(("vim: keys.%s.%s: no action %q; use normal_mode"):format(mode, pair, tostring(action)))
+            end
+            bindings[mode][pair] = action
+        end
     end
-    local timeout = opts.escape_timeout_ms or 250
+    local timeout = opts.key_timeout_ms or 250
     if type(timeout) ~= "number" or timeout < 1 or timeout % 1 ~= 0 then
-        error("vim: escape_timeout_ms must be a whole number of milliseconds above 0")
+        error("vim: key_timeout_ms must be a whole number of milliseconds above 0")
     end
-    return keys, timeout
+    return bindings, timeout
 end
 
 local function setup(opts)
-    local escape_keys, escape_timeout = read_options(opts)
+    local bindings, key_timeout = read_options(opts)
+    local starts = {} -- first characters of the Insert mode bindings
+    for pair in pairs(bindings.insert) do starts[pair:sub(1, 1)] = true end
 
     ---@type "insert"|"normal"|"visual"|"lines"
     local mode = "insert"
@@ -89,7 +108,7 @@ local function setup(opts)
     local session = nil ---@type {command: VimCommand, before: string, after: string, count: integer, separator: string}?
     local anchor = 0 -- the end of a Visual selection that stays put
     local column = nil ---@type number? the column `j` and `k` aim for
-    local first_key = nil ---@type {draft: string, cursor: integer}? the first of `escape_keys`
+    local first_key = nil ---@type {text: string, draft: string, cursor: integer}? the first key of a binding
 
     local cached = nil ---@type VimBuffer?
     local function buffer(text)
@@ -175,20 +194,26 @@ local function setup(opts)
         return show(edit, "end")
     end
 
+    ---What each bindable action does, given that its first key was typed.
+    local insert_actions = {
+        normal_mode = function(ctx) return leave_insert(ctx, true) end,
+    }
+
     local function insert_key(ctx, key, text)
         if key == "escape" then return leave_insert(ctx, false) end
         local pressed = first_key
         first_key = nil
-        if not escape_keys or text == nil or ctx.selection then return DEFER end
-        if text == escape_keys:sub(2, 2) and pressed and ctx.draft == pressed.draft and ctx.cursor == pressed.cursor then
-            return leave_insert(ctx, true)
+        if text == nil or ctx.selection then return DEFER end
+        if pressed and ctx.draft == pressed.draft and ctx.cursor == pressed.cursor then
+            local action = bindings.insert[pressed.text .. text]
+            if action then return insert_actions[action](ctx) end
         end
-        if text == escape_keys:sub(1, 1) then
+        if starts[text] then
             -- Let it be typed. If the second key follows in time, it is
             -- taken back.
             local at = utf8.offset(ctx.draft, ctx.cursor + 1)
-            first_key = { draft = ctx.draft:sub(1, at - 1) .. text .. ctx.draft:sub(at), cursor = ctx.cursor + 1 }
-            mote.ui.after("escape-keys", escape_timeout, function() first_key = nil end)
+            first_key = { text = text, draft = ctx.draft:sub(1, at - 1) .. text .. ctx.draft:sub(at), cursor = ctx.cursor + 1 }
+            mote.ui.after("vim-keys", key_timeout, function() first_key = nil end)
         end
         return DEFER
     end

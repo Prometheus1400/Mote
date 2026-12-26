@@ -34,7 +34,7 @@ Start from `main` at `ba48585` or later, which has the UX and plugin work this p
 | Operators | `d c y` with motions and text objects, `dd cc yy D C Y` |
 | Text objects | `iw aw iW aW`, quotes, brackets |
 | Edits | `i a I A o O`, `x X s S r ~ J p P`, `u`, Ctrl+R, `.` |
-| Options | `opts.escape_keys` (such as `"jj"`, off by default), `opts.escape_timeout_ms` (default 250) |
+| Options | `opts.keys`, such as `{ insert = { jj = "normal_mode" } }` (none by default), `opts.key_timeout_ms` (default 250) |
 
 Not in release 1: `:`, `/`, Replace mode, named registers, macros, paging keys, system clipboard.
 
@@ -52,7 +52,7 @@ Input rules:
 | 1 | Undo group and menu fixes (G1, G3) | `src/frontend/composer.rs`, `src/frontend/ui.rs`, `tests/composer_editor_contract.rs` | `cw`, type, Backspace and Ctrl+W, type, Escape, `u` restores the original. `x` in a command name leaves the menu closed |
 | 2 | Context fields, rows, selection cursor, `graphemes` (G4–G7, G9) | `composer.rs`, `core.rs`, `ui.rs`, `src/extensions/host.rs`, `types/mote.lua`, same test | Tests cover a wrapped row, an emoji, a submit and an active turn |
 | 3 | Block cursor and mode label (G2) | `composer.rs`, `native.rs`, `tests/composer_appearance.rs` | Block covers the character without shifting text, at end of line and on wide characters. The label shows in the native look and every preset, never adds or removes a row, and is dropped when it does not fit. Both clear on submit |
-| 4 | Plugin core: Insert and Normal, motions, operators, counts, text objects, `escape_keys` | `plugins/vim/`, `tests/editor_plugins.rs` (generic harness) | Table tests pass: draft with cursor, keys, expected draft, cursor and mode |
+| 4 | Plugin core: Insert and Normal, motions, operators, counts, text objects, `keys` | `plugins/vim/`, `tests/editor_plugins.rs` (generic harness) | Table tests pass: draft with cursor, keys, expected draft, cursor and mode |
 | 5 | Visual modes, `.`, registers and put, `J` | `plugins/vim/` | Table tests extended |
 | 6 | Docs and a manual pass | `plugins/README.md`, a decision record for the contract (0093 or later), `docs/design/frontend.md` | The checks below are recorded |
 
@@ -66,7 +66,7 @@ Automated, offline, with no model calls:
 - Escape with suggestions open leaves Insert and does not cancel a scripted turn. A second Escape does.
 - Idle Normal Escape keeps a non-empty draft. With an empty draft it is deferred.
 - After Enter in Normal mode, the bar cursor returns and the label clears before the next key.
-- With `escape_keys = "jj"`, a pasted `jj` is inserted as text. Typed `jj` slower than the timeout is too, with the timer run by the test.
+- With `jj` bound, a pasted `jj` is inserted as text. Typed `jj` slower than the timeout is too, with the timer run by the test.
 - `d` then Enter does not submit.
 - A failing editor callback leaves default editing and clears the block cursor and label.
 - With the plugin off, the composer renders as before.

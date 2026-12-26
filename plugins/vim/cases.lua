@@ -84,8 +84,8 @@ normal("|abc", "Vv", nil, VISUAL)
 normal("|abc", "vlv", "a|bc", NORMAL)
 normal("|abc", "vl<Esc>", "a|bc", NORMAL)
 
--- `escape_keys`, which is off by default.
-local JJ = { escape_keys = "jj" }
+-- Insert mode bindings. There are none by default.
+local JJ = { keys = { insert = { jj = "normal_mode" } } }
 local NORMAL_JJ = { opts = JJ, want = NORMAL.want }
 local INSERT_JJ = { opts = JJ, want = INSERT.want }
 add("jj leaves Insert", "|", "abjj", "a|b", NORMAL_JJ)
@@ -96,9 +96,13 @@ add("pasted jj is text", "|", { "paste:jj" }, "jj|", INSERT_JJ)
 add("j then a pasted j is text", "|", { "j", "paste:j" }, "jj|", INSERT_JJ)
 add("jj in the middle", "a|b", "jj", "|ab", NORMAL_JJ)
 add("jj undoes with the text typed before it", "|", "abjju", "|", { opts = JJ })
-add("other escape keys", "|", "ajk", "|a", { opts = { escape_keys = "jk" }, want = { label = "NORMAL" } })
+local TWO = { keys = { insert = { jk = "normal_mode", kj = "normal_mode" } } }
+add("two bindings: jk", "|", "ajk", "|a", { opts = TWO, want = NORMAL.want })
+add("two bindings: kj", "|", "akj", "|a", { opts = TWO, want = NORMAL.want })
+add("two bindings: jj is text", "|", "ajj", "ajj|", { opts = TWO, want = INSERT.want })
+add("a second key can start another binding", "|", "ajjk", "a|j", { opts = TWO, want = NORMAL.want })
 add("jj is text by default", "|", "jj", "jj|", INSERT)
-add("jj is text when turned off", "|", "jj", "jj|", { opts = { escape_keys = false }, want = INSERT.want })
+add("jj is text with no Insert bindings", "|", "jj", "jj|", { opts = { keys = {} }, want = INSERT.want })
 
 -- Escape and Enter.
 normal("|ab", "<Esc>", "|ab", { want = { last = "handled", label = "NORMAL" } })

@@ -12,14 +12,21 @@ A path that starts with `./` is relative to `init.lua`. Copy or link the whole f
 
 ## Options
 
+Bind two typed characters to an action, by mode:
+
 ```lua
-{ "/path/to/mote/plugins/vim/init.lua", opts = { escape_keys = "jj" } }
+{
+    "/path/to/mote/plugins/vim/init.lua",
+    opts = { keys = { insert = { jj = "normal_mode" } } },
+}
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `escape_keys` | `false` | Two characters, such as `"jj"`, that act as Escape in Insert mode when typed quickly. Off by default |
-| `escape_timeout_ms` | `250` | How quickly. It can run up to about 120 ms longer, because Mote checks timers that often |
+| `keys` | none | Bindings by mode. Only `insert` can be bound, and its only action is `normal_mode`, which does what Escape does |
+| `key_timeout_ms` | `250` | How quickly the second character must follow. It can run up to about 120 ms longer, because Mote checks timers that often |
+
+A wrong mode, key pair or action is reported at startup, and the plugin does not load.
 
 ## Keys
 
