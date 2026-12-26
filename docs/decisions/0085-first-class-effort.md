@@ -2,13 +2,13 @@
 
 Status: Accepted
 Date: 2026-12-25
-Decision maker: Kaleb (authorized implementation of the [proposed contract](../research/reasoning-effort.md))
+Decision maker: Kaleb (authorized implementation of the [proposed contract](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/reasoning-effort.md))
 
 Pointer: the Shift+Tab binding is now the Default `mote.keys.effort` plugin under [0086](0086-required-components-and-plugins.md). The effort design is unchanged.
 
 ## Context
 
-Effort affects request encoding, output capacity and provider continuation. A shortcut that only changes a request field would disagree with direct requests, history restoration and retries. [Pi's implementation](../research/references/pi-effort.md) demonstrates the shared session concept; Mote needs ordered Rust ownership and replaceable Lua controls.
+Effort affects request encoding, output capacity and provider continuation. A shortcut that only changes a request field would disagree with direct requests, history restoration and retries. [Pi's implementation](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/pi-effort.md) demonstrates the shared session concept; Mote needs ordered Rust ownership and replaceable Lua controls.
 
 ## Decision
 
@@ -26,4 +26,4 @@ Advertise a provider route only after offline encoding and reasoning/tool-contin
 
 Settings survive resume and forks without rewriting old histories; active changes preserve retry identity and cancellation. Replaceable controls and presentation do not bypass validation or persistence.
 
-The cost is a request-boundary operation, more assistant-history metadata and provider-specific replay fixtures. An idle-only setting would be smaller but would disable the control while the agent is working. Thinking viewers, arbitrary provider JSON and cache-preserving configuration updates remain outside this delivery. See the [delivery plan](../implementation/reasoning-effort.md) for progress and checks.
+The cost is a request-boundary operation, more assistant-history metadata and provider-specific replay fixtures. An idle-only setting would be smaller but would disable the control while the agent is working. Thinking viewers, arbitrary provider JSON and cache-preserving configuration updates remain outside this delivery. See the [delivery plan](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/implementation/reasoning-effort.md) for progress and checks.

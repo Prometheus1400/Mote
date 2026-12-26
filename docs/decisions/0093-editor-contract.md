@@ -6,7 +6,7 @@ Decision maker: Kaleb (approved the plan and required that Rust not know the plu
 
 ## Context
 
-[0026](0026-composer-editing-behavior.md) lets a Lua extension replace composer editing. Building a [Vim plugin](../../plugins/vim/README.md) on it showed [what a modal editor could not do](../research/vim-motions.md#gaps): keep one undo step across keys it defers, show its state, keep the completion menu shut, or know whether a turn runs or the draft was sent.
+[0026](0026-composer-editing-behavior.md) lets a Lua extension replace composer editing. Building a [Vim plugin](../../plugins/vim/README.md) on it showed [what a modal editor could not do](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/vim-motions.md#gaps): keep one undo step across keys it defers, show its state, keep the completion menu shut, or know whether a turn runs or the draft was sent.
 
 ## Decision
 

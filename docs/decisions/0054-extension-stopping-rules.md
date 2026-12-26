@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A [goal reminder](../research/references/continuation.md#pi-and-the-local-goal-extension) may only need to run once. A verification extension may need several rounds of edits and tests. A shared limit would constrain both regardless of the progress each extension sees.
+A [goal reminder](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/continuation.md#pi-and-the-local-goal-extension) may only need to run once. A verification extension may need several rounds of edits and tests. A shared limit would constrain both regardless of the progress each extension sees.
 
 ## Decision
 

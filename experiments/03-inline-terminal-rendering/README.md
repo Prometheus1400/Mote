@@ -46,4 +46,4 @@ JS
 
 Each unchanged component returns its cached one-line array. After the first frame we reset the counters and change only the last row. The byte count measures writes received by the mock. No tokenizer, model, plugins, real terminal or multiplexer participated. These counts establish traversal for this fixture. They do not measure latency or explain any particular slow session.
 
-For [Mote’s proposed renderer](../../docs/research/terminal-rendering.md), repeat with the same rows already committed to scrollback. Count calls to old components, transcript entries visited and terminal bytes separately. Keep active content fixed. Measure resize and explicit replay separately from this routine update.
+For [Mote’s proposed renderer](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/terminal-rendering.md), repeat with the same rows already committed to scrollback. Count calls to old components, transcript entries visited and terminal bytes separately. Keep active content fixed. Measure resize and explicit replay separately from this routine update.

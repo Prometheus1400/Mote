@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-The [two-edit example](../research/interrupted-batches.md) shows why users need both a reliable record and control over what runs next. Continuing after a rejected save risks losing later work.
+The [two-edit example](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/interrupted-batches.md) shows why users need both a reliable record and control over what runs next. Continuing after a rejected save risks losing later work.
 
 ## Decision
 

@@ -10,7 +10,7 @@ The terminal needs to suggest commands and collect input. A script may already k
 
 ## Decision
 
-Adopt [option B](../research/command-routing.md). Rust combines built-ins and successful Luau registrations in one registry. Each command has a name, description, handler and execution target. It can also supply argument completions. Clients use the same definitions for discovery and dispatch.
+Adopt [option B](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/command-routing.md). Rust combines built-ins and successful Luau registrations in one registry. Each command has a name, description, handler and execution target. It can also supply argument completions. Clients use the same definitions for discovery and dispatch.
 
 The frontend handles actions that require its UI. Terminal and headless clients can both invoke session commands by name and arguments. The session checks whether the operation is available and routes it to its owner. A client can submit literal prompt text separately.
 

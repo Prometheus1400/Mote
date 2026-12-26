@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-Kaleb wants to use an existing subscription as well as API keys. A user who signs in once should be able to run a coding turn and let a Luau extension summarize history with the same account. [Pi and Codex](../research/references/model-access.md) illustrate how account access and model selection can be separate choices.
+Kaleb wants to use an existing subscription as well as API keys. A user who signs in once should be able to run a coding turn and let a Luau extension summarize history with the same account. [Pi and Codex](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/model-access.md) illustrate how account access and model selection can be separate choices.
 
 ## Decision
 

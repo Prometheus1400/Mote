@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-An extension can enable dozens of MCP tools without adding a single chat message. Their definitions still consume input space. [Provider limits, preflight counts and reported usage](../research/references/request-budget.md) answer different questions, and their availability varies by connection.
+An extension can enable dozens of MCP tools without adding a single chat message. Their definitions still consume input space. [Provider limits, preflight counts and reported usage](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/request-budget.md) answer different questions, and their availability varies by connection.
 
 ## Decision
 

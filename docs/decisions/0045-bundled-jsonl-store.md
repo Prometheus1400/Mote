@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A long-running session appends results and reads recent history repeatedly. A saved index or database could speed up reopening large sessions, but would add maintenance to the [bundled store](../research/session-storage.md).
+A long-running session appends results and reads recent history repeatedly. A saved index or database could speed up reopening large sessions, but would add maintenance to the [bundled store](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/session-storage.md).
 
 ## Decision
 
@@ -18,4 +18,4 @@ Only the selected backend lists and opens sessions. There is no cross-store disc
 
 Repeated reads can use the table while the session is open. Cold resume costs grow with file size, and a fork duplicates the inherited history. The child can reopen independently of the parent file. There is no automatic JSONL-to-SQLite conversion.
 
-The [storage research](../research/session-storage.md) records the current backend decision. The precise crash recovery guarantee remains open. [Replacement stores and context managers](0002-separate-context-and-storage.md) remain free to choose their own formats, indexes and retrieval strategies.
+The [storage research](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/session-storage.md) records the current backend decision. The precise crash recovery guarantee remains open. [Replacement stores and context managers](0002-separate-context-and-storage.md) remain free to choose their own formats, indexes and retrieval strategies.

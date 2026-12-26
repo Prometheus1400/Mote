@@ -16,6 +16,6 @@ If generation stops prematurely, discard the unfinished preview. Leave printed r
 
 ## Consequences
 
-The terminal can contain part of an interrupted attempt. Only the [successful assistant response](0036-whole-response-before-dispatch.md) enters conversation history, so the transcript viewer can differ from the terminal. The [retry example](../research/streaming-markdown.md#if-the-model-retries) illustrates this tradeoff.
+The terminal can contain part of an interrupted attempt. Only the [successful assistant response](0036-whole-response-before-dispatch.md) enters conversation history, so the transcript viewer can differ from the terminal. The [retry example](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/streaming-markdown.md#if-the-model-retries) illustrates this tradeoff.
 
-The frontend must track what it has already printed across resize and retries. The [implementation checks](../design/frontend.md#checks-for-implementation) cover changing table widths, unfinished lines and interrupted output.
+The frontend must track what it has already printed across resize and retries. The [implementation checks](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/frontend.md#checks-for-implementation) cover changing table widths, unfinished lines and interrupted output.

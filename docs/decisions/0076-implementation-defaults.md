@@ -6,7 +6,7 @@ Decision maker: Codex, delegated by Kaleb
 
 ## Context
 
-These defaults close routine questions from the [gap review](../research/specification-gap-checklist.md). They give implementers a common starting point. Revisit them if implementation exposes a conflict with an accepted contract.
+These defaults close routine questions from the [gap review](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/specification-gap-checklist.md). They give implementers a common starting point. Revisit them if implementation exposes a conflict with an accepted contract.
 
 ## Decision
 

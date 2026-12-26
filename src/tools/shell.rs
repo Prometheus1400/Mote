@@ -3,7 +3,7 @@
 //! a bounded head/tail rendering plus the exit status.
 //!
 //! The bounded-retention and incremental-decoding semantics follow the
-//! Codex utilities evaluated in `docs/design/source-map.md`
+//! Codex utilities evaluated in `experiments/04-rust-reuse`
 //! (`codex-rs/utils/head-tail-buffer` and `codex-rs/utils/stream-parser`
 //! at openai/codex 16dc7ef). This is an independent local implementation;
 //! no upstream code is imported, so no import attribution applies.

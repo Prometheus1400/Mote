@@ -14,8 +14,8 @@ Bundled and third-party Luau extensions can mix built-in components and custom l
 
 ## Consequences
 
-A plugin can place a sparkline between a standard heading and list. Restricting plugins to built-ins would require Mote to anticipate each layout. A grid with per-cell drawing would require additional rules for resizing and text selection. The [examples we reviewed](../research/ui-components.md) fit the simpler line interface.
+A plugin can place a sparkline between a standard heading and list. Restricting plugins to built-ins would require Mote to anticipate each layout. A grid with per-cell drawing would require additional rules for resizing and text selection. The [examples we reviewed](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/ui-components.md) fit the simpler line interface.
 
-Extensions are responsible for fitting their custom lines. Once a summary [enters scrollback](0019-immutable-scrollback-and-transcript-viewer.md), resizing leaves it alone. [Experiment 03](../../experiments/README.md#03-inline-terminal-rendering) will check narrow layouts, wide characters and overflow.
+Extensions are responsible for fitting their custom lines. Once a summary [enters scrollback](0019-immutable-scrollback-and-transcript-viewer.md), resizing leaves it alone. [Experiment 03](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#03-inline-terminal-rendering) will check narrow layouts, wide characters and overflow.
 
 [Decision 0022](0022-scoped-ui-actions.md) assigns focus and shortcut routing to the frontend. The component catalog and Luau API remain open.

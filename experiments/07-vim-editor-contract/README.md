@@ -1,6 +1,6 @@
 # 07 Can the editor contract carry Vim motions?
 
-**Run · 2026-12-26 · Partly. See [the gap list](../../docs/research/vim-motions.md#gaps)**
+**Run · 2026-12-26 · Partly. See [the gap list](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/vim-motions.md#gaps)**
 
 Three throwaway integration tests drive a small Lua editor through `Composer::route_key` and print what happens. They assert nothing and call no model.
 

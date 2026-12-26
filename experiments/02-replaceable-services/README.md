@@ -1,10 +1,10 @@
 # Can a Pi event reliably answer a question?
 
-**Pi reference checks completed 2026-12-17 · Mote prototype pending** · [Design comparison](../../docs/research/extension-communication.md)
+**Pi reference checks completed 2026-12-17 · Mote prototype pending** · [Design comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/extension-communication.md)
 
 For the separate interrupted edit fixture, see [Can an aborted edit still change the file?](cancellation.md)
 
-The [local Pi helpers](../../docs/research/references/extension-communication.md#local-pi-extensions) use a callback inside an event to find the current source of subagent runs. We tested what happens when a source registers late, competes with another source or yields before answering.
+The [local Pi helpers](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/extension-communication.md#local-pi-extensions) use a callback inside an event to find the current source of subagent runs. We tested what happens when a source registers late, competes with another source or yields before answering.
 
 ## Results
 
@@ -35,4 +35,4 @@ All 21 existing tests in the second command passed, including both provider star
 
 ## Implication
 
-Compare an event carrying a reply callback with a named provider call in [experiment 02](../README.md#02-replaceable-services). Distinguish a missing provider from an empty result and a delayed result. Repeat after switching sessions and reloading.
+Compare an event carrying a reply callback with a named provider call in [experiment 02](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services). Distinguish a missing provider from an empty result and a delayed result. Repeat after switching sessions and reloading.

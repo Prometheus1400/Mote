@@ -1,6 +1,6 @@
 # Terminal appearance: presets and themes
 
-**Implemented design · 2026-12-26** (presets are opt-in, see [0086](../decisions/0086-required-components-and-plugins.md)) · [Frontend](frontend.md#what-a-view-returns) · [Phase 8 work orders](../implementation/terminal-appearance.md)
+Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
 A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/presets/quiet.lua`](../../plugins/presets/quiet.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
@@ -16,7 +16,7 @@ The editor follows the transcript. When a picker closes or a draft shrinks, unus
 
 Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earendil-works/pi-coding-agent` 1.10.0, inspected 2026-12-22 (package revision unavailable). The layout follows a user-provided screenshot of Pi with Catppuccin Mocha. I also checked `dist/modes/interactive/theme/dark.json` and `components/{user-message,assistant-message,tool-execution}.js` under the same interactive directory. Mote expresses those choices in Lua 5.4 rather than adding Pi’s widgets or importing its renderer.
 
-The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Edits, writes and failures stay visible. The full transcript viewer shows the recorded inputs and results, including calls omitted from the summary.
+The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Edits, writes and failures stay visible. The expanded transcript shows the recorded inputs and results, including calls left out of the summary.
 
 ```text
  Add support for configurable retry limits.
@@ -57,7 +57,7 @@ During a turn, keep the draft visible. Show what is running and how long it has 
   main                         deepseek-v4.1-flash · 18% context
 ```
 
-Review these states in a real terminal before settling the spacing, symbols and information density. Keep native scrollback selectable. Preview a palette on live surfaces only; [Phase 9](../implementation/terminal-reflow.md) will also recolor retained output when the user confirms a change.
+Moving through `/theme` previews a palette on live surfaces only. Confirming one [rebuilds the transcript](frontend.md#scrollback-and-the-live-area) in the new colors.
 
 ## UI hooks choose presentation. Themes choose colors and attributes.
 
@@ -128,9 +128,7 @@ An unselected tool implementation cannot supply the selected implementation's de
 
 ### Expansion controls
 
-**Ctrl+O**, **Ctrl+T** and **F2** switch the transcript between collapsed and expanded, in place ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers `toggle-expanded` replaces those keys. The alternate-screen viewer, its paging, search and raw mode are removed; detail hooks run in both modes.
-
-Interactive expansion inside the main transcript is outside this contract.
+**Ctrl+O**, **Ctrl+T** and **F2** switch the transcript between collapsed and expanded, in place ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers `toggle-expanded` replaces those keys. There is no separate viewer, and single calls cannot be expanded on their own.
 
 ## Configuring a look
 

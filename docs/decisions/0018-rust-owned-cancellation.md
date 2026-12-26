@@ -16,6 +16,6 @@ The extension host resumes suspended Luau callbacks for that turn with a cancell
 
 ## Consequences
 
-Cancellation does not undo [an edit already written](../research/references/one-request.md#interrupt-while-the-edit-is-writing). An outstanding operation may finish after receiving the signal. Once a callback resumes with a cancellation error, a late result cannot resume it again.
+Cancellation does not undo [an edit already written](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/one-request.md#interrupt-while-the-edit-is-writing). An outstanding operation may finish after receiving the signal. Once a callback resumes with a cancellation error, a late result cannot resume it again.
 
-[Experiment 01](../../experiments/README.md#01-rust-luau-boundary) will check cleanup and late completion. [Decision 0032](0032-cancellation-grace-period.md) limits the wait for outstanding work. Late result recording and queued input remain open.
+[Experiment 01](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#01-rust-luau-boundary) will check cleanup and late completion. [Decision 0032](0032-cancellation-grace-period.md) limits the wait for outstanding work. Late result recording and queued input remain open.

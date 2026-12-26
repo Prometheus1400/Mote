@@ -1,8 +1,8 @@
 # 0094. Bound the native file, shell and Code Mode tools
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
-Decision maker: Kaleb
+Decision maker: Kaleb, who delegated this review to Claude
 
 ## Context
 

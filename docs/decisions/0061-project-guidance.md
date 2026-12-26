@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A team might keep its skills in a shared directory while using ordinary `AGENTS.md` files in each repository. The [Pi and Codex walkthrough](../research/references/project-guidance.md) shows how instruction files and skills can follow different search rules.
+A team might keep its skills in a shared directory while using ordinary `AGENTS.md` files in each repository. The [Pi and Codex walkthrough](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/project-guidance.md) shows how instruction files and skills can follow different search rules.
 
 ## Decision
 

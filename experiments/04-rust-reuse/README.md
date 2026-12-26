@@ -2,7 +2,7 @@
 
 A separate [edit comparison](edit-matching.md) covers the Codex line matcher and Pi’s installed editing tool.
 
-**Isolated dependency and source checks · 2026-12-17** · [Implementation guide](../../docs/design/source-map.md)
+**Isolated dependency and source checks · 2026-12-17** · [Implementation guide](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/source-map.md)
 
 Two small Codex utilities built outside the Codex workspace. The proposed dependency set compiled together, and one test ran Luau and JavaScript in a single process. No agent implementation or provider credentials were involved.
 

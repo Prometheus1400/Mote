@@ -1,8 +1,8 @@
 # 0095. Contain MCP server failures
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
-Decision maker: Kaleb
+Decision maker: Kaleb, who delegated this review to Claude
 
 ## Context
 

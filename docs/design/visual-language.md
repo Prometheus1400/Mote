@@ -1,9 +1,5 @@
 # Mote's visual language
 
-Status: accepted for implementation, 2026-12-26. Kaleb set the direction (a
-native look with no Lua, about as compact as Pi's, but recognisably Mote); the
-details below are proposals open to change.
-
 This is what Mote draws with no UI plugin loaded. It is Rust
 (`src/frontend/native.rs`) and needs no Lua. Plugins replace it surface by
 surface through the public `mote.register_ui_*` hooks.
@@ -144,8 +140,6 @@ selection and search keep working.
 
 ## Activity, queue, status
 
-*Status: 2026-12-26, changed by [0089](../decisions/0089-minimal-native-look-and-notices.md).*
-
 - **Composer stability.** Mote's own UI never moves the composer up. Idle
   activity rows keep one blank row, so the gap above the composer stays the
   same when a turn starts or ends. Only rows above the blank move. Once the
@@ -154,7 +148,7 @@ selection and search keep working.
   exception is a reply with no text on quiet and codex, which gives back the
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
-  native look draws neither a working row nor a footer. the `mote-status` look of `mote.ui.presets`
+  native look draws neither a working row nor a footer. The `mote-status` look of `mote.ui.presets`
   (OptIn) adds the working indicator, the queue preview and the footer. The
   other looks bring their own.
 - Queued messages are muted rows under the activity area: ` ↳ 1. text`.

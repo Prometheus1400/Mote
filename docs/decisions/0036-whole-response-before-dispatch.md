@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A model requests two edits. The first call looks complete, then the connection drops during the second. Starting the first edit early could save time, but the loop would have to reconcile an unfinished response with a file that may already have changed. The [source comparison](../research/references/model-streams.md) traces both approaches in Pi and Codex.
+A model requests two edits. The first call looks complete, then the connection drops during the second. Starting the first edit early could save time, but the loop would have to reconcile an unfinished response with a file that may already have changed. The [source comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/model-streams.md) traces both approaches in Pi and Codex.
 
 ## Decision
 

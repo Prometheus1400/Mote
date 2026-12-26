@@ -21,4 +21,4 @@ At either shortcut stage, a tie between applicable bindings stops dispatch. Warn
 
 ## Consequences
 
-An explicit local binding wins in both Vim modes. Without one, the editor can consume a key in one mode and defer it in another. A pending Vim command can consume Enter before ordinary submission. A handled Escape cannot also interrupt a turn. See the [worked examples](../design/frontend.md#input-precedence).
+An explicit local binding wins in both Vim modes. Without one, the editor can consume a key in one mode and defer it in another. A pending Vim command can consume Enter before ordinary submission. A handled Escape cannot also interrupt a turn. See the [worked examples](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/frontend.md#input-precedence).

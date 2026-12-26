@@ -16,4 +16,4 @@ Before using reopened history, the session runtime appends and saves one ordinar
 
 ## Consequences
 
-Select the old backend to find its sessions again. A worktree fork may set a different directory. Reopen a history with an unmatched edit twice and verify that the second open finds the [existing result](../research/interrupted-batches.md) and adds nothing.
+Select the old backend to find its sessions again. A worktree fork may set a different directory. Reopen a history with an unmatched edit twice and verify that the second open finds the [existing result](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/interrupted-batches.md) and adds nothing.

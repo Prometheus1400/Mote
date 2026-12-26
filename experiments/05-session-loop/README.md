@@ -32,4 +32,4 @@ The fifth test uses a simulated store. It confirms a prefix of the history and h
 
 This demonstrates ordering for the tested schedules. The fixture copies small in-memory histories so tests can inspect them. It buffers start and finish events without a bound. Production history access and slow observers need separate checks.
 
-There is no provider, tool execution, persistent storage, cancellation, Luau or terminal in this fixture. A continuation is an instruction to the scripted caller. Actual model requests remain to be checked in [experiment 02](../README.md#02-replaceable-services). No latency measurements or comparison with a lock were made.
+There is no provider, tool execution, persistent storage, cancellation, Luau or terminal in this fixture. A continuation is an instruction to the scripted caller. Actual model requests remain to be checked in [experiment 02](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services). No latency measurements or comparison with a lock were made.

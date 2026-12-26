@@ -1,0 +1,27 @@
+# Documentation
+
+Start with the [architecture](design/architecture.md). Using Mote is covered in the [README](../README.md) and the [plugin guide](../plugins/README.md).
+
+## Design: how Mote works now
+
+| Document | Covers |
+| --- | --- |
+| [Architecture](design/architecture.md) | Goals, components and how one request flows through them |
+| [Session and agent loop](design/session-runtime-and-agent-loop.md) | Turns, steering, cancellation, retries and saving |
+| [Providers](design/providers.md) | Connections, model choice, billing, effort and adapters |
+| [Tools](design/tool-system.md) | Native tools, checks, Code Mode and MCP |
+| [Context and session store](design/context-and-session-store.md) | What the model sees, compaction, resume and fork |
+| [Reversible memory](design/memory.md) | The opt-in `bundled.memory` context manager |
+| [Extension host](design/extension-host.md) | Loading, configuration, replacement and reload |
+| [Frontend](design/frontend.md) | Rendering, input, the composer and extension views |
+| [Terminal appearance](design/terminal-appearance.md) | UI hooks, themes and tool rendering |
+| [Visual language](design/visual-language.md) | The look Mote draws with no plugin |
+
+## Everything else
+
+- [Open work](open-work.md): what is left to do, and what is unverified.
+- [Plans](plans/README.md): designs for the next terminal features.
+- [Performance](performance.md): targets, measurements and how to repeat them.
+- [Decisions](decisions/README.md): why things are the way they are.
+- [Research](research/README.md): evidence behind work that is still open.
+- [Experiments](../experiments/README.md): prototypes and benchmarks.

@@ -1,6 +1,10 @@
 # Architecture decisions
 
-The [brief](../brief.md) preserves the existing project direction; the [architecture](../design/architecture.md) remains a draft proposal.
+Why Mote is the way it is. The [design docs](../README.md) describe how it works now.
+
+A record keeps the choice, the alternatives and the reason. It is not updated as the code changes: when a choice is replaced, write a new record and mark the old one superseded. Some links point to documents that were later removed, at the commit where they last existed. Records before [0082](0082-lua54-extension-runtime.md) say Luau, which Lua 5.4 replaced.
+
+Only Kaleb accepts a record. Use the next number, and add it to this table.
 
 | Record | Status |
 | --- | --- |
@@ -97,10 +101,10 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0091. Let extensions label model input and filter reply text](0091-reply-filters-and-prefixes.md) | Accepted |
 | [0092. Retry a provider overflow once with a smaller request](0092-overflow-retry.md) | Accepted |
 | [0093. Give composer editors turn, draft, row and presentation facts](0093-editor-contract.md) | Accepted |
-| [0094. Bound the native file, shell and Code Mode tools](0094-native-tool-limits.md) | Proposed |
-| [0095. Contain MCP server failures](0095-mcp-failures.md) | Proposed |
-| [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Proposed |
-| [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Proposed |
+| [0094. Bound the native file, shell and Code Mode tools](0094-native-tool-limits.md) | Accepted |
+| [0095. Contain MCP server failures](0095-mcp-failures.md) | Accepted |
+| [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Accepted |
+| [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

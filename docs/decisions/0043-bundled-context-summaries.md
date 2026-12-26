@@ -18,4 +18,4 @@ Only the selected context manager prepares model input. Replacements may ignore 
 
 The bundled manager can recover its summaries using ordinary history reads. Other managers own the validity and recovery of any state they maintain. All managers must respect the requested session and history boundary, including when reusing external state.
 
-[Implementation checks](../design/context-and-session-store.md#checks-for-implementation) should verify that a manager with an independent index can prepare a request without the bundled manager or its summary format.
+[Implementation checks](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/context-and-session-store.md#checks-for-implementation) should verify that a manager with an independent index can prepare a request without the bundled manager or its summary format.

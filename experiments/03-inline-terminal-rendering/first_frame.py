@@ -24,7 +24,7 @@ Exit status is 0 only when the marker appeared, the sentinel was
 echoed, and the child exited after the second Ctrl-C without being
 killed. On failure the raw output trace is written and its path
 printed. Devise for the exit evidence in
-docs/implementation/terminal-and-controls.md; the supervisor runs it
+docs/performance.md; the supervisor runs it
 and records the results in the docs.
 """
 

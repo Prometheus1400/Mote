@@ -16,4 +16,4 @@ The extension host scopes [custom events and exported functions](0027-extension-
 
 Different sessions can use the same names independently. A [fork](0003-linear-history-and-forks.md) shares saved history through the fork point and establishes its own live subscriptions and exports. A late callback or result from the parent cannot update the child.
 
-A dashboard spanning multiple sessions would need another way to gather data. This decision leaves open how many sessions can run in one process and whether work continues after a switch. [Experiment 02](../../experiments/README.md#02-replaceable-services) will check isolation when switching sessions and forking.
+A dashboard spanning multiple sessions would need another way to gather data. This decision leaves open how many sessions can run in one process and whether work continues after a switch. [Experiment 02](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services) will check isolation when switching sessions and forking.

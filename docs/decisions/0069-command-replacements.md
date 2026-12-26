@@ -10,7 +10,7 @@ A plugin might want `/fork` to create a Git worktree alongside the child session
 
 ## Decision
 
-Adopt [option C](../research/command-routing.md#can-an-extension-replace-a-built-in). Each name in the [shared command registry](0068-shared-command-registry.md) is an exclusive role under [Decision 0042](0042-select-replacements.md), including built-in names.
+Adopt [option C](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/command-routing.md#can-an-extension-replace-a-built-in). Each name in the [shared command registry](0068-shared-command-registry.md) is an exclusive role under [Decision 0042](0042-select-replacements.md), including built-in names.
 
 Honor an explicit owner in `init.luau`. Otherwise, keep the built-in when there are no replacements and activate a sole replacement automatically. If several replacements compete, warn the user with the command name and competing owners. Keep the [built-in when available](0071-plugin-specs.md) until the user selects one. Load order never decides.
 

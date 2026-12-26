@@ -6,7 +6,7 @@ Decision maker: Codex, delegated by Kaleb
 
 ## Context
 
-A test can fail halfway through one user turn. A review plugin should be able to change its advice before the next model response. Running the plugin again on every network attempt could give a retry different instructions. [Pi and Codex](../research/references/instructions.md#when-instructions-change) separate stable guidance from work done closer to generation.
+A test can fail halfway through one user turn. A review plugin should be able to change its advice before the next model response. Running the plugin again on every network attempt could give a retry different instructions. [Pi and Codex](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/instructions.md#when-instructions-change) separate stable guidance from work done closer to generation.
 
 ## Decision
 

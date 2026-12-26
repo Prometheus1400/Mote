@@ -18,4 +18,4 @@ The [Rust composer](0026-composer-editing-behavior.md) owns the menu and applies
 
 An issue plugin can supply matches for `#42` without knowing how to rank the menu. Users who want exact matches and recency considered together need one ranking extension that combines both. If two extensions compete to own ranking, the host warns the user and names both.
 
-[Experiment 03](../../experiments/README.md#03-inline-terminal-rendering) will check that replacing the ranking extension preserves suggestions and their edits. [Decision 0050](0050-composer-menu-input.md) settles popup key handling. The default ranking algorithm remains open.
+[Experiment 03](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#03-inline-terminal-rendering) will check that replacing the ranking extension preserves suggestions and their edits. [Decision 0050](0050-composer-menu-input.md) settles popup key handling. The default ranking algorithm remains open.

@@ -1,6 +1,6 @@
 # 0081. Rebuild native terminal output from transcript source
 
-Status: Accepted · 2026-12-23 · [Phase 9](../implementation/terminal-reflow.md)
+Status: Accepted · 2026-12-23 · [Phase 9](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/implementation/terminal-reflow.md)
 
 Note (2026-12-26): "The separate transcript viewer remains" no longer holds; [0088](0088-in-place-expansion.md) moves full tool output into the rebuilt transcript (Ctrl+O).
 

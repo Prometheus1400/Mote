@@ -18,4 +18,4 @@ Summarize older conversation and retain recent messages verbatim. Append the sum
 
 Only the selected manager prepares context. A replacement can set its own policy or skip summarization entirely. Neither trigger invokes the bundled manager behind a replacement.
 
-The automatic threshold and amount of recent history to retain remain implementation choices. [Implementation checks](../design/context-and-session-store.md#checks-for-implementation) cover both triggers and preservation of the original conversation.
+The automatic threshold and amount of recent history to retain remain implementation choices. [Implementation checks](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/context-and-session-store.md#checks-for-implementation) cover both triggers and preservation of the original conversation.

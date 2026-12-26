@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A planning extension wants the model to keep a plan current. A review extension wants it to report untested changes. [Pi lets extensions replace the assembled prompt](../research/references/instructions.md#pi). With two such handlers, one rewrite could discard the other extension’s guidance.
+A planning extension wants the model to keep a plan current. A review extension wants it to report untested changes. [Pi lets extensions replace the assembled prompt](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/instructions.md#pi). With two such handlers, one rewrite could discard the other extension’s guidance.
 
 ## Decision
 

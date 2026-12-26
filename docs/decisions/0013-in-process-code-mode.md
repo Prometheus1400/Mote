@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-Code Mode needs to coordinate concurrent tool calls through Rust. JavaScript gives models familiar promise syntax. Whether that familiarity improves first-attempt correctness remains unmeasured. [Pi](../research/references/code-mode.md#pi--a-tool-calling-other-tools) provides a precedent for running scripts in the host process with a fresh environment per call.
+Code Mode needs to coordinate concurrent tool calls through Rust. JavaScript gives models familiar promise syntax. Whether that familiarity improves first-attempt correctness remains unmeasured. [Pi](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/code-mode.md#pi--a-tool-calling-other-tools) provides a precedent for running scripts in the host process with a fresh environment per call.
 
 ## Decision
 
@@ -18,6 +18,6 @@ The script can start several [permitted tool calls](0012-tool-availability.md) a
 
 Each script starts with fresh globals. Completed effects such as file writes survive runtime disposal. The host must handle cancellation of both the script and pending tools.
 
-Embedding avoids starting a helper process and passing tool requests between processes. A native engine crash can bring down Mote. Revisit a [separate process](../research/code-mode.md#where-does-the-script-run) if we need stronger fault isolation or cannot reliably stop scripts.
+Embedding avoids starting a helper process and passing tool requests between processes. A native engine crash can bring down Mote. Revisit a [separate process](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/code-mode.md#where-does-the-script-run) if we need stronger fault isolation or cannot reliably stop scripts.
 
-[rquickjs](../research/references/code-mode.md#rust-bindings-for-javascript) is the first candidate to test. [Experiment 01](../../experiments/README.md#01-rust-luau-boundary) will check concurrency, cancellation, resource limits and cleanup before we commit to a crate.
+[rquickjs](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/code-mode.md#rust-bindings-for-javascript) is the first candidate to test. [Experiment 01](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#01-rust-luau-boundary) will check concurrency, cancellation, resource limits and cleanup before we commit to a crate.

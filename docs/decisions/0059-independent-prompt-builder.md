@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-Switching to a context manager that retrieves selected passages should leave the project’s test instructions and the active editor’s usage guidance available. Making each manager gather those instructions would duplicate work and make it easy to lose guidance. The [Pi and Codex comparison](../research/references/instructions.md) shows how tool guidance can follow tool selection and how instructions can travel separately from callable definitions.
+Switching to a context manager that retrieves selected passages should leave the project’s test instructions and the active editor’s usage guidance available. Making each manager gather those instructions would duplicate work and make it easy to lose guidance. The [Pi and Codex comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/instructions.md) shows how tool guidance can follow tool selection and how instructions can travel separately from callable definitions.
 
 ## Decision
 

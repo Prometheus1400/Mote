@@ -2,7 +2,7 @@
 
 **Pi reference check completed 2026-12-17 · Mote prototype pending**
 
-Replace the goal widget under the same key after registering a working line and queued input. Compare the order of Pi’s above-editor children with the order returned by the local [composer layout helper](../../docs/research/references/ui-layout.md#local-pi-extensions).
+Replace the goal widget under the same key after registering a working line and queued input. Compare the order of Pi’s above-editor children with the order returned by the local [composer layout helper](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/ui-layout.md#local-pi-extensions).
 
 | Step | Pi container | After local layout |
 | --- | --- | --- |

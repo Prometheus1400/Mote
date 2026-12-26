@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A working indicator can animate many times between updates to a stock chart. Rebuilding every Luau view on each tick makes an unrelated widget part of the cost of animation. [The comparison](../research/live-rendering.md) also considers tracking every value a view reads.
+A working indicator can animate many times between updates to a stock chart. Rebuilding every Luau view on each tick makes an unrelated widget part of the cost of animation. [The comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/live-rendering.md) also considers tracking every value a view reads.
 
 ## Decision
 
@@ -16,6 +16,6 @@ Combine pending refresh requests into a frame while preserving the order of sess
 
 ## Consequences
 
-A spinner can advance without calling the chart renderer. An extension that changes private data without requesting a refresh can leave stale content on screen. The [author example](../design/frontend.md#when-your-extension-needs-a-refresh) shows where to request it.
+A spinner can advance without calling the chart renderer. An extension that changes private data without requesting a refresh can leave stale content on screen. The [author example](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/frontend.md#when-your-extension-needs-a-refresh) shows where to request it.
 
 A composite widget manages its own children. Reordering preserves [widget identity](0024-widget-ordering.md). Content committed to [native scrollback](0019-immutable-scrollback-and-transcript-viewer.md) leaves the live rendering path. The exact API and frame timing remain open.

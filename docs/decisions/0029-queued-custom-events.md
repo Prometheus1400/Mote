@@ -18,4 +18,4 @@ An extension that needs an answer before continuing can call an [exported functi
 
 The Vim extension can finish related updates before a listener runs, provided it does so before its next yield. If it waits on Rust, a listener may run while the publisher is suspended. The publisher cannot assume that a listener has run when it resumes.
 
-[Experiment 02](../../experiments/README.md#02-replaceable-services) will check both the return and yield paths. Listener ordering and failure handling remain open.
+[Experiment 02](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services) will check both the return and yield paths. Listener ordering and failure handling remain open.

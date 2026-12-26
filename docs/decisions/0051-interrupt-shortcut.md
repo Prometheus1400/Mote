@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A focused extension can consume the key a user expects to interrupt a turn. [Reserving a shortcut](../research/input-routing.md#interrupt-during-a-turn) would protect against a broken configuration, but it would also take that key away from working configurations.
+A focused extension can consume the key a user expects to interrupt a turn. [Reserving a shortcut](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/input-routing.md#interrupt-during-a-turn) would protect against a broken configuration, but it would also take that key away from working configurations.
 
 ## Decision
 

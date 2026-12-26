@@ -10,7 +10,7 @@ Decision maker: Kaleb
 
 ## Decision
 
-Give each open session one Tokio task. It owns the active turn, pending input and the order of accepted history. Frontends send commands and the loop sends reports through the same inbox. The task handles them one at a time and replies to the sender. The loop runs independently using [operations scoped to its turn](../design/session-runtime-and-agent-loop.md#loop-to-session).
+Give each open session one Tokio task. It owns the active turn, pending input and the order of accepted history. Frontends send commands and the loop sends reports through the same inbox. The task handles them one at a time and replies to the sender. The loop runs independently using [operations scoped to its turn](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/session-runtime-and-agent-loop.md#loop-to-session).
 
 Direct methods with a short lock could protect the same transitions with fewer messages. We chose the task because it puts the ordering of input, results and closure in one place we can inspect and test.
 

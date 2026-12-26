@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-Mote should run available tools without interrupting the user for permission. A native approval workflow would add pending requests to the session and require clients to handle them. The [comparison with Pi, Codex and Claude Code](../research/references/tool-approvals.md) shows how an extension can own that behavior when a user wants it.
+Mote should run available tools without interrupting the user for permission. A native approval workflow would add pending requests to the session and require clients to handle them. The [comparison with Pi, Codex and Claude Code](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/tool-approvals.md) shows how an extension can own that behavior when a user wants it.
 
 ## Decision
 

@@ -1,10 +1,10 @@
 # UX gaps against Pi, Codex and Claude Code
 
-**Research complete, recommendations not accepted · 2026-12-26** · [Plans and ordering](../implementation/ux/README.md) · [Brief](../brief.md) · [Frontend design](../design/frontend.md)
+**Answered · 2026-12-26. A snapshot: some gaps have since closed, and line numbers have moved** · [Plans and ordering](../plans/README.md) · [Frontend design](../design/frontend.md)
 
 **Question:** which missing behaviours most often block people, lose their work or leave them guessing in Mote, and which of those belong in this repository?
 
-**Recommendation:** ten gaps clear the bar. Start with the three that lose work or strand the user: [interrupt and queue](../implementation/ux/interrupt-and-queue.md), [sessions](../implementation/ux/sessions.md), and [errors and retry](../implementation/ux/errors-and-retry.md).
+**Recommendation:** ten gaps clear the bar. Start with the three that lose work or strand the user: [interrupt and queue](../plans/interrupt-and-queue.md), [sessions](../plans/sessions.md), and [errors and retry](../plans/errors-and-retry.md).
 
 ## Method and sources
 
@@ -42,16 +42,16 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 
 | Rank | Gap | Often × Harm × No workaround | Why it belongs here |
 | --- | --- | --- | --- |
-| 1 | [Interrupt and queue](../implementation/ux/interrupt-and-queue.md) | 3 × 3 × 2 = 18 | Rust owns the queue and drops text from it |
-| 2 | [Sessions](../implementation/ux/sessions.md) | 3 × 3 × 2 = 18 | Rust owns switching; the bundled store lacks times and titles |
-| 3 | [Errors and retry](../implementation/ux/errors-and-retry.md) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
-| 4 | [First run](../implementation/ux/first-run.md) | 2 × 3 × 2 = 12 | It is every new user's first minute |
-| 5 | [Prompt history](../implementation/ux/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
-| 6 | [Editing keys](../implementation/ux/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
-| 7 | [File mentions](../implementation/ux/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
-| 8 | [Context usage](../implementation/ux/context-usage.md) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
-| 9 | [Attachments](../implementation/ux/attachments.md) | 2 × 2 × 3 = 12 | Images cross the session, store and provider contracts |
-| 10 | [Rewind](../implementation/ux/rewind.md) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
+| 1 | [Interrupt and queue](../plans/interrupt-and-queue.md) | 3 × 3 × 2 = 18 | Rust owns the queue and drops text from it |
+| 2 | [Sessions](../plans/sessions.md) | 3 × 3 × 2 = 18 | Rust owns switching; the bundled store lacks times and titles |
+| 3 | [Errors and retry](../plans/errors-and-retry.md) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
+| 4 | [First run](../plans/first-run.md) | 2 × 3 × 2 = 12 | It is every new user's first minute |
+| 5 | [Prompt history](../plans/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
+| 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
+| 7 | [File mentions](../plans/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
+| 8 | [Context usage](../plans/context-usage.md) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
+| 9 | [Attachments](../plans/attachments.md) | 2 × 2 × 3 = 12 | Images cross the session, store and provider contracts |
+| 10 | [Rewind](../plans/rewind.md) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
 
 ## Below the bar
 
@@ -65,24 +65,24 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | `!` shell escape | 2 × 2 × 1 = 4 | Another pane works. A command plugin can offer it later. |
 | Web search | 2 × 2 × 1 = 4 | An MCP server or Lua tool can supply it. |
 | Plans, todos, subagents | 2 × 1 × 2 = 4 | Extensions under the brief. Pi ships examples rather than core features. |
-| Key remapping file | 1 × 2 × 2 = 4 | Global Lua actions already bind keys. The shared [action conditions](../implementation/ux/README.md#f1-action-conditions-and-results) close most of the rest. |
+| Key remapping file | 1 × 2 × 2 = 4 | Global Lua actions already bind keys. The shared [action conditions](../plans/README.md#f1-action-conditions-and-results) close most of the rest. |
 | Copy last answer, Ctrl+Z, `/diff`, OSC 8 links, export, settings screen, update command | ≤ 2 | Native selection, a second pane, git, or a file edit is a good workaround. |
 | Approvals and permission modes | — | [Decision 0063](../decisions/0063-full-tool-access.md) settles full access by default, with checks as extensions. |
 | Shortcut overlay | — | `/help` already lists shortcuts for the focused surface (`src/commands.rs:699`). |
 
-## In progress elsewhere
+## Built since
 
-Not planned here: Shift+Enter and backslash newline, Ctrl+G external editor, in-place expansion with Ctrl+O, default rendering for unknown tools, spacing consistency, UI presets under `plugins/`, and [reasoning effort](reasoning-effort.md).
+Not planned here: Shift+Enter and backslash newline, Ctrl+G external editor, in-place expansion with Ctrl+O, default rendering for unknown tools, spacing consistency, UI presets under `plugins/`, and reasoning effort.
 
 ## Defects found while reading
 
 These come from code reading and have not been reproduced.
 
-1. **Steering is lost.** `clear_finished_turn` clears undelivered steering without publishing the change, so the text disappears from the session while the UI may keep showing it. Fixed by [interrupt and queue](../implementation/ux/interrupt-and-queue.md).
+1. **Steering is lost.** `clear_finished_turn` clears undelivered steering without publishing the change, so the text disappears from the session while the UI may keep showing it. Fixed by [interrupt and queue](../plans/interrupt-and-queue.md).
 2. **`/remove-followup N` can remove the wrong message.** The displayed list puts steering first (`src/session.rs:1216`), but the index is applied to follow-ups alone (`:2175`). Same plan.
 3. **Follow-ups stall after a failed turn.** `drive_loop` returns early (`src/headless.rs:1657`) with nothing marked paused. Same plan.
 4. **`/steer` and `/followup` flatten newlines**, because arguments are split on whitespace and rejoined (`src/frontend/core.rs:2814`). Same plan.
-5. **One failing MCP server aborted launch** (`src/main.rs` `discover_mcp_servers`). Fixed: failed servers are left out with a `mote: skipped:` line; see [the core test audit](test-audit-core.md#bugs-fixed).
+5. **One failing MCP server aborted launch** (`src/main.rs` `discover_mcp_servers`). Fixed: failed servers are left out with a `mote: skipped:` line.
 
 ## Not verified
 

@@ -8,7 +8,7 @@ Partly superseded by [0086](0086-required-components-and-plugins.md): a fresh st
 
 ## Context
 
-A user creates `init.luau` to add a shortcut or load a Vim extension. If that file took ownership of the entire extension list, the user would also have to configure the session store, context manager and other defaults just to keep working. The [startup comparison](../research/bundled-defaults.md) weighs that control against ease of customization.
+A user creates `init.luau` to add a shortcut or load a Vim extension. If that file took ownership of the entire extension list, the user would also have to configure the session store, context manager and other defaults just to keep working. The [startup comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/bundled-defaults.md) weighs that control against ease of customization.
 
 ## Decision
 
@@ -18,6 +18,6 @@ Apply enabled states before setup. Resolve [replacements per role](0042-select-r
 
 ## Consequences
 
-The [first configuration example](../design/extension-host.md#starting-with-bundled-extensions) hides the queue preview and replaces the edit tool. The session still delivers queued input. The working indicator stays available.
+The [first configuration example](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/extension-host.md#starting-with-bundled-extensions) hides the queue preview and replaces the edit tool. The session still delivers queued input. The working indicator stays available.
 
 An upgrade can introduce new defaults even for users with an existing configuration. [Decision 0057](0057-embedded-luau-defaults.md) embeds defaults in the release executable. [Decision 0070](0070-native-tool-defaults.md) supplies the default tools in Rust. A switch to disable all defaults remains open.

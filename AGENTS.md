@@ -1,41 +1,64 @@
 # Working on Mote
 
-Mote has a working headless core. Start with the [implementation plan](docs/implementation-plan.md) for the current phase and the [engineering specification](docs/engineering-spec.md) for component contracts. See [the brief](docs/brief.md), [research queue](docs/research/README.md) and [architecture](docs/design/architecture.md) for design context.
+Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [architecture](docs/design/architecture.md) before changing how components interact, and the matching [design doc](docs/README.md) before changing one of them. [Open work](docs/open-work.md) lists what is left to do.
 
-Follow the [reference strategy](docs/brief.md#reference-strategy): Codex for TUI architecture and reusable Rust infrastructure; Pi as the starting point for extensibility and plugin/extension architecture. Explain departures against Mote's requirements.
+## Where things are
 
-## Branches and worktrees
+| Path | Contents |
+| --- | --- |
+| `src/session.rs`, `src/agent_loop.rs` | Session task (history, turns, queue) and the loop that runs one step at a time |
+| `src/contracts.rs` | Types and traits shared by every component. Start here when changing an interface |
+| `src/prepare.rs`, `src/context.rs` | Request budget, guidance discovery and the context manager boundary |
+| `src/store.rs`, `src/sqlite.rs` | Session store boundary and the SQLite API for Lua |
+| `src/tools.rs`, `src/tools/` | Tool registry, native tools, Code Mode and the MCP client |
+| `src/providers.rs`, `src/providers/`, `src/effort.rs` | Model adapters, sign-in, model catalog and reasoning effort |
+| `src/extensions.rs`, `src/extensions/` | Lua host, embedded sources and plugin settings |
+| `src/frontend/` | Terminal: event loop, state, composer, rendering and the native look |
+| `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/commands.rs` | Command line, startup, headless client and slash commands |
+| `bundled/` | Lua that Mote needs or ships as a component: context, store, memory and themes |
+| `plugins/` | First-party plugins, built only on the public API |
+| `types/mote.lua` | The public Lua API. Update it with every API change |
+| `tests/` | Integration tests, grouped by `tests/suites/` |
+| `experiments/` | Prototypes and benchmarks, with their results |
 
-Keep the main checkout (`~/Projects/Mote`) on `main`. Do all work in a separate git worktree on its own branch, under the ignored `.worktrees/` directory: `git worktree add .worktrees/<topic> -b <branch>`. Do not switch the main checkout to another branch.
+## Commands
 
-## Where work belongs
+```sh
+cargo fmt
+cargo test --locked --lib                   # unit tests, fastest while iterating
+cargo test --locked --test ui themes::      # one file of one suite
+cargo test --locked                         # everything; run before merging
+cargo run --locked --                       # offline scripted model when no provider is set up
+```
 
-- Put question-driven investigations in `docs/research/`. Keep upstream walkthroughs in `docs/research/references/` and link them from the relevant question.
-- Maintain the coherent system proposal in `docs/design/architecture.md`. Add `docs/design/proposals/` when a substantial alternative needs a separate discussion.
-- Record settled architectural choices in `docs/decisions/`, with rationale and evidence. A recommendation in research is not an accepted decision.
-- Put runnable prototypes in `experiments/`, each with a question, run instructions, and results. Let findings inform production crate boundaries.
-- Put non-bundled plugins in the top-level `plugins/` directory. Bundle only essential plugins.
+Test files compile into three suites, so few binaries are linked: `agent`, `ui` and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. Tests need a C compiler and the SQLite 3 development library.
 
-## Evidence and status
+## Rules
 
-Distinguish observations, hypotheses, and recommendations. Give research and design documents a status and date. For upstream code, record the repository, inspected commit, paths, and method; use commit-pinned links where possible. For documentation, record the URL and access date. Mark missing provenance rather than inventing it.
+- **Never call a real model in a test**, even when credentials or a local server are available. Use scripted replies or a fixture transport. A missing fixture must fail the test. ([0080](docs/decisions/0080-offline-model-tests.md))
+- **No backward compatibility.** Mote is in active development: no aliases, no migrations, no readers for old data. Change the contract, update every caller and delete the old path.
+- **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do. Rust owns execution, cancellation and the terminal; Lua supplies replaceable behaviour.
+- **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
+- **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
+- **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
+- Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.
 
-Existing upstream notes were migrated from an unpinned 2026-12-16 snapshot. Reverify relevant claims before using them to settle a decision or import code. Preserve source attribution and record modifications for imported code.
+## Worktrees
 
-Record benchmark environment, versions, workload, method, and reproducible commands. Planned experiments must stay marked as unrun until measurements exist. Update the research queue and architecture when findings change the proposal.
+Keep the main checkout (`~/Projects/Mote`) on `main`. Work in a separate worktree on its own branch: `git worktree add .worktrees/<topic> -b <branch>`.
 
-## Implementation and tests
+## Documentation
 
-Use the [implementation plan](docs/implementation-plan.md) to find the current phase, file owners and acceptance checks. For implementation, Astra 6.3 is the orchestrator. It settles shared contracts and verifies the integrated changes. Use DeepSeek V4.1 Flash 1214 (`opencode-go/deepseek-v4.1-flash`) with `high` reasoning effort for every worker, including implementation, integration, tests and fixes.
+Docs describe Mote as it is now. Git keeps the history.
 
-Mote is in active development. Do not add backward compatibility: no aliases for renamed APIs or tools, no migrations and no readers for old session data. Change the contract, update every caller and delete the old path.
+| What you have | Where it goes |
+| --- | --- |
+| A change to how something works | Edit its design doc in the same change |
+| A settled choice with alternatives worth remembering | A new [decision record](docs/decisions/README.md). Only Kaleb accepts one |
+| Something left to do | [Open work](docs/open-work.md), or a plan in `docs/plans/` if it needs one |
+| A question that needs investigating | `docs/research/`, with sources, versions and dates |
+| A prototype or benchmark | `experiments/`, with the command, environment and results |
 
-[Unit and integration tests must never call a real LLM](docs/decisions/0080-offline-model-tests.md), even when a developer has credentials or a local inference server. Inject scripted responses or a fixture transport. Missing fixtures must fail the test without falling back to a provider.
-
-Test files compile into three suites, so few binaries are linked: `agent`, `ui` and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. While iterating, run `cargo test --locked --lib` or one file with `cargo test --locked --test ui themes::`. Run the full suite before merging.
-
-## Scope and checks
-
-Preserve the project's stated Rust/Lua 5.4, extensibility, and native-scrollback direction. Surface conflicts with those goals explicitly. Keep the core execution mechanism separate from replaceable behavior; bundled defaults should use the same public extension contracts as user replacements.
-
-Keep documents short and linked. Check local Markdown links and `git diff --check` after documentation changes. Run and record appropriate build or benchmark commands when changing an experiment; do not imply that documentation work verified upstream code or performance.
+- When a plan ships or a question is answered, move the lasting facts into the design doc and delete the file.
+- Say what was measured or tested and what was not. Never present a planned check as a result.
+- Check local Markdown links and run `git diff --check` after editing docs.

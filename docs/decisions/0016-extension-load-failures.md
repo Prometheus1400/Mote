@@ -20,4 +20,4 @@ When opening a session, the session runtime checks that its required components 
 
 The host can finish loading even if a particular session cannot open. Discarding registrations does not undo external effects of initialization. Recovery after a backend fails during an active turn remains open.
 
-[Pi’s loader](../research/references/extension-runtime.md#pi-separates-loading-from-live-actions) informed the registration behavior. [Experiments 01 and 02](../../experiments/README.md) cover partial registration and a missing session store.
+[Pi’s loader](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/extension-runtime.md#pi-separates-loading-from-live-actions) informed the registration behavior. [Experiments 01 and 02](../../experiments/README.md) cover partial registration and a missing session store.

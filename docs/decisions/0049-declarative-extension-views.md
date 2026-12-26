@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A footer can combine several extensions’ sections. Work Dock can reorder jobs while the user has one selected. Both need to update their appearance while keeping subscriptions, selection and action handlers alive. The [comparison](../research/extension-views.md) considers who manages the children inside each widget.
+A footer can combine several extensions’ sections. Work Dock can reorder jobs while the user has one selected. Both need to update their appearance while keeping subscriptions, selection and action handlers alive. The [comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/extension-views.md) considers who manages the children inside each widget.
 
 ## Decision
 
@@ -16,6 +16,6 @@ Rust owns layout, clipping, terminal output and [reuse of the returned view](004
 
 ## Consequences
 
-In [Work Dock](../design/frontend.md#work-dock-after-a-row-moves), Inspect reads the current selection and leaves it unchanged. With no selection, it does nothing. The dock decides how to update selection when a job disappears.
+In [Work Dock](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/frontend.md#work-dock-after-a-row-moves), Inspect reads the current selection and leaves it unchanged. With no selection, it does nothing. The dock decides how to update selection when a job disappears.
 
 A composite widget coordinates its own children. A section that needs independent placement and refresh can [register separately](0024-widget-ordering.md). The exact Luau helpers, component catalog and focus handling for multiple controls inside one widget remain open.

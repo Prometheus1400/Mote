@@ -1,8 +1,8 @@
 # 0096. Lock a JSONL session while saving
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
-Decision maker: Kaleb
+Decision maker: Kaleb, who delegated this review to Claude
 
 ## Context
 
@@ -16,6 +16,6 @@ The lock covers one save, not the whole session, so a session can still be opene
 
 ## Consequences
 
-One of two simultaneous saves wins, and the other window must restart and resume. A filesystem without file locks (some network drives) keeps only the length check, so two writers are not fully protected there. Refusing a second open remains an [open question](../implementation/ux/sessions.md).
+One of two simultaneous saves wins, and the other window must restart and resume. A filesystem without file locks (some network drives) keeps only the length check, so two writers are not fully protected there. Refusing a second open remains an [open question](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/implementation/ux/sessions.md).
 
 Checks: `jsonl_two_processes_race_one_saves_and_session_reopens` and `partial_write_rolls_back_and_session_reopens` in `src/store.rs`.

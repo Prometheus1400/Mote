@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-The [OpenAI adapter](0066-openai-responses-adapter.md) can reach the same model through a ChatGPT plan or an API key. Retrying a [plan limit](../research/references/chatgpt-plan.md#what-the-provider-requires) with a configured key could incur unexpected charges.
+The [OpenAI adapter](0066-openai-responses-adapter.md) can reach the same model through a ChatGPT plan or an API key. Retrying a [plan limit](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/chatgpt-plan.md#what-the-provider-requires) with a configured key could incur unexpected charges.
 
 ## Decision
 

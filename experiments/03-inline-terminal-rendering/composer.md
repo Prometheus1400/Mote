@@ -1,6 +1,6 @@
 # What does an extension need to edit a prompt like Vim?
 
-**Pi reference check updated 2026-12-18 · Mote prototype pending** · [Design comparison](../../docs/research/composer.md)
+**Pi reference check updated 2026-12-18 · Mote prototype pending** · [Design comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/composer.md)
 
 The [fixture](composer.mjs) drives the installed Pi editors directly. It uses an 80 × 24 mock terminal, default keybindings, a stub clipboard, an in-memory submission callback and a two-item autocomplete provider. It loads no session, user settings or other extensions. Each editing case begins in Normal mode at the start of the first line.
 
@@ -26,7 +26,7 @@ Tab opened suggestions for `/t`. Each Escape preserved the draft. We counted cal
 | CustomEditor | Menu closes | Application callback | — |
 | ModalEditor from pi-vim | Normal mode, menu still visible | Menu closes | Application callback |
 
-We checked the menu in the rendered rows. This measures when input reaches the callback. The fixture has no running turn to interrupt. See the [input routing comparison](../../docs/research/input-routing.md) for the Mote proposal.
+We checked the menu in the rendered rows. This measures when input reaches the callback. The fixture has no running turn to interrupt. See the [input routing comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/input-routing.md) for the Mote proposal.
 
 ## Reproduce
 
@@ -36,4 +36,4 @@ From the Mote root, pass the directory containing the installed Pi packages and 
 node experiments/03-inline-terminal-rendering/composer.mjs ~/dotfiles/.pi/node_modules ~/.pi/agent/npm/node_modules/pi-vim/index.ts
 ```
 
-Recorded on macOS 27.2.1 arm64 with Node v26.11.1, Pi coding-agent and TUI 1.10.0, jiti 2.7.0 and pi-vim 0.16.0. The [source notes](../../docs/research/references/composer.md) identify the upstream revisions and separate dotfiles tests. This checks behavior only. It provides no timing data or Rust–Luau validation.
+Recorded on macOS 27.2.1 arm64 with Node v26.11.1, Pi coding-agent and TUI 1.10.0, jiti 2.7.0 and pi-vim 0.16.0. The [source notes](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/composer.md) identify the upstream revisions and separate dotfiles tests. This checks behavior only. It provides no timing data or Rust–Luau validation.

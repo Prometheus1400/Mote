@@ -16,4 +16,4 @@ Accept `/reload` only while the session is idle. During an active turn, reject t
 
 The user chooses when to retry. Live replacement would require managing callbacks across VMs. Deferring the request would add pending work and could reset extension state later without another user action.
 
-[Pi’s reload behavior](../research/references/extension-runtime.md#pi-separates-loading-from-live-actions) informed this choice. [Experiment 01](../../experiments/README.md#01-rust-luau-boundary) will check rejection and explicit retry. [Decision 0016](0016-extension-load-failures.md) covers failed extension loads.
+[Pi’s reload behavior](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/extension-runtime.md#pi-separates-loading-from-live-actions) informed this choice. [Experiment 01](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#01-rust-luau-boundary) will check rejection and explicit retry. [Decision 0016](0016-extension-load-failures.md) covers failed extension loads.

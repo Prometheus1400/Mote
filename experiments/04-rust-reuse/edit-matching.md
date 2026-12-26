@@ -1,6 +1,6 @@
 # Do Pi and Codex pick the same edit target?
 
-**Reference check completed 2026-12-20** · [Tool research](../../docs/research/coding-tools.md) · [Source comparison](../../docs/research/references/coding-tools.md)
+**Reference check completed 2026-12-20** · [Tool research](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/coding-tools.md) · [Source comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/coding-tools.md)
 
 The [script](check-edits.sh) calls Pi’s installed `createEditTool` on a temporary file and runs the same inputs through Codex’s [line matcher](https://github.com/openai/codex/blob/16dc7ef1e1e334790a685683969d64c4190d66e7/codex-rs/apply-patch/src/seek_sequence.rs#L12-L111) with start index zero and no end-of-file anchor. Each test file ends with a newline. Pi tries to replace the requested text with `X`. The Codex helper only locates a sequence of lines.
 

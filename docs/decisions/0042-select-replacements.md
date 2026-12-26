@@ -18,4 +18,4 @@ Resolve each exclusive role independently after successful registration. Honor a
 
 Configuration grows with the roles the user wants to pin or needs to disambiguate. Enabling or disabling an extension can change an unpinned role. Users who need stable behavior can select an owner before any conflict occurs.
 
-The [host contract](../design/extension-host.md#selecting-a-replacement) illustrates the rule. Exact configuration syntax and how to present an unavailable selection remain implementation questions.
+The [host contract](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/extension-host.md#selecting-a-replacement) illustrates the rule. Exact configuration syntax and how to present an unavailable selection remain implementation questions.

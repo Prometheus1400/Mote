@@ -16,4 +16,4 @@ During an agent turn, [reject reload](0015-idle-only-reload.md). Otherwise cance
 
 ## Consequences
 
-A widget waiting for a model cannot update a newly opened session. Rust still owns cleanup and cancellation cannot undo external effects. Check by switching sessions with an edit counter and reloading while a widget waits. See [the lifetime review](../research/extension-simplification.md#what-the-gap-review-changes).
+A widget waiting for a model cannot update a newly opened session. Rust still owns cleanup and cancellation cannot undo external effects. Check by switching sessions with an edit counter and reloading while a widget waits. See [the lifetime review](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/extension-simplification.md#what-the-gap-review-changes).

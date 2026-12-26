@@ -16,4 +16,4 @@ Preserve completed results, record skipped calls as cancelled before execution, 
 
 ## Consequences
 
-An unresolved write can still affect the next turn. The timeout limits the wait for results and gives no guarantee of rollback. Choose its duration during [validation](../../experiments/README.md#02-replaceable-services). The [comparison](../research/cancellation.md) covers the alternatives.
+An unresolved write can still affect the next turn. The timeout limits the wait for results and gives no guarantee of rollback. Choose its duration during [validation](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services). The [comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/cancellation.md) covers the alternatives.

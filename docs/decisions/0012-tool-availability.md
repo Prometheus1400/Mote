@@ -24,4 +24,4 @@ The tool system applies configured exposure filters consistently to every source
 
 An ordinary plugin can [call other tools](0010-nested-tool-calls.md) outside Code Mode. Nesting alone does not make a call a Code Mode call. Every available tool still goes through the [usual checks](0008-extension-roles.md).
 
-[Pi’s self-exclusion](../research/references/code-mode.md#pi--a-tool-calling-other-tools) illustrates one use for excluding a tool from scripts. [Experiment 02](../../experiments/README.md#02-replaceable-services) will check both directions.
+[Pi’s self-exclusion](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/code-mode.md#pi--a-tool-calling-other-tools) illustrates one use for excluding a tool from scripts. [Experiment 02](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services) will check both directions.

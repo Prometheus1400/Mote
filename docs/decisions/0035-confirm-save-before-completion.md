@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-The editor can change README while the session store is still saving the conversation. The next model request needs the edit result immediately. If Mote reports completion before the store confirms the final entries, a user could exit after a successful turn and resume without the [edit result or explanation](../research/session-and-context.md#when-should-a-turn-count-as-complete).
+The editor can change README while the session store is still saving the conversation. The next model request needs the edit result immediately. If Mote reports completion before the store confirms the final entries, a user could exit after a successful turn and resume without the [edit result or explanation](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/session-and-context.md#when-should-a-turn-count-as-complete).
 
 ## Decision
 
@@ -20,4 +20,4 @@ The store can batch writes. If it has already confirmed the final position, the 
 
 A failed save cannot undo the editor’s work. Backends define recovery and physical flush guarantees. [Decision 0075](0075-turn-boundaries.md) extends confirmation to interruptions and requires a clean exit on save failure. Cancellation during the final save cannot change the outcome.
 
-[Experiment 05](../../experiments/05-session-loop/README.md) checks ordering with delayed acknowledgements. Reopening a completed turn against a persistent backend remains an [integration check](../../experiments/README.md#02-replaceable-services).
+[Experiment 05](../../experiments/05-session-loop/README.md) checks ordering with delayed acknowledgements. Reopening a completed turn against a persistent backend remains an [integration check](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#02-replaceable-services).

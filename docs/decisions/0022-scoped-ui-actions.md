@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-A user should be able to open [Work Dock](../research/ui-components.md#which-actions-are-available) from the composer. Once the dock is open, typing `x` in a draft must be safe even if the dock uses that key to stop a task. Visibility alone tells Mote too little about where to send input.
+A user should be able to open [Work Dock](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/ui-components.md#which-actions-are-available) from the composer. Once the dock is open, typing `x` in a draft must be safe even if the dock uses that key to stop a task. Visibility alone tells Mote too little about where to send input.
 
 ## Decision
 
@@ -18,6 +18,6 @@ When registered bindings compete in the same context, warn the user and identify
 
 ## Consequences
 
-Mote can discover and remap named actions. A custom filter can still interpret individual keys. The frontend must track which bindings apply as focus changes. [Experiment 03](../../experiments/README.md#03-inline-terminal-rendering) will check focus changes and conflict warnings.
+Mote can discover and remap named actions. A custom filter can still interpret individual keys. The frontend must track which bindings apply as focus changes. [Experiment 03](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#03-inline-terminal-rendering) will check focus changes and conflict warnings.
 
 [Decision 0023](0023-shortcut-precedence.md) settles which registered binding wins. [Decision 0051](0051-interrupt-shortcut.md) keeps Interrupt overridable. A command palette remains open.

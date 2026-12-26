@@ -16,4 +16,4 @@ Inject a scripted model for agent behavior. To exercise the provider adapter its
 
 ## Consequences
 
-Workers can run the complete suite without accounts or inference services. [Provider tests](../implementation/providers-and-shell.md) can establish how Mote handles supported inputs, interrupted streams and plan limits. They cannot prove that a provider currently accepts a login or request. Any manual use of a real account is separate from the suite and milestone acceptance.
+Workers can run the complete suite without accounts or inference services. [Provider tests](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/implementation/providers-and-shell.md) can establish how Mote handles supported inputs, interrupted streams and plan limits. They cannot prove that a provider currently accepts a login or request. Any manual use of a real account is separate from the suite and milestone acceptance.

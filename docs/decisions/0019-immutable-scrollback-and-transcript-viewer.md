@@ -25,6 +25,6 @@ Closing the viewer restores the inline view. If work continued while the viewer 
 
 The same group can have a compact inline rendering and a detailed viewer rendering. An extension can update a group while it is live. After commit, expanding it changes only the viewer. Details are limited to what the session retained, including [compact Code Mode child outcomes](0011-code-mode-results.md).
 
-[Codex’s reader](../research/references/frontend.md#codex--opening-the-full-transcript) demonstrates on-demand layout. Mote leaves native resize reflow to the terminal even where Codex would rebuild scrollback. The grouping API, history access strategy and cache limits remain open.
+[Codex’s reader](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/frontend.md#codex--opening-the-full-transcript) demonstrates on-demand layout. Mote leaves native resize reflow to the terminal even where Codex would rebuild scrollback. The grouping API, history access strategy and cache limits remain open.
 
-[Experiment 03](../../experiments/README.md#03-inline-terminal-rendering) will check that opening, scrolling, resizing and closing the viewer preserve the inline transcript and avoid duplicate output.
+[Experiment 03](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/experiments/README.md#03-inline-terminal-rendering) will check that opening, scrolling, resizing and closing the viewer preserve the inline transcript and avoid duplicate output.

@@ -16,6 +16,6 @@ The frontend matches requests, progress and results by identity. It owns present
 
 ## Consequences
 
-In the [edit example](../design/frontend.md#an-edit-finishes-while-the-first-page-loads), result 103 belongs either to the initial history or to the live updates. The frontend shows it once, even when the first page arrives late.
+In the [edit example](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/design/frontend.md#an-edit-finishes-while-the-first-page-loads), result 103 belongs either to the initial history or to the live updates. The frontend shows it once, even when the first page arrives late.
 
-The session keeps enough live state to describe unfinished work. A process restart restores saved history only. This decision leaves channel choice, buffering limits and the initial page size open. The [comparison](../research/frontend-session.md) explains the alternatives.
+The session keeps enough live state to describe unfinished work. A process restart restores saved history only. This decision leaves channel choice, buffering limits and the initial page size open. The [comparison](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/frontend-session.md) explains the alternatives.

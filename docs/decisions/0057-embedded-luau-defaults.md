@@ -9,7 +9,7 @@ Partial supersession: [Decision 0082](0082-lua54-extension-runtime.md) replaces 
 
 ## Context
 
-Users should be able to install one executable. Developers working on a bundled widget should be able to edit Luau and see the change without recompiling Rust. [Yazi’s preset loader](../research/references/bundled-defaults.md#yazi) illustrates how one set of source files can serve both needs.
+Users should be able to install one executable. Developers working on a bundled widget should be able to edit Luau and see the change without recompiling Rust. [Yazi’s preset loader](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/bundled-defaults.md#yazi) illustrates how one set of source files can serve both needs.
 
 ## Decision
 
