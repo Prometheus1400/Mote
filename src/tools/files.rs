@@ -1332,8 +1332,8 @@ mod tests {
         assert_eq!(entry_names(dir.path()), ["new.txt", "plain.txt"]);
     }
 
-    /// Read-only files are still refused. Run as a non-root user: root can
-    /// write a read-only file, so this check does not hold for root.
+    /// Read-only files are still refused. Root may write them (CI runs as
+    /// root), so there is nothing to check for a user the mode does not stop.
     #[cfg(unix)]
     #[tokio::test]
     async fn read_only_file_is_not_replaced() {
@@ -1341,6 +1341,10 @@ mod tests {
         let path = dir.path().join("locked.txt");
         std::fs::write(&path, "locked\n").unwrap();
         set_mode(&path, 0o444);
+        if OpenOptions::new().write(true).open(&path).is_ok() {
+            eprintln!("skipped: this user can write a read-only file");
+            return;
+        }
         let tools = NativeTools::new(dir.path().to_path_buf());
         let written = run(
             &tools,
