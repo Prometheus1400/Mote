@@ -874,6 +874,117 @@ end }"#,
 }
 
 // ---------------------------------------------------------------------------
+// 8b. Cancellation of a direct MCP call after it was sent: the server
+//     never answers within the grace, so the call is recorded with its
+//     own unknown-outcome text, not the agent loop's generic one.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cancelled_direct_mcp_call_keeps_its_own_unknown_outcome() {
+    let fx = Fixture::new();
+    let config = fake::FakeMcpServerConfig {
+        gate_calls: true,
+        ..fake::FakeMcpServerConfig::default()
+    };
+    let (options, handle, fake_task) = within(mcp_options(config)).await;
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "srv__get_issue", json!({ "id": 7 }))]);
+
+    let hl = fx.headless(model.clone(), None, options);
+    within(hl.create("s1")).await.unwrap();
+    let drive = Arc::clone(&hl);
+    let task = tokio::spawn(async move { drive.turn("call the issue".to_string()).await });
+
+    assert!(
+        within(handle.wait_for_calls(1, DEADLOCK)).await,
+        "call never reached the fake server"
+    );
+    let snapshot = hl.attach().await.unwrap().snapshot;
+    let turn_id: TurnId = snapshot.turn.expect("active turn");
+    assert_eq!(
+        within(hl.interrupt(turn_id)).await.unwrap(),
+        mote::contracts::ControlReply::Stopping(turn_id)
+    );
+    let result = within(task).await.expect("turn task panicked");
+    assert!(
+        matches!(result, Err(Fault::Cancelled)),
+        "cancelled turn result: {result:?}"
+    );
+    within(hl.shutdown()).await;
+    handle.release_calls();
+
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let outcome = outcome_of(&records, "c1");
+    assert_eq!(outcome["status"], json!("unresolved"));
+    assert_eq!(
+        outcome["content"],
+        json!(
+            "outcome unknown: mcp tool srv__get_issue was cancelled after its request was sent; the server may still have carried it out"
+        )
+    );
+    model.check_exhausted();
+    fake_task.abort();
+}
+
+const WORKFLOW_PLUGIN: &str = r#"return { setup = function()
+    mote.register_tool("workflow", function(_call)
+        local child = mote.tools.call("srv__get_issue", { id = 7 })
+        return "child=" .. tostring(child.status) .. ":" .. (child.content or "")
+    end, { type = "object", title = "WorkflowTool" })
+end }"#;
+
+// ---------------------------------------------------------------------------
+// 8c. Cancellation of an MCP call made by a Lua workflow: the workflow's
+//     call settles with the server's unknown outcome, the turn ends.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cancelled_workflow_mcp_call_keeps_its_own_unknown_outcome() {
+    let fx = Fixture::new();
+    fx.write("plugins/workflow.lua", WORKFLOW_PLUGIN);
+    let init = fx.write("plugins/init.lua", r#"return { "./workflow.lua" }"#);
+    let config = fake::FakeMcpServerConfig {
+        gate_calls: true,
+        ..fake::FakeMcpServerConfig::default()
+    };
+    let (options, handle, fake_task) = within(mcp_options(config)).await;
+    let model = QueueModel::new();
+    model.reply("", vec![call("w1", "workflow", json!({}))]);
+
+    let hl = fx.headless(model.clone(), Some(init), options);
+    within(hl.create("s1")).await.unwrap();
+    let drive = Arc::clone(&hl);
+    let task = tokio::spawn(async move { drive.turn("run the workflow".to_string()).await });
+
+    assert!(
+        within(handle.wait_for_calls(1, DEADLOCK)).await,
+        "workflow call never reached the fake server"
+    );
+    let snapshot = hl.attach().await.unwrap().snapshot;
+    let turn_id: TurnId = snapshot.turn.expect("active turn");
+    assert_eq!(
+        within(hl.interrupt(turn_id)).await.unwrap(),
+        mote::contracts::ControlReply::Stopping(turn_id)
+    );
+    let result = within(task).await.expect("turn task panicked");
+    assert!(
+        matches!(result, Err(Fault::Cancelled)),
+        "cancelled turn result: {result:?}"
+    );
+    within(hl.shutdown()).await;
+    handle.release_calls();
+    fake_task.abort();
+
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let children = children_of(&records, "w1");
+    let child = children
+        .as_array()
+        .and_then(|children| children.first())
+        .expect("workflow child recorded");
+    assert_eq!(child["status"], json!("unresolved"), "{children}");
+}
+
+// ---------------------------------------------------------------------------
 // 8. Cancellation with a gated MCP child: interrupt settles the
 //    parent cancelled with the child attached (recorded by the
 //    session from tracked reports before the save).
@@ -923,10 +1034,13 @@ async fn cancellation_gated_child_attaches_cancelled() {
 
     let records = session_records(&fx.store_root, "s1.jsonl");
     assert_eq!(outcome_of(&records, "c1")["status"], json!("cancelled"));
+    // The child was sent before the cancel, so it is not reported as
+    // cancelled: the server was told to stop and never answered within
+    // the grace period, so its outcome is unknown.
     assert_eq!(
         children_of(&records, "c1"),
         json!([
-            {"id": "c1:1", "name": "srv__get_issue", "parent": "c1", "status": "cancelled"},
+            {"id": "c1:1", "name": "srv__get_issue", "parent": "c1", "status": "unresolved"},
         ])
     );
     model.check_exhausted();

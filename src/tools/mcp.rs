@@ -31,13 +31,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::RoleClient;
-use rmcp::model::{CallToolRequestParams, CallToolResponse};
-use rmcp::service::{Peer, RunningService, ServiceError, ServiceExt};
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientNotification, ClientRequest,
+    ContentBlock, CustomNotification, RequestId, ResourceContents, ServerResult,
+};
+use rmcp::service::{Peer, PeerRequestOptions, RunningService, ServiceError, ServiceExt};
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::transport::child_process::{TokioChildProcess, process_wrap::tokio::CommandWrap};
 use serde_json::Value;
 use tokio::io::DuplexStream;
 
+use crate::agent_loop::CANCEL_GRACE;
 use crate::contracts::{
     Availability, CancelToken, Definition, Fault, Pending, ResultOf, schema_is_valid,
 };
@@ -123,13 +127,79 @@ pub struct DiscoveredTool {
     pub input_schema: Value,
 }
 
+/// Why [`McpClient::invoke`] returned no text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InvokeError {
+    /// A failure, or a cancellation before the request was sent.
+    Fault(Fault),
+    /// The request was sent and then cancelled, and the server did
+    /// not answer within [`CANCEL_GRACE`]. It may still have run the
+    /// tool.
+    Unresolved,
+}
+
+impl From<Fault> for InvokeError {
+    fn from(fault: Fault) -> Self {
+        InvokeError::Fault(fault)
+    }
+}
+
+/// The `notifications/cancelled` telling a server to stop `id`. It is
+/// sent as a custom notification with the same method: rmcp fails the
+/// local waiter for any typed cancellation it sends, which would
+/// discard the answer the grace period is waiting for.
+fn cancel_notice(id: &RequestId) -> ClientNotification {
+    ClientNotification::CustomNotification(CustomNotification::new(
+        "notifications/cancelled",
+        Some(serde_json::json!({
+            "requestId": id,
+            "reason": "cancelled by the caller",
+        })),
+    ))
+}
+
+/// A sent request whose caller stops waiting for it: dropping it
+/// armed tells the server to stop, as rmcp does for an abandoned
+/// `tools/call`. Disarmed once the answer arrives or the cancel is
+/// sent explicitly.
+struct AbandonedCall {
+    peer: Peer<RoleClient>,
+    id: Option<RequestId>,
+}
+
+impl AbandonedCall {
+    fn disarm(&mut self) {
+        self.id = None;
+    }
+
+    /// Disarm and return the cancellation for the caller to send.
+    fn cancel_now(&mut self) -> ClientNotification {
+        let id = self.id.take().expect("abandoned call cancelled once");
+        cancel_notice(&id)
+    }
+}
+
+impl Drop for AbandonedCall {
+    fn drop(&mut self) {
+        // Without a runtime there is no transport left to notify.
+        if let (Some(id), Ok(handle)) = (self.id.take(), tokio::runtime::Handle::try_current()) {
+            let peer = self.peer.clone();
+            handle.spawn(async move {
+                let _ = peer.send_notification(cancel_notice(&id)).await;
+            });
+        }
+    }
+}
+
 /// The MCP client behind the registry. `discover` connects (or
 /// reuses the cached connection) and lists tools, following
 /// pagination; `invoke` calls one tool by its original server-side
 /// name and returns the result content as text. Implementations
-/// must honour `cancel` (rmcp request cancellation) and surface
-/// connection/server/malformed-data failures as `Err(..)` — never
-/// fabricate a success. The registry has already applied
+/// must honour `cancel` and surface connection/server/malformed-data
+/// failures as `Err(..)` — never fabricate a success. A cancel
+/// before the request is sent is `Fault(Cancelled)`. After it is
+/// sent, the server is told to cancel and its answer is awaited for
+/// at most [`CANCEL_GRACE`]. The registry has already applied
 /// availability and Lua checks under the original Mote call id by
 /// the time `invoke` runs, and keeps that id on the outcome.
 pub trait McpClient: Send + Sync {
@@ -144,7 +214,7 @@ pub trait McpClient: Send + Sync {
         reference: &'a McpToolRef,
         args: Value,
         cancel: &'a CancelToken,
-    ) -> Pending<'a, ResultOf<String>>;
+    ) -> Pending<'a, Result<String, InvokeError>>;
 }
 
 /// Page cap for tool discovery: a peer that never stops returning
@@ -152,10 +222,11 @@ pub trait McpClient: Send + Sync {
 /// looping forever. Matches rmcp's `DEFAULT_LIST_ALL_MAX_PAGES`.
 const MAX_LIST_PAGES: usize = 64;
 
-/// Bound on the MCP `initialize` handshake so a child that never
-/// speaks the protocol fails as a connection error instead of
-/// hanging the caller.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default bound on the MCP `initialize` handshake and on
+/// `tools/list` (all pages together), so a child that never speaks
+/// the protocol fails as a connection error instead of hanging the
+/// caller. Clients can use another bound via [`NativeMcpClient::with_timeout`].
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bound on each connection's graceful close in
 /// [`NativeMcpClient::close`]; rmcp still kills the child process
@@ -209,6 +280,11 @@ pub struct NativeMcpClient {
     /// `LocalDuplex` connection. A duplex pair has exactly two
     /// ends, so it cannot be reconnected after `close`.
     duplex: std::sync::Mutex<Option<DuplexStream>>,
+    /// Bound on `initialize` and on `tools/list` as a whole.
+    timeout: Duration,
+    /// Process ids of the stdio servers spawned and not yet closed.
+    /// Each is also its process group id (rmcp leads one per child).
+    spawned: std::sync::Mutex<Vec<libc::pid_t>>,
 }
 
 impl Default for NativeMcpClient {
@@ -225,6 +301,35 @@ impl NativeMcpClient {
         NativeMcpClient {
             connections: std::sync::Mutex::new(HashMap::new()),
             duplex: std::sync::Mutex::new(None),
+            timeout: CONNECT_TIMEOUT,
+            spawned: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Use `timeout` instead of [`CONNECT_TIMEOUT`] for `initialize`
+    /// and for `tools/list`.
+    pub fn with_timeout(mut self, timeout: Duration) -> NativeMcpClient {
+        self.timeout = timeout;
+        self
+    }
+
+    /// SIGKILL every stdio server this client started and has not
+    /// closed. Unlike dropping the connections, which kills from a
+    /// task that may never run once the runtime is shutting down,
+    /// this has taken effect when it returns. Used when startup is
+    /// interrupted.
+    pub fn kill_spawned(&self) {
+        let pids = self
+            .spawned
+            .lock()
+            .expect("mcp spawned lock poisoned")
+            .clone();
+        for pid in pids {
+            // SAFETY: signalling a process group we spawned; a group
+            // that has already gone yields ESRCH and nothing happens.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
 
@@ -247,6 +352,8 @@ impl NativeMcpClient {
         NativeMcpClient {
             connections: std::sync::Mutex::new(HashMap::new()),
             duplex: std::sync::Mutex::new(Some(client_end)),
+            timeout: CONNECT_TIMEOUT,
+            spawned: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -269,6 +376,10 @@ impl NativeMcpClient {
             }
         }
         let _ = self.duplex.lock().expect("mcp duplex lock poisoned").take();
+        self.spawned
+            .lock()
+            .expect("mcp spawned lock poisoned")
+            .clear();
     }
 
     fn slot_for(&self, server_name: &str) -> ConnectionSlot {
@@ -327,6 +438,12 @@ impl NativeMcpClient {
                             server.name
                         ))
                     })?;
+                if let Some(pid) = transport.id() {
+                    self.spawned
+                        .lock()
+                        .expect("mcp spawned lock poisoned")
+                        .push(pid as libc::pid_t);
+                }
                 if let Some(mut stderr) = stderr {
                     tokio::spawn(async move {
                         use tokio::io::AsyncReadExt;
@@ -339,7 +456,7 @@ impl NativeMcpClient {
                         }
                     });
                 }
-                serve_initialized(transport, &server.name).await?
+                serve_initialized(transport, &server.name, self.timeout).await?
             }
             McpTransport::LocalDuplex => {
                 let client_end = {
@@ -355,7 +472,7 @@ impl NativeMcpClient {
                 };
                 let (read, write) = tokio::io::split(client_end);
                 let transport = AsyncRwTransport::<RoleClient, _, _>::new_client(read, write);
-                serve_initialized(transport, &server.name).await?
+                serve_initialized(transport, &server.name, self.timeout).await?
             }
         };
         *guard = Some(connected);
@@ -391,12 +508,24 @@ impl NativeMcpClient {
 
     async fn discover_inner(&self, server: &McpServerConfig) -> ResultOf<Vec<DiscoveredTool>> {
         let peer = self.peer_for(server).await?;
-        let listed = peer.list_all_tools_with_max_pages(MAX_LIST_PAGES).await;
+        // All pages share one bound, like `initialize`. On timeout the
+        // caller closes the connection, which stops the server.
+        let listed = tokio::time::timeout(
+            self.timeout,
+            peer.list_all_tools_with_max_pages(MAX_LIST_PAGES),
+        )
+        .await;
         let tools = match listed {
-            Ok(merged) => merged.items,
-            Err(error) => {
+            Ok(Ok(merged)) => merged.items,
+            Ok(Err(error)) => {
                 self.evict_if_closed(&server.name).await;
                 return Err(map_service_error(&server.name, "tools/list", error));
+            }
+            Err(_) => {
+                return Err(Fault::Invalid(format!(
+                    "mcp server {:?} did not list its tools within {:?}",
+                    server.name, self.timeout
+                )));
             }
         };
         let mut seen: HashSet<String> = HashSet::new();
@@ -455,7 +584,7 @@ impl NativeMcpClient {
         reference: &McpToolRef,
         args: Value,
         cancel: &CancelToken,
-    ) -> ResultOf<String> {
+    ) -> Result<String, InvokeError> {
         validate_server_name(&server.name)?;
         if reference.server != server.name {
             return Err(Fault::Invalid(format!(
@@ -463,13 +592,15 @@ impl NativeMcpClient {
                 reference.qualified_name(),
                 reference.server,
                 server.name
-            )));
+            ))
+            .into());
         }
         if reference.original_name.is_empty() {
             return Err(Fault::Invalid(format!(
                 "mcp server {:?} tool reference has an empty original name",
                 server.name
-            )));
+            ))
+            .into());
         }
         // A pre-cancelled call must not reach the server at all:
         // check before connecting (never spawning a child for a
@@ -482,16 +613,18 @@ impl NativeMcpClient {
                     "mcp tool {:?} arguments must be a JSON object, got {}",
                     reference.qualified_name(),
                     value_kind(&other)
-                )));
+                ))
+                .into());
             }
         };
         // Race connecting against the token as well: cancelling
         // while queued on the slot lock or mid-handshake must
         // settle promptly (dropping the connect future releases
-        // the lock and tears down the half-open transport).
+        // the lock and tears down the half-open transport). Nothing
+        // has been sent yet, so this stays a plain cancellation.
         let slot = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(Fault::Cancelled),
+            _ = cancel.cancelled() => return Err(Fault::Cancelled.into()),
             slot = self.connect(server) => slot?,
         };
         cancel.check()?;
@@ -503,46 +636,96 @@ impl NativeMcpClient {
                     return Err(Fault::Invalid(format!(
                         "mcp server {:?} connection is closed",
                         server.name
-                    )));
+                    ))
+                    .into());
                 }
             }
         };
         cancel.check()?;
         let params =
             CallToolRequestParams::new(reference.original_name.clone()).with_arguments(arguments);
-        // Racing the token drops the `call_tool_once` future on
-        // cancellation, and rmcp's abandoned-request guard then
-        // sends `notifications/cancelled` for this request id.
-        // Dropping the whole invoke future (the caller abandoning
-        // the call) takes the same path through the guard.
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                return Err(Fault::Cancelled);
-            }
-            result = peer.call_tool_once(params) => result,
-        };
-        match result {
-            Ok(CallToolResponse::Complete(result)) => {
-                translate_call_result(&result, &reference.original_name)
-            }
-            Ok(_) => Err(Fault::Invalid(format!(
-                "mcp server {:?} returned a non-final response for tool {:?}",
-                server.name, reference.original_name
-            ))),
+        let handle = match peer
+            .send_cancellable_request(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                PeerRequestOptions::no_options(),
+            )
+            .await
+        {
+            Ok(handle) => handle,
             Err(error) => {
                 self.evict_if_closed(&server.name).await;
                 if cancel.is_cancelled() {
-                    Err(Fault::Cancelled)
-                } else {
-                    Err(map_service_error(
-                        &server.name,
-                        &format!("tools/call {:?}", reference.original_name),
-                        error,
-                    ))
+                    return Err(Fault::Cancelled.into());
+                }
+                return Err(map_service_error(
+                    &server.name,
+                    &format!("tools/call {:?}", reference.original_name),
+                    error,
+                )
+                .into());
+            }
+        };
+        // The request is sent from here on. Cancelling now tells the
+        // server to stop and keeps waiting for its real answer, for
+        // half of CANCEL_GRACE. The agent loop allows CANCEL_GRACE for
+        // the whole dispatch, Code Mode parents included, so the other
+        // half is left for the caller to record its own outcome.
+        let mut abandoned = AbandonedCall {
+            peer: peer.clone(),
+            id: Some(handle.id.clone()),
+        };
+        let mut response = std::pin::pin!(handle.await_response());
+        let answer = tokio::select! {
+            biased;
+            answer = &mut response => Some(answer),
+            _ = cancel.cancelled() => None,
+        };
+        let answer = match answer {
+            Some(answer) => {
+                abandoned.disarm();
+                answer
+            }
+            None => {
+                let stop = abandoned.cancel_now();
+                let grace = async {
+                    // A failed notification means the transport is
+                    // gone, so the wait below ends in that error too.
+                    let _ = peer.send_notification(stop).await;
+                    (&mut response).await
+                };
+                match tokio::time::timeout(CANCEL_GRACE / 2, grace).await {
+                    Ok(answer) => answer,
+                    Err(_) => return Err(InvokeError::Unresolved),
                 }
             }
-        }
+        };
+        let result = match answer {
+            Ok(ServerResult::CallToolResult(result)) => result,
+            // An empty result carries no content, as an empty tool result.
+            Ok(ServerResult::EmptyResult(_)) => CallToolResult::default(),
+            Ok(_) => {
+                return Err(Fault::Invalid(format!(
+                    "mcp server {:?} returned a non-final response for tool {:?}",
+                    server.name, reference.original_name
+                ))
+                .into());
+            }
+            Err(error) => {
+                self.evict_if_closed(&server.name).await;
+                if cancel.is_cancelled() {
+                    // Cancelled after the request was sent, and no
+                    // answer arrived: the tool may have run.
+                    return Err(InvokeError::Unresolved);
+                }
+                return Err(map_service_error(
+                    &server.name,
+                    &format!("tools/call {:?}", reference.original_name),
+                    error,
+                )
+                .into());
+            }
+        };
+        Ok(translate_call_result(&result, &reference.original_name)?)
     }
 }
 
@@ -560,7 +743,7 @@ impl McpClient for NativeMcpClient {
         reference: &'a McpToolRef,
         args: Value,
         cancel: &'a CancelToken,
-    ) -> Pending<'a, ResultOf<String>> {
+    ) -> Pending<'a, Result<String, InvokeError>> {
         Box::pin(self.invoke_inner(server, reference, args, cancel))
     }
 }
@@ -569,20 +752,23 @@ impl McpClient for NativeMcpClient {
 /// over a transport, bounded by [`CONNECT_TIMEOUT`]. `()` is the
 /// default rmcp [`ClientHandler`](rmcp::ClientHandler): it answers
 /// server pings and needs no sampling/elicitation support.
-async fn serve_initialized<T, E>(transport: T, server_name: &str) -> ResultOf<Connected>
+async fn serve_initialized<T, E>(
+    transport: T,
+    server_name: &str,
+    timeout: Duration,
+) -> ResultOf<Connected>
 where
     T: rmcp::transport::IntoTransport<RoleClient, E, rmcp::transport::TransportAdapterIdentity>,
     E: std::error::Error + Send + Sync + 'static,
     T: Send + 'static,
 {
-    match tokio::time::timeout(CONNECT_TIMEOUT, ().serve(transport)).await {
+    match tokio::time::timeout(timeout, ().serve(transport)).await {
         Ok(Ok(connected)) => Ok(connected),
         Ok(Err(error)) => Err(Fault::Invalid(format!(
             "mcp server {server_name:?} failed to initialize: {error}"
         ))),
         Err(_) => Err(Fault::Invalid(format!(
-            "mcp server {server_name:?} did not finish initializing within \
-             {CONNECT_TIMEOUT:?}"
+            "mcp server {server_name:?} did not finish initializing within {timeout:?}"
         ))),
     }
 }
@@ -598,48 +784,90 @@ fn value_kind(value: &Value) -> &'static str {
     }
 }
 
-/// Translate a completed `tools/call` result into the registry's
-/// text outcome: text blocks joined by newlines; with no text
-/// blocks, the structured content as JSON; non-text-only content
-/// serialized as JSON (lossless within the `String` contract).
-/// An `isError` result is a server-reported tool failure, surfaced
-/// as `Err` carrying its text (or an empty-error marker).
-fn translate_call_result(
-    result: &rmcp::model::CallToolResult,
-    original_name: &str,
-) -> ResultOf<String> {
-    let texts: Vec<&str> = result
-        .content
+/// Size of a base64 payload once decoded, in whole kilobytes (at
+/// least 1 for any payload), for the note that replaces it.
+fn decoded_kilobytes(data: &str) -> usize {
+    let padding = data.len() - data.trim_end_matches('=').len();
+    let bytes = (data.len() * 3 / 4).saturating_sub(padding);
+    bytes.div_ceil(1024).max(1)
+}
+
+/// The note sent to the model in place of a non-text block. The
+/// payload itself is never passed on.
+fn omitted_note(kind: &str, mime_type: &str, data: &str) -> String {
+    format!(
+        "[{kind} omitted: {mime_type}, {} KB]",
+        decoded_kilobytes(data)
+    )
+}
+
+/// The text the model sees for each content block, in order. Text
+/// is kept as it is; every other block becomes a short note.
+fn content_lines(content: &[ContentBlock]) -> Vec<String> {
+    content
         .iter()
-        .filter_map(|block| block.as_text())
-        .map(|text| text.text.as_str())
-        .collect();
+        .map(|block| match block {
+            ContentBlock::Text(text) => text.text.clone(),
+            ContentBlock::Image(image) => omitted_note("image", &image.mime_type, &image.data),
+            ContentBlock::Audio(audio) => omitted_note("audio", &audio.mime_type, &audio.data),
+            ContentBlock::Resource(embedded) => match &embedded.resource {
+                ResourceContents::TextResourceContents { text, .. } => text.clone(),
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => format!(
+                    "[binary resource omitted: {uri}, {}, {} KB]",
+                    mime_type.as_deref().unwrap_or("unknown type"),
+                    decoded_kilobytes(blob)
+                ),
+                _ => "[unsupported resource omitted]".to_string(),
+            },
+            ContentBlock::ResourceLink(link) => {
+                format!("[resource link: {} ({})]", link.name, link.uri)
+            }
+            _ => "[unsupported content omitted]".to_string(),
+        })
+        .collect()
+}
+
+/// The text for a result: its content lines in order. With no text
+/// block at all, the structured content (as JSON) comes first, then
+/// the notes. `None` when the result carries nothing.
+fn result_body(result: &CallToolResult) -> Option<String> {
+    let lines = content_lines(&result.content);
+    let has_text = result.content.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Text(_)
+                | ContentBlock::Resource(rmcp::model::EmbeddedResource {
+                    resource: ResourceContents::TextResourceContents { .. },
+                    ..
+                })
+        )
+    });
+    let mut parts = Vec::new();
+    if !has_text && let Some(structured) = &result.structured_content {
+        parts.push(structured.to_string());
+    }
+    parts.extend(lines);
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Translate a completed `tools/call` result into the registry's
+/// text outcome (see [`result_body`]). Non-text blocks never pass
+/// their base64 payload on. An `isError` result is a server-reported
+/// tool failure, surfaced as `Err` carrying the same text.
+fn translate_call_result(result: &CallToolResult, original_name: &str) -> ResultOf<String> {
+    let body = result_body(result);
     if result.is_error == Some(true) {
-        let detail = if !texts.is_empty() {
-            texts.join("\n")
-        } else if let Some(structured) = &result.structured_content {
-            structured.to_string()
-        } else {
-            "server reported an error with no content".to_string()
-        };
+        let detail = body.unwrap_or_else(|| "server reported an error with no content".to_string());
         return Err(Fault::Invalid(format!(
             "mcp tool {original_name:?} returned an error: {detail}"
         )));
     }
-    if !texts.is_empty() {
-        return Ok(texts.join("\n"));
-    }
-    if let Some(structured) = &result.structured_content {
-        return Ok(structured.to_string());
-    }
-    if result.content.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(serde_json::to_string(&result.content).map_err(|error| {
-        Fault::Invalid(format!(
-            "mcp tool {original_name:?} returned unserializable content: {error}"
-        ))
-    })?)
+    Ok(body.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -648,8 +876,11 @@ mod fake;
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{FakeCallOutcome, FakeMcpHandle, FakeMcpServer, FakeMcpServerConfig};
+    use super::fake::{
+        FakeCallOutcome, FakeMcpHandle, FakeMcpServer, FakeMcpServerConfig, STDIO_FAKE,
+    };
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn only_a_fully_qualified_name_parses_back_to_its_identity() {
@@ -686,6 +917,13 @@ mod tests {
                 "expected {needle:?} in {message:?}"
             ),
             other => panic!("expected Fault::Invalid containing {needle:?}, got {other:?}"),
+        }
+    }
+
+    fn assert_invoke_invalid(error: &InvokeError, needle: &str) {
+        match error {
+            InvokeError::Fault(fault) => assert_invalid(fault, needle),
+            InvokeError::Unresolved => panic!("expected a fault containing {needle:?}"),
         }
     }
 
@@ -888,7 +1126,7 @@ mod tests {
             .invoke(&server, &foreign, serde_json::json!({"id": 1}), &cancel)
             .await
             .unwrap_err();
-        assert_invalid(&error, "belongs to server");
+        assert_invoke_invalid(&error, "belongs to server");
 
         // Non-object arguments are rejected client-side; MCP
         // tool arguments are always a JSON object.
@@ -896,7 +1134,7 @@ mod tests {
         let error = client
             .invoke(&server, &own, serde_json::json!([1, 2]), &cancel)
             .await;
-        assert_invalid(&error.unwrap_err(), "must be a JSON object");
+        assert_invoke_invalid(&error.unwrap_err(), "must be a JSON object");
 
         // Neither rejection reached the server.
         assert_eq!(handle.call_count(), 0);
@@ -916,7 +1154,7 @@ mod tests {
             .invoke(&server, &reference, serde_json::json!({"id": 404}), &cancel)
             .await
             .unwrap_err();
-        assert_invalid(&error, "issue not found");
+        assert_invoke_invalid(&error, "issue not found");
         client.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
@@ -933,7 +1171,7 @@ mod tests {
             .invoke(&server, &reference, serde_json::json!({"id": 1}), &cancel)
             .await
             .unwrap_err();
-        assert_invalid(&error, "fake rpc error");
+        assert_invoke_invalid(&error, "fake rpc error");
         client.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
@@ -956,18 +1194,150 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
 
-    /// A result with nothing but an image must not read as empty output.
+    fn result_from(value: Value) -> CallToolResult {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// A result with nothing but an image is a note, never base64.
     #[test]
-    fn non_text_content_is_kept_as_json() {
-        let result: rmcp::model::CallToolResult = serde_json::from_value(serde_json::json!({
+    fn image_only_result_becomes_a_note_without_its_payload() {
+        let result = result_from(json!({
             "content": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}],
-        }))
-        .unwrap();
+        }));
         let text = translate_call_result(&result, "screenshot").unwrap();
-        let blocks: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(blocks[0]["type"], "image");
-        assert_eq!(blocks[0]["data"], "aGk=");
-        assert_eq!(blocks[0]["mimeType"], "image/png");
+        assert_eq!(text, "[image omitted: image/png, 1 KB]");
+        assert!(!text.contains("aGk="));
+    }
+
+    /// Text and non-text blocks keep their order; the notes carry the
+    /// decoded size, not the payload.
+    #[test]
+    fn blocks_keep_their_order_and_non_text_becomes_notes() {
+        let big = "A".repeat(4096 * 4 / 3); // about 4096 bytes decoded
+        let result = result_from(json!({
+            "content": [
+                {"type": "text", "text": "before"},
+                {"type": "image", "data": big, "mimeType": "image/png"},
+                {"type": "text", "text": "after"},
+                {"type": "audio", "data": "aGk=", "mimeType": "audio/wav"},
+            ],
+        }));
+        let text = translate_call_result(&result, "shot").unwrap();
+        assert_eq!(
+            text,
+            "before\n[image omitted: image/png, 4 KB]\nafter\n[audio omitted: audio/wav, 1 KB]"
+        );
+        assert!(!text.contains(&big));
+    }
+
+    #[test]
+    fn resources_and_links_are_described_without_binary_payloads() {
+        let result = result_from(json!({
+            "content": [
+                {"type": "resource", "resource": {
+                    "uri": "file:///notes.md", "mimeType": "text/markdown", "text": "# Notes"}},
+                {"type": "resource", "resource": {
+                    "uri": "file:///data.bin", "blob": "aGk="}},
+                {"type": "resource_link", "name": "report", "uri": "file:///report.pdf"},
+            ],
+        }));
+        let text = translate_call_result(&result, "read").unwrap();
+        assert_eq!(
+            text,
+            "# Notes\n[binary resource omitted: file:///data.bin, unknown type, 1 KB]\n\
+             [resource link: report (file:///report.pdf)]"
+        );
+    }
+
+    /// Structured content stands in only when there is no text; with
+    /// no text it comes first, followed by the notes.
+    #[test]
+    fn structured_content_is_used_with_notes_only_when_there_is_no_text() {
+        let image_only = result_from(json!({
+            "content": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}],
+            "structuredContent": {"ok": true},
+        }));
+        assert_eq!(
+            translate_call_result(&image_only, "shot").unwrap(),
+            "{\"ok\":true}\n[image omitted: image/png, 1 KB]"
+        );
+        let with_text = result_from(json!({
+            "content": [
+                {"type": "text", "text": "done"},
+                {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+            ],
+            "structuredContent": {"ok": true},
+        }));
+        assert_eq!(
+            translate_call_result(&with_text, "shot").unwrap(),
+            "done\n[image omitted: image/png, 1 KB]"
+        );
+    }
+
+    #[test]
+    fn error_results_keep_the_notes() {
+        let result = result_from(json!({
+            "content": [
+                {"type": "text", "text": "render failed"},
+                {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+            ],
+            "isError": true,
+        }));
+        let error = translate_call_result(&result, "shot").unwrap_err();
+        assert_eq!(
+            error,
+            Fault::Invalid(
+                "mcp tool \"shot\" returned an error: render failed\n[image omitted: image/png, 1 KB]"
+                    .to_string()
+            )
+        );
+    }
+
+    /// The wire path: an image beside text reaches the client as a note.
+    #[tokio::test]
+    async fn image_beside_text_is_kept_as_a_note_over_the_wire() {
+        let mut config = FakeMcpServerConfig::default();
+        config.call_outcome = FakeCallOutcome::Blocks {
+            content: vec![
+                json!({"type": "text", "text": "chart ready"}),
+                json!({"type": "image", "data": "aGk=", "mimeType": "image/png"}),
+            ],
+            is_error: false,
+        };
+        let (client, _handle, fake_task) = client_and_fake(config);
+        let server = duplex_server("github");
+        let reference = McpToolRef::new("github", "get_issue");
+        let cancel = CancelToken::new();
+        let text = client
+            .invoke(&server, &reference, json!({"id": 1}), &cancel)
+            .await
+            .unwrap();
+        assert_eq!(text, "chart ready\n[image omitted: image/png, 1 KB]");
+        client.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
+    }
+
+    /// A server that never lists its tools fails discovery within the
+    /// client's bound, and the caller can then close the connection.
+    #[tokio::test]
+    async fn hung_tools_list_fails_within_the_bound() {
+        let mut config = FakeMcpServerConfig::default();
+        config.hang_list = true;
+        let (client_end, fake_end) = FakeMcpServer::duplex_pair();
+        let (fake, _handle) = FakeMcpServer::new(config);
+        let (read, write) = tokio::io::split(fake_end);
+        let fake_task = tokio::spawn(fake.run(read, write));
+        let client =
+            NativeMcpClient::with_duplex(client_end).with_timeout(Duration::from_millis(200));
+        let server = duplex_server("slow");
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), client.discover(&server))
+            .await
+            .expect("discovery was not bounded");
+        assert_invalid(&outcome.unwrap_err(), "did not list its tools within");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        client.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
 
     #[tokio::test]
@@ -993,7 +1363,7 @@ mod tests {
             client.invoke(&server, &reference, serde_json::json!({}), &cancel),
             cancel_after_hello
         );
-        assert_eq!(outcome.unwrap_err(), Fault::Cancelled);
+        assert_eq!(outcome.unwrap_err(), InvokeError::Fault(Fault::Cancelled));
         assert!(started.elapsed() < CONNECT_TIMEOUT / 2);
     }
 
@@ -1008,12 +1378,14 @@ mod tests {
             .invoke(&server, &reference, serde_json::json!({"id": 1}), &cancel)
             .await
             .unwrap_err();
-        assert_eq!(error, Fault::Cancelled);
+        assert_eq!(error, InvokeError::Fault(Fault::Cancelled));
         assert_eq!(handle.call_count(), 0);
         client.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
 
+    /// After the request is sent, cancelling asks the server to stop
+    /// and reports the outcome as unknown once the grace has passed.
     #[tokio::test]
     async fn cancellation_while_in_flight_notifies_server() {
         let mut config = FakeMcpServerConfig::default();
@@ -1042,12 +1414,48 @@ mod tests {
             .await
             .expect("invoke did not settle after cancellation")
             .expect("invoke task panicked");
-        assert_eq!(outcome.unwrap_err(), Fault::Cancelled);
+        assert_eq!(outcome.unwrap_err(), InvokeError::Unresolved);
         assert!(
             handle.wait_for_cancelled(Duration::from_secs(5)).await,
             "server never received notifications/cancelled"
         );
         handle.release_calls();
+        client.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
+    }
+
+    /// A server that answers after being told to cancel has its
+    /// real answer recorded, not an unknown outcome.
+    #[tokio::test]
+    async fn late_answer_after_cancel_is_taken_within_the_grace() {
+        let mut config = FakeMcpServerConfig::default();
+        config.gate_calls = true;
+        config.answer_after_cancel = true;
+        let (client, handle, fake_task) = client_and_fake(config);
+        let client = Arc::new(client);
+        let server = duplex_server("github");
+        let reference = McpToolRef::new("github", "get_issue");
+        let cancel = Arc::new(CancelToken::new());
+
+        let running = {
+            let client = Arc::clone(&client);
+            let cancel = Arc::clone(&cancel);
+            tokio::spawn(async move {
+                client
+                    .invoke(&server, &reference, serde_json::json!({"id": 9}), &cancel)
+                    .await
+            })
+        };
+        assert!(
+            handle.wait_for_calls(1, Duration::from_secs(5)).await,
+            "fake server never saw the gated call"
+        );
+        cancel.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("invoke did not settle after cancellation")
+            .expect("invoke task panicked");
+        assert_eq!(outcome.unwrap(), "called get_issue with {\"id\":9}");
         client.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), fake_task).await;
     }
@@ -1154,56 +1562,12 @@ mod tests {
         assert_invalid(&error, "failed to start");
     }
 
-    /// A minimal stdio MCP fake in POSIX sh (no interpreter
-    /// beyond `/bin/sh` + `sed`, so CI needs no Python). It
-    /// answers `initialize`/`tools/list`/`tools/call` on stdio
-    /// and appends each raw `tools/call` request line to the
-    /// record file given as `$1`, so the test can verify what
-    /// the real child-process transport sent.
-    const SHELL_FAKE: &str = r#"#!/bin/sh
-record=$1
-while IFS= read -r line; do
-    case $line in
-        *notifications/initialized*) continue ;;
-    esac
-    head=$(printf %s "$line" | sed 's/"arguments".*//')
-    mid=$(printf %s "$head" | sed -n 's/.*"id"\s*:\s*\([0-9][0-9]*\).*/\1/p')
-    [ -n "$mid" ] || continue
-    case $line in
-        *initialize*)
-            version=$(printf %s "$line" | sed -n 's/.*"protocolVersion"\s*:\s*"\([^"]*\)".*/\1/p')
-            [ -n "$version" ] || version="2025-11-25"
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"sh-fake","version":"0.1.0"}}}\n' "$mid" "$version"
-            ;;
-        *ping*)
-            printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$mid"
-            ;;
-        *tools/list*)
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_issue","description":"Look up an issue by number.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}}]}}\n' "$mid"
-            ;;
-        *tools/call*)
-            printf '%s\n' "$line" >> "$record"
-            if [ "$2" = crash-once ] && [ ! -f "$record.crashed" ]; then
-                : > "$record.crashed"
-                exit 1
-            fi
-            argid=$(printf %s "$line" | sed -n 's/.*"arguments"[^}]*"id"\s*:\s*\([0-9][0-9]*\).*/\1/p')
-            [ -n "$argid" ] || argid=0
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"issue %s"}],"isError":false}}\n' "$mid" "$argid"
-            ;;
-        *)
-            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$mid"
-            ;;
-    esac
-done
-"#;
-
     #[tokio::test]
     async fn stdio_child_process_discover_and_invoke() {
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("fake_mcp.sh");
         let record = dir.path().join("calls.jsonl");
-        std::fs::write(&script, SHELL_FAKE).expect("write fake script");
+        std::fs::write(&script, STDIO_FAKE).expect("write fake script");
 
         let client = NativeMcpClient::new();
         let server = McpServerConfig {
@@ -1259,7 +1623,7 @@ done
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("fake_mcp.sh");
         let record = dir.path().join("calls.jsonl");
-        std::fs::write(&script, SHELL_FAKE).expect("write fake script");
+        std::fs::write(&script, STDIO_FAKE).expect("write fake script");
         let client = NativeMcpClient::new();
         let server = McpServerConfig {
             name: "github".to_string(),
@@ -1280,7 +1644,7 @@ done
             .invoke(&server, &reference, serde_json::json!({"id": 1}), &cancel)
             .await
             .unwrap_err();
-        assert_invalid(&error, "tools/call");
+        assert_invoke_invalid(&error, "tools/call");
         assert_eq!(recorded(), 1, "a crashed call is never repeated");
 
         let text = client

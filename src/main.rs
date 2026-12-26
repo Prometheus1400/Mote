@@ -18,7 +18,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use mote::contracts::{
@@ -38,8 +38,11 @@ use mote::providers::transport::ReqwestTransport;
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::terminal::frontend::picker::model_label;
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
-use mote::tools::mcp::{McpClient, McpServerConfig, McpTransport, NativeMcpClient};
+use mote::tools::mcp::{
+    CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
+};
 use mote::tools::{McpServerEntry, ToolOptions};
+use tokio::signal::unix::{SignalKind, signal};
 
 mod launcher;
 #[cfg(test)]
@@ -650,25 +653,98 @@ async fn run_headless(
     Ok(())
 }
 
-/// Discover tools from exactly the MCP servers configured with
-/// `--mcp`, in order, over one shared native client. Called only
-/// on the run path — never for `--help` (which returns during
-/// parsing) or a login-only run (which returns before this).
-async fn discover_mcp_servers(configs: &[McpServerConfig]) -> Result<Vec<McpServerEntry>, String> {
-    let client: Arc<dyn McpClient> = Arc::new(NativeMcpClient::new());
-    let mut entries = Vec::with_capacity(configs.len());
-    for config in configs {
-        let tools = client
-            .discover(config)
-            .await
-            .map_err(|fault| format!("mcp server {:?} discovery failed: {fault:?}", config.name))?;
-        entries.push(McpServerEntry {
-            config: config.clone(),
-            client: Arc::clone(&client),
-            tools,
-        });
+/// Signals that interrupt startup while MCP servers are discovered.
+const STARTUP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+
+/// The current actions for [`STARTUP_SIGNALS`].
+fn signal_actions() -> Vec<libc::sigaction> {
+    STARTUP_SIGNALS
+        .iter()
+        .map(|&signal| {
+            // SAFETY: a null new action only reads the current disposition.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            unsafe { libc::sigaction(signal, std::ptr::null(), &mut action) };
+            action
+        })
+        .collect()
+}
+
+/// Put back the actions read by [`signal_actions`]. tokio keeps its
+/// handlers installed for the life of the process once a signal
+/// stream exists, so startup must hand the defaults back afterwards.
+fn restore_signal_actions(saved: &[libc::sigaction]) {
+    for (signal, action) in STARTUP_SIGNALS.iter().zip(saved) {
+        // SAFETY: restores an action read earlier from this process.
+        unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
     }
-    Ok(entries)
+}
+
+/// One readable line for a startup fault, without a debug dump.
+fn fault_line(fault: &Fault) -> String {
+    let message = match fault {
+        Fault::Invalid(message) => message.clone(),
+        other => format!("{other:?}"),
+    };
+    message.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Discover tools from the MCP servers configured with `--mcp`, all
+/// at once, keeping their configured order. A server that fails to
+/// start, exits, sends garbage or lists invalid tools is stopped and
+/// left out; its reason comes back as a line for the user. Ctrl+C or
+/// SIGTERM while discovering stops every server started so far and
+/// fails. Called only on the run path, never for `--help` or a
+/// login-only run.
+async fn discover_mcp_servers(
+    configs: &[McpServerConfig],
+    timeout: Duration,
+) -> Result<(Vec<McpServerEntry>, Vec<String>), String> {
+    let clients: Vec<Arc<NativeMcpClient>> = configs
+        .iter()
+        .map(|_| Arc::new(NativeMcpClient::new().with_timeout(timeout)))
+        .collect();
+    let saved = signal_actions();
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| error.to_string())?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|error| error.to_string())?;
+    let discovery = futures_util::future::join_all(configs.iter().zip(&clients).map(
+        |(config, client)| async move {
+            match client.discover(config).await {
+                Ok(tools) => Ok(McpServerEntry {
+                    config: config.clone(),
+                    client: Arc::clone(client) as Arc<dyn McpClient>,
+                    tools,
+                }),
+                Err(fault) => {
+                    client.kill_spawned();
+                    client.close().await;
+                    Err(fault_line(&fault))
+                }
+            }
+        },
+    ));
+    let results = tokio::select! {
+        biased;
+        _ = interrupt.recv() => None,
+        _ = terminate.recv() => None,
+        results = discovery => Some(results),
+    };
+    drop((interrupt, terminate));
+    restore_signal_actions(&saved);
+    let Some(results) = results else {
+        for client in &clients {
+            client.kill_spawned();
+        }
+        return Err("interrupted while starting mcp servers".to_string());
+    };
+    let mut entries = Vec::with_capacity(configs.len());
+    let mut skipped = Vec::new();
+    for result in results {
+        match result {
+            Ok(entry) => entries.push(entry),
+            Err(reason) => skipped.push(reason),
+        }
+    }
+    Ok((entries, skipped))
 }
 
 struct SiwcBrowser {
@@ -877,13 +953,15 @@ async fn run() -> Result<(), String> {
     };
     let mut options = ToolOptions::default();
     options.hidden = cli.hide_tools.iter().cloned().collect();
-    options.mcp_servers = match discover_mcp_servers(&cli.mcp_servers).await {
-        Ok(servers) => servers,
-        Err(error) => {
-            runtime.close().await;
-            return Err(error);
-        }
-    };
+    let (mcp_servers, mcp_skipped) =
+        match discover_mcp_servers(&cli.mcp_servers, CONNECT_TIMEOUT).await {
+            Ok(found) => found,
+            Err(error) => {
+                runtime.close().await;
+                return Err(error);
+            }
+        };
+    options.mcp_servers = mcp_servers;
     let init = paths.resolve_init(cli.init.as_deref());
     let mut headless = PersistentHeadless::new_with_tools(
         PersistentConfig {
@@ -924,6 +1002,7 @@ async fn run() -> Result<(), String> {
         &cli,
         &planned,
         &provider_label,
+        &mcp_skipped,
         terminal_settings_root,
     )
     .await;
@@ -938,6 +1017,7 @@ fn startup_lines(
     provider_label: &str,
     session_id: Option<&str>,
     command_diagnostics: &[String],
+    mcp_skipped: &[String],
     diagnostics: &[mote::extensions::host::Diagnostic],
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -949,6 +1029,9 @@ fn startup_lines(
     }
     for diagnostic in command_diagnostics {
         lines.push(format!("mote: command diagnostic: {diagnostic}"));
+    }
+    for reason in mcp_skipped {
+        lines.push(format!("mote: skipped: {reason}"));
     }
     // Plugin setup/load warnings collected at VM open are not part
     // of the registry diagnostics above; surface them here too.
@@ -971,6 +1054,7 @@ async fn open_and_run(
     cli: &Cli,
     planned: &PlannedSession,
     provider_label: &str,
+    mcp_skipped: &[String],
     settings_root: PathBuf,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
@@ -993,6 +1077,7 @@ async fn open_and_run(
         &active_provider_label,
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
+        mcp_skipped,
         &headless.diagnostics(),
     );
     if cli.headless {
@@ -1035,6 +1120,102 @@ mod tests {
         cli.ok_or_else(|| "help requested".to_string())
     }
 
+    /// A stdio server running the shared fake in `mode`, in `dir`.
+    fn fake_stdio(dir: &Path, name: &str, mode: &str) -> McpServerConfig {
+        let script = dir.join("mcp_stdio.sh");
+        std::fs::write(&script, include_str!("../tests/support/mcp_stdio.sh")).unwrap();
+        McpServerConfig {
+            name: name.to_string(),
+            transport: McpTransport::Stdio {
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    script.display().to_string(),
+                    dir.join(format!("{name}.calls")).display().to_string(),
+                    mode.to_string(),
+                ],
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_mcp_servers_are_left_out_and_the_rest_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let configs = vec![
+            fake_stdio(dir.path(), "first", "ok"),
+            McpServerConfig {
+                name: "missing".to_string(),
+                transport: McpTransport::Stdio {
+                    command: "/nonexistent/mote-mcp-missing".to_string(),
+                    args: Vec::new(),
+                },
+            },
+            fake_stdio(dir.path(), "exits", "exit-on-init"),
+            fake_stdio(dir.path(), "garbage", "garbage"),
+            fake_stdio(dir.path(), "schema", "bad-schema"),
+            fake_stdio(dir.path(), "hangs", "hang-list"),
+            fake_stdio(dir.path(), "second", "ok"),
+        ];
+        let (entries, skipped) = discover_mcp_servers(&configs, Duration::from_millis(500))
+            .await
+            .unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.config.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert_eq!(skipped.len(), 5, "{skipped:?}");
+        assert!(
+            skipped[0].starts_with("failed to start mcp server \"missing\""),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped[1].contains("\"exits\"") && skipped[1].contains("initialize"),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped[2].contains("\"garbage\"") && skipped[2].contains("initialize"),
+            "{skipped:?}"
+        );
+        assert!(skipped[3].contains("invalid input schema"), "{skipped:?}");
+        assert!(
+            skipped[4].starts_with("mcp server \"hangs\" did not list its tools within"),
+            "{skipped:?}"
+        );
+        for line in &skipped {
+            assert!(!line.contains('\n') && !line.contains("Invalid("), "{line}");
+        }
+    }
+
+    /// Two servers that never list their tools are waited for together,
+    /// so the start takes about one bound, not two.
+    #[tokio::test]
+    async fn slow_mcp_servers_are_discovered_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let configs = vec![
+            fake_stdio(dir.path(), "slow-a", "hang-list"),
+            fake_stdio(dir.path(), "slow-b", "hang-list"),
+        ];
+        let bound = Duration::from_secs(1);
+        let started = std::time::Instant::now();
+        let (entries, skipped) = discover_mcp_servers(&configs, bound).await.unwrap();
+        assert!(entries.is_empty());
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(
+            started.elapsed() < bound * 3 / 2,
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn startup_reports_each_skipped_server_on_one_line() {
+        let skipped = vec!["mcp server \"github\" did not list its tools within 10s".to_string()];
+        assert_eq!(
+            startup_lines(true, "provider x", None, &[], &skipped, &[]),
+            [
+                "mote: provider x",
+                "mote: skipped: mcp server \"github\" did not list its tools within 10s",
+            ]
+        );
+    }
+
     #[test]
     fn interactive_startup_omits_routine_banners_but_keeps_warnings_and_headless_labels() {
         let command_diagnostics = vec!["ambiguous command owner".to_string()];
@@ -1053,6 +1234,7 @@ mod tests {
                 "provider chatgpt model gpt-a",
                 Some("s1"),
                 &command_diagnostics,
+                &[],
                 &diagnostics,
             ),
             [
@@ -1067,6 +1249,7 @@ mod tests {
                 "provider chatgpt model gpt-a",
                 Some("s1"),
                 &command_diagnostics,
+                &[],
                 &diagnostics,
             ),
             [

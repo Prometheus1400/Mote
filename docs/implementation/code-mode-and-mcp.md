@@ -16,7 +16,7 @@ if (a.status !== 'succeeded' || b.status !== 'succeeded') return [a.status, b.st
 return a.content === b.content;
 ```
 
-Pass `--mcp 'github=["my-server","--stdio"]'` to launch a local server. Its `edit` tool is `github__edit`; native `edit` stays separate. `--hide-tool github__edit` blocks the server tool both directly and in scripts. Lua 5.4 plugins can register `mote.register_tool_filter(function(info) return info.source ~= "mcp" end)` to exclude every MCP tool. Filters run at listing and dispatch; action checks run only at dispatch.
+Pass `--mcp 'github=["my-server","--stdio"]'` to launch a local server. Servers start together. One that fails to start, exits, sends garbage, or does not list its tools within 10 s is left out, and its reason is printed as `mote: skipped: …`. Its `edit` tool is `github__edit`; native `edit` stays separate. `--hide-tool github__edit` blocks the server tool both directly and in scripts. Lua 5.4 plugins can register `mote.register_tool_filter(function(info) return info.source ~= "mcp" end)` to exclude every MCP tool. Filters run at listing and dispatch; action checks run only at dispatch.
 
 ## 5A · Extend the registry
 

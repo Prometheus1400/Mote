@@ -21,6 +21,9 @@ Scope: everything outside `src/frontend/` and the terminal tests. Method: read e
 | Two processes on one JSONL session: the second writer's duplicate reached disk before the error | Session could no longer be opened | `bundled/store/jsonl.lua` `append_record` compares the file length before writing | `tests/sqlite_bundled.rs::second_process_cannot_overwrite_or_duplicate_a_record` |
 | Two first launches raced to create the SQLite tables | One of them failed to start | `bundled/store/sqlite.lua` `init` uses `IF NOT EXISTS` | `tests/sqlite_bundled.rs::first_launch_race_does_not_fail_on_existing_tables` |
 | A call with blank arguments passed validation as `{}` but was forwarded blank | MCP rejected it as `null`; plugin callbacks got `""` | `src/tools.rs` `dispatch_checked` normalises once | `src/tools.rs::call_without_arguments_reaches_mcp_and_plugins_as_an_empty_object` |
+| A cancelled MCP call was recorded as `Cancelled`, even after its request was sent | `src/tools/mcp.rs` `invoke_inner`, `src/tools.rs` `run_mcp_tool` | Sent calls tell the server to stop and keep the answer for half of `CANCEL_GRACE`; otherwise `Unresolved` | `tests/nested_tools.rs::cancelled_direct_mcp_call_keeps_its_own_unknown_outcome`, `tests/nested_tools.rs::cancellation_gated_child_attaches_cancelled` |
+| One failing MCP server aborted launch; a server that never listed its tools hung it | `src/main.rs` `discover_mcp_servers`, `src/tools/mcp.rs` `discover_inner` | Servers start together; a failed one is left out with a `mote: skipped:` line; `tools/list` shares the 10 s bound; Ctrl+C or SIGTERM during startup stops the servers | `tests/mcp_startup.rs`, `src/main.rs::broken_mcp_servers_are_left_out_and_the_rest_keep_their_order` |
+| Images in a mixed MCP result vanished; an image alone reached the model as base64 | `src/tools/mcp.rs` `translate_call_result` | Each non-text block becomes a short note; base64 is never sent | `src/tools/mcp.rs::blocks_keep_their_order_and_non_text_becomes_notes` |
 
 The first three tests failed before their fixes. The JSONL check and the append are separate steps, so a write landing between them is still possible.
 
@@ -32,9 +35,7 @@ Not fixed: each needs a decision or a larger change.
 | --- | --- | --- |
 | Steering queued when a turn is interrupted or fails is discarded without a `PendingInput` event | `src/session.rs` `clear_finished_turn` | Typed text is lost, and the frontend can keep showing it as pending. [Turn control](turn-control.md) should say which is intended |
 | Follow-ups are not paused after a turn fails for a reason other than saving | `src/session.rs` `finish_failed` | Differs from interruption, which pauses them |
-| A shell or MCP call cancelled in flight is recorded as `Cancelled` | `src/tools/shell.rs`, `src/tools/mcp.rs` | [Decision 0032](../decisions/0032-cancellation-grace-period.md) asks for an unknown outcome when a write may have started. `tests/nested_tools.rs::cancellation_gated_child_attaches_cancelled` pins today's behaviour |
-| MCP tool discovery has no timeout | `src/tools/mcp.rs` `discover_inner` | A server that connects and then hangs on `tools/list` blocks discovery |
-| Images in a mixed MCP text and image result are dropped silently | `src/tools/mcp.rs` `translate_call_result` | The model is not told |
+| A shell call cancelled in flight is recorded as `Cancelled` | `src/tools/shell.rs` | [Decision 0032](../decisions/0032-cancellation-grace-period.md) asks for an unknown outcome when a write may have started. MCP calls are fixed; see the bugs fixed above |
 | `write` and `edit` replace files in place | `src/tools/files.rs` | A crash mid-write can truncate the file |
 | `read` has no size limit; the shell tool has no timeout; Code Mode has no memory limit | `src/tools/` | Shell runs until cancelled |
 | `StepBuilder` and its helpers have no callers | `src/prepare.rs` | Left for the owner to delete; [the first-turn contract](../implementation/first-turn-contracts.md) still names it |
@@ -49,7 +50,7 @@ Not fixed: each needs a decision or a larger change.
 | Stores | `tests/sqlite_bundled.rs`: the two tests above and `unusable_database_is_reported_and_left_untouched` (newer schema, corrupt file) |
 | Files | `src/tools/files.rs`: `edits_without_one_exact_match_fail_and_write_nothing` (gains CRLF and Unicode rows), `edit_leaves_every_other_byte_unchanged`, `unreadable_targets_fail_with_the_path`, `absolute_and_parent_paths_reach_outside_the_session_directory` |
 | Shell | `src/tools/shell.rs`: `command_killed_by_a_signal_fails_and_names_it`, `background_job_neither_hangs_the_call_nor_outlives_it`, `truncation_inside_multibyte_output_stays_valid_text` |
-| MCP and dispatch | `src/tools/mcp.rs`: `non_text_content_is_kept_as_json`, `cancelling_a_hung_handshake_settles_without_waiting_for_the_timeout`, and the crash test above; `src/tools.rs`: the blank-argument test above |
+| MCP and dispatch | `src/tools/mcp.rs`: `image_only_result_becomes_a_note_without_its_payload`, `cancelling_a_hung_handshake_settles_without_waiting_for_the_timeout`, and the crash test above; `src/tools.rs`: the blank-argument test above |
 | Context budget | `src/prepare.rs`: `manager_budget_excludes_tools_framing_and_the_larger_reserve`, `fixed_costs_above_the_window_fail_before_the_manager_runs`, `input_must_fit_the_budget_including_guidance`, `unreadable_history_fails_the_step_with_the_read_fault` |
 
 ## Removed or merged

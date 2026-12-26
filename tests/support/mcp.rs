@@ -34,6 +34,8 @@ pub enum FakeCallOutcome {
     RpcError,
     /// Success with no text blocks and this `structuredContent`.
     Structured(Value),
+    /// Result with these raw content blocks, as sent on the wire.
+    Blocks { content: Vec<Value>, is_error: bool },
     /// Success echoing the called tool name and arguments as text
     /// (the default).
     EchoArgs,
@@ -54,10 +56,15 @@ pub struct FakeMcpServerConfig {
     /// Answer `tools/list` with a malformed result (`tools` is not
     /// an array) so typed decoding fails.
     pub malformed_list: bool,
+    /// Never answer `tools/list`.
+    pub hang_list: bool,
     /// Hold `tools/call` responses until
     /// [`FakeMcpHandle::release_calls`]; a `notifications/cancelled`
     /// for the request abandons the response.
     pub gate_calls: bool,
+    /// With `gate_calls`, still answer a call after its
+    /// `notifications/cancelled` arrives (a late answer).
+    pub answer_after_cancel: bool,
     pub call_outcome: FakeCallOutcome,
 }
 
@@ -87,7 +94,9 @@ impl Default for FakeMcpServerConfig {
             paginate: false,
             endless_pagination: false,
             malformed_list: false,
+            hang_list: false,
             gate_calls: false,
+            answer_after_cancel: false,
             call_outcome: FakeCallOutcome::EchoArgs,
         }
     }
@@ -264,6 +273,9 @@ impl FakeMcpServer {
                     .await;
                 }
                 "tools/list" => {
+                    if self.config.hang_list {
+                        continue;
+                    }
                     let result = self.list_result(&params);
                     fake_write(
                         &writer,
@@ -287,7 +299,12 @@ impl FakeMcpServer {
                         tokio::spawn(async move {
                             tokio::select! {
                                 biased;
-                                _ = fake_wait_cancelled(&state, &gate, &id) => {}
+                                _ = fake_wait_cancelled(&state, &gate, &id) => {
+                                    if config.answer_after_cancel {
+                                        let response = fake_call_response(&config, &params);
+                                        fake_write(&writer, &response_with_id(response, &id)).await;
+                                    }
+                                }
                                 _ = fake_wait_release(&state) => {
                                     let response = fake_call_response(&config, &params);
                                     fake_write(&writer, &response_with_id(response, &id)).await;
@@ -402,6 +419,10 @@ fn fake_call_response(config: &FakeMcpServerConfig, params: &Value) -> Value {
             "jsonrpc": "2.0",
             "result": {"content": [], "structuredContent": value, "isError": false}
         }),
+        FakeCallOutcome::Blocks { content, is_error } => serde_json::json!({
+            "jsonrpc": "2.0",
+            "result": {"content": content, "isError": is_error}
+        }),
     }
 }
 
@@ -458,3 +479,15 @@ async fn fake_wait_cancelled(state: &FakeState, gate: &tokio::sync::Notify, id: 
         return;
     }
 }
+
+/// A stdio MCP server in POSIX sh (no interpreter beyond `/bin/sh`
+/// and `cat`/`sed`). Arguments: `$1` the file each raw `tools/call`
+/// line is appended to, `$2` the mode, `$3` an optional file the
+/// shell writes its own process id to. Modes: `ok` (default),
+/// `crash-once` (the first call exits without answering), `silent`
+/// (reads stdin and never answers), `exit-on-init`, `garbage` (sends a
+/// non-JSON line on initialize, then exits), `hang-list` (never
+/// answers `tools/list`), `bad-schema` (lists a tool with an invalid
+/// input schema). Any other mode behaves like `ok`.
+#[doc(hidden)]
+pub const STDIO_FAKE: &str = include_str!("mcp_stdio.sh");

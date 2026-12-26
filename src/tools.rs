@@ -11,7 +11,7 @@ use crate::contracts::{
 use crate::extensions::host::{ToolCheckRef, ToolDef, ToolFilterRef};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use crate::tools::codemode::CodeModeEngine;
-use crate::tools::mcp::{DiscoveredTool, McpClient, McpServerConfig, McpToolRef};
+use crate::tools::mcp::{DiscoveredTool, InvokeError, McpClient, McpServerConfig, McpToolRef};
 
 pub mod codemode;
 pub mod files;
@@ -913,13 +913,22 @@ impl CheckedTools {
                 status: Status::Succeeded,
                 content: text,
             },
-            Err(Fault::Cancelled) => Outcome {
+            Err(InvokeError::Fault(Fault::Cancelled)) => Outcome {
                 children: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
             },
-            Err(fault) => Outcome {
+            Err(InvokeError::Unresolved) => Outcome {
+                children: Vec::new(),
+                id: call.id.clone(),
+                status: Status::Unresolved,
+                content: format!(
+                    "outcome unknown: mcp tool {} was cancelled after its request was sent; the server may still have carried it out",
+                    call.name
+                ),
+            },
+            Err(InvokeError::Fault(fault)) => Outcome {
                 children: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Failed,
@@ -1915,7 +1924,7 @@ mod tests {
             reference: &'a McpToolRef,
             args: Value,
             _cancel: &'a CancelToken,
-        ) -> Pending<'a, crate::contracts::ResultOf<String>> {
+        ) -> Pending<'a, Result<String, crate::tools::mcp::InvokeError>> {
             self.calls.lock().unwrap().push((
                 server.name.clone(),
                 reference.original_name.clone(),
@@ -1948,6 +1957,74 @@ mod tests {
         ToolOptions {
             mcp_servers: vec![mcp_entry(client)],
             ..ToolOptions::default()
+        }
+    }
+
+    /// An MCP client whose every invoke settles with one fixed result.
+    struct FixedMcpClient(Result<String, InvokeError>);
+
+    impl McpClient for FixedMcpClient {
+        fn discover<'a>(
+            &'a self,
+            _server: &'a McpServerConfig,
+        ) -> Pending<'a, crate::contracts::ResultOf<Vec<DiscoveredTool>>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn invoke<'a>(
+            &'a self,
+            _server: &'a McpServerConfig,
+            _reference: &'a McpToolRef,
+            _args: Value,
+            _cancel: &'a CancelToken,
+        ) -> Pending<'a, Result<String, InvokeError>> {
+            let result = self.0.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_invoke_errors_map_to_their_outcomes() {
+        let cases = [
+            (
+                Err(InvokeError::Fault(Fault::Cancelled)),
+                Status::Cancelled,
+                "cancelled",
+            ),
+            (
+                Err(InvokeError::Unresolved),
+                Status::Unresolved,
+                "outcome unknown: mcp tool srv__edit was cancelled after its request was sent; the server may still have carried it out",
+            ),
+            (
+                Err(InvokeError::Fault(Fault::Invalid("boom".to_string()))),
+                Status::Failed,
+                "mcp tool srv__edit failed: Invalid(\"boom\")",
+            ),
+        ];
+        for (result, status, content) in cases {
+            let mut options = ToolOptions::default();
+            let mut entry = mcp_entry(Arc::new(FakeMcpClient {
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }));
+            entry.client = Arc::new(FixedMcpClient(result)) as Arc<dyn McpClient>;
+            options.mcp_servers = vec![entry];
+            let tools = CheckedTools::new_with_options(
+                Arc::new(ScopedInner {
+                    dispatched: Arc::new(Mutex::new(Vec::new())),
+                }) as Arc<dyn Tools>,
+                None,
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                options,
+            );
+            let outcome = tools
+                .run(call("m1", "srv__edit", json!({"path": "x"})))
+                .await;
+            assert_eq!(outcome.status, status);
+            assert_eq!(outcome.content, content);
         }
     }
 

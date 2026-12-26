@@ -82,7 +82,7 @@ These come from code reading and have not been reproduced.
 2. **`/remove-followup N` can remove the wrong message.** The displayed list puts steering first (`src/session.rs:1216`), but the index is applied to follow-ups alone (`:2175`). Same plan.
 3. **Follow-ups stall after a failed turn.** `drive_loop` returns early (`src/headless.rs:1657`) with nothing marked paused. Same plan.
 4. **`/steer` and `/followup` flatten newlines**, because arguments are split on whitespace and rejoined (`src/frontend/core.rs:2814`). Same plan.
-5. **One failing MCP server aborts launch** (`src/main.rs:654` `discover_mcp_servers`). No plan here; it deserves its own small fix.
+5. **One failing MCP server aborted launch** (`src/main.rs` `discover_mcp_servers`). Fixed: failed servers are left out with a `mote: skipped:` line; see [the core test audit](test-audit-core.md#bugs-fixed).
 
 ## Not verified
 
