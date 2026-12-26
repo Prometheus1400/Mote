@@ -915,6 +915,9 @@ end }"#,
     terminal.input.push(InputEvent::Enter);
     wait_for(|| SessionPort::ui_host(&*hl).is_some_and(|host| !Arc::ptr_eq(&host, &host_before)))
         .await;
+    // The new host is installed before the session reopens; freshness is
+    // only meaningful once it has.
+    wait_for(|| SessionPort::session_fresh(&*hl)).await;
     live_sleep().await;
     let reloaded = terminal.latest_live();
     let reloaded_rows = row_texts(&reloaded);
@@ -928,10 +931,6 @@ end }"#,
         records(&fx.store_root, "s1.jsonl").len(),
         records_before_reload,
         "/reload does not persist dashboard or add records"
-    );
-    assert!(
-        SessionPort::session_fresh(&*hl),
-        "reload preserves same-session freshness internally"
     );
     assert_eq!(model.requests().len(), 1);
 
