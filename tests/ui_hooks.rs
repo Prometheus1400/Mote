@@ -4,6 +4,8 @@
 //! output fallback and reload, independent themes and widgets, and typed
 //! parsing of structured lines.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -21,7 +23,7 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 const SURFACES: [&str; 6] = [
@@ -41,7 +43,12 @@ async fn load_ui_files(
     for (name, source) in files {
         std::fs::write(dir.path().join(name), source).unwrap();
     }
-    let mut returned = String::from(extra_specs);
+    // The bundled look these tests build on is quiet, unless a test names its own preset.
+    let mut returned = String::new();
+    if !extra_specs.contains("mote.ui.presets") {
+        returned.push_str("{ name = \"mote.ui.presets\", opts = { preset = \"quiet\" } },\n");
+    }
+    returned.push_str(extra_specs);
     for (name, _) in files {
         returned.push_str(&format!("{{ \"./{name}\" }},\n"));
     }
@@ -61,7 +68,7 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
 async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
     load_ui_files(
         "",
-        &format!("{{ name = \"mote.ui.quiet\", opts = {{{opts}}} }},"),
+        &format!("{{ name = \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }},"),
         &[],
     )
     .await
@@ -139,7 +146,7 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         "bundled.theme.default-dark",
         "bundled.theme.default-light",
         "bundled.theme.terminal",
-        "mote.ui.quiet",
+        "mote.ui.presets",
     ] {
         let source = sources.source_for(owner).expect("embedded UI asset");
         assert!(!source.trim().is_empty(), "{owner}");
@@ -168,7 +175,7 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         let component = loaded
             .ui_component(surface)
             .unwrap_or_else(|| panic!("bundled {surface} hook"));
-        assert_eq!(component.owner(), Some("mote.ui.quiet"));
+        assert_eq!(component.owner(), Some("mote.ui.presets"));
     }
     let composer = surface_value(&loaded, "composer", json!({ "marker": "›" })).await;
     let composer = parse_composer_style(&composer).unwrap();
@@ -521,7 +528,7 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
             }
             assert_eq!(
                 loaded.ui_component(other).unwrap().owner(),
-                Some("mote.ui.quiet"),
+                Some("mote.ui.presets"),
                 "{surface} override must leave {other} bundled"
             );
         }
@@ -585,7 +592,7 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
     );
     assert_eq!(
         loaded.ui_component("markdown").unwrap().owner(),
-        Some("mote.ui.quiet")
+        Some("mote.ui.presets")
     );
 
     let mut core = active_core();
@@ -669,7 +676,7 @@ async fn ordinary_plugin_spec_can_disable_bundled_ui_hooks() {
         &init,
         r#"
 return {
-    { name = "mote.ui.quiet", enabled = false },
+    { name = "mote.ui.presets", enabled = false },
 }
 "#,
     )

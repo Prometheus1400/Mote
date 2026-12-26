@@ -10,7 +10,7 @@ The native look drew several things by default: a working row while a turn ran, 
 
 ## Decision
 
-1. **Minimal native default.** With no plugin loaded, the native look draws no activity row and no footer. Idle activity hooks return one blank row, so the composer keeps its place. `mote.ui.status` (OptIn) offers the working indicator and the footer. Quiet and the presets use it.
+1. **Minimal native default.** With no plugin loaded, the native look draws no activity row and no footer. Idle activity hooks return one blank row, so the composer keeps its place. the `mote-status` look (OptIn) offers the working indicator and the footer. Quiet and the presets use it.
 2. **One notice path.** Everything the user is told about an outcome is a notice. Rust commits it to the transcript as a recorded block and draws it through the registered notifier when there is one. A notice has a level (`info`, `warning`, `error`) and an owner (`nil` for Mote).
    - `mote.ui.notify(text, { level, persist })` posts a notice from an extension. Per owner it is rate limited to 8 notices in 5 s. Further notices in that window are dropped, and Mote posts one warning.
    - `persist = true` saves the original text, level and owner with the session as an extension record of kind `notice`. The record is never sent to the model or counted in its context, and sessions without it are unaffected. Resume and fork draw it again through the notifier with `ctx.replay = true`. Without an open session the notice is shown for this run only, and the owner gets a diagnostic.
@@ -24,7 +24,7 @@ The native look drew several things by default: a working row while a turn ran, 
    - A blank activity row keeps the gap, so turn start and end change only the rows above it.
    - Once the reply is committed and no live content or open tool group is under it, the running line takes no gap of its own, so the turn ends without removing a row.
    - When live content goes away and less is committed than was removed (a discarded preview after a retry, failure or cancel, or a queue row), blank rows hold the composer in place until later commits absorb them. Resize, a redrawn transcript, the startup view going away and a plugin action release the hold.
-   - **Known exception.** A turn whose reply has no text commits nothing. On looks with a gap above the running line (`mote.ui.quiet`, `mote.ui.codex`) the composer moves up one row when it ends. Holding it would leave two blank rows above the idle composer.
+   - **Known exception.** A turn whose reply has no text commits nothing. On looks with a gap above the running line (the `quiet` and `codex` looks) the composer moves up one row when it ends. Holding it would leave two blank rows above the idle composer.
 
 ## Status mapping
 
@@ -38,8 +38,8 @@ The native look drew several things by default: a working row while a turn ran, 
 | `X is unavailable`, `history read failed`, `model refresh failed`, provider errors | notice (error) |
 | `theme: …` errors, editor errors | notice (error) |
 | session switch banner `── session … ──` | notice (info), recorded and replayed |
-| footer text (cwd, branch, model, effort, context) | footer from `mote.ui.status` only; none by default |
-| working indicator, queue preview | `mote.ui.status` views only; none by default |
+| footer text (cwd, branch, model, effort, context) | footer from the `mote-status` look only; none by default |
+| working indicator, queue preview | the `mote-status` look views only; none by default |
 
 ## Replay cost
 
@@ -49,7 +49,7 @@ Measured 2026-12-26. One replay (what a resize, Ctrl+O or theme change redraws) 
 | --- | --- | --- |
 | none (native) | 6.3 ms | 6.1 to 10.1 ms |
 | trivial (`return { lines = { notice.text } }`) | 15.1 ms | 14.8 to 19.7 ms |
-| `mote.ui.codex` | 21.2 ms | 20.8 to 26.8 ms |
+| `codex` look | 21.2 ms | 20.8 to 26.8 ms |
 
 Environment: Apple M3 (8 cores, 24 GiB), macOS 27.2.1, rustc 1.97.0-nightly (d7f14d3d8 2026-05-15), release build, one-minute load average about 8. Command:
 

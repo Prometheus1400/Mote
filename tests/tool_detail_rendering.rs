@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+#[path = "support/presets.rs"]
+mod presets;
 use mote::contracts::{Call, ChildCallRecord, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::render::MessagePrefixes;
 use mote::terminal::frontend::render::markdown::MarkdownStyle;
 use mote::terminal::frontend::styled::StyledLine;
@@ -14,7 +16,7 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 async fn load(extras: &[(&str, &str)]) -> Arc<Loaded> {
@@ -22,7 +24,7 @@ async fn load(extras: &[(&str, &str)]) -> Arc<Loaded> {
     for (owner, source) in extras {
         specs.push((owner.to_string(), source.to_string()));
     }
-    Arc::new(host::load_with_home(None, specs, None).await.unwrap())
+    Arc::new(presets::load(specs, Some("quiet")).await.unwrap())
 }
 
 fn records(name: &str) -> Vec<Record> {

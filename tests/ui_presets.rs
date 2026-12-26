@@ -9,13 +9,16 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
+#[path = "support/presets.rs"]
+mod presets;
+
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::StyledLine;
 use mote::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use mote::terminal::frontend::views::parse_ui_lines;
 
-const PRESETS: [&str; 3] = ["mote.ui.quiet", "mote.ui.codex", "mote.ui.claude-code"];
+const PRESETS: [&str; 3] = ["quiet", "codex", "claude-code"];
 const THEMES: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
@@ -23,32 +26,13 @@ const THEMES: [&str; 3] = [
 ];
 const WIDTHS: [usize; 3] = [20, 40, 100];
 
-/// Loads presets as an init.lua that enables each of them, the way a user
-/// selects one. Two enabled presets are a conflict.
-async fn load_enabling(owners: &[&str]) -> Arc<Loaded> {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let init = dir.path().join("init.lua");
-    let entries: String = owners
-        .iter()
-        .map(|owner| format!("{{ \"{owner}\" }},\n"))
-        .collect();
-    std::fs::write(&init, format!("return {{\n{entries}}}\n")).expect("write init.lua");
+/// Loads the presets plugin on `preset`, through an init.lua as a user does.
+async fn load_with(preset: &str) -> Arc<Loaded> {
     let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.extend_from_slice(owners);
+    wanted.push(presets::OWNER);
     let specs = BundledSources::embedded_only().specs_for(&wanted);
     Arc::new(
-        host::load_with_home(Some(&init), specs, None)
-            .await
-            .expect("preset fixture load"),
-    )
-}
-
-async fn load_with(owners: &[&str]) -> Arc<Loaded> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.extend_from_slice(owners);
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
-    Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some(preset))
             .await
             .expect("preset fixture load"),
     )
@@ -286,19 +270,19 @@ fn assert_no_diagnostics(loaded: &Loaded, context: &str) {
 #[tokio::test]
 async fn every_preset_loads_by_name_and_owns_the_tool_group() {
     for preset in PRESETS {
-        let loaded = load_with(&[preset]).await;
+        let loaded = load_with(preset).await;
         assert_no_diagnostics(&loaded, preset);
         let component = loaded
             .ui_component("tool_group")
             .unwrap_or_else(|| panic!("{preset}: no tool_group component"));
-        assert_eq!(component.owner(), Some(preset), "{preset}");
+        assert_eq!(component.owner(), Some(presets::OWNER), "{preset}");
     }
 }
 
 #[tokio::test]
 async fn every_preset_fits_each_scenario_at_every_width() {
     for preset in PRESETS {
-        let loaded = load_with(&[preset]).await;
+        let loaded = load_with(preset).await;
         for expanded in [false, true] {
             for width in WIDTHS {
                 for (name, fixture) in scenarios(expanded) {
@@ -323,7 +307,7 @@ async fn every_preset_fits_each_scenario_at_every_width() {
 async fn every_preset_keeps_failures_and_unknown_tools_readable_in_text() {
     let mut problems: Vec<String> = Vec::new();
     for preset in PRESETS {
-        let loaded = load_with(&[preset]).await;
+        let loaded = load_with(preset).await;
         let fixtures = scenarios(false);
         let find = |key: &str| {
             fixtures
@@ -379,7 +363,7 @@ async fn every_preset_keeps_failures_and_unknown_tools_readable_in_text() {
 #[tokio::test]
 async fn every_preset_never_reads_a_cancelled_edit_as_applied() {
     for preset in PRESETS {
-        let loaded = load_with(&[preset]).await;
+        let loaded = load_with(preset).await;
         let fixtures = scenarios(false);
         let cancelled = fixtures
             .iter()
@@ -410,8 +394,8 @@ async fn every_preset_never_reads_a_cancelled_edit_as_applied() {
 
 #[tokio::test]
 async fn codex_and_claude_code_show_everything_when_expanded() {
-    for preset in ["mote.ui.codex", "mote.ui.claude-code"] {
-        let loaded = load_with(&[preset]).await;
+    for preset in ["codex", "claude-code"] {
+        let loaded = load_with(preset).await;
         let fixtures = scenarios(true);
         let shell_ok = fixtures
             .iter()
@@ -431,7 +415,7 @@ async fn codex_and_claude_code_show_everything_when_expanded() {
         // Codex keeps the tail too (exec_cell output_lines); Claude Code shows the head only.
         assert_eq!(
             collapsed.contains("step 12"),
-            preset == "mote.ui.codex",
+            preset == "codex",
             "{preset}: tail rule: {collapsed}"
         );
         let expanded = joined(&render(&loaded, 100, true, vec![shell_ok]).await);
@@ -465,10 +449,10 @@ async fn cut_counts_come_from_the_exact_output_total() {
         "summary": "exit 0", "body": "text", "output_truncated": true,
         "output_lines": 30, "output": head.join("\n"), "output_tail": tail,
     }));
-    for preset in ["mote.ui.codex", "mote.ui.claude-code"] {
-        let loaded = load_with(&[preset]).await;
+    for preset in ["codex", "claude-code"] {
+        let loaded = load_with(preset).await;
         let collapsed = text_of(&render(&loaded, 100, false, vec![shell.clone()]).await).join("\n");
-        let expected = if preset == "mote.ui.codex" {
+        let expected = if preset == "codex" {
             "… +20 lines"
         } else {
             "… +27 lines (ctrl+o to expand)"
@@ -479,7 +463,7 @@ async fn cut_counts_come_from_the_exact_output_total() {
         );
         assert_eq!(
             collapsed.contains("step 30"),
-            preset == "mote.ui.codex",
+            preset == "codex",
             "{preset} tail rule: {collapsed}"
         );
     }
@@ -488,7 +472,7 @@ async fn cut_counts_come_from_the_exact_output_total() {
 /// A failed shell call with no exit code reads `Error` and then its output.
 #[tokio::test]
 async fn claude_code_failed_shell_without_exit_code_reads_error_then_output() {
-    let loaded = load_with(&["mote.ui.claude-code"]).await;
+    let loaded = load_with("claude-code").await;
     let failed = call(json!({
         "name": "shell", "label": "shell", "kind": "shell", "status": "error",
         "command": "make", "argument": "make", "summary": "", "body": "text",
@@ -500,36 +484,8 @@ async fn claude_code_failed_shell_without_exit_code_reads_error_then_output() {
 }
 
 #[tokio::test]
-async fn enabling_two_presets_reports_a_diagnostic_and_runs_neither() {
-    let loaded = load_enabling(&["mote.ui.codex", "mote.ui.claude-code"]).await;
-    let messages: Vec<String> = loaded
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.clone())
-        .collect();
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("several UI presets are enabled")),
-        "two presets gave no conflict diagnostic: {messages:?}"
-    );
-    assert!(
-        loaded.ui_component("tool_group").is_none(),
-        "a preset ran despite the conflict"
-    );
-    assert!(
-        loaded.ui_component("messages").is_none(),
-        "a preset ran despite the conflict"
-    );
-    assert!(
-        loaded.ui_component("composer").is_none(),
-        "a preset ran despite the conflict"
-    );
-}
-
-#[tokio::test]
 async fn codex_group_rows_at_width_100() {
-    let loaded = load_with(&["mote.ui.codex"]).await;
+    let loaded = load_with("codex").await;
     let rows = text_of(
         &render(
             &loaded,
@@ -547,7 +503,7 @@ async fn codex_group_rows_at_width_100() {
 
 #[tokio::test]
 async fn claude_code_group_rows_at_width_100() {
-    let loaded = load_with(&["mote.ui.claude-code"]).await;
+    let loaded = load_with("claude-code").await;
     let rows = text_of(
         &render(
             &loaded,
@@ -569,7 +525,7 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
     // (preset, user marker, assistant marker, active row, queued row, prompt, border)
     let cases = [
         (
-            "mote.ui.codex",
+            "codex",
             "› ",
             "• ",
             "• Working (3s • esc to interrupt)",
@@ -578,7 +534,7 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
             false,
         ),
         (
-            "mote.ui.claude-code",
+            "claude-code",
             "> ",
             "⏺ ",
             "✻ Working… (3s · esc to interrupt)",
@@ -588,13 +544,13 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
         ),
     ];
     for (preset, user, assistant, active, queued, prompt, border) in cases {
-        let loaded = load_with(&[preset]).await;
+        let loaded = load_with(preset).await;
         let view = |id: &str, data: Value| {
             let loaded = loaded.clone();
             let id = id.to_string();
             async move {
                 let snapshot = loaded
-                    .refresh_view(preset, &id, vec![json!({"width": 80, "height": 24, "theme": "dark", "focused": false, "owner": preset, "view": id, "data": data})], None)
+                    .refresh_view(presets::OWNER, &id, vec![json!({"width": 80, "height": 24, "theme": "dark", "focused": false, "owner": presets::OWNER, "view": id, "data": data})], None)
                     .await
                     .expect("view render");
                 tree_rows(&snapshot.tree).join("\n")
@@ -784,7 +740,7 @@ async fn footer_rows(loaded: &Loaded, ctx: Value) -> Vec<StyledLine> {
 }
 
 async fn assert_footer_fits_and_starts_with_model(owner: &str, expected_full: &str) {
-    let loaded = load_enabling(&[owner]).await;
+    let loaded = load_with(owner).await;
     for width in WIDTHS {
         let rows = footer_rows(&loaded, footer_context(width, json!({}))).await;
         assert_eq!(rows.len(), 1, "{owner} footer is one line at width {width}");
@@ -806,7 +762,7 @@ async fn assert_footer_fits_and_starts_with_model(owner: &str, expected_full: &s
 #[tokio::test]
 async fn codex_footer_shows_model_effort_directory_and_context_left() {
     assert_footer_fits_and_starts_with_model(
-        "mote.ui.codex",
+        "codex",
         "gpt-5 medium · /work/mote · 75% context left",
     )
     .await;
@@ -815,7 +771,7 @@ async fn codex_footer_shows_model_effort_directory_and_context_left() {
 #[tokio::test]
 async fn claude_code_footer_is_one_quiet_line_with_the_same_fields() {
     assert_footer_fits_and_starts_with_model(
-        "mote.ui.claude-code",
+        "claude-code",
         "gpt-5 medium · /work/mote · 75% context left",
     )
     .await;
@@ -823,8 +779,8 @@ async fn claude_code_footer_is_one_quiet_line_with_the_same_fields() {
 
 #[tokio::test]
 async fn footers_show_nothing_for_unknown_values() {
-    for owner in ["mote.ui.codex", "mote.ui.claude-code"] {
-        let loaded = load_enabling(&[owner]).await;
+    for owner in ["codex", "claude-code"] {
+        let loaded = load_with(owner).await;
         let empty = footer_rows(
             &loaded,
             footer_context(
@@ -858,4 +814,481 @@ async fn footers_show_nothing_for_unknown_values() {
             "{owner} keeps only known values"
         );
     }
+}
+
+// -- /preset, the saved choice and the `add` export (decision 0090) --------
+
+#[path = "support/jsonl.rs"]
+mod jsonl;
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
+
+use std::{future::Future, path::Path, sync::Arc as StdArc, time::Duration};
+
+use mote::contracts::{
+    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, ResultOf,
+};
+use mote::headless::{PersistentConfig, PersistentHeadless};
+
+const PRESET_NAMES: [&str; 5] = ["mote", "mote-status", "quiet", "codex", "claude-code"];
+
+struct Resolver;
+
+impl ModelResolver for Resolver {
+    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
+        Ok(ModelAddress {
+            model: "scripted".to_string(),
+            connection: "scripted".to_string(),
+        })
+    }
+}
+
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(20), future)
+        .await
+        .expect("timed out")
+}
+
+/// One user's directories and init.lua. The settings root persists across
+/// `open` calls, which is how a restart keeps the saved preset.
+struct Home {
+    root: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let root = tempfile::TempDir::new().unwrap();
+        for dir in ["work", "store", "home", "settings"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        Home { root }
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// A plugin file beside the user's init.lua.
+    fn file(&self, name: &str, source: &str) {
+        std::fs::write(self.path(name), source).unwrap();
+    }
+
+    /// Start a session whose user init.lua is `init`.
+    async fn open(&self, id: &str, init: &str) -> StdArc<PersistentHeadless> {
+        self.open_with(id, init, true).await
+    }
+
+    /// Like `open`; without a settings root nothing can be saved.
+    async fn open_with(&self, id: &str, init: &str, settings: bool) -> StdArc<PersistentHeadless> {
+        self.file("user.lua", init);
+        let store_root = self.path("store");
+        let observe =
+            StdArc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
+                as Observe;
+        let headless = PersistentHeadless::new(PersistentConfig {
+            init: Some(jsonl::init(&store_root, Some(self.path("user.lua")))),
+            home: Some(self.path("home")),
+            store_root,
+            directory: self.path("work"),
+            model: StdArc::new(support::ScriptedModel::new(Vec::new())) as StdArc<dyn Model>,
+            resolver: StdArc::new(Resolver) as StdArc<dyn ModelResolver>,
+            model_alias: None,
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            observe,
+        });
+        let headless = if settings {
+            headless.with_settings_root(self.path("settings"))
+        } else {
+            headless
+        };
+        let hl = StdArc::new(headless);
+        within(hl.create(id)).await.unwrap();
+        hl
+    }
+}
+
+/// Notices posted since the last call, as `(level, text)`.
+fn notices(hl: &PersistentHeadless) -> Vec<(String, String)> {
+    hl.ui_host()
+        .expect("a loaded host")
+        .take_notices()
+        .into_iter()
+        .map(|notice| (notice.level, notice.text))
+        .collect()
+}
+
+/// Run `/preset` with `args` and return the notices it posted.
+async fn preset(hl: &PersistentHeadless, args: &[&str]) -> Vec<(String, String)> {
+    notices(hl);
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let outcome = within(hl.invoke_command("preset", args)).await.unwrap();
+    assert!(matches!(outcome, InvokeOutcome::Handled), "{outcome:?}");
+    notices(hl)
+}
+
+/// The tool-group rows of the look that is drawn now, or `None` for the
+/// native look, which draws no tool group of its own.
+async fn drawn(hl: &PersistentHeadless) -> Option<Vec<String>> {
+    let loaded = hl.ui_host()?;
+    loaded.ui_component("tool_group")?;
+    let fixture = scenarios(false).remove(0).1;
+    Some(text_of(&render(&loaded, 100, false, vec![fixture]).await))
+}
+
+/// The rows that the named preset draws when it is loaded fresh.
+async fn expected(preset: &str) -> Vec<String> {
+    let mut wanted: Vec<&str> = THEMES.to_vec();
+    wanted.push(presets::OWNER);
+    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let loaded = presets::load(specs, Some(preset)).await.unwrap();
+    let fixture = scenarios(false).remove(0).1;
+    text_of(&render(&loaded, 100, false, vec![fixture]).await)
+}
+
+fn has(notices: &[(String, String)], level: &str, needle: &str) -> bool {
+    notices
+        .iter()
+        .any(|(found, text)| found == level && text.contains(needle))
+}
+
+const ENABLE: &str = "return { \"mote.ui.presets\" }";
+
+#[tokio::test]
+async fn preset_lists_every_look_and_marks_the_current_one() {
+    let home = Home::new();
+    let hl = home
+        .open(
+            "s1",
+            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+        )
+        .await;
+    let listed = preset(&hl, &[]).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let (level, text) = &listed[0];
+    assert_eq!(level, "info");
+    for name in PRESET_NAMES {
+        assert!(text.contains(name), "{name} listed: {text}");
+    }
+    assert!(text.contains("quiet (current)"), "{text}");
+    assert!(!text.contains("codex (current)"), "{text}");
+}
+
+#[tokio::test]
+async fn preset_switches_the_look_saves_it_and_says_so_once() {
+    let home = Home::new();
+    let hl = home.open("s1", ENABLE).await;
+    assert_eq!(drawn(&hl).await, None, "no choice made, native look");
+
+    let switched = preset(&hl, &["codex"]).await;
+    assert_eq!(switched.len(), 1, "{switched:?}");
+    assert!(has(&switched, "info", "preset: codex"), "{switched:?}");
+    assert_eq!(drawn(&hl).await, Some(expected("codex").await));
+
+    let again = preset(&hl, &["codex"]).await;
+    assert!(has(&again, "info", "already on"), "{again:?}");
+    assert_eq!(drawn(&hl).await, Some(expected("codex").await));
+
+    preset(&hl, &["mote"]).await;
+    assert_eq!(drawn(&hl).await, None, "mote is the native look");
+}
+
+#[tokio::test]
+async fn the_saved_preset_survives_a_restart() {
+    let home = Home::new();
+    let first = home.open("s1", ENABLE).await;
+    preset(&first, &["claude-code"]).await;
+    drop(first);
+
+    let second = home.open("s2", ENABLE).await;
+    assert_eq!(drawn(&second).await, Some(expected("claude-code").await));
+}
+
+#[tokio::test]
+async fn init_lua_beats_the_saved_preset_at_startup() {
+    let home = Home::new();
+    let first = home.open("s1", ENABLE).await;
+    preset(&first, &["quiet"]).await;
+    drop(first);
+
+    let second = home
+        .open(
+            "s2",
+            "return { { name = \"mote.ui.presets\", opts = { preset = \"codex\" } } }",
+        )
+        .await;
+    assert_eq!(drawn(&second).await, Some(expected("codex").await));
+}
+
+#[tokio::test]
+async fn an_unknown_saved_preset_warns_and_draws_the_native_look() {
+    let home = Home::new();
+    home.file(
+        "retro.lua",
+        "return { setup = function()
+            mote.extensions.get(\"mote.ui.presets\", \"add\")(\"retro\", function(mote)
+                mote.register_ui_tool_group(function() return { lines = { \"RETRO\" } } end)
+            end)
+        end }",
+    );
+    let first = home
+        .open("s1", "return { \"mote.ui.presets\", \"./retro.lua\" }")
+        .await;
+    preset(&first, &["retro"]).await;
+    drop(first);
+
+    let second = home.open("s2", ENABLE).await;
+    assert_eq!(drawn(&second).await, None, "unknown saved name is native");
+    let startup = notices(&second);
+    assert!(has(&startup, "warning", "retro"), "{startup:?}");
+    assert!(has(&startup, "warning", "valid:"), "{startup:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_argument_warns_and_changes_nothing() {
+    let home = Home::new();
+    let hl = home
+        .open(
+            "s1",
+            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+        )
+        .await;
+    let before = drawn(&hl).await;
+    let warned = preset(&hl, &["nope"]).await;
+    assert!(has(&warned, "warning", "no preset \"nope\""), "{warned:?}");
+    assert!(
+        has(&warned, "warning", "codex"),
+        "valid names listed: {warned:?}"
+    );
+    assert_eq!(drawn(&hl).await, before);
+    let extra = preset(&hl, &["codex", "quiet"]).await;
+    assert!(has(&extra, "warning", "usage"), "{extra:?}");
+    assert_eq!(drawn(&hl).await, before);
+}
+
+#[tokio::test]
+async fn a_failing_added_preset_keeps_the_old_look() {
+    let home = Home::new();
+    home.file(
+        "broken.lua",
+        "return { setup = function()
+            mote.extensions.get(\"mote.ui.presets\", \"add\")(\"broken\", function(mote)
+                mote.register_ui_tool_group(function() return { lines = { \"BROKEN\" } } end)
+                error(\"this look is broken\")
+            end)
+        end }",
+    );
+    let hl = home
+        .open(
+            "s1",
+            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } }, \"./broken.lua\" }",
+        )
+        .await;
+    let before = drawn(&hl).await;
+    let failed = preset(&hl, &["broken"]).await;
+    assert!(has(&failed, "error", "this look is broken"), "{failed:?}");
+    assert_eq!(drawn(&hl).await, before, "the previous look stays");
+    let after = preset(&hl, &["codex"]).await;
+    assert!(has(&after, "info", "preset: codex"), "{after:?}");
+}
+
+#[tokio::test]
+async fn another_plugin_adds_a_preset_that_switches_like_a_built_in() {
+    let home = Home::new();
+    home.file(
+        "loud.lua",
+        "return { setup = function()
+            mote.extensions.get(\"mote.ui.presets\", \"add\")(\"loud\", function(mote)
+                mote.register_ui_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
+            end)
+        end }",
+    );
+    let hl = home
+        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .await;
+    let listed = preset(&hl, &[]).await;
+    assert!(has(&listed, "info", "loud"), "{listed:?}");
+    let switched = preset(&hl, &["loud"]).await;
+    assert!(has(&switched, "info", "preset: loud"), "{switched:?}");
+    assert_eq!(drawn(&hl).await, Some(vec!["LOUD TOOLS".to_string()]));
+}
+
+#[tokio::test]
+async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
+    let home = Home::new();
+    home.file(
+        "loud.lua",
+        "return { setup = function()
+            mote.extensions.get(\"mote.ui.presets\", \"add\")(\"loud\", function(mote)
+                mote.register_ui_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
+            end)
+        end }",
+    );
+    let first = home
+        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .await;
+    preset(&first, &["loud"]).await;
+    drop(first);
+
+    // Without the plugin the saved name is unknown: warned, native look.
+    let without = home.open("s2", ENABLE).await;
+    assert_eq!(drawn(&without).await, None);
+    drop(without);
+
+    // With the plugin, its setup adds the name and the saved choice applies.
+    let with = home
+        .open("s3", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .await;
+    assert_eq!(drawn(&with).await, Some(vec!["LOUD TOOLS".to_string()]));
+}
+
+#[tokio::test]
+async fn duplicate_and_invalid_added_names_are_clear_errors() {
+    let home = Home::new();
+    home.file(
+        "checks.lua",
+        "return { setup = function()
+            local add = mote.extensions.get(\"mote.ui.presets\", \"add\")
+            local _, duplicate = pcall(add, \"quiet\", function() end)
+            local _, invalid = pcall(add, \"Bad Name\", function() end)
+            local _, reserved = pcall(add, \"mote\", function() end)
+            mote.ui.notify(\"DUP \" .. tostring(duplicate))
+            mote.ui.notify(\"BAD \" .. tostring(invalid))
+            mote.ui.notify(\"RES \" .. tostring(reserved))
+        end }",
+    );
+    let hl = home
+        .open("s1", "return { \"mote.ui.presets\", \"./checks.lua\" }")
+        .await;
+    let texts: Vec<String> = notices(&hl).into_iter().map(|(_, text)| text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("DUP") && text.contains("already defined")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("BAD") && text.contains("lowercase letters")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("RES") && text.contains("reserved")),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn without_the_plugin_there_is_no_preset_command_and_the_native_look() {
+    let home = Home::new();
+    let hl = home.open("s1", "return {}").await;
+    assert!(hl.command_definition("preset").is_none());
+    let outcome = within(hl.invoke_command("preset", Vec::new()))
+        .await
+        .unwrap();
+    assert!(matches!(outcome, InvokeOutcome::Unavailable), "{outcome:?}");
+    assert_eq!(drawn(&hl).await, None);
+}
+
+/// The plugin folder is requirable from disk, not only from the embedded
+/// copy: a copy of `plugins/presets` beside `init.lua` behaves the same.
+#[tokio::test]
+async fn a_copy_of_the_plugin_on_disk_switches_the_same_way() {
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let home = Home::new();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/presets"),
+        &home.path("copy"),
+    );
+    let hl = home
+        .open(
+            "s1",
+            "return { { name = \"./copy/init.lua\", opts = { preset = \"codex\" } } }",
+        )
+        .await;
+    assert_eq!(drawn(&hl).await, Some(expected("codex").await));
+    let switched = preset(&hl, &["quiet"]).await;
+    assert!(has(&switched, "info", "preset: quiet"), "{switched:?}");
+    assert_eq!(drawn(&hl).await, Some(expected("quiet").await));
+}
+
+/// No Rust source outside test modules names a preset. The plugin is data
+/// that Rust only embeds; its names live in `plugins/presets`.
+#[test]
+fn no_rust_source_names_a_preset() {
+    fn visit(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                // Test modules sit at the end of each file.
+                let production = source.split("#[cfg(test)]").next().unwrap();
+                for name in ["mote-status", "quiet", "codex", "claude-code"] {
+                    for quote in ['"', '\''] {
+                        let literal = format!("{quote}{name}{quote}");
+                        if production.contains(&literal) {
+                            found.push(format!("{}: {literal}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert!(found.is_empty(), "preset names in Rust source: {found:?}");
+}
+
+#[tokio::test]
+async fn preset_completes_the_names_including_added_ones() {
+    let home = Home::new();
+    home.file(
+        "loud.lua",
+        "return { setup = function()
+            mote.extensions.get(\"mote.ui.presets\", \"add\")(\"loud\", function(mote) end)
+        end }",
+    );
+    let hl = home
+        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .await;
+    let all = within(hl.complete_command_argument("preset", "", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(all, [PRESET_NAMES.as_slice(), &["loud"]].concat());
+    let partial = within(hl.complete_command_argument("preset", "co", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(partial, ["codex"]);
+}
+
+#[tokio::test]
+async fn a_switch_that_cannot_be_saved_still_switches_and_warns() {
+    let home = Home::new();
+    let hl = home.open_with("s1", ENABLE, false).await;
+    let switched = preset(&hl, &["codex"]).await;
+    assert!(has(&switched, "warning", "not saved"), "{switched:?}");
+    assert_eq!(drawn(&hl).await, Some(expected("codex").await));
 }

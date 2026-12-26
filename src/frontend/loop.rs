@@ -2446,6 +2446,23 @@ mod tests {
         )
     }
 
+    async fn load_mote_status() -> Arc<crate::extensions::host::Loaded> {
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.lua");
+        std::fs::write(
+            &init,
+            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
+        )
+        .unwrap();
+        let specs = crate::extensions::assets::BundledSources::embedded_only()
+            .specs_for(&["mote.ui.presets"]);
+        Arc::new(
+            crate::extensions::host::load(Some(&init), specs)
+                .await
+                .expect("fixture host loads"),
+        )
+    }
+
     fn fake_port(state: &Arc<StdMutex<FakeState>>, live_events: Vec<LiveEvent>) -> FakePort {
         FakePort {
             state: Arc::clone(state),
@@ -2686,13 +2703,7 @@ mod tests {
         let trace = sink.trace_handle();
         let mut initial = FakeState::default();
         initial.pending_input = vec!["queued one".to_string()];
-        initial.host = Some(
-            load_host(&[(
-                "mote.ui.status",
-                include_str!("../../plugins/ui/status/init.lua"),
-            )])
-            .await,
-        );
+        initial.host = Some(load_mote_status().await);
         let state = Arc::new(StdMutex::new(initial));
         let port = Arc::new(fake_port(
             &state,

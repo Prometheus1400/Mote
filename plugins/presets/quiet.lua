@@ -1,7 +1,7 @@
--- mote.ui.quiet: routine tool calls collapse into one summary row.
-local status = require('mote.ui.status')
-local make_startup = require('mote.ui.quiet.startup')
-local make_tools = require('mote.ui.quiet.tools')
+-- quiet: routine tool calls collapse into one summary row.
+local activity = require('./activity.lua')
+local make_startup = require('./quiet/startup.lua')
+local make_tools = require('./quiet/tools.lua')
 
 ---@param value table
 ---@return boolean
@@ -54,14 +54,13 @@ local BASE_COMPOSER = {
     padding = { top = 1, right = 1, bottom = 1, left = 1 },
 }
 
-return {
-    setup = function(opts)
+return function(mote, opts)
         if type(opts) ~= "table" then opts = {} end
         local composer_config = merge_table(BASE_COMPOSER, opts.composer)
         local status_config = merge_table({ layout = "split" }, opts.status)
         local picker_options = type(opts.picker) == "table" and opts.picker or {}
         local startup_options = type(opts.startup) == "table" and opts.startup or {}
-        status.activity(mote)
+        activity(mote)
         local tool_renderer, helper_exports = make_tools(mote, opts)
         local startup_renderer = make_startup(mote, helper_exports)
         if startup_options.enabled ~= false then
@@ -164,5 +163,4 @@ return {
             end
         )
         mote.register_ui_markdown(type(opts.markdown) == "table" and opts.markdown or {})
-    end,
-}
+end

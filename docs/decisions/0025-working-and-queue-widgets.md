@@ -4,7 +4,7 @@ Status: Accepted
 Date: 2026-12-17
 Decision maker: Kaleb
 
-Partly superseded by [0086](0086-required-components-and-plugins.md): the working indicator and queue preview are no longer default widgets. They are an opt-in `mote.ui.status` plugin.
+Partly superseded by [0086](0086-required-components-and-plugins.md): the working indicator and queue preview are no longer default widgets. They are an opt-in look in `mote.ui.presets` (`mote-status`).
 
 ## Context
 

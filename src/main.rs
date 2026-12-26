@@ -1589,7 +1589,11 @@ mod tests {
             }
             // The opt-in quiet look is the chat UI these tests drive.
             let init = tmp.path().join("init.lua");
-            std::fs::write(&init, "return { { name = 'mote.ui.quiet' } }").unwrap();
+            std::fs::write(
+                &init,
+                "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+            )
+            .unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
                 init: Some(init),
                 home: Some(home),

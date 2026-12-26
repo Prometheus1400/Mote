@@ -3,6 +3,8 @@
 //! renders them with the current Markdown/tool presentation at the target
 //! width. The fresh incremental core is the comparison oracle.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +15,7 @@ use mote::contracts::{
     TurnId,
 };
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::core::{
     TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptBoundary,
     TranscriptReplay,
@@ -26,7 +28,7 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -55,7 +57,7 @@ async fn load_counting_host() -> Arc<Loaded> {
         counting_plugin("HOOK").to_string(),
     ));
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("counting replay host loads offline"),
     )

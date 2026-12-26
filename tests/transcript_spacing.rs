@@ -43,7 +43,7 @@ const WIDTHS: [u16; 3] = [20, 40, 100];
 /// preset here to put it under the whole matrix.
 struct Preset {
     name: &'static str,
-    plugins: &'static [&'static str],
+    entries: &'static [&'static str],
     /// Blank rows the composer takes above it when idle: the transcript gap,
     /// or the `gap_above` a plugin sets.
     composer_gap: usize,
@@ -52,22 +52,22 @@ struct Preset {
 const PRESETS: &[Preset] = &[
     Preset {
         name: "no plugin",
-        plugins: &[],
+        entries: &[],
         composer_gap: 1,
     },
     Preset {
-        name: "mote.ui.quiet",
-        plugins: &["mote.ui.quiet"],
+        name: "quiet",
+        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'quiet' } }"],
         composer_gap: 1,
     },
     Preset {
-        name: "mote.ui.codex",
-        plugins: &["mote.ui.codex"],
+        name: "codex",
+        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'codex' } }"],
         composer_gap: 1,
     },
     Preset {
-        name: "mote.ui.claude-code",
-        plugins: &["mote.ui.claude-code"],
+        name: "claude-code",
+        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'claude-code' } }"],
         // Its idle activity row is one blank line, which is the gap.
         composer_gap: 1,
     },
@@ -335,18 +335,15 @@ impl Fixture {
     /// Init file that enables the preset's plugins, imported by the JSONL
     /// store init so the store selection is unchanged.
     fn preset_init(&self, preset: &Preset) -> Option<PathBuf> {
-        if preset.plugins.is_empty() {
+        if preset.entries.is_empty() {
             return None;
         }
         let entries: Vec<String> = preset
-            .plugins
+            .entries
             .iter()
-            .map(|name| format!("{{ name = '{name}' }}"))
+            .map(|entry| entry.to_string())
             .collect();
-        let path = self.root.path().join(format!(
-            "preset-{}.lua",
-            preset.plugins[0].replace('.', "-")
-        ));
+        let path = self.root.path().join(format!("preset-{}.lua", preset.name));
         std::fs::write(&path, format!("return {{ {} }}", entries.join(", "))).unwrap();
         Some(path)
     }
@@ -794,17 +791,17 @@ async fn transcript_separation_matrix_no_plugin_is_one_blank_row_on_every_path()
 
 #[tokio::test]
 async fn transcript_separation_matrix_quiet_is_one_blank_row_on_every_path() {
-    run_matrix("mote.ui.quiet", false).await;
+    run_matrix("quiet", false).await;
 }
 
 #[tokio::test]
 async fn transcript_separation_matrix_codex_is_one_blank_row_on_every_path() {
-    run_matrix("mote.ui.codex", false).await;
+    run_matrix("codex", false).await;
 }
 
 #[tokio::test]
 async fn transcript_separation_matrix_claude_code_is_one_blank_row_on_every_path() {
-    run_matrix("mote.ui.claude-code", false).await;
+    run_matrix("claude-code", false).await;
 }
 
 /// The same matrix with Ctrl+O applied: live, replayed and resumed rows must
@@ -816,17 +813,17 @@ async fn transcript_separation_matrix_no_plugin_is_one_blank_row_when_expanded()
 
 #[tokio::test]
 async fn transcript_separation_matrix_quiet_is_one_blank_row_when_expanded() {
-    run_matrix("mote.ui.quiet", true).await;
+    run_matrix("quiet", true).await;
 }
 
 #[tokio::test]
 async fn transcript_separation_matrix_codex_is_one_blank_row_when_expanded() {
-    run_matrix("mote.ui.codex", true).await;
+    run_matrix("codex", true).await;
 }
 
 #[tokio::test]
 async fn transcript_separation_matrix_claude_code_is_one_blank_row_when_expanded() {
-    run_matrix("mote.ui.claude-code", true).await;
+    run_matrix("claude-code", true).await;
 }
 
 /// Row of the composer's placeholder in a live frame.
@@ -1116,9 +1113,7 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
             // Known gap: a reply with no text commits nothing, and these looks
             // put a gap row above the running line that goes at turn end.
             // Keeping it would leave two blank rows above the idle composer.
-            if scenario == Scenario::EmptyReply
-                && matches!(preset.name, "mote.ui.quiet" | "mote.ui.codex")
-            {
+            if scenario == Scenario::EmptyReply && matches!(preset.name, "quiet" | "codex") {
                 continue;
             }
             let label = format!("{} {scenario:?} fresh={fresh}", preset.name);
@@ -1147,12 +1142,7 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
 /// must still be 4 presets x 3 widths x 5 x 5 block pairs per mode.
 #[test]
 fn transcript_separation_matrix_split_covers_every_preset() {
-    let split = [
-        "no plugin",
-        "mote.ui.quiet",
-        "mote.ui.codex",
-        "mote.ui.claude-code",
-    ];
+    let split = ["no plugin", "quiet", "codex", "claude-code"];
     let names: Vec<&str> = PRESETS.iter().map(|preset| preset.name).collect();
     assert_eq!(names, split);
     assert_eq!(names.len() * WIDTHS.len() * KINDS.len() * KINDS.len(), 300);

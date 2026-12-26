@@ -137,6 +137,19 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// Write the plugin under `directory` and return its `init.lua`.
 fn write_plugin(directory: &Path) -> PathBuf {
     let init = directory.join("init.lua");
@@ -771,23 +784,17 @@ async fn look_switch_cost() {
     const SWITCHES: usize = 41;
     let fixture = Fixture::new();
     let directory = fixture.outside.path().join("bench");
-    let presets = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/ui");
-    // The presets use the `mote` global, so each is wrapped in a function
-    // that supplies this plugin's.
-    for (module, folder) in [("codex", "codex"), ("claude", "claude-code")] {
-        let source = std::fs::read_to_string(presets.join(folder).join("init.lua")).unwrap();
-        write(
-            &directory.join(format!("{module}.lua")),
-            &format!(
-                "return function(mote)\nlocal preset = (function()\n{source}\nend)()\npreset.setup({{}})\nend\n"
-            ),
-        );
-    }
+    // The presets are functions of `mote` that require their own files, so a
+    // copy of the folder beside this init.lua is the plugin as a user would load it.
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/presets"),
+        &directory,
+    );
     let init = directory.join("init.lua");
     write(
         &init,
         r#"
-local looks = { require("./codex.lua"), require("./claude.lua") }
+local looks = { require("./codex.lua"), require("./claude-code.lua") }
 local current = 1
 local function apply()
     mote.ui.set_look(function() looks[current](mote) end)

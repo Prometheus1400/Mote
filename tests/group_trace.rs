@@ -149,7 +149,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return {{name='bundled.store',opts={backend='jsonl'}}, {name='mote.ui.quiet'}, \"./noop.lua\" }\n",
+            "return {{name='bundled.store',opts={backend='jsonl'}}, {name='mote.ui.presets',opts={preset='quiet'}}, \"./noop.lua\" }\n",
         )
         .unwrap();
         let mut text = String::new();

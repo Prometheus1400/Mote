@@ -2,13 +2,15 @@
 //! semantic backgrounds and padding on their header line; Rust propagates
 //! that presentation over the Rust-owned detail rows without another callback.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use mote::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::render::MessagePrefixes;
 use mote::terminal::frontend::render::markdown::MarkdownStyle;
 use mote::terminal::frontend::styled::{
@@ -27,7 +29,7 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -36,7 +38,7 @@ async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
         specs.push((owner.to_string(), source.to_string()));
     }
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("tool background UI fixture load"),
     )

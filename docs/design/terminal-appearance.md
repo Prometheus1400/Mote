@@ -2,11 +2,11 @@
 
 **Implemented design · 2026-12-26** (presets are opt-in, see [0086](../decisions/0086-required-components-and-plugins.md)) · [Frontend](frontend.md#what-a-view-returns) · [Phase 8 work orders](../implementation/terminal-appearance.md)
 
-A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/ui/quiet`](../../plugins/ui/quiet/init.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
+A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/presets/quiet.lua`](../../plugins/presets/quiet.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 ## The quiet preset
 
-This is the design of `mote.ui.quiet`, which has been opt-in since [decision 0086](../decisions/0086-required-components-and-plugins.md).
+This is the design of the `quiet` look in `mote.ui.presets`, which has been opt-in since [decision 0086](../decisions/0086-required-components-and-plugins.md).
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
@@ -210,12 +210,12 @@ mote.register_ui_status(function(ctx)
 end)
 ```
 
-To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Name `mote.ui.quiet` to fill in untouched surfaces, or leave it out for a complete replacement:
+To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `quiet` look to fill in untouched surfaces, or leave it out for a complete replacement:
 
 ```lua
 -- init.lua: quiet fills in untouched surfaces, minimal overrides some
 return {
-    "mote.ui.quiet",
+    { name = "mote.ui.presets", opts = { preset = "quiet" } },
     { "./presets/minimal.lua" },
 }
 ```

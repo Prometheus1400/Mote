@@ -3013,23 +3013,29 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_status_widget_renders_spinner_and_queue_from_data() {
-        let source = include_str!("../../plugins/ui/status/init.lua");
-        let loaded = load(None, vec![("mote.ui.status".into(), source.to_string())])
-            .await
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.lua");
+        std::fs::write(
+            &init,
+            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
+        )
+        .unwrap();
+        let specs = crate::extensions::assets::BundledSources::embedded_only()
+            .specs_for(&["mote.ui.presets"]);
+        let loaded = load(Some(&init), specs).await.unwrap();
         let registrations = loaded.view_registrations();
         assert_eq!(registrations.len(), 2, "{registrations:?}");
         assert!(
             registrations
                 .iter()
-                .all(|r| r.owner == "mote.ui.status" && r.area == "above-composer")
+                .all(|r| r.owner == "mote.ui.presets" && r.area == "above-composer")
         );
         assert!(registrations.iter().any(|r| r.view_id == "spinner"));
         assert!(registrations.iter().any(|r| r.view_id == "queue"));
 
         let mut manager = ViewManager::new();
-        let spinner = key("mote.ui.status", "spinner");
-        let queue = key("mote.ui.status", "queue");
+        let spinner = key("mote.ui.presets", "spinner");
+        let queue = key("mote.ui.presets", "queue");
         let inp = input(80)
             .with_data(
                 spinner.clone(),

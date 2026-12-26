@@ -23,8 +23,8 @@ pub fn init(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
     path
 }
 
-/// Like [`init`], and also explicitly enables the opt-in `mote.ui.quiet`
-/// look. Mote's native Rust look is the default when no UI plugin is enabled.
+/// Like [`init`], and also enables the presets plugin with its `quiet` look.
+/// Without a look the native Rust look is drawn.
 pub fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
     let import = init
         .map(|path| {
@@ -38,7 +38,7 @@ pub fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
     std::fs::write(
         &path,
         format!(
-            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}, {{ name = 'mote.ui.quiet' }}{import} }}"
+            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}, {{ name = 'mote.ui.presets', opts = {{ preset = 'quiet' }} }}{import} }}"
         ),
     )
     .unwrap();

@@ -1,4 +1,4 @@
--- mote.ui.kit: helpers shared by the bundled codex and claude-code presets.
+-- Helpers shared by the codex and claude-code presets (require("./kit.lua")).
 -- Text shaping and layout arithmetic only. Glyphs, verbs, spacing and
 -- colour choices stay in each preset. Modules have no `mote` global, so
 -- this returns a constructor that takes the caller's `mote`.

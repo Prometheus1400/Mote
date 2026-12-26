@@ -19,7 +19,7 @@
 //! Every leg also carries a deliberately broken plugin (registers a
 //! view + tool, then errors in `setup`): its registrations must be
 //! rolled back, a setup diagnostic must name it, and the good
-//! plugin plus the bundled `mote.ui.status` widget (spinner +
+//! plugin plus the bundled `mote-status` look (spinner +
 //! queue views) must be unaffected.
 
 #[allow(dead_code)]
@@ -27,6 +27,8 @@
 mod anthropic_support;
 #[path = "support/jsonl.rs"]
 mod jsonl;
+#[path = "support/presets.rs"]
+mod presets;
 #[allow(dead_code)]
 #[path = "support/transport.rs"]
 mod transport_support;
@@ -45,7 +47,14 @@ use mote::contracts::{
     CancelToken, Entry, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Observe,
     Outcome, Pending, Preview, Record, RecordData, Reply, Request, Status, Stop, TurnId,
 };
-use mote::extensions::assets::{ASSET_UI_STATUS, BundledSources, EMBEDDED_MODULES};
+use mote::extensions::assets::{BundledAsset, BundledSources, embedded_modules};
+
+/// The embedded working-indicator module the presets plugin shares.
+fn activity_asset() -> &'static BundledAsset {
+    embedded_modules()
+        .find(|module| module.owner == "mote.ui.presets/activity.lua")
+        .expect("activity module is embedded")
+}
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
@@ -161,7 +170,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { { name = "mote.ui.status" }, "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { name = "mote.ui.presets", opts = { preset = "mote-status" } }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -226,8 +235,8 @@ fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
     for id in ["spinner", "queue"] {
         let view = views
             .iter()
-            .find(|v| v.owner == "mote.ui.status" && v.view_id == id)
-            .unwrap_or_else(|| panic!("mote.ui.status view '{id}' registered: {views:?}"));
+            .find(|v| v.owner == "mote.ui.presets" && v.view_id == id)
+            .unwrap_or_else(|| panic!("mote-status view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
         assert!(!view.focusable, "{view:?}");
     }
@@ -940,8 +949,7 @@ fn bundled_memory_modules_are_present_in_embedded_and_selected_sources() {
         "bundled.memory.policy",
         "bundled.memory.ledger",
     ] {
-        let asset = EMBEDDED_MODULES
-            .iter()
+        let asset = embedded_modules()
             .find(|asset| asset.owner == owner)
             .unwrap_or_else(|| panic!("embedded asset exists: {owner}"));
         assert_eq!(sources.source_for(owner).as_deref(), Some(asset.embedded));
@@ -962,14 +970,14 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     );
 
     let dir = TempDir::new().unwrap();
-    let status_path = dir.path().join("plugins/ui/status/init.lua");
+    let status_path = dir.path().join("plugins/presets/activity.lua");
     std::fs::create_dir_all(status_path.parent().unwrap()).unwrap();
 
     let write_edited = |label: &str| {
-        let edited = ASSET_UI_STATUS
+        let edited = activity_asset()
             .embedded
             .replace("\"working\"", &format!("\"{label}\""));
-        assert_ne!(edited, ASSET_UI_STATUS.embedded, "edit marker applied");
+        assert_ne!(edited, activity_asset().embedded, "edit marker applied");
         std::fs::write(&status_path, &edited).unwrap();
     };
 
@@ -978,7 +986,7 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     for label in ["edited-working", "edited-again"] {
         write_edited(label);
         let disk = BundledSources::with_disk_root(dir.path());
-        let source = disk.source_for("mote.ui.status").unwrap();
+        let source = disk.source_for("mote.ui.presets/activity.lua").unwrap();
         assert!(
             source.contains(&format!("\"{label}\"")),
             "disk source edited"
@@ -987,19 +995,19 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
             !source.contains("\"working\""),
             "disk source no longer carries the embedded label"
         );
-        let loaded = mote::extensions::host::load(None, disk.specs_for(&["mote.ui.status"]))
+        let loaded = presets::load(disk.specs_for(&["mote.ui.presets"]), Some("mote-status"))
             .await
             .unwrap();
         assert!(
             loaded
                 .view_registrations()
                 .iter()
-                .any(|v| v.owner == "mote.ui.status" && v.view_id == "spinner"),
+                .any(|v| v.owner == "mote.ui.presets" && v.view_id == "spinner"),
             "edited asset still registers its views"
         );
         let snapshot = loaded
             .refresh_view(
-                "mote.ui.status",
+                "mote.ui.presets",
                 "spinner",
                 vec![json!({"data": {"active": true, "frame": 0}})],
                 None,
@@ -1023,15 +1031,18 @@ async fn bundled_status_disk_edit_vs_embedded_copy() {
     // build profile: the baked copy renders.
     let embedded = BundledSources::embedded_only();
     assert_eq!(
-        embedded.source_for("mote.ui.status").unwrap(),
-        ASSET_UI_STATUS.embedded
+        embedded.source_for("mote.ui.presets/activity.lua").unwrap(),
+        activity_asset().embedded
     );
-    let loaded = mote::extensions::host::load(None, embedded.specs_for(&["mote.ui.status"]))
-        .await
-        .unwrap();
+    let loaded = presets::load(
+        embedded.specs_for(&["mote.ui.presets"]),
+        Some("mote-status"),
+    )
+    .await
+    .unwrap();
     let snapshot = loaded
         .refresh_view(
-            "mote.ui.status",
+            "mote.ui.presets",
             "spinner",
             vec![json!({"data": {"active": true, "frame": 0}})],
             None,

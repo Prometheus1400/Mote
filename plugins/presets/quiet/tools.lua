@@ -1,5 +1,5 @@
-local make_summaries = require('mote.ui.quiet.summaries')
-local make_previews = require('mote.ui.quiet.previews')
+local make_summaries = require('./summaries.lua')
+local make_previews = require('./previews.lua')
 
 return function(mote, options)
     options = type(options) == "table" and options or {}

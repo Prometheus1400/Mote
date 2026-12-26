@@ -1,12 +1,14 @@
 //! Offline checks for the bundled quiet `tool_group` preset.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Pos, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::styled::tokens;
 use mote::terminal::frontend::views::ToolGroupTracker;
 
@@ -14,13 +16,13 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 async fn load_preset() -> Arc<Loaded> {
     let specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("quiet tools fixture load"),
     )

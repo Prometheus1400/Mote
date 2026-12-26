@@ -164,7 +164,7 @@ fn latest_live_frame(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Option<Vec<String>>
         .map(|e| e.lines.clone())
 }
 
-/// Braille frames of the `mote.ui.status` activity row. The native look
+/// Braille frames of the `mote-status` activity row. The native look
 /// draws no activity row, so the test loads that plugin; a tick advances
 /// the glyph by one frame.
 const SPINNER_GLYPHS: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -220,7 +220,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return { \"./probe_widget.lua\", \"mote.ui.status\" }\n",
+            "return { \"./probe_widget.lua\", { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }\n",
         )
         .unwrap();
         seed_store(&store_root, &work, entries);

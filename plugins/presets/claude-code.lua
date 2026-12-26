@@ -1,4 +1,4 @@
--- mote.ui.claude-code: the Claude Code look, built from the public UI hooks only.
+-- claude-code: the Claude Code look, built from the public UI hooks only.
 --
 -- Layout: `⏺ ` before assistant text and each call, `Bash(cmd)`,
 -- `Update(path)`, `server - tool (MCP)(args)`, results under `  ⎿  `,
@@ -10,7 +10,7 @@
 -- They follow the look named in the preset brief. Only the hook data shapes
 -- (group_context.rs) are checked. Mote-specific choices are marked "Mote".
 -- The footer line is UNVERIFIED in the same way.
-local make_kit = require('mote.ui.kit')
+local make_kit = require('./kit.lua')
 
 local OUTPUT_ROWS = 3
 local DIFF_ROWS = 6
@@ -22,8 +22,7 @@ local SPINNER_FRAMES = { "✻", "✽", "✶", "✳", "✢" }
 ---@type table<string, string>
 local KIND_BY_NAME = { shell = "shell", read = "read", edit = "edit", write = "write", codemode = "codemode" }
 
-return {
-    setup = function()
+return function(mote, opts)
         local kit = make_kit(mote)
 
         -- Mote: display names for Mote's tool kinds. Claude Code's own names
@@ -340,5 +339,4 @@ return {
             if #parts == 0 then return {} end
             return { kit.line(kit.fit({ kit.span(table.concat(parts, " · "), "text.muted") }, width)) }
         end)
-    end,
-}
+end

@@ -12,7 +12,7 @@ The [visual language](../design/visual-language.md) sets the default look as Rus
 
 ## Decision
 
-Split embedded Lua by role. The `bundled/` directory keeps what a session cannot open without (`bundled.context`, `bundled.prompt`, `bundled.project-guidance`, `bundled.skill-guidance`, `bundled.store`), the opt-in memory strategy `bundled.memory`, which keeps its ID because saved sessions name it, and the colour themes `bundled.theme.*` under `bundled/themes/`. Themes are colour data that the built-in `/theme` command and the native look use, so they ship with Mote and start by default. First-party plugins live under `plugins/`: UI presets, the shared `mote.ui.kit` module, the activity and queue widgets `mote.ui.status`, and the effort key. They use the same public API as user plugins, and the core does not need them to open a session.
+Split embedded Lua by role. The `bundled/` directory keeps what a session cannot open without (`bundled.context`, `bundled.prompt`, `bundled.project-guidance`, `bundled.skill-guidance`, `bundled.store`), the opt-in memory strategy `bundled.memory`, which keeps its ID because saved sessions name it, and the colour themes `bundled.theme.*` under `bundled/themes/`. Themes are colour data that the built-in `/theme` command and the native look use, so they ship with Mote and start by default. First-party plugins live under `plugins/`: UI presets, the UI presets plugin `mote.ui.presets` (its looks, the shared kit, and the working indicator and queue), and the effort key. They use the same public API as user plugins, and the core does not need them to open a session.
 
 Every embedded entry declares one load policy in `src/extensions/assets.rs`:
 
@@ -20,7 +20,7 @@ Every embedded entry declares one load policy in `src/extensions/assets.rs`:
 - **Default** starts on a fresh install. A user can disable it by name.
 - **OptIn** starts only when `init.lua` names it. Modules reached through `require` are OptIn too.
 
-UI presets are exclusive. `mote.ui.quiet`, `mote.ui.codex` and `mote.ui.claude-code` are OptIn. When `init.lua` enables more than one, `select_ui_preset` in `src/extensions/host.rs` reports a diagnostic and disables all of them, leaving the native look. A user plugin is not part of that rule. Its hooks layer over the look like any other user registration.
+UI presets are one OptIn plugin, `mote.ui.presets`. It runs one look at a time and switches through [0090](0090-runtime-looks-and-plugin-settings.md)'s `set_look`, so the loader has no exclusivity rule. A user plugin's hooks layer over the look like any other user registration.
 
 With no plugin enabled, Mote draws its native look in Rust. Nothing in Lua is needed for the default appearance.
 
@@ -45,21 +45,21 @@ Old paths are from `HEAD` unless marked. "Why" gives the reason the code gives, 
 | `bundled/ui/themes/tokyo-night.lua` | `bundled/themes/tokyo-night.lua` | `bundled.theme.tokyo-night` | Default | Four palettes in one file. |
 | `bundled/ui/themes/rose-pine.lua` | `bundled/themes/rose-pine.lua` | `bundled.theme.rose-pine` | Default | Three palettes in one file. |
 | `bundled/effort/cycle.lua` (uncommitted in the `feat/reasoning-effort` tree, not in `HEAD`) | `plugins/effort/init.lua` | `mote.keys.effort` | Default | Shift+Tab through the public action API. Effort state is host-owned ([0085](0085-first-class-effort.md)), so disabling this removes only the key. Previously `bundled.effort`. |
-| `bundled/ui/status.lua` | `plugins/ui/status/init.lua` | `mote.ui.status` | OptIn | Working indicator, queue preview and footer. The native look draws no activity row and no footer ([0089](0089-minimal-native-look-and-notices.md)), so the widgets start only when named. Quiet requires this module. Previously `bundled.status`. |
-| `bundled/ui/presets/default/init.lua` | `plugins/ui/quiet/init.lua` | `mote.ui.quiet` | OptIn | Complete look, one preset at a time. Previously `bundled.preset.default`. |
-| `bundled/ui/presets/default/tools.lua` | `plugins/ui/quiet/tools.lua` | `mote.ui.quiet.tools` (module) | OptIn | Tool rows for quiet. |
-| `bundled/ui/presets/default/summaries.lua` | `plugins/ui/quiet/summaries.lua` | `mote.ui.quiet.summaries` (module) | OptIn | Summary renderers for quiet. |
-| `bundled/ui/presets/default/previews.lua` | `plugins/ui/quiet/previews.lua` | `mote.ui.quiet.previews` (module) | OptIn | File, shell and codemode previews for quiet. |
-| `bundled/ui/presets/default/startup.lua` | `plugins/ui/quiet/startup.lua` | `mote.ui.quiet.startup` (module) | OptIn | Startup dashboard for quiet. |
-| none (new) | `plugins/ui/codex/init.lua` | `mote.ui.codex` | OptIn | Codex-style preset. Not an opt-in default, so it is a choice. |
-| none (new) | `plugins/ui/claude-code/init.lua` | `mote.ui.claude-code` | OptIn | Claude Code-style preset. |
-| none (new) | `plugins/ui/kit.lua` | `mote.ui.kit` (module) | OptIn | Text and layout helpers for presets. It has no look of its own. |
+| `bundled/ui/status.lua` | `plugins/presets/activity.lua` and `plugins/presets/mote-status.lua` | `mote.ui.presets` (module; look `mote-status`) | OptIn | Working indicator, queue preview and footer. The native look draws none of them ([0089](0089-minimal-native-look-and-notices.md)). Previously `mote.ui.status`, a plugin of its own. |
+| `bundled/ui/presets/default/init.lua` | `plugins/presets/quiet.lua` | `mote.ui.presets` (look `quiet`) | OptIn | Complete look, one preset at a time. Previously `mote.ui.quiet`. |
+| `bundled/ui/presets/default/tools.lua` | `plugins/presets/quiet/tools.lua` | `mote.ui.presets/quiet/tools.lua` (module) | OptIn | Tool rows for quiet. |
+| `bundled/ui/presets/default/summaries.lua` | `plugins/presets/quiet/summaries.lua` | `mote.ui.presets/quiet/summaries.lua` (module) | OptIn | Summary renderers for quiet. |
+| `bundled/ui/presets/default/previews.lua` | `plugins/presets/quiet/previews.lua` | `mote.ui.presets/quiet/previews.lua` (module) | OptIn | File, shell and codemode previews for quiet. |
+| `bundled/ui/presets/default/startup.lua` | `plugins/presets/quiet/startup.lua` | `mote.ui.presets/quiet/startup.lua` (module) | OptIn | Startup dashboard for quiet. |
+| none (new) | `plugins/presets/codex.lua` | `mote.ui.presets` (look `codex`) | OptIn | Codex-style look. Not an opt-in default, so it is a choice. |
+| none (new) | `plugins/presets/claude-code.lua` | `mote.ui.presets` (look `claude-code`) | OptIn | Claude Code-style look. |
+| none (new) | `plugins/presets/kit.lua` | `mote.ui.presets/kit.lua` (module) | OptIn | Text and layout helpers for the presets. It has no look of its own. |
 
 ## Consequences
 
-- **Behaviour change.** A fresh install no longer shows the quiet look, the working and queue widgets, or a footer. The native look draws no activity row and no footer ([0089](0089-minimal-native-look-and-notices.md)). Users who want them add `{ name = "mote.ui.quiet" }` or `{ name = "mote.ui.status" }` to `init.lua`. Themes and the Shift+Tab key stay on.
+- **Behaviour change.** A fresh install no longer shows the quiet look, the working and queue widgets, or a footer. The native look draws no activity row and no footer ([0089](0089-minimal-native-look-and-notices.md)). Users who want a look add `{ name = "mote.ui.presets", opts = { preset = "quiet" } }` (or `mote-status`) to `init.lua`, or choose one with `/preset`. Themes and the Shift+Tab key stay on.
 - **Renamed owners.** Old `init.lua` entries such as `bundled.preset.default` and `bundled.status` no longer match a spec. The loader reads them as file paths and reports `cannot load extension`. Replace them with the new IDs in the table.
-- **Coupling that remains.** The host names the preset family (`UI_PRESETS`) for exclusivity, and `specs_for` loads the status module whenever a preset runs, because quiet `require`s it. So the core knows these names. The plugins are still ordinary extensions with no special API, but the claim that nothing in the core depends on them holds only for loading, not for exclusivity.
+- **Coupling that remains.** None in the loader. Rust embeds the presets folder and names only its owner, `mote.ui.presets`. No preset name is in `src/`, and a test checks that. The earlier exclusivity rule (`UI_PRESETS`) is gone with the three preset owners.
 - **Same mechanism for both directories.** Release builds embed `plugins/` as they embed `bundled/`. Debug builds read both from the tree on idle reload ([0057](0057-embedded-luau-defaults.md)).
 - **Tests.** `directory_matches_load_policy` in `src/extensions/assets.rs` fails if a `bundled/` file is not Required, the memory owner or a `bundled.theme.*` theme, if a theme is not Default, or if a preset is not OptIn.
 
@@ -77,5 +77,7 @@ Old paths are from `HEAD` unless marked. "Why" gives the reason the code gives, 
 - [0057](0057-embedded-luau-defaults.md): embedding and the same-identity rule still hold, but the embedded set is `bundled/` plus `plugins/`, not `bundled/` alone.
 - [0016](0016-extension-load-failures.md): the rule is unchanged. This record defines which components are Required.
 - [0085](0085-first-class-effort.md): the Shift+Tab binding is now the Default `mote.keys.effort` plugin, not a bundled one. Effort state is unchanged.
+
+- Presets: the three preset owners, their exclusivity rule and `mote.ui.status` are replaced by the one OptIn plugin `mote.ui.presets` (see [plugins/README.md](../../plugins/README.md)). The owners `mote.ui.quiet`, `mote.ui.codex`, `mote.ui.claude-code`, `mote.ui.status` and `mote.ui.kit` have no aliases.
 
 The superseded records carry a one-line pointer to this decision.

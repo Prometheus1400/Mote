@@ -551,7 +551,7 @@ pub struct TerminalCore {
     /// rows. The loop drains them when the matching effect runs.
     styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
     styled_live: std::cell::RefCell<Option<Vec<StyledLine>>>,
-    /// True while the bridge's mote.ui.status views own the
+    /// True while the bridge's mote-status views own the
     /// working and queue rows: the core suppresses its own copies
     /// so no widget is ever drawn twice (decision 0025).
     external_widgets: bool,
@@ -1532,7 +1532,7 @@ impl TerminalCore {
         self.above_composer_tool_rows = rows;
     }
 
-    /// Toggle status-widget row ownership: with mote.ui.status
+    /// Toggle status-widget row ownership: with mote-status
     /// live, the core stops drawing its own spinner/queue rows.
     pub fn set_external_widgets(&mut self, external: bool) {
         self.external_widgets = external;

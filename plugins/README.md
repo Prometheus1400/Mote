@@ -1,6 +1,6 @@
 # First-party plugins
 
-**Current · 2026-12-26** · [Plugin load policy](../docs/decisions/0086-required-components-and-plugins.md) · [Terminal appearance](../docs/design/terminal-appearance.md) · [Extension host](../docs/design/extension-host.md)
+**Current · 2026-12-26** · [Plugin load policy](../docs/decisions/0086-required-components-and-plugins.md) · [Looks and settings](../docs/decisions/0090-runtime-looks-and-plugin-settings.md) · [Terminal appearance](../docs/design/terminal-appearance.md) · [Extension host](../docs/design/extension-host.md)
 
 These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.lua` can do everything they do. Nothing here is needed for Mote's default look, which is drawn in Rust ([visual language](../docs/design/visual-language.md)). The required pieces (context, prompt, session store) and the colour themes live in [`bundled/`](../bundled). Themes ship with Mote and start by default, so they are not listed here.
 
@@ -8,36 +8,43 @@ These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.
 
 | Path | Owner | Load | What it does |
 | --- | --- | --- | --- |
-| `ui/quiet/` | `mote.ui.quiet` | OptIn | Compact preset: routine tool calls collapse to one summary row |
-| `ui/codex/` | `mote.ui.codex` | OptIn | Preset in the Codex CLI style, with its own notices (`•`, `■`) |
-| `ui/claude-code/` | `mote.ui.claude-code` | OptIn | Preset in the Claude Code style, with notices under `⎿` |
-| `ui/status/` | `mote.ui.status` | OptIn | Working indicator and queue preview above the composer, and the footer below it |
-| `examples/notice-footer/` | `mote.examples.notice-footer` | OptIn | Example, not a preset: shows each notice in the footer for four seconds instead of the transcript. Uses only the public API, so copy it as a starting point |
-| `ui/kit.lua` | `mote.ui.kit` | module | Text and layout helpers for presets. Requirable from any plugin |
+| `presets/` | `mote.ui.presets` | OptIn | The UI looks, one plugin. `/preset` lists and switches them. See below |
+| `examples/notice-footer/` | `mote.examples.notice-footer` | OptIn | Example, not a look: shows each notice in the footer for four seconds instead of the transcript. Uses only the public API, so copy it as a starting point |
 | `effort/` | `mote.keys.effort` | Default | Shift+Tab cycles reasoning effort |
 
-**Default** plugins start on a fresh install. **OptIn** plugins start only when `init.lua` names them. At most one UI preset runs. If you enable two, Mote reports a diagnostic and keeps the native look.
+**Default** plugins start on a fresh install. **OptIn** plugins start only when `init.lua` names them.
 
-## Enable a preset
+Inside `presets/`, the looks are `mote-status` (the native look plus a working indicator, a queue preview and a footer), `quiet`, `codex` and `claude-code`. `mote` is the native look with nothing added. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
 
-`init.lua` lives in `$XDG_CONFIG_HOME/mote` (or `~/.config/mote`), or wherever `--init PATH` points. A bare name enables the plugin:
+## Enable the presets
 
-```lua
-return {
-    "mote.ui.quiet",
-}
-```
-
-Pass options with `opts`, or switch a plugin off with `enabled = false`:
+`init.lua` lives in `$XDG_CONFIG_HOME/mote` (or `~/.config/mote`), or wherever `--init PATH` points. Name the plugin, and pick a look with `opts.preset`:
 
 ```lua
 return {
-    { name = "mote.ui.quiet", opts = { startup = { enabled = false } } },
-    { name = "mote.ui.status", enabled = false },
+    { name = "mote.ui.presets", opts = { preset = "quiet" } },
 }
 ```
 
-Use the current owner IDs. Old names such as `bundled.preset.default` no longer match a spec, so Mote reports `cannot load extension`.
+Without `opts.preset`, the look you last chose with `/preset` is used. With neither, the plugin draws nothing and Mote shows its native look. An unknown name is reported as a warning, and Mote shows its native look.
+
+Use `/preset` to list the looks, with the current one marked, or to switch:
+
+- `/preset` lists them.
+- `/preset codex` switches and remembers the choice for the next start. If the switch fails, the previous look stays.
+- `/preset mote` returns to the native look.
+
+Pass options with `opts`, or switch a plugin off with `enabled = false`. Options such as `composer`, `startup` and `status` belong to the look you chose, and go in the same table:
+
+```lua
+return {
+    { name = "mote.ui.presets", opts = { preset = "quiet", startup = { enabled = false } } },
+}
+```
+
+To remove the presets altogether, delete the entry, or set `enabled = false`.
+
+Use the current owner IDs. Old names such as `mote.ui.quiet` and `bundled.preset.default` no longer match a spec, so Mote reports `cannot load extension`.
 
 ## Pick a theme
 
@@ -49,9 +56,30 @@ mote.ui.set_theme("terminal")
 
 The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day`, `rose-pine-main`, `rose-pine-moon` and `rose-pine-dawn`.
 
-## Switch a look and remember it
+## Add a look of your own
 
-`mote.ui.set_look(build)` replaces the UI registrations from your previous `set_look` call, all at once, even during a turn. `mote.settings` keeps a few values per plugin. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md).
+The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions:
+
+```lua
+-- my-look.lua, enabled after mote.ui.presets
+return {
+    setup = function()
+        local add = mote.extensions.get("mote.ui.presets", "add")
+        add("loud", function(mote, opts)
+            local kit = require("mote.ui.presets/kit.lua")(mote)
+            mote.register_ui_status(function(ctx)
+                return { spans = { kit.span(ctx.model or "no model", "accent") } }
+            end)
+        end)
+    end,
+}
+```
+
+Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. If the name you add is the one saved by `/preset`, it applies as soon as it is added.
+
+`mote.ui.presets/kit.lua` is the shared helper module that the presets use. It is available while the presets plugin is enabled. A look you copy out of this folder should bring its own copy of `kit.lua`.
+
+To switch the look yourself, without the presets plugin, use `mote.ui.set_look` and `mote.settings`. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md):
 
 ```lua
 -- my-looks/init.lua, enabled with { "./my-looks/init.lua" }
@@ -104,26 +132,6 @@ mote.register_tool({
 
 Change the display of a tool you do not own with `mote.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `register_tool`.
 
-## Start a preset from kit.lua
+## Build a look from its surfaces
 
-`mote.ui.kit` returns a constructor. Call it with `mote` to get span, line and fit helpers. This plugin replaces only the status line:
-
-```lua
--- my-look.lua, enabled with { "./my-look.lua" }
-local kit = require("mote.ui.kit")(mote)
-
-return {
-    setup = function(opts)
-        mote.register_ui_status(function(ctx)
-            return {
-                spans = kit.concat(
-                    { kit.span(ctx.model or "no model", "text.muted") },
-                    { kit.span(ctx.effort or "", "accent") }
-                ),
-            }
-        end)
-    end,
-}
-```
-
-Each surface is independent. Registering `mote.register_ui_messages`, `mote.register_ui_tool_group` or `mote.register_ui_composer` changes only that surface, and the rest of the look stays. A user plugin is not part of the one-preset rule, and its hooks take priority over first-party ones. To replace `mote.ui.quiet` completely, leave it off and register your own hooks. Look at `ui/codex/init.lua` for a full example, and `types/mote.lua` for every hook and field.
+Each surface is independent. Registering `mote.register_ui_messages`, `mote.register_ui_tool_group` or `mote.register_ui_composer` changes only that surface, and the rest of the look stays. A user plugin's hooks take priority over a look's hooks. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.

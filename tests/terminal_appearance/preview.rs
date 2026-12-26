@@ -618,15 +618,19 @@ async fn load_appearance_host() -> Arc<Loaded> {
         .specs()
         .into_iter()
         .filter(|(owner, _)| {
-            owner == "mote.ui.status"
-                || owner == "mote.ui.quiet"
+            owner == "mote.ui.presets"
+                || owner.starts_with("mote.ui.presets/")
                 || owner.starts_with("bundled.theme.")
-                || mote::extensions::assets::EMBEDDED_MODULES
-                    .iter()
-                    .any(|module| owner == module.owner)
         })
         .collect();
-    host::load_with_home(None, specs, None)
+    let dir = tempfile::tempdir().unwrap();
+    let init = dir.path().join("init.lua");
+    std::fs::write(
+        &init,
+        "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+    )
+    .unwrap();
+    host::load_with_home(Some(&init), specs, None)
         .await
         .expect("bundled appearance host loads offline")
         .into()

@@ -3,13 +3,15 @@
 //! page splits, checked offline against a scripted session port. The small
 //! scripted port is copied from `reflow_source.rs`, which another change owns.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use mote::contracts::{
     Call, ChildCallRecord, Entry, LiveEvent, Outcome, Pos, Preview, Record, Status,
 };
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::core::{
     EXPANDED_ROW_BUDGET, EXPANDED_SOURCE_BYTE_BUDGET, HistoryDepth, TerminalCore, TranscriptReplay,
 };
@@ -251,14 +253,14 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 /// The bundled UI plus one extra owner script, loaded offline.
 async fn lua_host(extra: &str) -> Arc<Loaded> {
     let mut specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     specs.push(("detail.test".to_string(), extra.to_string()));
-    Arc::new(host::load_with_home(None, specs, None).await.unwrap())
+    Arc::new(presets::load(specs, Some("quiet")).await.unwrap())
 }
 
 fn read_call(id: &str) -> Call {

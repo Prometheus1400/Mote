@@ -4,6 +4,8 @@
 //! Every run is offline with scripted ports and explicit temporary roots;
 //! no provider, model, ambient preference or environment capability is used.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -60,9 +62,9 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
 
 async fn load_default_ui() -> Arc<Loaded> {
     let mut specs = bundled_specs(None);
-    specs.extend(BundledSources::embedded_only().specs_for(&["mote.ui.quiet"]));
+    specs.extend(BundledSources::embedded_only().specs_for(&["mote.ui.presets"]));
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("bundled theme and default UI assets load offline"),
     )
@@ -843,7 +845,7 @@ async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_col
     let component = loaded
         .ui_component("markdown")
         .expect("bundled markdown hook");
-    assert_eq!(component.owner(), Some("mote.ui.quiet"));
+    assert_eq!(component.owner(), Some("mote.ui.presets"));
     let value = loaded
         .invoke_ui_component(&component, vec![json!({})], None)
         .await

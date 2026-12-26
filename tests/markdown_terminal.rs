@@ -2,6 +2,8 @@
 //! commits, accepted suffix rendering, and expanded replay through the real
 //! terminal core and loop. The run is fully scripted and offline.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use mote::contracts::{Call, Entry, LiveEvent, Phase, Pos, Preview, Record, Reply, Snapshot};
@@ -29,16 +31,25 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
     BundledSources::embedded_only().specs_for(&UI_OWNERS)
 }
 
+/// Loads the probe init with the quiet look enabled. The probe registers
+/// its own hooks at top level, so the enabling spec goes after them.
 async fn load_probe_host(init: &Path) -> Arc<Loaded> {
+    let source = std::fs::read_to_string(init).unwrap();
+    let enabled = format!(
+        "{source}\nreturn {{ {{ name = 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }}\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let with_look = dir.path().join("init.lua");
+    std::fs::write(&with_look, enabled).unwrap();
     Arc::new(
-        host::load_with_home(Some(init), bundled_ui(), None)
+        host::load_with_home(Some(&with_look), bundled_ui(), None)
             .await
             .expect("appearance probe host loads offline"),
     )

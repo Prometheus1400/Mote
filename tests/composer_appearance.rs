@@ -1,6 +1,8 @@
 //! Phase 8D appearance checks: bounded structured composer, grouped model
 //! picker, masked prompt, footer-only status layout and cached session data.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -29,13 +31,13 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 async fn load_ui() -> Arc<Loaded> {
     let specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("composer appearance fixture load"),
     )
@@ -785,7 +787,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
 }
 
 /// With no UI plugin loaded the native look draws no footer, even with
-/// appearance data present. `mote.ui.status` supplies one.
+/// appearance data present. a look plugin supplies one.
 #[tokio::test]
 async fn native_look_draws_no_footer_without_a_ui_plugin() {
     let specs = BundledSources::embedded_only().specs_for(&[] as &[&str]);

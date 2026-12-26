@@ -144,9 +144,9 @@ selection and search keep working.
   exception is a reply with no text on quiet and codex, which gives back the
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
-  native look draws neither a working row nor a footer. `mote.ui.status`
-  (OptIn) adds the working indicator, the queue preview and the footer. Quiet
-  and the presets bring their own.
+  native look draws neither a working row nor a footer. the `mote-status` look of `mote.ui.presets`
+  (OptIn) adds the working indicator, the queue preview and the footer. The
+  other looks bring their own.
 - Queued messages are muted rows under the activity area: ` ↳ 1. text`.
 - Notices are the one way Mote tells you about an outcome. They sit in the
   transcript and carry a level: ` ! ` for warnings and errors, ` · ` for

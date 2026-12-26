@@ -7,6 +7,8 @@
 //! edit arguments, and no Ratatui or diffy integration. Every test is
 //! offline and operates only on recorded call/outcome data.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -33,7 +35,7 @@ const UI_OWNERS: [&str; 4] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.quiet",
+    "mote.ui.presets",
 ];
 
 async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -42,7 +44,7 @@ async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
         specs.push((owner.to_string(), source.to_string()));
     }
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, Some("quiet"))
             .await
             .expect("tool presentation UI fixture load"),
     )

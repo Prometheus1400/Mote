@@ -5022,7 +5022,11 @@ fn is_explicit_module_path(name: &str) -> bool {
 
 fn resolve_embedded_module(owner: &str, name: &str) -> Option<String> {
     let owner = owner.replace('\\', "/");
-    let base = owner.rsplit_once('/').map(|(base, _)| base).unwrap_or("");
+    // An owner without a slash is a folder of its own: `mote.ui.presets` owns
+    // `mote.ui.presets/<name>` modules, so `./<name>` from its init means them.
+    let base = owner
+        .rsplit_once('/')
+        .map_or(owner.as_str(), |(base, _)| base);
     let name = name.replace('\\', "/");
     if name.starts_with('/') {
         return None;
@@ -5762,58 +5766,25 @@ pub async fn load_with_settings(
 }
 
 fn is_embedded_module(owner: &str) -> bool {
-    assets::EMBEDDED_MODULES
-        .iter()
-        .any(|module| module.owner == owner)
+    assets::embedded_modules().any(|module| module.owner == owner)
 }
 
-/// Whether an embedded extension waits for `init.lua` to name it. A caller
-/// that supplies a single extension wants it running, except the memory
-/// strategy, which always needs an explicit choice.
+/// Whether an embedded extension waits for `init.lua` to name it. The memory
+/// strategy always needs an explicit choice. Any other opt-in extension runs
+/// when it is supplied alone, but a full catalogue (every embedded extension,
+/// as a release build supplies) starts only the ones `init.lua` names.
 fn is_opt_in(owner: &str, supplied: &[(String, String)]) -> bool {
     if assets::load_policy(owner) != Some(assets::Load::OptIn) {
         return false;
     }
-    let sole = |family: &[&str]| {
-        supplied
-            .iter()
-            .filter(|(candidate, _)| family.contains(&candidate.as_str()))
-            .count()
-            == 1
-    };
-    if assets::UI_PRESETS.contains(&owner) {
-        return !sole(assets::UI_PRESETS);
+    if owner == assets::ASSET_MEMORY.owner {
+        return true;
     }
-    let presets_supplied = supplied
+    supplied
         .iter()
-        .any(|(candidate, _)| assets::UI_PRESETS.contains(&candidate.as_str()));
-    owner == assets::ASSET_MEMORY.owner || presets_supplied
-}
-
-/// Presets are complete looks, so at most one runs. Several enabled at once
-/// is a conflict that load order must not settle (decision 0042): report it
-/// and keep Mote's own look.
-fn select_ui_preset(specs: &mut [Spec], shared: &Shared) {
-    let is_preset =
-        |spec: &Spec| spec.inline.is_none() && assets::UI_PRESETS.contains(&spec.owner.as_str());
-    let enabled: Vec<String> = specs
-        .iter()
-        .filter(|spec| spec.enabled && is_preset(spec))
-        .map(|spec| spec.owner.clone())
-        .collect();
-    if enabled.len() < 2 {
-        return;
-    }
-    shared.diagnostic(
-        Some(INIT_OWNER),
-        format!(
-            "several UI presets are enabled ({}); keep one of them",
-            enabled.join(", ")
-        ),
-    );
-    for spec in specs.iter_mut().filter(|spec| is_preset(spec)) {
-        spec.enabled = false;
-    }
+        .filter(|(candidate, _)| assets::load_policy(candidate) == Some(assets::Load::OptIn))
+        .count()
+        > 1
 }
 
 async fn load_inner(
@@ -5930,8 +5901,6 @@ async fn load_inner(
             }
         }
     }
-
-    select_ui_preset(&mut specs, &shared);
 
     // --- setup phase: each enabled spec exactly once, transactional ---
     for spec in &specs {
@@ -7171,9 +7140,9 @@ return {{
     #[tokio::test]
     async fn bundled_preset_modules_are_requireable_without_becoming_specs() {
         let mut sources = bundled(&[(
-            "mote.ui.quiet",
+            "mote.test.look",
             r#"return { setup = function()
-                local tools = require("mote.ui.quiet.tools")
+                local tools = require("mote.test.look/tools")
                 mote.register_export("preset-module-probe", {
                     read = function() return tools.value end,
                 })
@@ -7181,17 +7150,17 @@ return {{
         )]);
         sources.extend([
             (
-                "mote.ui.quiet.tools".into(),
+                "mote.test.look/tools".into(),
                 r#"return { value = "tools" }"#.into(),
             ),
-            ("mote.ui.quiet.summaries".into(), r#"return {}"#.into()),
-            ("mote.ui.quiet.previews".into(), r#"return {}"#.into()),
-            ("mote.ui.quiet.startup".into(), r#"return {}"#.into()),
+            ("mote.test.look/summaries".into(), r#"return {}"#.into()),
+            ("mote.test.look/previews".into(), r#"return {}"#.into()),
+            ("mote.test.look/startup".into(), r#"return {}"#.into()),
         ]);
         let loaded = load(None, sources).await.unwrap();
         let probe = call_ok(
             &loaded,
-            "mote.ui.quiet",
+            "mote.test.look",
             "preset-module-probe.read",
             CallbackKind::Export,
             vec![],
@@ -9661,7 +9630,7 @@ return {
         );
         let loaded = load(
             Some(&init_tools),
-            bundled(&[("mote.ui.quiet", bundled_group)]),
+            bundled(&[("mote.test.look", bundled_group)]),
         )
         .await
         .unwrap();
@@ -9678,7 +9647,7 @@ return {
         );
         let loaded = load(
             Some(&init_group),
-            bundled(&[("mote.ui.quiet", bundled_group)]),
+            bundled(&[("mote.test.look", bundled_group)]),
         )
         .await
         .unwrap();
@@ -9707,7 +9676,7 @@ return {
 
         let loaded = load(
             None,
-            bundled(&[("mote.ui.quiet", group), ("bundled.tools", tools)]),
+            bundled(&[("mote.test.look", group), ("bundled.tools", tools)]),
         )
         .await
         .unwrap();
@@ -9718,7 +9687,7 @@ return {
 
         let loaded = load(
             None,
-            bundled(&[("bundled.tools", tools), ("mote.ui.quiet", group)]),
+            bundled(&[("bundled.tools", tools), ("mote.test.look", group)]),
         )
         .await
         .unwrap();
@@ -9726,7 +9695,7 @@ return {
             loaded
                 .ui_component("tool_group")
                 .and_then(|component| component.owner().map(str::to_string)),
-            Some("mote.ui.quiet".to_string()),
+            Some("mote.test.look".to_string()),
             "same-tier group registered after tools remains selected"
         );
 
@@ -9828,7 +9797,7 @@ return {
             r#"return { { "./custom-tools.lua" } }"#,
         );
 
-        let first = load(Some(&init), bundled(&[("mote.ui.quiet", bundled_group)]))
+        let first = load(Some(&init), bundled(&[("mote.test.look", bundled_group)]))
             .await
             .unwrap();
         let selected = first.ui_component("tool_group");
@@ -9839,13 +9808,13 @@ return {
         drop(first);
 
         write_file(dir.path(), "init.lua", "return {}");
-        let reloaded = load(Some(&init), bundled(&[("mote.ui.quiet", bundled_group)]))
+        let reloaded = load(Some(&init), bundled(&[("mote.test.look", bundled_group)]))
             .await
             .unwrap();
         let selected = reloaded
             .ui_component("tool_group")
             .expect("bundled group selected");
-        assert_eq!(selected.owner(), Some("mote.ui.quiet"));
+        assert_eq!(selected.owner(), Some("mote.test.look"));
         assert_eq!(
             reloaded
                 .invoke_ui_component(&selected, vec![json!({})], None)

@@ -2618,7 +2618,7 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
 #[tokio::test]
 async fn notifier_override_and_bundled_rows() {
     let rows = committed_for_actions(
-        r#"return { "mote.ui.codex", "./actions.lua" }"#,
+        r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } }, "./actions.lua" }"#,
         &[("plugins/actions.lua", NOTE_ACTIONS)],
         &["note", "fail"],
     )
@@ -2634,7 +2634,7 @@ async fn notifier_override_and_bundled_rows() {
 
     let notifier = notifier_plugin(r#"return { lines = { "ROW " .. notice.text } }"#);
     let rows = committed_for_actions(
-        r#"return { "mote.ui.codex", "./notifier.lua", "./actions.lua" }"#,
+        r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } }, "./notifier.lua", "./actions.lua" }"#,
         &[
             ("plugins/notifier.lua", notifier.as_str()),
             ("plugins/actions.lua", NOTE_ACTIONS),
@@ -2652,7 +2652,7 @@ async fn notifier_override_and_bundled_rows() {
     );
 
     let rows = committed_for_actions(
-        r#"return { "mote.ui.claude-code", "./actions.lua" }"#,
+        r#"return { { name = 'mote.ui.presets', opts = { preset = 'claude-code' } }, "./actions.lua" }"#,
         &[("plugins/actions.lua", NOTE_ACTIONS)],
         &["note"],
     )
@@ -2778,7 +2778,10 @@ async fn notice_replay_cost() {
     for (name, init) in [
         ("native", "return {}"),
         ("trivial notifier", r#"return { "./trivial.lua" }"#),
-        ("codex notifier", r#"return { "mote.ui.codex" }"#),
+        (
+            "codex notifier",
+            r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } } }"#,
+        ),
     ] {
         let fx = Fixture::new();
         fx.write("plugins/trivial.lua", trivial);

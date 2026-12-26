@@ -7,7 +7,7 @@
 --   * request_refresh("<status>", ms) asks for one footer redraw when the
 --     notice expires. The footer is otherwise cached and not redrawn per tick;
 --   * the footer reads ctx.now_ms to decide whether the notice is still live.
-local make_kit = require('mote.ui.kit')
+local make_kit = require('mote.ui.presets/kit.lua')
 
 local SHOW_MS = 4000
 

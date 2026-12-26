@@ -1,4 +1,4 @@
--- mote.ui.codex: the Codex CLI look, built from the public UI hooks only.
+-- codex: the Codex CLI look, built from the public UI hooks only.
 --
 -- Upstream reference: codex-rs/tui at the snapshot inspected for this
 -- preset (scratchpad upstream/codex-src). Sources for each detail:
@@ -11,7 +11,7 @@
 --   chatwidget snapshots         `› ` composer prompt
 -- Wording tagged "Mote" below is chosen here, not taken from upstream.
 -- Tool shapes come from src/frontend/tool_presentation/group_context.rs.
-local make_kit = require('mote.ui.kit')
+local make_kit = require('./kit.lua')
 
 local OUTPUT_ROWS = 5
 local DIFF_ROWS = 8
@@ -31,8 +31,7 @@ local VERBS = {
 ---@type table<string, string>
 local KIND_BY_NAME = { shell = "shell", read = "read", edit = "edit", write = "write", codemode = "codemode" }
 
-return {
-    setup = function()
+return function(mote, opts)
         local kit = make_kit(mote)
 
         ---@param call MoteToolGroupCall
@@ -381,5 +380,4 @@ return {
             end
             return { kit.line(kit.fit(spans, width)) }
         end)
-    end,
-}
+end

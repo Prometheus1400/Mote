@@ -8,6 +8,8 @@
 //! bytes never reach the terminal, that no residue of them shows as visible
 //! text, and that the ordinary text around them survives.
 
+#[path = "support/presets.rs"]
+mod presets;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -16,7 +18,7 @@ use serde_json::json;
 
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
+use mote::extensions::host::Loaded;
 use mote::terminal::frontend::native::render_tool_group;
 use mote::terminal::frontend::tool_presentation::{
     ToolChild, ToolKind, ToolPresentation, ToolState,
@@ -33,12 +35,7 @@ const THEMES: [&str; 3] = [
     "bundled.theme.terminal",
 ];
 /// No plugin, then each bundled preset.
-const PRESETS: [Option<&str>; 4] = [
-    None,
-    Some("mote.ui.quiet"),
-    Some("mote.ui.codex"),
-    Some("mote.ui.claude-code"),
-];
+const PRESETS: [Option<&str>; 4] = [None, Some("quiet"), Some("codex"), Some("claude-code")];
 
 struct Case {
     name: &'static str,
@@ -160,10 +157,10 @@ impl Write for SharedWriter {
 
 async fn load(owner: Option<&str>) -> Arc<Loaded> {
     let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.extend(owner);
+    wanted.extend(owner.map(|_| presets::OWNER));
     let specs = BundledSources::embedded_only().specs_for(&wanted);
     Arc::new(
-        host::load_with_home(None, specs, None)
+        presets::load(specs, owner)
             .await
             .expect("preset fixture load"),
     )
