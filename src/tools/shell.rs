@@ -23,12 +23,19 @@
 //! a spawned task (signalled through [`ShellProcess::reaped`]). Once a
 //! call ends, its gate is closed, so no detached drain task can deliver
 //! stale chunks into a later call.
+//!
+//! On Unix, cancellation, a `timeout_seconds` expiry and a drop also kill
+//! the command's descendants: processes found through parent links,
+//! including ones that moved to their own process group or session. A
+//! process that fully detached (double fork, re-parented to pid 1) cannot
+//! be found and may keep running.
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -48,6 +55,12 @@ pub type StreamSink = Arc<dyn Fn(String) + Send + Sync>;
 /// progress (see the module docs).
 pub const DEFAULT_OUTPUT_BUDGET: usize = 32 * 1024;
 const READ_CHUNK: usize = 8 * 1024;
+/// How long a timed-out command's output readers may take to finish
+/// once its processes are killed.
+const READER_GRACE: Duration = Duration::from_secs(1);
+/// Bound on the rounds that search for newly forked descendants.
+#[cfg(unix)]
+const MAX_TREE_ROUNDS: usize = 16;
 
 pub fn shell_schema() -> Value {
     json!({
@@ -56,6 +69,11 @@ pub fn shell_schema() -> Value {
             "command": {
                 "type": "string",
                 "description": "Shell command to run in the workspace root."
+            },
+            "timeout_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Stop the command after this many whole seconds and report it failed, with the output so far. There is no time limit by default: omit this to let the command run until it exits or the turn is cancelled."
             }
         },
         "required": ["command"],
@@ -84,12 +102,16 @@ pub async fn run(
         }
         Err(message) => return failed(&call.id, message),
     };
+    let timeout = args
+        .get("timeout_seconds")
+        .and_then(Value::as_u64)
+        .map(Duration::from_secs);
     // A token cancelled before dispatch must not spawn any side effect.
     if cancel.is_cancelled() {
         return cancelled(&call.id);
     }
     match spawn(root, &command, DEFAULT_OUTPUT_BUDGET, sink) {
-        Ok(process) => execute(process, &call.id, cancel).await,
+        Ok(process) => execute(process, &call.id, cancel, timeout).await,
         Err(message) => failed(&call.id, message),
     }
 }
@@ -142,8 +164,12 @@ fn floor_char_boundary(text: &str, mut end: usize) -> usize {
 /// A spawned shell process: the owned child plus its two drain tasks.
 pub(crate) struct ShellProcess {
     child: OwnedChild,
-    stdout: JoinHandle<HeadTailBuffer>,
-    stderr: JoinHandle<HeadTailBuffer>,
+    stdout: JoinHandle<()>,
+    stderr: JoinHandle<()>,
+    /// Retained output, shared with the drain tasks so that it can still
+    /// be read after they are aborted.
+    stdout_text: Arc<Mutex<HeadTailBuffer>>,
+    stderr_text: Arc<Mutex<HeadTailBuffer>>,
     gate: Arc<StreamGate>,
 }
 
@@ -184,9 +210,13 @@ pub(crate) fn spawn(
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let gate = Arc::new(StreamGate::new(sink, budget));
+    let stdout_text = Arc::new(Mutex::new(HeadTailBuffer::new(budget)));
+    let stderr_text = Arc::new(Mutex::new(HeadTailBuffer::new(budget)));
     Ok(ShellProcess {
-        stdout: spawn_reader(stdout, Arc::clone(&gate), budget),
-        stderr: spawn_reader(stderr, Arc::clone(&gate), budget),
+        stdout: spawn_reader(stdout, Arc::clone(&gate), Arc::clone(&stdout_text)),
+        stderr: spawn_reader(stderr, Arc::clone(&gate), Arc::clone(&stderr_text)),
+        stdout_text,
+        stderr_text,
         gate,
         child: OwnedChild::new(child),
     })
@@ -206,14 +236,22 @@ fn shell_command(command: &str) -> Command {
     cmd
 }
 
-/// Run a spawned process to completion (or cancellation) and build the
-/// outcome. Dropping the returned future kills and reaps the process
+/// Run a spawned process to completion, cancellation or timeout and build
+/// the outcome. Dropping the returned future kills and reaps the process
 /// group via [`OwnedChild`]'s `Drop` and stops the drain tasks.
+///
+/// A timeout stops the command exactly as a cancel does, but keeps the
+/// output produced so far. It bounds the whole call: after the leader
+/// exits, a background job that still holds a pipe is cut off at the
+/// same deadline (its output is then lost, as on cancel).
 pub(crate) async fn execute(
     mut process: ShellProcess,
     call_id: &str,
     cancel: &CancelToken,
+    timeout: Option<Duration>,
 ) -> Outcome {
+    // A limit too large to add to the clock means no deadline.
+    let deadline = timeout.and_then(|limit| tokio::time::Instant::now().checked_add(limit));
     let status = tokio::select! {
         biased;
         _ = cancel.cancelled() => {
@@ -225,6 +263,16 @@ pub(crate) async fn execute(
             }
             stop_readers(&mut process).await;
             return cancelled(call_id);
+        }
+        _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
+            if deadline.is_some() =>
+        {
+            process.child.kill_group();
+            if reap(&mut process.child).await.is_ok() {
+                process.child.disarm();
+            }
+            let output = finish_readers(&mut process).await;
+            return timed_out(call_id, timeout.unwrap_or_default(), output);
         }
         waited = reap(&mut process.child) => match waited {
             Ok(status) => status,
@@ -246,6 +294,10 @@ pub(crate) async fn execute(
     // completed handle); the readers are aborted via their abort
     // handles rather than by re-polling the JoinHandles directly.
     let gate = Arc::clone(&process.gate);
+    let texts = (
+        Arc::clone(&process.stdout_text),
+        Arc::clone(&process.stderr_text),
+    );
     let stdout_abort = process.stdout.abort_handle();
     let stderr_abort = process.stderr.abort_handle();
     let mut joined = Box::pin(async { tokio::join!(&mut process.stdout, &mut process.stderr) });
@@ -258,13 +310,21 @@ pub(crate) async fn execute(
             let _ = (&mut joined).await;
             return cancelled(call_id);
         }
+        _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
+            if deadline.is_some() =>
+        {
+            gate.close();
+            stdout_abort.abort();
+            stderr_abort.abort();
+            let _ = (&mut joined).await;
+            return timed_out(call_id, timeout.unwrap_or_default(), output_so_far(&texts.0, &texts.1));
+        }
         result = &mut joined => result,
     };
-    let (stdout, stderr) = match (stdout, stderr) {
-        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
-        _ => return failed(call_id, "shell output task failed".to_string()),
-    };
-    render(call_id, &status, stdout, stderr)
+    if stdout.is_err() || stderr.is_err() {
+        return failed(call_id, "shell output task failed".to_string());
+    }
+    render(call_id, &status, output_so_far(&texts.0, &texts.1))
 }
 
 /// Close the gate, abort the drain tasks, and await their termination,
@@ -277,9 +337,42 @@ async fn stop_readers(process: &mut ShellProcess) {
     let _ = (&mut process.stderr).await;
 }
 
+/// After a timeout kill the drain tasks end once every pipe holder is
+/// dead. Wait a bounded time for them; if something still holds a pipe,
+/// abort them and keep what they retained.
+async fn finish_readers(process: &mut ShellProcess) -> String {
+    let gate = Arc::clone(&process.gate);
+    let texts = (
+        Arc::clone(&process.stdout_text),
+        Arc::clone(&process.stderr_text),
+    );
+    let stdout_abort = process.stdout.abort_handle();
+    let stderr_abort = process.stderr.abort_handle();
+    let mut joined = Box::pin(async { tokio::join!(&mut process.stdout, &mut process.stderr) });
+    if tokio::time::timeout(READER_GRACE, &mut joined)
+        .await
+        .is_err()
+    {
+        gate.close();
+        stdout_abort.abort();
+        stderr_abort.abort();
+        let _ = (&mut joined).await;
+    }
+    output_so_far(&texts.0, &texts.1)
+}
+
+/// What the drains have retained so far, as text. Readable after the
+/// drains are aborted, so a detached process holding a pipe cannot take
+/// the output with it.
+fn output_so_far(stdout: &Mutex<HeadTailBuffer>, stderr: &Mutex<HeadTailBuffer>) -> String {
+    let stdout = stdout.lock().unwrap();
+    let stderr = stderr.lock().unwrap();
+    render_output(&stdout, &stderr)
+}
+
 async fn reap(child: &mut OwnedChild) -> std::io::Result<std::process::ExitStatus> {
     match child.child.as_mut() {
-        Some(inner) => inner.wait().await,
+        Some(inner) => inner.wait().await.inspect(|_| child.exited = true),
         None => Err(std::io::Error::other("shell process already reaped")),
     }
 }
@@ -290,6 +383,9 @@ struct OwnedChild {
     child: Option<Child>,
     #[cfg(unix)]
     pgid: Option<i32>,
+    /// The leader has been waited on, so its pid may be reused and it
+    /// no longer anchors the descendant search.
+    exited: bool,
     reaped: Arc<Notify>,
     armed: bool,
 }
@@ -304,6 +400,7 @@ impl OwnedChild {
             child: Some(child),
             #[cfg(unix)]
             pgid,
+            exited: false,
             reaped: Arc::new(Notify::new()),
             armed: true,
         }
@@ -312,11 +409,14 @@ impl OwnedChild {
     fn kill_group(&mut self) {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
-            // SAFETY: pgid is our spawned leader's pid (a group of its
-            // own via process_group(0)); signalling a numeric pid is
-            // safe, and ESRCH (group already gone) is ignored.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
+            if self.exited {
+                // SAFETY: the group id is a numeric pid; ESRCH (group
+                // already gone) is ignored.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            } else {
+                kill_tree(pgid);
             }
         }
         #[cfg(not(unix))]
@@ -360,13 +460,203 @@ impl Drop for OwnedChild {
     }
 }
 
-fn spawn_reader<R>(reader: R, gate: Arc<StreamGate>, budget: usize) -> JoinHandle<HeadTailBuffer>
+/// Stop and kill a shell command's processes: every descendant of the
+/// leader `pgid`, including members that moved to their own process
+/// group or session, plus the group itself. Runs while the leader is
+/// unreaped, because descendants are found through parent links and
+/// orphans are re-parented to pid 1 as soon as their parent dies.
+///
+/// The group is stopped first, leader included, so none of its members
+/// can fork during the search. Each round then stops the processes it
+/// found before searching again. A process only forks while running, so
+/// once a search finds nothing new, every process that could have a child
+/// is stopped and that search saw all of its children. The rounds are
+/// bounded. Every signal is sent only after the target's start time
+/// matches the one seen during the search, so a reused pid is never
+/// signalled. A process that fully detaches (double fork, parent pid 1)
+/// is not found.
+#[cfg(unix)]
+fn kill_tree(pgid: i32) {
+    let me = std::process::id() as i32;
+    let Some(root) = proc_info(pgid) else {
+        // SAFETY: numeric pid; ESRCH (already gone) is ignored.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+        return;
+    };
+    // SAFETY: numeric group id; ESRCH (already gone) is ignored.
+    unsafe {
+        libc::kill(-pgid, libc::SIGSTOP);
+    }
+    let mut known = vec![ProcId {
+        pid: pgid,
+        started: root.started,
+    }];
+    for _ in 0..MAX_TREE_ROUNDS {
+        let mut found = Vec::new();
+        for pid in list_pids() {
+            if pid <= 1 || pid == me || known.iter().any(|proc| proc.pid == pid) {
+                continue;
+            }
+            let Some(info) = proc_info(pid) else {
+                continue;
+            };
+            if known.iter().any(|proc| proc.pid == info.ppid) {
+                found.push(ProcId {
+                    pid,
+                    started: info.started,
+                });
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for proc in &found {
+            signal_if_same(*proc, libc::SIGSTOP);
+        }
+        known.extend(found);
+    }
+    // SAFETY: numeric pid; ESRCH (already gone) is ignored.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    for proc in &known {
+        signal_if_same(*proc, libc::SIGKILL);
+    }
+}
+
+/// A process identified by pid and start time, so a reused pid does not
+/// match.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct ProcId {
+    pid: i32,
+    started: u64,
+}
+
+#[cfg(unix)]
+struct ProcInfo {
+    ppid: i32,
+    started: u64,
+}
+
+#[cfg(unix)]
+fn signal_if_same(proc: ProcId, signal: libc::c_int) {
+    if proc.pid <= 1 || proc.pid == std::process::id() as i32 {
+        return;
+    }
+    if proc_info(proc.pid).is_some_and(|info| info.started == proc.started) {
+        // SAFETY: the pid was just confirmed as the same process.
+        unsafe {
+            libc::kill(proc.pid, signal);
+        }
+    }
+}
+
+/// Pids of all processes now, without `ps`.
+#[cfg(target_os = "linux")]
+fn list_pids() -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// Parent pid and start time from `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn proc_info(pid: i32) -> Option<ProcInfo> {
+    parse_proc_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Parses one `/proc/<pid>/stat` line. The command name sits in
+/// parentheses and may contain spaces, `)`, and bytes that are not UTF-8
+/// (the kernel keeps 15 bytes, which can cut a character). So the fields
+/// are read as bytes, after the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat(stat: &[u8]) -> Option<ProcInfo> {
+    let close = stat.iter().rposition(|byte| *byte == b')')?;
+    // After the name: field 3 (state) is first, so ppid (field 4) is
+    // index 1 and starttime (field 22) is index 19.
+    let fields: Vec<&[u8]> = stat[close + 1..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty())
+        .collect();
+    let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
+    Some(ProcInfo {
+        ppid: i32::try_from(number(fields.get(1)?)?).ok()?,
+        started: number(fields.get(19)?)?,
+    })
+}
+
+/// Pids of all processes now, from libproc.
+#[cfg(target_os = "macos")]
+fn list_pids() -> Vec<i32> {
+    // SAFETY: a null buffer with size 0 only queries the count.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let mut pids = vec![0i32; count as usize + 64];
+    let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+    // SAFETY: the buffer is valid for `bytes` bytes.
+    let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate((filled.max(0) as usize).min(pids.len()));
+    pids
+}
+
+/// Parent pid and start time from libproc's BSD info.
+#[cfg(target_os = "macos")]
+fn proc_info(pid: i32) -> Option<ProcInfo> {
+    // SAFETY: plain C struct, fully overwritten by proc_pidinfo on success.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is valid for `size` bytes.
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (filled == size).then(|| ProcInfo {
+        ppid: info.pbi_ppid as i32,
+        started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    })
+}
+
+/// Other Unix systems: no descendant search, only the process group.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn list_pids() -> Vec<i32> {
+    Vec::new()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn proc_info(_pid: i32) -> Option<ProcInfo> {
+    None
+}
+
+fn timed_out(call_id: &str, limit: Duration, output: String) -> Outcome {
+    failed(
+        call_id,
+        format!("{output}timed out after {} s", limit.as_secs()),
+    )
+}
+
+fn spawn_reader<R>(
+    reader: R,
+    gate: Arc<StreamGate>,
+    retained: Arc<Mutex<HeadTailBuffer>>,
+) -> JoinHandle<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut reader = reader;
-        let mut retained = HeadTailBuffer::new(budget);
         let mut decoder = Utf8Decoder::default();
         let mut sent = 0usize;
         let mut chunk = [0u8; READ_CHUNK];
@@ -375,7 +665,7 @@ where
                 Ok(0) => break,
                 Ok(n) => {
                     let bytes = &chunk[..n];
-                    retained.push(bytes);
+                    retained.lock().unwrap().push(bytes);
                     let text = decoder.push(bytes);
                     if !text.is_empty() {
                         gate.send(&mut sent, text);
@@ -388,17 +678,27 @@ where
         if !rest.is_empty() {
             gate.send(&mut sent, rest);
         }
-        retained
     })
 }
 
-fn render(
-    call_id: &str,
-    status: &std::process::ExitStatus,
-    stdout: HeadTailBuffer,
-    stderr: HeadTailBuffer,
-) -> Outcome {
+fn render(call_id: &str, status: &std::process::ExitStatus, mut content: String) -> Outcome {
     let status_text = exit_status_text(status);
+    content.push_str(&format!("exit status: {status_text}"));
+    Outcome {
+        children: Vec::new(),
+        id: call_id.to_string(),
+        status: if status.code() == Some(0) {
+            Status::Succeeded
+        } else {
+            Status::Failed
+        },
+        content,
+    }
+}
+
+/// Both streams as text: stdout, then a `[stderr]` section. Non-empty
+/// output ends with a newline.
+fn render_output(stdout: &HeadTailBuffer, stderr: &HeadTailBuffer) -> String {
     let mut content = stdout.render();
     let stderr_text = stderr.render();
     if !stderr_text.is_empty() {
@@ -414,17 +714,7 @@ fn render(
     if !content.is_empty() && !content.ends_with('\n') {
         content.push('\n');
     }
-    content.push_str(&format!("exit status: {status_text}"));
-    Outcome {
-        children: Vec::new(),
-        id: call_id.to_string(),
-        status: if status.code() == Some(0) {
-            Status::Succeeded
-        } else {
-            Status::Failed
-        },
-        content,
-    }
+    content
 }
 
 fn exit_status_text(status: &std::process::ExitStatus) -> String {
@@ -600,7 +890,7 @@ mod tests {
     async fn run_command(root: &Path, command: &str) -> Outcome {
         let (sink, _chunks) = collect_sink();
         let process = spawn(root, command, DEFAULT_OUTPUT_BUDGET, Some(sink)).unwrap();
-        execute(process, "s1", &CancelToken::new()).await
+        execute(process, "s1", &CancelToken::new(), None).await
     }
 
     async fn await_pid(chunks: &Arc<std::sync::Mutex<Vec<String>>>, notify: &Arc<Notify>) -> i32 {
@@ -755,9 +1045,10 @@ mod tests {
             Some(sink),
         )
         .unwrap();
-        let outcome = tokio::time::timeout(DEADLOCK, execute(process, "s1", &CancelToken::new()))
-            .await
-            .expect("deadlock draining both streams");
+        let outcome =
+            tokio::time::timeout(DEADLOCK, execute(process, "s1", &CancelToken::new(), None))
+                .await
+                .expect("deadlock draining both streams");
         assert_eq!(outcome.status, Status::Succeeded);
         // Both pipes fully drained (no deadlock at 200 KB), but the
         // streamed progress stops at the per-stream budget: a flood
@@ -807,9 +1098,10 @@ mod tests {
             Some(sink),
         )
         .unwrap();
-        let outcome = tokio::time::timeout(DEADLOCK, execute(process, "s1", &CancelToken::new()))
-            .await
-            .expect("call must not wait for the background job");
+        let outcome =
+            tokio::time::timeout(DEADLOCK, execute(process, "s1", &CancelToken::new(), None))
+                .await
+                .expect("call must not wait for the background job");
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
         assert_grandchild_dead(await_pid(&chunks, &signalled).await).await;
     }
@@ -827,7 +1119,7 @@ mod tests {
             Some(sink),
         )
         .unwrap();
-        let outcome = execute(process, "s1", &CancelToken::new()).await;
+        let outcome = execute(process, "s1", &CancelToken::new(), None).await;
         assert_eq!(outcome.status, Status::Succeeded);
         assert!(
             outcome.content.contains("[truncated 88 bytes]"),
@@ -861,7 +1153,7 @@ mod tests {
 
         let cancel = CancelToken::new();
         cancel.cancel();
-        let outcome = execute(process, "s1", &cancel).await;
+        let outcome = execute(process, "s1", &cancel, None).await;
         assert_eq!(outcome.status, Status::Cancelled);
         assert_eq!(outcome.content, "cancelled");
         tokio::time::timeout(DEADLOCK, reaped.notified())
@@ -891,7 +1183,7 @@ mod tests {
         let pid = await_pid(&chunks, &signalled).await;
 
         let cancel = CancelToken::new();
-        let future = Box::pin(execute(process, "s1", &cancel));
+        let future = Box::pin(execute(process, "s1", &cancel, None));
         drop(future);
         tokio::time::timeout(DEADLOCK, reaped.notified())
             .await
@@ -975,5 +1267,315 @@ mod tests {
                 .await;
             assert_eq!(outcome.status, Status::Failed, "{id}");
         }
+    }
+
+    #[test]
+    fn timeout_is_an_optional_whole_number_of_seconds_and_says_so() {
+        let schema = shell_schema();
+        let property = &schema["properties"]["timeout_seconds"];
+        assert_eq!(property["type"], "integer");
+        assert_eq!(property["minimum"], 1);
+        assert!(
+            property["description"]
+                .as_str()
+                .is_some_and(|text| text.contains("no time limit by default")),
+            "{property}"
+        );
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "timeout_seconds")
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_timeouts_fail_without_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        for (id, timeout) in [
+            ("zero", json!(0)),
+            ("fraction", json!(1.5)),
+            ("text", json!("30")),
+            ("negative", json!(-3)),
+            ("whole-float", json!(30.0)),
+        ] {
+            let outcome = tools
+                .run(Call {
+                    id: id.to_string(),
+                    name: "shell".to_string(),
+                    args: json!({"command": "touch ran.txt", "timeout_seconds": timeout})
+                        .to_string(),
+                })
+                .await;
+            assert_eq!(outcome.status, Status::Failed, "{id}: {}", outcome.content);
+            assert!(
+                outcome.content.contains("timeout_seconds"),
+                "{id}: {}",
+                outcome.content
+            );
+        }
+        assert!(!dir.path().join("ran.txt").exists());
+    }
+
+    /// Runs `command` as a shell call in `dir`, cancels it once `pids_path`
+    /// holds `count` pids, and returns the outcome with those pids.
+    #[cfg(unix)]
+    async fn cancel_once_pids_are_written(
+        dir: &Path,
+        command: &str,
+        pids_path: &Path,
+        count: usize,
+    ) -> (Outcome, Vec<i32>) {
+        let tools = NativeTools::new(dir.to_path_buf());
+        let cancel = CancelToken::new();
+        let call = Call {
+            id: "s1".to_string(),
+            name: "shell".to_string(),
+            args: json!({"command": command}).to_string(),
+        };
+        let ctx = ToolContext {
+            scope: crate::contracts::ToolScope::OutsideCodeMode,
+            call_id: "s1".to_string(),
+            generation: 0,
+            cancel: cancel.clone(),
+            parent: None,
+        };
+        let running = tokio::spawn(async move { tools.run_ctx(call, ctx).await });
+        let pids = wait_for_pids(pids_path, count).await;
+        cancel.cancel();
+        let outcome = tokio::time::timeout(DEADLOCK, running)
+            .await
+            .expect("deadlock waiting for cancelled shell call")
+            .unwrap();
+        (outcome, pids)
+    }
+
+    /// Waits until `path` holds `count` whitespace-separated pids.
+    #[cfg(unix)]
+    async fn wait_for_pids(path: &Path, count: usize) -> Vec<i32> {
+        tokio::time::timeout(DEADLOCK, async {
+            loop {
+                let pids: Vec<i32> = std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(|pid| pid.parse().ok())
+                    .collect();
+                if pids.len() >= count {
+                    return pids;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deadlock waiting for the command to start its processes")
+    }
+
+    /// A background job in the command's group is stopped even when the
+    /// shell ignores SIGTERM.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_background_child_when_the_leader_ignores_sigterm() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids_path = dir.path().join("pids");
+        let command = "trap '' TERM; sleep 100 & echo $! >> pids; wait";
+        let (outcome, pids) =
+            cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
+        assert_eq!(outcome.status, Status::Cancelled);
+        for pid in pids {
+            assert_grandchild_dead(pid).await;
+        }
+    }
+
+    /// A child that calls setpgid moves out of the command's group; cancel
+    /// must still stop it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_descendant_in_its_own_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids_path = dir.path().join("pids");
+        let command = r#"perl -MPOSIX -e 'setpgid(0, 0); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100"' & wait"#;
+        let (outcome, pids) =
+            cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
+        assert_eq!(outcome.status, Status::Cancelled);
+        for pid in pids {
+            assert_grandchild_dead(pid).await;
+        }
+    }
+
+    /// A child that calls setsid leaves the command's session; cancel must
+    /// still stop it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_descendant_in_a_new_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids_path = dir.path().join("pids");
+        let command = r#"perl -MPOSIX -e 'setsid(); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100"' & wait"#;
+        let (outcome, pids) =
+            cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
+        assert_eq!(outcome.status, Status::Cancelled);
+        for pid in pids {
+            assert_grandchild_dead(pid).await;
+        }
+    }
+
+    /// A detached child that forks its own detached child: both must be
+    /// found, since the second is only reachable through the first.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_detached_descendants_of_a_detached_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids_path = dir.path().join("pids");
+        let command = r#"perl -MPOSIX -e 'setsid(); my $c = fork(); if ($c == 0) { setsid(); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100" } open my $f, ">>", "pids"; print $f "$$\n"; close $f; sleep 100' & wait"#;
+        let (outcome, pids) =
+            cancel_once_pids_are_written(dir.path(), command, &pids_path, 2).await;
+        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(pids.len(), 2);
+        for pid in pids {
+            assert_grandchild_dead(pid).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_stops_the_command_and_keeps_its_output_so_far() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = "sleep 100 & echo $! > pid; printf partial; wait";
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        let outcome = tokio::time::timeout(
+            DEADLOCK,
+            tools.run(Call {
+                id: "t1".to_string(),
+                name: "shell".to_string(),
+                args: json!({"command": command, "timeout_seconds": 1}).to_string(),
+            }),
+        )
+        .await
+        .expect("deadlock waiting for the timed-out command");
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(outcome.content, "partial\ntimed out after 1 s");
+        let pid = wait_for_pids(&dir.path().join("pid"), 1).await[0];
+        assert_grandchild_dead(pid).await;
+    }
+
+    /// A timeout stops descendants that left the command's session, the
+    /// same as a cancel does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_descendant_in_a_new_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = r#"perl -MPOSIX -e 'setsid(); open my $f, ">>", "pid"; print $f "$$\n"; close $f; exec "sleep", "100"' & wait"#;
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        let outcome = tokio::time::timeout(
+            DEADLOCK,
+            tools.run(Call {
+                id: "t2".to_string(),
+                name: "shell".to_string(),
+                args: json!({"command": command, "timeout_seconds": 1}).to_string(),
+            }),
+        )
+        .await
+        .expect("deadlock waiting for the timed-out command");
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(outcome.content, "timed out after 1 s");
+        let pid = wait_for_pids(&dir.path().join("pid"), 1).await[0];
+        assert_grandchild_dead(pid).await;
+    }
+
+    /// The Linux stat parser reads fields after the last `)`, so a command
+    /// name with spaces, `)` or bytes that are not UTF-8 still parses.
+    #[test]
+    fn proc_stat_parses_plain_spaced_and_non_utf8_names() {
+        let fields = "S 100 123 123 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 987654";
+        let mut non_utf8 = b"42 (sl\xffp) ".to_vec();
+        non_utf8.extend_from_slice(fields.as_bytes());
+        for stat in [
+            format!("42 (sleep) {fields}").into_bytes(),
+            format!("42 (my ) job) {fields}").into_bytes(),
+            non_utf8,
+        ] {
+            let info = parse_proc_stat(&stat).expect("stat line parses");
+            assert_eq!((info.ppid, info.started), (100, 987654));
+        }
+        assert!(parse_proc_stat(b"42 (sleep) S").is_none());
+    }
+
+    /// A limit too large to add to the clock means no deadline: the command
+    /// runs to its end instead of panicking.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn huge_timeout_is_no_deadline_instead_of_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        // i64::MAX passes validation and overflows the clock; u64::MAX is the
+        // largest value a whole number can take.
+        for (id, limit) in [
+            ("h1", "9223372036854775807"),
+            ("h2", "18446744073709551615"),
+        ] {
+            let outcome = tools
+                .run(Call {
+                    id: id.to_string(),
+                    name: "shell".to_string(),
+                    args: format!(r#"{{"command":"printf ok","timeout_seconds":{limit}}}"#),
+                })
+                .await;
+            assert_eq!(
+                outcome.status,
+                Status::Succeeded,
+                "{limit}: {}",
+                outcome.content
+            );
+            assert_eq!(outcome.content, "ok\nexit status: 0");
+        }
+    }
+
+    /// Stops the detached process a test started, on drop, even when the
+    /// test fails. The process writes its pid to `path`.
+    #[cfg(unix)]
+    struct StopDetachedChild(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for StopDetachedChild {
+        fn drop(&mut self) {
+            if let Some(pid) = std::fs::read_to_string(&self.0)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok())
+            {
+                // SAFETY: the pid was written by this test's own child.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    /// The command prints, starts a child that detaches fully (double fork,
+    /// new session) and keeps stdout open, then exits. The timeout must
+    /// still return what was printed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_keeps_output_when_a_detached_child_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("pid");
+        let _stop = StopDetachedChild(pid_path.clone());
+        // The command exits only once the child has left its group: until
+        // then the cleanup after a normal exit would kill the child too.
+        let command = r#"printf partial; perl -MPOSIX -e 'pipe(R, W); if (fork() == 0) { close R; setsid(); open my $f, ">", "pid"; print $f "$$\n"; close $f; close W; exec "sleep", "100" } close W; <R>; exit 0'"#;
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        let outcome = tokio::time::timeout(
+            DEADLOCK,
+            tools.run(Call {
+                id: "t3".to_string(),
+                name: "shell".to_string(),
+                args: json!({"command": command, "timeout_seconds": 1}).to_string(),
+            }),
+        )
+        .await
+        .expect("deadlock waiting for the timed-out command");
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(outcome.content, "partial\ntimed out after 1 s");
+        wait_for_pids(&pid_path, 1).await;
     }
 }

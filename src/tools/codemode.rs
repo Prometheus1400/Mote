@@ -53,7 +53,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rquickjs::function::Opt;
-use rquickjs::{CatchResultExt, Ctx, Function, Object, Promise, Type, Value as JsValue};
+use rquickjs::{
+    CatchResultExt, CaughtError, Ctx, Function, Object, Promise, Type, Value as JsValue,
+};
 use serde_json::{Value, json};
 
 use crate::contracts::{
@@ -62,6 +64,9 @@ use crate::contracts::{
 };
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
+
+/// Heap cap for each script runtime.
+const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 
 pub fn schema() -> Value {
     json!({
@@ -202,7 +207,21 @@ struct Completion {
 enum ScriptOutcome {
     Done(Option<String>),
     Failed(String),
+    /// The engine's own out-of-memory error (see `is_engine_out_of_memory`).
+    OutOfMemory,
     Cancelled,
+}
+
+/// Whether a caught script error is the engine's own out-of-memory error:
+/// an `InternalError` whose message is exactly `out of memory`. The engine
+/// raises it on allocation failure. A script's own error text, including
+/// `cc: out of memory` from a compiler or tool, does not match.
+fn is_engine_out_of_memory(caught: &CaughtError<'_>) -> bool {
+    let CaughtError::Exception(exception) = caught else {
+        return false;
+    };
+    exception.message().as_deref() == Some("out of memory")
+        && exception.get::<_, String>("name").ok().as_deref() == Some("InternalError")
 }
 
 /// Sets the call's stop token on drop. Owned by the engine future,
@@ -275,6 +294,9 @@ async fn run_script(
             }
             Ok(parts.join("\n"))
         }
+        ScriptOutcome::OutOfMemory => Err(Fault::Invalid(
+            "script ran out of memory (the limit is 256 MiB)".to_string(),
+        )),
         ScriptOutcome::Failed(message) => {
             Err(Fault::Invalid(format!("script error: {}", message.trim())))
         }
@@ -390,6 +412,9 @@ async fn run_on_blocking_thread(
             })))
             .await;
     }
+    // A script that exhausts its heap gets an `out of memory`
+    // exception; the process and later calls are unaffected.
+    runtime.set_memory_limit(MEMORY_LIMIT_BYTES).await;
     let context = match rquickjs::AsyncContext::full(&runtime).await {
         Ok(context) => context,
         Err(err) => return fail(format!("code mode context unavailable: {err}")),
@@ -480,6 +505,8 @@ async fn run_on_blocking_thread(
                     resolvers.lock().unwrap().clear();
                     return if cancel_token.is_cancelled() || stop_token_root.is_cancelled() {
                         ScriptOutcome::Cancelled
+                    } else if is_engine_out_of_memory(&caught) {
+                        ScriptOutcome::OutOfMemory
                     } else {
                         ScriptOutcome::Failed(caught.to_string())
                     };
@@ -495,6 +522,8 @@ async fn run_on_blocking_thread(
                             Err(caught) => {
                                 if cancel_token.is_cancelled() || stop_token_root.is_cancelled() {
                                     ScriptOutcome::Cancelled
+                                } else if is_engine_out_of_memory(&caught) {
+                                    ScriptOutcome::OutOfMemory
                                 } else {
                                     ScriptOutcome::Failed(caught.to_string())
                                 }
@@ -1308,6 +1337,54 @@ mod tests {
         assert_eq!(dispatched.lock().unwrap().len(), 1);
     }
 
+    /// A child shell call takes `timeout_seconds` through the same schema
+    /// as a direct call.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn code_mode_shell_child_accepts_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools: Arc<dyn Tools> = Arc::new(CheckedTools::new(
+            Arc::new(crate::tools::NativeTools::new(dir.path().to_path_buf())) as Arc<dyn Tools>,
+            None,
+            vec![],
+            vec![],
+            vec![],
+        ));
+        let outcome = run_codemode(
+            tools,
+            CancelToken::new(),
+            "const r = await tools.shell({command: 'printf hi', timeout_seconds: 5}); \
+             return r.status + ':' + r.content;",
+        )
+        .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(outcome.content, "succeeded:hi\nexit status: 0");
+    }
+
+    /// A script's own "out of memory" text is its error, not the engine's
+    /// heap limit.
+    #[tokio::test]
+    async fn script_error_text_that_mentions_out_of_memory_is_not_the_heap_limit() {
+        let (tools, _dispatched) = fake_tools(immediate_handler());
+        let outcome = run_codemode(
+            tools,
+            CancelToken::new(),
+            "throw new Error('cc: out of memory');",
+        )
+        .await;
+        assert_eq!(outcome.status, Status::Failed, "{}", outcome.content);
+        assert!(
+            !outcome.content.contains("ran out of memory"),
+            "{}",
+            outcome.content
+        );
+        assert!(
+            outcome.content.contains("cc: out of memory"),
+            "{}",
+            outcome.content
+        );
+    }
+
     #[tokio::test]
     async fn malformed_script_fails_without_panicking() {
         let (tools, _dispatched) = fake_tools(immediate_handler());
@@ -1322,5 +1399,67 @@ mod tests {
         let outcome = run_codemode(tools, CancelToken::new(), "return 'still works';").await;
         assert_eq!(outcome.status, Status::Succeeded);
         assert_eq!(outcome.content, "still works");
+    }
+
+    /// Peak resident set size of this process, in bytes.
+    fn peak_rss_bytes() -> u64 {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        let max = usage.ru_maxrss as u64;
+        // macOS reports bytes; Linux reports kilobytes.
+        if cfg!(target_os = "macos") {
+            max
+        } else {
+            max * 1024
+        }
+    }
+
+    /// Aborts this test process if its peak resident set passes 1 GiB,
+    /// so a missing memory cap cannot exhaust the machine. Stops when
+    /// dropped at the end of the test.
+    struct MemoryWatchdog(Arc<AtomicBool>);
+
+    impl MemoryWatchdog {
+        fn start() -> MemoryWatchdog {
+            let done = Arc::new(AtomicBool::new(false));
+            let stop = Arc::clone(&done);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if peak_rss_bytes() > (1 << 30) {
+                        eprintln!("memory watchdog: peak RSS above 1 GiB, aborting");
+                        std::process::abort();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            MemoryWatchdog(done)
+        }
+    }
+
+    impl Drop for MemoryWatchdog {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn script_that_exhausts_memory_fails_and_the_next_call_works() {
+        let _watchdog = MemoryWatchdog::start();
+        let (tools, _dispatched) = fake_tools(immediate_handler());
+        let outcome = run_codemode(
+            Arc::clone(&tools),
+            CancelToken::new(),
+            "const kept = []; for (;;) { kept.push(new Array(1000).fill(1)); }",
+        )
+        .await;
+        assert_eq!(outcome.status, Status::Failed, "{}", outcome.content);
+        assert!(
+            outcome.content.contains("ran out of memory"),
+            "content: {}",
+            outcome.content
+        );
+        let next = run_codemode(tools, CancelToken::new(), "return 'still works';").await;
+        assert_eq!(next.status, Status::Succeeded);
+        assert_eq!(next.content, "still works");
     }
 }
