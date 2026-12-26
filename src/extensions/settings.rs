@@ -305,6 +305,10 @@ mod tests {
             let key = format!("{writer}-{index}");
             update(root, "shared", &key, Some(json!(index))).unwrap();
             update(root, "shared", "contended", Some(json!(writer))).unwrap();
+            // Longer than the lock's retry interval, so the other writer gets
+            // a turn. Without it, one writer can hold the lock back to back
+            // and, on a slow disk, the other one times out.
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -319,14 +323,21 @@ mod tests {
     #[test]
     fn two_processes_keep_every_key() {
         let root = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "extensions::settings::tests::child_writer"])
             .env(CHILD_ROOT, root.path())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         write_many(root.path(), "parent");
-        assert!(child.wait().unwrap().success());
+        let child = child.wait_with_output().unwrap();
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
         let values = read(root.path(), "shared").unwrap();
         assert_eq!(values.len(), WRITES * 2 + 1, "{values:?}");
         assert!(["parent", "child"].contains(&values["contended"].as_str().unwrap()));
