@@ -752,6 +752,8 @@ impl GatedModel {
             .lock()
             .unwrap()
             .push_back(GatedScript::Ready(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: text.to_string(),
@@ -762,6 +764,8 @@ impl GatedModel {
     fn gated_reply(&self, gate: Arc<Gate>, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(GatedScript::Gated(
             Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: text.to_string(),
@@ -1256,6 +1260,7 @@ fn snapshot(session: &str, through: u64) -> Snapshot {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     }
 }
 

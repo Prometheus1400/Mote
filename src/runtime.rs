@@ -67,6 +67,8 @@ pub struct HostServices {
     pub appender: Option<Arc<dyn crate::contracts::Appender>>,
     pub tools: Option<Arc<dyn Tools>>,
     pub direct_model: Option<Arc<dyn DirectModel>>,
+    /// Session- and generation-scoped effort controls (`mote.effort`).
+    pub effort: Option<Arc<dyn crate::contracts::EffortControl>>,
     pub estimator: Arc<dyn TokenEstimator>,
     pub store_io: Option<Arc<dyn ByteStore>>,
     /// Tool-routing context for nested calls made from inside a callback
@@ -89,6 +91,7 @@ impl HostServices {
             appender: None,
             tools: None,
             direct_model: None,
+            effort: None,
             estimator,
             store_io: None,
             tool_context: None,
@@ -366,7 +369,20 @@ impl DirectModel for InjectedDirectModel {
                 model: model_name,
                 connection,
             } = resolver.resolve(req.model.as_deref())?;
+            // The caller settles the requested choice; the target's own
+            // capability decides the native mapping and output room.
+            let route = crate::providers::EffortRoute::for_connection(&connection);
+            let choice = req.effort.unwrap_or_default();
+            let resolved = crate::effort::resolve_for_route(
+                &route.provider,
+                route.protocol,
+                &model_name,
+                choice,
+                crate::effort::ResolveMode::Restored,
+            )
+            .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
             let request = Arc::new(Request {
+                effort: resolved.clone(),
                 model: model_name,
                 connection,
                 input: req.input,
@@ -382,8 +398,11 @@ impl DirectModel for InjectedDirectModel {
                 result = &mut attempt => result,
             };
             match outcome {
-                Ok(reply) => {
+                Ok(mut reply) => {
                     cancel.check()?;
+                    if reply.effort.is_none() && resolved != Default::default() {
+                        reply.effort = Some(resolved);
+                    }
                     Ok(reply)
                 }
                 Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
@@ -483,6 +502,9 @@ mod tests {
     async fn direct_model_uses_injected_model_and_alias_rules() {
         let model = Arc::new(ScriptedModel {
             replies: Mutex::new(VecDeque::from([Ok(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: "summary".into(),
@@ -509,6 +531,7 @@ mod tests {
         let reply = direct
             .request(
                 DirectRequest {
+                    effort: None,
                     model: Some("cheap".into()),
                     input: vec![Message::Instruction("summarize".into())],
                     tools: Vec::new(),
@@ -533,6 +556,7 @@ mod tests {
         let err = direct
             .request(
                 DirectRequest {
+                    effort: None,
                     model: Some("nope".into()),
                     input: Vec::new(),
                     tools: Vec::new(),
@@ -561,6 +585,7 @@ mod tests {
         let err = direct
             .request(
                 DirectRequest {
+                    effort: None,
                     model: None,
                     input: Vec::new(),
                     tools: Vec::new(),
@@ -856,6 +881,9 @@ mod tests {
                     Some(rx) => {
                         let _ = rx.await;
                         Ok(Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: "late".into(),
@@ -863,6 +891,9 @@ mod tests {
                         })
                     }
                     None => Ok(Reply {
+                        effort: None,
+                        replay: None,
+
                         usage: None,
                         metadata: None,
                         text: String::new(),
@@ -894,6 +925,7 @@ mod tests {
                 direct
                     .request(
                         DirectRequest {
+                            effort: None,
                             model: None,
                             input: Vec::new(),
                             tools: Vec::new(),

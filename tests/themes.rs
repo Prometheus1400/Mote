@@ -1560,6 +1560,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         partial_reply: "partial".to_string(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     });
     for ch in "keep my draft".chars() {
         let effects = core.on_input(InputEvent::Char(ch));
@@ -1649,6 +1650,7 @@ impl SessionPort for ScriptPort {
             partial_reply: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            effort: Default::default(),
         };
         let source = ScriptSource {
             events: std::collections::VecDeque::new(),

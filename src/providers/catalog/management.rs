@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::contracts::CancelToken;
+use crate::effort::EffortChoice;
 use crate::providers::ANTHROPIC_CONNECTION_ID;
 use crate::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, FailureClass,
@@ -120,6 +121,18 @@ struct PersistedSettings {
     default_model: Option<ModelKey>,
     preferred: Vec<ModelKey>,
     sessions: Vec<SessionPreference>,
+    /// Global saved effort default; absent means the application default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort_default: Option<EffortChoice>,
+    /// Saved effort defaults per exact model key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    effort_models: Vec<ModelEffort>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ModelEffort {
+    model: ModelKey,
+    effort: EffortChoice,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -332,6 +345,52 @@ impl ProviderSettings {
         let mut state = lock_state(&self.inner);
         let mut candidate = state.settings.clone();
         candidate.default_model = model.cloned();
+        persist_settings(&self.inner.config_root, &candidate)?;
+        state.settings = candidate;
+        Ok(())
+    }
+
+    /// Saved global effort default, if one was explicitly saved.
+    pub fn effort_default(&self) -> Option<EffortChoice> {
+        lock_state(&self.inner).settings.effort_default
+    }
+
+    /// Persist (or clear) the global effort default. The in-memory value
+    /// changes only after the write succeeds.
+    pub fn save_effort_default(&self, choice: Option<EffortChoice>) -> Result<(), SettingsError> {
+        let mut state = lock_state(&self.inner);
+        let mut candidate = state.settings.clone();
+        candidate.effort_default = choice;
+        persist_settings(&self.inner.config_root, &candidate)?;
+        state.settings = candidate;
+        Ok(())
+    }
+
+    /// Saved effort default for one exact model key.
+    pub fn model_effort(&self, key: &ModelKey) -> Option<EffortChoice> {
+        lock_state(&self.inner)
+            .settings
+            .effort_models
+            .iter()
+            .find(|entry| &entry.model == key)
+            .map(|entry| entry.effort)
+    }
+
+    /// Persist (or clear, with `None`) the effort default for one model key.
+    pub fn save_model_effort(
+        &self,
+        key: &ModelKey,
+        choice: Option<EffortChoice>,
+    ) -> Result<(), SettingsError> {
+        let mut state = lock_state(&self.inner);
+        let mut candidate = state.settings.clone();
+        candidate.effort_models.retain(|entry| &entry.model != key);
+        if let Some(effort) = choice {
+            candidate.effort_models.push(ModelEffort {
+                model: key.clone(),
+                effort,
+            });
+        }
         persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())

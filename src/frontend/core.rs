@@ -123,6 +123,12 @@ pub enum Effect {
         save_default: bool,
     },
     ProviderCycle,
+    /// Run `/effort` arguments through the port; the reply is status text.
+    Effort {
+        arguments: Vec<String>,
+    },
+    /// Re-read route capability and next-request effort from the port.
+    EffortRefresh,
     ProviderModel {
         arguments: Vec<String>,
     },
@@ -353,6 +359,13 @@ pub struct TerminalCore {
     session: Option<SessionId>,
     session_fresh: bool,
     startup_empty: bool,
+    /// Confirmed/pending/active effort state from the attach snapshot and
+    /// live `Effort` events.
+    effort: crate::contracts::EffortState,
+    /// Route capability and next-request resolution, refreshed from the
+    /// port after each effort change or attach. `None` until the first
+    /// refresh, so no badge is shown before the route is known.
+    effort_route: Option<crate::contracts::EffortStatus>,
     startup_dismissed: bool,
     /// Highest position printed to scrollback, per session.
     printed: HashMap<Option<SessionId>, Pos>,
@@ -494,6 +507,8 @@ impl TerminalCore {
             session: None,
             session_fresh: false,
             startup_empty: false,
+            effort: crate::contracts::EffortState::default(),
+            effort_route: None,
             startup_dismissed: false,
             printed: HashMap::new(),
             bound: 0,
@@ -1233,6 +1248,7 @@ impl TerminalCore {
         }
         self.started = true;
         self.session = snapshot.session.clone();
+        self.effort = snapshot.effort.clone();
         if switched {
             self.replay_notices
                 .retain(|notice| notice.session == self.session);
@@ -1355,6 +1371,7 @@ impl TerminalCore {
             self.refresh_markdown_live();
         }
         effects.push(Effect::FetchDefinitions);
+        effects.push(Effect::EffortRefresh);
         effects.push(self.live());
         effects
     }
@@ -1598,6 +1615,10 @@ impl TerminalCore {
 
     pub fn on_live(&mut self, event: LiveEvent) -> Vec<Effect> {
         match event {
+            LiveEvent::Effort(state) => {
+                self.effort = state;
+                vec![Effect::EffortRefresh, self.live()]
+            }
             LiveEvent::Accepted { turn, record } => self.on_accepted(turn, record),
             LiveEvent::Confirmed { turn: _, through } => {
                 let _ = through;
@@ -2224,6 +2245,14 @@ impl TerminalCore {
         original: &str,
     ) -> Vec<Effect> {
         match name {
+            "effort" => {
+                // Errors are shown in the status line; the draft is cleared
+                // like any submitted command and never restored from here.
+                self.take_draft();
+                self.submitted_text = None;
+                self.status = "effort…".to_string();
+                vec![Effect::Effort { arguments: args }, self.live()]
+            }
             "models" => {
                 let query = args.join(" ");
                 self.take_draft();
@@ -2581,7 +2610,56 @@ impl TerminalCore {
                 self.status = fault_label(&fault);
             }
         }
+        // A model switch can change the route's effort capability.
+        vec![Effect::EffortRefresh, self.live()]
+    }
+
+    /// Reply to `/effort`: the text is the status line; errors stay out
+    /// of the draft.
+    pub fn on_effort_command(&mut self, reply: ResultOf<String>) -> Vec<Effect> {
+        self.status = match reply {
+            Ok(text) => text,
+            Err(fault) => fault_label(&fault),
+        };
+        vec![Effect::EffortRefresh, self.live()]
+    }
+
+    /// Reply to a route-capability refresh. A failed refresh keeps no
+    /// badge rather than showing a stale capability.
+    pub fn on_effort_status(
+        &mut self,
+        reply: ResultOf<crate::contracts::EffortStatus>,
+    ) -> Vec<Effect> {
+        self.effort_route = reply.ok();
         vec![self.live()]
+    }
+
+    /// Footer effort facts for the live status (text only).
+    pub fn effort_display(&self) -> crate::terminal::frontend::session_port::EffortDisplay {
+        use crate::commands::{effort_badge, effort_choice_label};
+        use crate::terminal::frontend::session_port::EffortDisplay;
+        let Some(route) = &self.effort_route else {
+            return EffortDisplay::default();
+        };
+        let state = &self.effort;
+        let requested = effort_choice_label(state.selected);
+        let effective = match route.next.effective {
+            Some(level) => effort_choice_label(crate::effort::EffortChoice::Level(level)),
+            None => effort_choice_label(route.next.requested),
+        };
+        let next = match (state.pending, &state.active) {
+            (Some(pending), _) => Some(effort_choice_label(pending)),
+            (None, Some(active)) if active.effective != route.next.effective => {
+                Some(effort_choice_label(route.next.requested))
+            }
+            _ => None,
+        };
+        EffortDisplay {
+            badge: effort_badge(state, &route.support, &route.next),
+            requested: Some(requested),
+            effective: Some(effective),
+            next,
+        }
     }
 
     fn on_provider_action_reply(
@@ -2781,7 +2859,7 @@ impl TerminalCore {
             };
         }
         match name.as_str() {
-            "models" | "model" | "login" | "logout" => {
+            "models" | "model" | "login" | "logout" | "effort" => {
                 return self.submit_provider_command(&name, args, original);
             }
             "viewer" => {
@@ -4053,7 +4131,7 @@ impl TerminalCore {
 }
 
 fn is_provider_command(name: &str) -> bool {
-    matches!(name, "models" | "model" | "login" | "logout")
+    matches!(name, "models" | "model" | "login" | "logout" | "effort")
 }
 
 fn phase_label(phase: &Phase) -> &'static str {
@@ -4087,6 +4165,9 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: text.to_string(),
@@ -4125,6 +4206,7 @@ mod tests {
             partial_reply: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            effort: Default::default(),
         }
     }
 
@@ -4246,6 +4328,9 @@ mod tests {
             record: Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "First block.\n\nSecond block is open".to_string(),
@@ -5467,6 +5552,9 @@ mod tests {
         let record = Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: "final answer\n\nopen tail".to_string(),
@@ -5762,6 +5850,9 @@ mod tests {
         let accepted = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: "cd".to_string(),
@@ -5894,5 +5985,139 @@ mod tests {
             PagePurpose::Viewer { id } => id,
             PagePurpose::CatchUp => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod effort_surface_tests {
+    use super::*;
+    use crate::contracts::{EffortState, EffortStatus, Phase, Snapshot};
+    use crate::effort::{EffortChoice, EffortLevel, EffortSupport, ResolvedEffort};
+
+    fn snapshot(effort: EffortState) -> Snapshot {
+        Snapshot {
+            session: Some("s1".to_string()),
+            turn: None,
+            phase: Phase::Idle,
+            step: 0,
+            attempt: 0,
+            through: 0,
+            confirmed_through: 0,
+            pending_input: Vec::new(),
+            partial_reply: String::new(),
+            provisional_tool: None,
+            calls: Vec::new(),
+            effort,
+        }
+    }
+
+    fn level(value: EffortLevel) -> EffortChoice {
+        EffortChoice::Level(value)
+    }
+
+    fn resolved(value: EffortLevel) -> ResolvedEffort {
+        ResolvedEffort {
+            requested: level(value),
+            effective: Some(value),
+            native: crate::effort::NativeEffort::Level(value),
+            output_reserve: 0,
+            adjustment: None,
+        }
+    }
+
+    #[test]
+    fn effort_command_submits_without_restoring_draft_on_error() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState::default()));
+        for c in "/effort xhigh".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Effort { arguments } if arguments == &vec!["xhigh".to_string()]
+        )));
+        assert!(core.draft().is_empty(), "the command leaves the composer");
+        let effects = core.on_effort_command(Err(Fault::Invalid(
+            "effort xhigh is not available on this route; available: low, high".to_string(),
+        )));
+        assert!(core.draft().is_empty(), "errors never restore the draft");
+        assert!(core.status.contains("not available on this route"));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::EffortRefresh))
+        );
+    }
+
+    #[test]
+    fn badge_is_absent_until_route_capability_is_known() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState {
+            selected: level(EffortLevel::Medium),
+            pending: None,
+            active: None,
+        }));
+        assert_eq!(core.effort_display(), Default::default());
+        let _ = core.on_effort_status(Ok(EffortStatus {
+            state: EffortState::default(),
+            support: EffortSupport::validated(vec![
+                EffortLevel::Low,
+                EffortLevel::Medium,
+                EffortLevel::High,
+            ])
+            .unwrap(),
+            next: resolved(EffortLevel::Medium),
+        }));
+        let display = core.effort_display();
+        assert_eq!(display.badge.as_deref(), Some("medium"));
+        assert_eq!(display.requested.as_deref(), Some("medium"));
+        assert_eq!(display.effective.as_deref(), Some("medium"));
+        assert_eq!(display.next, None);
+    }
+
+    #[test]
+    fn pending_save_and_active_request_show_next_level_in_text() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState {
+            selected: level(EffortLevel::Medium),
+            pending: Some(level(EffortLevel::High)),
+            active: Some(resolved(EffortLevel::Medium)),
+        }));
+        let _ = core.on_effort_status(Ok(EffortStatus {
+            state: EffortState::default(),
+            support: EffortSupport::validated(vec![
+                EffortLevel::Low,
+                EffortLevel::Medium,
+                EffortLevel::High,
+            ])
+            .unwrap(),
+            next: resolved(EffortLevel::Medium),
+        }));
+        let display = core.effort_display();
+        assert_eq!(display.badge.as_deref(), Some("medium · next high"));
+        assert_eq!(display.next.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn live_effort_event_updates_state_and_requests_refresh_without_transcript_rows() {
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached(snapshot(EffortState::default()));
+        let effects = core.on_live(LiveEvent::Effort(EffortState {
+            selected: level(EffortLevel::High),
+            pending: None,
+            active: None,
+        }));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::EffortRefresh))
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Commit(_))),
+            "effort changes never commit scrollback rows"
+        );
     }
 }

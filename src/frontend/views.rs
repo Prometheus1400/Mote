@@ -2639,6 +2639,177 @@ mod tests {
         assert_eq!(dock_state(&loaded).await["calls"], json!(0));
     }
 
+    /// Session effort control double: counts cycles and walks a fixed
+    /// route (low, medium, high) so the bundled action can be driven
+    /// without a provider.
+    struct FakeEffort {
+        cycles: std::sync::atomic::AtomicUsize,
+        selected: std::sync::Mutex<crate::effort::EffortLevel>,
+    }
+
+    impl FakeEffort {
+        fn levels() -> Vec<crate::effort::EffortLevel> {
+            use crate::effort::EffortLevel::*;
+            vec![Low, Medium, High]
+        }
+        fn status_value(&self) -> crate::contracts::EffortStatus {
+            let selected = *self.selected.lock().unwrap();
+            crate::contracts::EffortStatus {
+                state: crate::contracts::EffortState {
+                    selected: crate::effort::EffortChoice::Level(selected),
+                    pending: None,
+                    active: None,
+                },
+                support: crate::effort::EffortSupport::validated(Self::levels()).unwrap(),
+                next: crate::effort::ResolvedEffort {
+                    requested: crate::effort::EffortChoice::Level(selected),
+                    effective: Some(selected),
+                    native: crate::effort::NativeEffort::Level(selected),
+                    output_reserve: 0,
+                    adjustment: None,
+                },
+            }
+        }
+    }
+
+    impl crate::contracts::EffortControl for FakeEffort {
+        fn status(
+            &self,
+        ) -> crate::contracts::Pending<'_, crate::contracts::ResultOf<crate::contracts::EffortStatus>>
+        {
+            Box::pin(async move { Ok(self.status_value()) })
+        }
+        fn set(
+            &self,
+            _choice: crate::effort::EffortChoice,
+        ) -> crate::contracts::Pending<'_, crate::contracts::ResultOf<crate::contracts::EffortChange>>
+        {
+            Box::pin(async move { Ok(crate::contracts::EffortChange::Unchanged) })
+        }
+        fn cycle(
+            &self,
+        ) -> crate::contracts::Pending<'_, crate::contracts::ResultOf<crate::contracts::EffortChange>>
+        {
+            Box::pin(async move {
+                self.cycles
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut selected = self.selected.lock().unwrap();
+                let levels = Self::levels();
+                let index = levels
+                    .iter()
+                    .position(|level| level == &*selected)
+                    .unwrap_or(0);
+                *selected = levels[(index + 1) % levels.len()];
+                Ok(crate::contracts::EffortChange::Recorded(1))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn bundled_shift_tab_cycles_exactly_once_through_the_global_action_path() {
+        let source = include_str!("../../bundled/effort/cycle.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
+            .await
+            .unwrap();
+        let fake = Arc::new(FakeEffort {
+            cycles: std::sync::atomic::AtomicUsize::new(0),
+            selected: std::sync::Mutex::new(crate::effort::EffortLevel::Medium),
+        });
+        let factory_fake = fake.clone();
+        loaded.set_action_services(Arc::new(move || {
+            let mut services = crate::runtime::HostServices::new(
+                1,
+                crate::contracts::CancelToken::new(),
+                Arc::new(crate::contracts::CharEstimator),
+            );
+            services.effort = Some(factory_fake.clone());
+            services
+        }));
+        let actions = loaded.action_registrations();
+        let shift_tab: Vec<_> = actions
+            .iter()
+            .filter(|action| action.shortcut.as_deref() == Some("shift+tab"))
+            .collect();
+        assert_eq!(shift_tab.len(), 1, "one bundled Shift+Tab binding");
+        assert_eq!(shift_tab[0].owner, "bundled.effort");
+        assert_eq!(shift_tab[0].scope, ActionScope::Global);
+
+        let manager = ViewManager::new();
+        match manager.invoke_global_for_key(&loaded, "shift+tab").await {
+            ActionOutcome::Invoked { result, .. } => {
+                assert_eq!(result, json!("effort high"));
+            }
+            other => panic!("expected the bundled action to run, got {other:?}"),
+        }
+        assert_eq!(fake.cycles.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *fake.selected.lock().unwrap(),
+            crate::effort::EffortLevel::High
+        );
+    }
+
+    #[tokio::test]
+    async fn bundled_shift_tab_explains_a_fixed_route_and_changes_nothing() {
+        let source = include_str!("../../bundled/effort/cycle.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
+            .await
+            .unwrap();
+        struct Fixed;
+        impl crate::contracts::EffortControl for Fixed {
+            fn status(
+                &self,
+            ) -> crate::contracts::Pending<
+                '_,
+                crate::contracts::ResultOf<crate::contracts::EffortStatus>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::contracts::EffortStatus {
+                        state: crate::contracts::EffortState::default(),
+                        support: crate::effort::EffortSupport::validated(vec![
+                            crate::effort::EffortLevel::High,
+                        ])
+                        .unwrap(),
+                        next: crate::effort::ResolvedEffort::default(),
+                    })
+                })
+            }
+            fn set(
+                &self,
+                _choice: crate::effort::EffortChoice,
+            ) -> crate::contracts::Pending<
+                '_,
+                crate::contracts::ResultOf<crate::contracts::EffortChange>,
+            > {
+                Box::pin(async move { panic!("a fixed route must not be set") })
+            }
+            fn cycle(
+                &self,
+            ) -> crate::contracts::Pending<
+                '_,
+                crate::contracts::ResultOf<crate::contracts::EffortChange>,
+            > {
+                Box::pin(async move { panic!("a fixed route must not be cycled") })
+            }
+        }
+        loaded.set_action_services(Arc::new(|| {
+            let mut services = crate::runtime::HostServices::new(
+                1,
+                crate::contracts::CancelToken::new(),
+                Arc::new(crate::contracts::CharEstimator),
+            );
+            services.effort = Some(Arc::new(Fixed));
+            services
+        }));
+        let manager = ViewManager::new();
+        match manager.invoke_global_for_key(&loaded, "shift+tab").await {
+            ActionOutcome::Invoked { result, .. } => {
+                let text = result.as_str().expect("explanation text").to_string();
+                assert!(text.contains("available: high"), "{text}");
+            }
+            other => panic!("expected an explanation, got {other:?}"),
+        }
+    }
+
     fn call(id: &str, name: &str, state: CallState) -> CallActivity {
         CallActivity {
             id: id.into(),
@@ -2875,6 +3046,8 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![
                     call("live-read", "read", json!({"path": "src/a.rs"})),
@@ -2943,6 +3116,8 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![call.clone()],
                 usage: None,
@@ -3012,6 +3187,8 @@ mod tests {
         let assistant = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![call],
                 usage: None,
@@ -3109,6 +3286,8 @@ mod tests {
         assert!(bridge.feed_tool_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![
                     Call {

@@ -57,17 +57,20 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent,
-    StopReason, StreamEnd, Tool, ToolCall, ToolChunk, ToolResponse,
+    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, CustomPart,
+    MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk,
+    ToolResponse,
 };
 use genai::resolver::{AuthData, ProviderConfig};
 use genai::{Client, ModelIden};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
-    ModelError, Pending, Preview, ProviderMetadata, Reply, Request, ResultOf, Stop, Usage,
+    ModelError, Pending, Preview, ProviderMetadata, ProviderReplay, Reply, Request, ResultOf, Stop,
+    Usage,
 };
+use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 
 use super::{
     ConnectionKind, CredentialSource, ResolvedModel, SessionUpdate, default_http_error, stamp,
@@ -120,7 +123,8 @@ pub fn to_genai_chat_request(
         ));
     }
     let tools = convert_tools(&req.tools)?;
-    let (system, messages) = convert_messages(&req.input)?;
+    let (system, messages) = convert_messages(resolved, &req.input)?;
+    let effort = anthropic_effort(&resolved.model_id, &req.effort)?;
 
     let mut chat_req = ChatRequest::new(messages);
     if let Some(system) = system {
@@ -129,11 +133,134 @@ pub fn to_genai_chat_request(
     if !tools.is_empty() {
         chat_req = chat_req.with_tools(tools);
     }
-    let options = ChatOptions::default()
+    let mut options = ChatOptions::default()
         .with_capture_usage(true)
         .with_capture_content(true)
-        .with_capture_tool_calls(true);
+        .with_capture_tool_calls(true)
+        // Thinking signatures are only captured under this opt-in;
+        // without it a signed block cannot be replayed.
+        .with_capture_reasoning_content(true);
+    if let Some(level) = effort.reasoning {
+        options = options.with_reasoning_effort(level);
+    }
+    if let Some(max_tokens) = effort.max_tokens {
+        options = options.with_max_tokens(max_tokens);
+    }
     Ok((chat_req, options))
+}
+
+/// Exact Anthropic models whose requests use adaptive thinking with
+/// `output_config.effort`. Mirrors the effort table in `crate::effort`.
+const ADAPTIVE_EFFORT_MODELS: [&str; 2] = ["claude-opus-4-6", "claude-sonnet-4-6"];
+
+/// Exact models that take a legacy explicit `budget_tokens` thinking
+/// block. Mirrors the budget rows in `crate::effort`.
+const LEGACY_BUDGET_MODELS: [&str; 4] = [
+    "claude-opus-4-5",
+    "claude-opus-4-5-20251101",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-5-20250929",
+];
+
+/// Anthropic's minimum `budget_tokens` for extended thinking.
+const MIN_THINKING_BUDGET: u32 = 1024;
+
+/// Genai-facing effort for one request: the reasoning setting handed
+/// to genai (`None` means genai emits no thinking configuration at
+/// all) and the output ceiling it must enforce on the wire.
+#[derive(Debug)]
+struct AnthropicEffort {
+    reasoning: Option<ReasoningEffort>,
+    max_tokens: Option<u32>,
+}
+
+/// Map a resolved effort onto genai's Anthropic reasoning settings.
+///
+/// * `Omitted` leaves the request exactly as it was before effort
+///   existed: no reasoning setting, genai's default `max_tokens`.
+/// * `Boolean(false)` and `Level(Off)` send `Zero`, which genai
+///   turns into no thinking field on these models.
+/// * `Level(x)` requires an adaptive model and sends
+///   `thinking: adaptive` plus `output_config.effort`. A legacy model
+///   refuses it rather than silently sending no thinking.
+/// * `Budget(n)` requires a legacy model, `n >= 1024`, and an output
+///   ceiling above `n` so the answer keeps room. genai sends
+///   `thinking: {type: enabled, budget_tokens: n}`.
+///
+/// Anything else fails before dispatch.
+fn anthropic_effort(model: &str, effort: &ResolvedEffort) -> Result<AnthropicEffort, ModelError> {
+    let output_ceiling = if effort.output_reserve > 0 {
+        Some(
+            u32::try_from(effort.output_reserve)
+                .map_err(|_| unsupported_effort("output reserve exceeds the Anthropic limit"))?,
+        )
+    } else {
+        None
+    };
+    let reasoning = match &effort.native {
+        NativeEffort::Omitted => None,
+        NativeEffort::Boolean(false) => Some(ReasoningEffort::Zero),
+        NativeEffort::Boolean(true) => {
+            return Err(unsupported_effort(
+                "boolean true effort has no Anthropic mapping",
+            ));
+        }
+        NativeEffort::Level(level) => {
+            if !ADAPTIVE_EFFORT_MODELS.contains(&model) {
+                return Err(unsupported_effort(
+                    "effort level requires an adaptive-thinking Anthropic model",
+                ));
+            }
+            Some(match level {
+                EffortLevel::Off => ReasoningEffort::Zero,
+                EffortLevel::Low => ReasoningEffort::Low,
+                EffortLevel::Medium => ReasoningEffort::Medium,
+                EffortLevel::High => ReasoningEffort::High,
+                EffortLevel::Max => ReasoningEffort::Max,
+                EffortLevel::Minimal | EffortLevel::XHigh => {
+                    return Err(unsupported_effort(
+                        "effort level is not offered by this Anthropic model",
+                    ));
+                }
+            })
+        }
+        NativeEffort::Budget(budget) => {
+            if !LEGACY_BUDGET_MODELS.contains(&model) {
+                return Err(unsupported_effort(
+                    "explicit thinking budget requires a legacy-budget Anthropic model",
+                ));
+            }
+            let budget = u32::try_from(*budget)
+                .map_err(|_| unsupported_effort("thinking budget exceeds the Anthropic limit"))?;
+            if budget < MIN_THINKING_BUDGET {
+                return Err(unsupported_effort(
+                    "thinking budget is below Anthropic's minimum",
+                ));
+            }
+            match output_ceiling {
+                Some(ceiling) if ceiling > budget => {}
+                _ => {
+                    return Err(unsupported_effort(
+                        "thinking budget leaves no answer room under the output ceiling",
+                    ));
+                }
+            }
+            Some(ReasoningEffort::Budget(budget))
+        }
+    };
+    let max_tokens = if reasoning.is_some() {
+        output_ceiling
+    } else {
+        None
+    };
+    Ok(AnthropicEffort {
+        reasoning,
+        max_tokens,
+    })
+}
+
+fn unsupported_effort(message: &str) -> ModelError {
+    ModelError::with_code(Stop::Failed, "unsupported_effort", message)
 }
 
 /// Convert tool definitions to genai tools, exactly as resolved.
@@ -182,7 +309,10 @@ fn convert_tools(definitions: &[Definition]) -> Result<Vec<Tool>, ModelError> {
 /// Encode the selected input. [`Message::Instruction`]s are joined
 /// in order into the system string; conversation entries become
 /// genai messages. Returns `(system, messages)`.
-fn convert_messages(input: &[Message]) -> Result<(Option<String>, Vec<ChatMessage>), ModelError> {
+fn convert_messages(
+    resolved: &ResolvedModel,
+    input: &[Message],
+) -> Result<(Option<String>, Vec<ChatMessage>), ModelError> {
     let mut instructions: Vec<&str> = Vec::new();
     let mut messages: Vec<ChatMessage> = Vec::new();
     let mut pending_tools: Vec<ToolResponse> = Vec::new();
@@ -200,7 +330,8 @@ fn convert_messages(input: &[Message]) -> Result<(Option<String>, Vec<ChatMessag
                 }
                 Entry::Assistant(reply) => {
                     flush_tool_responses(&mut messages, &mut pending_tools);
-                    let mut parts: Vec<ContentPart> = Vec::new();
+                    // Thinking blocks lead the message, in the order received.
+                    let mut parts: Vec<ContentPart> = replay_parts(resolved, reply)?;
                     if !reply.text.is_empty() {
                         parts.push(ContentPart::Text(reply.text.clone()));
                     }
@@ -235,6 +366,137 @@ fn flush_tool_responses(messages: &mut Vec<ChatMessage>, pending: &mut Vec<ToolR
     if !pending.is_empty() {
         messages.push(ChatMessage::from(std::mem::take(pending)));
     }
+}
+
+/// Anthropic thinking blocks retained on a prior reply, as content
+/// parts to lead its assistant message.
+///
+/// Replay is sent only when the stored origin (provider, connection,
+/// model, version) matches this route. A mismatch or an unrecognized
+/// version drops the material rather than sending foreign signatures.
+/// A matching block that is not a well-formed `thinking` or
+/// `redacted_thinking` block fails before dispatch.
+fn replay_parts(resolved: &ResolvedModel, reply: &Reply) -> Result<Vec<ContentPart>, ModelError> {
+    let Some(replay) = &reply.replay else {
+        return Ok(Vec::new());
+    };
+    if replay
+        .validate_for(
+            ANTHROPIC_PROVIDER,
+            &resolved.connection_id,
+            &resolved.model_id,
+        )
+        .is_err()
+    {
+        return Ok(Vec::new());
+    }
+    replay
+        .payload
+        .iter()
+        .map(|block| {
+            if !is_well_formed_thinking_block(block) {
+                return Err(ModelError::with_code(
+                    Stop::Failed,
+                    "malformed_replay",
+                    "retained reasoning block is not a valid Anthropic thinking block",
+                ));
+            }
+            Ok(ContentPart::Custom(CustomPart {
+                model_iden: None,
+                data: block.clone(),
+            }))
+        })
+        .collect()
+}
+
+/// Whether a retained block can be sent back as-is: a `thinking`
+/// block with reasoning text and a signature, or a non-empty
+/// `redacted_thinking` block.
+fn is_well_formed_thinking_block(block: &Value) -> bool {
+    match block.get("type").and_then(Value::as_str) {
+        Some("thinking") => {
+            block.get("thinking").is_some_and(Value::is_string)
+                && block
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .is_some_and(|signature| !signature.is_empty())
+        }
+        Some("redacted_thinking") => block
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|data| !data.is_empty()),
+        _ => false,
+    }
+}
+
+/// Thinking blocks from a completed stream's captured final content,
+/// in order, as the replay payload of the reply.
+///
+/// genai reports a signed block as `ThoughtSignature` followed by its
+/// `ReasoningContent`, and a redacted block as a `Custom` part holding
+/// the whole block. Any signature without its reasoning text, or
+/// reasoning text without its signature, fails closed: such a reply
+/// cannot be replayed faithfully.
+fn captured_replay(
+    resolved: &ResolvedModel,
+    content: Option<&MessageContent>,
+) -> Result<Option<ProviderReplay>, ModelError> {
+    let Some(content) = content else {
+        return Ok(None);
+    };
+    let mut payload: Vec<Value> = Vec::new();
+    let mut parts = content.parts().iter();
+    while let Some(part) = parts.next() {
+        match part {
+            ContentPart::ThoughtSignature(signature) => {
+                let Some(ContentPart::ReasoningContent(thinking)) = parts.next() else {
+                    return Err(malformed_thinking(
+                        "signed thinking block arrived without its reasoning text",
+                    ));
+                };
+                payload.push(json!({
+                    "type": "thinking",
+                    "thinking": thinking,
+                    "signature": signature,
+                }));
+            }
+            ContentPart::ReasoningContent(_) => {
+                return Err(malformed_thinking(
+                    "reasoning text arrived without its signature",
+                ));
+            }
+            ContentPart::Custom(custom)
+                if matches!(
+                    custom.data().get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                ) =>
+            {
+                payload.push(custom.data().clone());
+            }
+            _ => {}
+        }
+    }
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ProviderReplay {
+        version: 1,
+        provider: resolved.provider.clone(),
+        connection: resolved.connection_id.clone(),
+        model: resolved.model_id.clone(),
+        payload,
+    }))
+}
+
+fn malformed_thinking(message: &str) -> ModelError {
+    ModelError::with_code(Stop::Failed, "malformed_thinking", message)
+}
+
+/// Record the effort this request was sent with on its completed
+/// reply, so history shows the effective setting that produced it.
+fn stamp_effort(mut reply: Reply, req: &Request) -> Reply {
+    reply.effort = Some(req.effort.clone());
+    reply
 }
 
 /// One recorded core call as a genai tool call. Recorded argument
@@ -489,7 +751,13 @@ impl AnthropicStreamTranslator {
             ));
         }
 
+        let replay = match captured_replay(&self.resolved, end.captured_content.as_ref()) {
+            Ok(replay) => replay,
+            Err(error) => return stopped(error),
+        };
         SessionUpdate::Completed(Reply {
+            effort: None,
+            replay,
             text: self.text.clone(),
             calls: final_calls,
             usage: end.captured_usage.as_ref().map(core_usage),
@@ -1056,6 +1324,10 @@ pub struct AnthropicGenaiModel {
     credentials: Arc<dyn CredentialSource>,
     http: reqwest::Client,
     preview: Arc<dyn Fn(Preview) + Send + Sync>,
+    /// Test-only base URL (`.../v1/`) so a local fixture server can
+    /// receive the exact wire body. Never set in production.
+    #[cfg(test)]
+    endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for AnthropicGenaiModel {
@@ -1092,6 +1364,8 @@ impl AnthropicGenaiModel {
             credentials,
             http,
             preview: Arc::new(|_| {}),
+            #[cfg(test)]
+            endpoint: None,
         })
     }
 
@@ -1108,6 +1382,8 @@ impl AnthropicGenaiModel {
             credentials,
             http,
             preview: Arc::new(|_| {}),
+            #[cfg(test)]
+            endpoint: None,
         })
     }
 
@@ -1283,13 +1559,24 @@ impl Model for AnthropicGenaiModel {
             // authenticated solely with the fetched secret. The
             // adapter's environment-key default is never consulted:
             // the provider-config auth below takes precedence.
-            let client = Client::builder()
+            let builder = Client::builder()
                 .with_reqwest(self.http.clone())
                 .with_adapter_kind(AdapterKind::Anthropic)
                 .append_provider_config(
                     AdapterKind::Anthropic,
                     ProviderConfig::from_auth(AuthData::from_single(prepared.secret.clone())),
-                )
+                );
+            #[cfg(test)]
+            let builder = match self.endpoint.clone() {
+                Some(url) => builder.with_service_target_resolver_fn(
+                    move |mut target: genai::ServiceTarget| {
+                        target.endpoint = genai::resolver::Endpoint::from_owned(url.clone());
+                        Ok(target)
+                    },
+                ),
+                None => builder,
+            };
+            let client = builder
                 .build()
                 .map_err(|e| stamp(classify_genai_error(&e), resolved))?;
 
@@ -1317,12 +1604,12 @@ impl Model for AnthropicGenaiModel {
                     item = stream.next() => match item {
                         Some(Ok(event)) => match translator.push(event, &*emit) {
                             SessionUpdate::Pending => {}
-                            SessionUpdate::Completed(reply) => return Ok(reply),
+                            SessionUpdate::Completed(reply) => return Ok(stamp_effort(reply, &req)),
                             SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
                         },
                         Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
                         None => match translator.finish() {
-                            SessionUpdate::Completed(reply) => return Ok(reply),
+                            SessionUpdate::Completed(reply) => return Ok(stamp_effort(reply, &req)),
                             SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
                             SessionUpdate::Pending => {
                                 return Err(stamp(
@@ -1356,6 +1643,7 @@ impl DirectModel for AnthropicGenaiModel {
                 )));
             }
             let request = Request {
+                effort: Default::default(),
                 model: self.resolved.model_id.clone(),
                 connection: self.resolved.connection_id.clone(),
                 input: req.input,
@@ -2327,6 +2615,7 @@ mod tests {
         // OpenAI side: the recorded Responses SSE fixture through
         // the real OpenAiDecoder session.
         let openai_resolved = ResolvedModel {
+            effort_support: Default::default(),
             alias: "fast".to_string(),
             model_id: "gpt-fake".to_string(),
             connection_id: "conn-1".to_string(),
@@ -2437,5 +2726,458 @@ mod tests {
             assert_eq!(anthropic_args, openai_args);
         }
         assert_eq!(anthropic_reply.usage, openai_reply.usage);
+    }
+
+    // -- Anthropic effort mapping, reasoning replay and wire bodies.
+    //
+    // Live-path tests point the genai client at a local std TcpListener
+    // that replays scripted SSE bodies and records each request body. No
+    // real service, credential or network route is involved.
+
+    use crate::effort::{ANTHROPIC_GENAI_MESSAGES, EffortChoice, ResolveMode, resolve_for_route};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    const SONNET: &str = "claude-sonnet-4-6";
+    const OPUS_4_5: &str = "claude-opus-4-5";
+
+    fn route(model: &str) -> ResolvedModel {
+        let mut resolved = anthropic_resolved();
+        resolved.model_id = model.to_string();
+        resolved
+    }
+
+    fn effort_for(model: &str, level: EffortLevel) -> ResolvedEffort {
+        resolve_for_route(
+            ANTHROPIC_PROVIDER,
+            ANTHROPIC_GENAI_MESSAGES,
+            model,
+            EffortChoice::Level(level),
+            ResolveMode::Explicit,
+        )
+        .expect("route resolves")
+    }
+
+    fn user(text: &str) -> Message {
+        Message::Conversation(Entry::User(text.to_string()))
+    }
+
+    fn turn_request(model: &str, effort: ResolvedEffort, input: Vec<Message>) -> Request {
+        Request {
+            model: model.to_string(),
+            connection: "anthropic-1".to_string(),
+            effort,
+            input,
+            tools: vec![lookup_tool()],
+        }
+    }
+
+    fn sse(events: &[(&str, Value)]) -> String {
+        events
+            .iter()
+            .map(|(name, data)| format!("event: {name}\ndata: {data}\n\n"))
+            .collect()
+    }
+
+    fn message_start() -> (&'static str, Value) {
+        (
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_fx","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"stop_reason":null,"usage":{"input_tokens":12,"output_tokens":1}}}),
+        )
+    }
+
+    /// Thinking (signature split across two deltas), a redacted block,
+    /// text, and a tool call, in the order Anthropic streams them.
+    #[rustfmt::skip]
+    fn tool_turn_sse() -> String {
+        sse(&[
+            message_start(),
+            ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Weighing the lookup."}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-A"}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-B"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+            ("content_block_start", json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"enc-redacted-1"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":1})),
+            ("content_block_start", json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Let me look."}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":2})),
+            ("content_block_start", json!({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_fx_1","name":"lookup","input":{}}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"\"Paris\"}"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":3})),
+            ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":42}})),
+            ("message_stop", json!({"type":"message_stop"})),
+        ])
+    }
+
+    #[rustfmt::skip]
+    fn answer_sse(text: &str) -> String {
+        sse(&[
+            message_start(),
+            ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+            ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}})),
+            ("message_stop", json!({"type":"message_stop"})),
+        ])
+    }
+
+    /// Read one HTTP request (headers, then `Content-Length` body).
+    fn read_request_body(stream: &mut TcpStream) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let read = stream.read(&mut chunk).expect("read request");
+            assert!(read > 0, "client closed before sending headers");
+            buf.extend_from_slice(&chunk[..read]);
+            if let Some(position) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map(|value| value.trim().parse::<usize>().expect("content length"))
+            .unwrap_or(0);
+        while buf.len() < header_end + length {
+            let read = stream.read(&mut chunk).expect("read request body");
+            assert!(read > 0, "client closed before sending the body");
+            buf.extend_from_slice(&chunk[..read]);
+        }
+        String::from_utf8(buf[header_end..header_end + length].to_vec()).expect("utf-8 body")
+    }
+
+    struct FixtureServer {
+        base_url: String,
+        bodies: Arc<Mutex<Vec<Value>>>,
+    }
+
+    /// Serves one scripted SSE response per incoming request, in order,
+    /// recording each parsed request body before the response is sent.
+    fn fixture_server(responses: Vec<String>) -> FixtureServer {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("local address");
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let body = read_request_body(&mut stream);
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).expect("json request body"));
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        FixtureServer {
+            base_url: format!("http://{address}/v1/"),
+            bodies,
+        }
+    }
+
+    fn live(model: &str, base_url: &str) -> AnthropicGenaiModel {
+        let mut adapter =
+            AnthropicGenaiModel::new(route(model), Arc::new(credentials())).expect("model builds");
+        adapter.endpoint = Some(base_url.to_string());
+        adapter
+    }
+
+    async fn run_attempt(
+        adapter: &AnthropicGenaiModel,
+        request: Request,
+    ) -> Result<Reply, ModelError> {
+        let (_, emit) = collect();
+        adapter
+            .attempt(Arc::new(request), CancelToken::new(), emit)
+            .await
+    }
+
+    #[tokio::test]
+    async fn effort_mappings_reach_the_wire() {
+        let server = fixture_server(vec![answer_sse("ok"); 4]);
+        let input = vec![user("Hi")];
+        let cases = [
+            (SONNET, ResolvedEffort::default()),
+            (SONNET, effort_for(SONNET, EffortLevel::Off)),
+            (SONNET, effort_for(SONNET, EffortLevel::Low)),
+            (OPUS_4_5, effort_for(OPUS_4_5, EffortLevel::Low)),
+        ];
+        let mut replies = Vec::new();
+        for (model, effort) in cases {
+            let adapter = live(model, &server.base_url);
+            let reply = run_attempt(&adapter, turn_request(model, effort, input.clone()))
+                .await
+                .expect("attempt completes");
+            replies.push(reply);
+        }
+
+        let bodies = server.bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 4);
+        // Omitted: today's request, with no thinking and no effort config.
+        assert!(bodies[0].get("thinking").is_none());
+        assert!(bodies[0].get("output_config").is_none());
+        // Off on an adaptive model: thinking absent.
+        assert!(bodies[1].get("thinking").is_none());
+        assert!(bodies[1].get("output_config").is_none());
+        // Level(low) on sonnet 4.6: adaptive thinking plus output_config.effort.
+        assert_eq!(
+            bodies[2]["thinking"],
+            json!({"type":"adaptive","display":"summarized"})
+        );
+        assert_eq!(bodies[2]["output_config"], json!({"effort":"low"}));
+        // Budget on opus 4.5: legacy budget, with output ceiling above it.
+        assert_eq!(
+            bodies[3]["thinking"],
+            json!({"type":"enabled","budget_tokens":2048})
+        );
+        assert_eq!(bodies[3]["max_tokens"], json!(3072));
+        assert!(bodies[3].get("output_config").is_none());
+
+        // Effective effort is recorded on each completed reply; plain
+        // answers keep no replay material.
+        assert_eq!(replies[0].effort, Some(ResolvedEffort::default()));
+        assert_eq!(
+            replies[3].effort,
+            Some(effort_for(OPUS_4_5, EffortLevel::Low))
+        );
+        assert!(replies.iter().all(|reply| reply.replay.is_none()));
+    }
+
+    /// One reasoning + tool call turn on `model`, then the continuation
+    /// with the retained reply. The captured next request must carry the
+    /// signed and redacted blocks, in order, before text and tool_use.
+    async fn assert_tool_round_trip(model: &str, effort: ResolvedEffort) {
+        let server = fixture_server(vec![tool_turn_sse(), answer_sse("Sunny.")]);
+        let adapter = live(model, &server.base_url);
+
+        let first = run_attempt(
+            &adapter,
+            turn_request(model, effort.clone(), vec![user("Weather in Paris?")]),
+        )
+        .await
+        .expect("tool turn completes");
+        assert_eq!(first.effort, Some(effort.clone()));
+        assert_eq!(first.calls.len(), 1);
+        assert_eq!(first.text, "Let me look.");
+        let replay = first.replay.clone().expect("thinking material retained");
+        assert_eq!(replay.version, 1);
+        assert_eq!(
+            replay.payload,
+            vec![
+                json!({"type":"thinking","thinking":"Weighing the lookup.","signature":"sig-Asig-B"}),
+                json!({"type":"redacted_thinking","data":"enc-redacted-1"}),
+            ]
+        );
+        assert!(
+            replay
+                .validate_for(ANTHROPIC_PROVIDER, "anthropic-1", model)
+                .is_ok()
+        );
+
+        let outcome = Outcome::new(
+            first.calls[0].id.clone(),
+            Status::Succeeded,
+            "sunny".to_string(),
+        );
+        let input = vec![
+            user("Weather in Paris?"),
+            Message::Conversation(Entry::Assistant(first.clone())),
+            Message::Conversation(Entry::Tool(outcome)),
+        ];
+        let second = run_attempt(&adapter, turn_request(model, effort, input))
+            .await
+            .expect("continuation completes");
+        assert_eq!(second.text, "Sunny.");
+        assert!(second.replay.is_none());
+
+        let bodies = server.bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2);
+        let messages = bodies[1]["messages"].as_array().expect("messages");
+        assert_eq!(
+            messages.len(),
+            3,
+            "user, assistant, tool result: {messages:?}"
+        );
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(
+            messages[1]["content"],
+            json!([
+                {"type":"thinking","thinking":"Weighing the lookup.","signature":"sig-Asig-B"},
+                {"type":"redacted_thinking","data":"enc-redacted-1"},
+                {"type":"text","text":"Let me look."},
+                {"type":"tool_use","id":"toolu_fx_1","name":"lookup","input":{"city":"Paris"}},
+            ]),
+            "thinking blocks must precede text and tool_use unchanged on {model}"
+        );
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_fx_1");
+    }
+
+    #[tokio::test]
+    async fn signed_thinking_survives_tool_round_trip_on_adaptive_route() {
+        assert_tool_round_trip(SONNET, effort_for(SONNET, EffortLevel::Medium)).await;
+    }
+
+    #[tokio::test]
+    async fn signed_thinking_survives_tool_round_trip_on_legacy_budget_route() {
+        assert_tool_round_trip(OPUS_4_5, effort_for(OPUS_4_5, EffortLevel::Medium)).await;
+    }
+
+    #[test]
+    fn retained_reply_round_trips_through_serialization() {
+        let reply = Reply {
+            effort: Some(effort_for(SONNET, EffortLevel::High)),
+            replay: Some(ProviderReplay {
+                version: 1,
+                provider: ANTHROPIC_PROVIDER.to_string(),
+                connection: "anthropic-1".to_string(),
+                model: SONNET.to_string(),
+                payload: vec![
+                    json!({"type":"thinking","thinking":"a","signature":"sig-A"}),
+                    json!({"type":"redacted_thinking","data":"enc"}),
+                ],
+            }),
+            text: "Let me look.".to_string(),
+            calls: Vec::new(),
+            usage: None,
+            metadata: None,
+        };
+        let encoded = serde_json::to_string(&reply).expect("encodes");
+        let decoded: Reply = serde_json::from_str(&encoded).expect("decodes");
+        assert_eq!(decoded, reply);
+    }
+
+    #[test]
+    fn replay_is_sent_only_to_its_matching_origin() {
+        let reply = Reply {
+            effort: None,
+            replay: Some(ProviderReplay {
+                version: 1,
+                provider: ANTHROPIC_PROVIDER.to_string(),
+                connection: "anthropic-1".to_string(),
+                model: SONNET.to_string(),
+                payload: vec![json!({"type":"redacted_thinking","data":"enc"})],
+            }),
+            text: String::new(),
+            calls: Vec::new(),
+            usage: None,
+            metadata: None,
+        };
+        assert_eq!(
+            replay_parts(&route(SONNET), &reply).expect("matches").len(),
+            1
+        );
+        assert!(
+            replay_parts(&route(OPUS_4_5), &reply)
+                .expect("other model")
+                .is_empty()
+        );
+
+        let mut other_connection = reply.clone();
+        other_connection.replay.as_mut().unwrap().connection = "other-conn".to_string();
+        assert!(
+            replay_parts(&route(SONNET), &other_connection)
+                .expect("other account")
+                .is_empty()
+        );
+
+        let mut other_version = reply.clone();
+        other_version.replay.as_mut().unwrap().version = 2;
+        assert!(
+            replay_parts(&route(SONNET), &other_version)
+                .expect("unknown version")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn malformed_retained_thinking_fails_before_dispatch() {
+        let reply = Reply {
+            effort: None,
+            replay: Some(ProviderReplay {
+                version: 1,
+                provider: ANTHROPIC_PROVIDER.to_string(),
+                connection: "anthropic-1".to_string(),
+                model: SONNET.to_string(),
+                payload: vec![json!({"type":"thinking","thinking":"no signature"})],
+            }),
+            text: String::new(),
+            calls: vec![Call {
+                id: "toolu_fx_1".to_string(),
+                name: "lookup".to_string(),
+                args: "{}".to_string(),
+            }],
+            usage: None,
+            metadata: None,
+        };
+        let request = turn_request(
+            SONNET,
+            effort_for(SONNET, EffortLevel::Medium),
+            vec![user("Hi"), Message::Conversation(Entry::Assistant(reply))],
+        );
+        let error = to_genai_chat_request(&route(SONNET), &request).expect_err("refused");
+        assert_eq!(error.code.as_deref(), Some("malformed_replay"));
+    }
+
+    #[test]
+    fn unmappable_effort_is_refused_before_dispatch() {
+        let budget = |budget: u64, reserve: usize| ResolvedEffort {
+            native: NativeEffort::Budget(budget),
+            output_reserve: reserve,
+            ..ResolvedEffort::default()
+        };
+        let cases = [
+            (
+                OPUS_4_5,
+                ResolvedEffort {
+                    native: NativeEffort::Level(EffortLevel::Low),
+                    ..ResolvedEffort::default()
+                },
+            ),
+            (SONNET, budget(2048, 3072)),
+            (OPUS_4_5, budget(512, 3072)),
+            (OPUS_4_5, budget(4096, 3072)),
+            (
+                SONNET,
+                ResolvedEffort {
+                    native: NativeEffort::Boolean(true),
+                    ..ResolvedEffort::default()
+                },
+            ),
+        ];
+        for (model, effort) in cases {
+            let request = turn_request(model, effort.clone(), vec![user("Hi")]);
+            let error = to_genai_chat_request(&route(model), &request)
+                .expect_err("unmappable effort must not dispatch");
+            assert_eq!(
+                error.code.as_deref(),
+                Some("unsupported_effort"),
+                "{effort:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn thought_signature_without_reasoning_text_fails_closed() {
+        let mut translator = AnthropicStreamTranslator::new(route(SONNET));
+        let end = ChatStreamEvent::End(StreamEnd {
+            captured_stop_reason: Some(StopReason::Completed("end_turn".to_string())),
+            captured_content: Some(MessageContent::from_parts(vec![
+                ContentPart::ThoughtSignature("sig-orphan".to_string()),
+            ])),
+            ..StreamEnd::default()
+        });
+        let update = translator.push(end, &|_| {});
+        let (stop, code) = stopped_parts(&update);
+        assert_eq!(stop, Stop::Failed);
+        assert_eq!(code.as_deref(), Some("malformed_thinking"));
     }
 }

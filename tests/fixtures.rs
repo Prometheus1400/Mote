@@ -10,6 +10,7 @@ use support::{ControlledStore, ExpectedAttempt, ScriptedModel, call, gate};
 
 fn request(tag: &str) -> Request {
     Request {
+        effort: Default::default(),
         model: "scripted".to_owned(),
         connection: "scripted".to_owned(),
         input: vec![
@@ -26,6 +27,8 @@ fn request(tag: &str) -> Request {
 
 fn reply(text: &str) -> Reply {
     Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: text.to_owned(),
@@ -55,6 +58,8 @@ async fn matching_attempt_emits_previews_and_captures_request() {
         serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"})
     );
     let expected_reply = Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: "checking".to_owned(),

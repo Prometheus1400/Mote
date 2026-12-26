@@ -610,7 +610,9 @@ where
             _ => true,
         };
         bridge.sync_host(current_host.clone(), &mut core);
-        bridge.set_appearance(port.session_appearance());
+        let mut appearance = port.session_appearance();
+        appearance.effort = core.effort_display();
+        bridge.set_appearance(appearance);
         if host_changed {
             ui_hooks_loaded = false;
             ui_hooks_key = None;
@@ -997,6 +999,14 @@ where
                     Effect::ProviderCycle => {
                         let reply = port.provider_cycle().await;
                         pending_effects.extend(core.on_provider_selected(reply));
+                    }
+                    Effect::Effort { arguments } => {
+                        let reply = port.effort_command(arguments).await;
+                        pending_effects.extend(core.on_effort_command(reply));
+                    }
+                    Effect::EffortRefresh => {
+                        let reply = port.effort_status().await;
+                        pending_effects.extend(core.on_effort_status(reply));
                     }
                     Effect::ProviderModel { arguments } => {
                         let reply = port.provider_model(arguments).await;
@@ -1385,6 +1395,8 @@ where
                                     let _ = bridge.feed_tool_record(&Record {
                                         pos: 0,
                                         entry: Entry::Assistant(crate::contracts::Reply {
+            effort: None,
+            replay: None,
                                             text: String::new(),
                                             calls: pending,
                                             usage: None,
@@ -1717,6 +1729,7 @@ mod tests {
                 partial_reply: String::new(),
                 provisional_tool: None,
                 calls: Vec::new(),
+                effort: Default::default(),
             };
             let source = FakeSource {
                 events: self.live_events.iter().cloned().collect(),
@@ -1865,6 +1878,9 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: "Answer block.\n\ntail end".to_string(),
@@ -2094,6 +2110,9 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: "answer block\n\ntail".to_string(),
@@ -2393,6 +2412,9 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: "answer".to_string(),
@@ -2531,6 +2553,9 @@ mod tests {
             page_records: vec![Record {
                 pos: 1,
                 entry: Entry::Assistant(crate::contracts::Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "hist".to_string(),
@@ -2560,6 +2585,9 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: String::new(),
@@ -2588,6 +2616,9 @@ mod tests {
                     record: Record {
                         pos: 4,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            effort: None,
+                            replay: None,
+
                             usage: None,
                             metadata: None,
                             text: "done".to_string(),

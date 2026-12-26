@@ -26,6 +26,7 @@ use mote::contracts::{
     Model, ModelAddress, ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request,
     ResultOf, TurnId,
 };
+use mote::effort::EffortChoice;
 use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
@@ -109,6 +110,11 @@ Options:
                        given.
   --account ID         Pin this run/login to the stored ChatGPT
                        account ID (chatgpt routes only).
+  --effort LEVEL       Launch-only reasoning effort for the initial
+                       session activation: off, minimal, low, medium,
+                       high, xhigh, max, or default. Not saved, and
+                       not applied to a later resume or fork. An
+                       unsupported level fails before the session opens.
   --list-models        List configured models (cached ChatGPT models
                        plus local key-backed entries) without
                        opening a session, refreshing discovery first.
@@ -166,6 +172,7 @@ struct Cli {
     model: Option<String>,
     login: Option<String>,
     account: Option<String>,
+    effort: Option<EffortChoice>,
     list_models: bool,
     prompt: Option<String>,
     invoke: Option<String>,
@@ -258,6 +265,8 @@ struct CliArgs {
     login: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
     account: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    effort: Option<String>,
     #[arg(long, alias = "models", action = clap::ArgAction::SetTrue)]
     list_models: bool,
 }
@@ -301,6 +310,12 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         model: parsed.model,
         login: parsed.login,
         account: parsed.account,
+        effort: parsed
+            .effort
+            .as_deref()
+            .map(mote::commands::parse_effort_choice)
+            .transpose()
+            .map_err(|error| format!("{error}\n\n{USAGE}"))?,
         list_models: parsed.list_models,
         prompt: parsed.prompt,
         invoke: parsed.invoke,
@@ -403,6 +418,8 @@ fn scripted_reply(input: &[Message]) -> Reply {
         }
     };
     Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text,
@@ -883,6 +900,12 @@ async fn run() -> Result<(), String> {
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }
+    if let Some(choice) = cli.effort
+        && let Err(fault) = headless.set_launch_effort(choice)
+    {
+        runtime.close().await;
+        return Err(format!("{fault:?}"));
+    }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();
     // Shutdown runs on every path once the headless exists —
@@ -1181,6 +1204,21 @@ mod tests {
         ] {
             assert!(parse(&args).is_err(), "expected rejection: {args:?}");
         }
+    }
+
+    #[test]
+    fn parses_launch_effort_for_terminal_and_headless() {
+        let cli = parse(&["--effort", "high"]).unwrap();
+        assert_eq!(
+            cli.effort,
+            Some(EffortChoice::Level(mote::effort::EffortLevel::High))
+        );
+        let headless = parse(&["--headless", "--effort", "default"]).unwrap();
+        assert_eq!(headless.effort, Some(EffortChoice::ProviderDefault));
+        assert_eq!(parse(&[]).unwrap().effort, None);
+        let error = parse(&["--effort", "turbo"]).unwrap_err();
+        assert!(error.contains("unknown effort `turbo`"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
     }
 
     #[test]

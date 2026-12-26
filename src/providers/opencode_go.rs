@@ -32,14 +32,28 @@
 //!   DeepSeek thinking mode is enabled by default and, whenever a
 //!   request carries `tools`, requires every previous assistant turn's
 //!   `reasoning_content` to be passed back or the API returns 400.
-//!   Mote's reply and history contracts do not retain
-//!   `reasoning_content`, so tool-bearing requests explicitly set
-//!   `thinking: {type: "disabled"}`. Non-tool requests leave thinking
-//!   at its default; their streamed `reasoning_content` is ignored and
-//!   its tokens still appear as `reasoning_tokens` in usage, because
-//!   DeepSeek documents that without `tools` it does not need to be
-//!   passed back. See `docs/research/opencode-go.md` for the evidence
-//!   and the gateway-forwarding caveat.
+//!   Streamed `reasoning_content` is kept as opaque continuation data
+//!   in `Reply.replay` (version 1, one `{"reasoning_content": ...}`
+//!   payload item, bound to this provider, connection and model) and
+//!   re-sent on every earlier assistant turn whose replay validates for
+//!   the target. Reasoning is never shown as answer text.
+//!   Effort maps from `request.effort.native`: `Boolean(false)` (off)
+//!   sends `thinking: {type: "disabled"}`; `Level(x)` sends
+//!   `thinking: {type: "enabled"}` with `reasoning_effort` `low`, `high`
+//!   or `max` (minimal and low map to low; medium, high and xhigh map to
+//!   high, per DeepSeek's documented aliases). When thinking is enabled,
+//!   every emitted assistant turn without a valid replay for the target
+//!   (old sessions, model switches, turns whose reply had no reasoning)
+//!   gets `reasoning_content: ""`, following Pi's DeepSeek handling. Foreign,
+//!   cross-model or malformed payload content is never copied into it.
+//!   For `Omitted`, tool-bearing requests keep today's
+//!   `thinking: disabled` unless the history is safe: at least one
+//!   replayed assistant turn and every emitted assistant turn carries a
+//!   valid replay for the target. Non-tool requests send no thinking
+//!   field for `Omitted`; their streamed reasoning still counts toward
+//!   usage. See
+//!   `docs/research/opencode-go.md` for the evidence and the
+//!   gateway-forwarding caveat.
 //! * Streaming uses `stream_options.include_usage` and completes only
 //!   on an explicit `[DONE]` after a valid `finish_reason`. Tool-call
 //!   argument fragments are accumulated by their streamed index,
@@ -71,9 +85,10 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::{
-    Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, Reply, Request, Stop,
-    Usage,
+    Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
+    Request, Stop, Usage,
 };
+use crate::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
     ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, SessionUpdate,
     catalog::{OPENCODE_GO_CONNECTION_ID, OPENCODE_GO_PROVIDER},
@@ -206,7 +221,9 @@ fn encode_request(
     let model = resolved.model_id.clone();
 
     let tools = encode_tools(&req.tools)?;
-    let messages = encode_messages(&req.input);
+    let native = req.effort.native.clone();
+    let history = encode_messages(&req.input, resolved, fills_reasoning(&native));
+    let thinking = thinking_for(native, !tools.is_empty(), &history)?;
 
     let mut body = Map::new();
     body.insert("model".to_string(), Value::String(model));
@@ -215,15 +232,19 @@ fn encode_request(
         "stream_options".to_string(),
         json!({ "include_usage": true }),
     );
-    body.insert("messages".to_string(), Value::Array(messages));
+    body.insert("messages".to_string(), Value::Array(history.messages));
     if !tools.is_empty() {
         body.insert("tools".to_string(), Value::Array(tools));
         body.insert("tool_choice".to_string(), Value::String("auto".into()));
-        // DeepSeek thinking mode requires reasoning_content from every
-        // previous assistant turn whenever tools are present. Mote
-        // history has no reasoning_content, so use the documented
-        // non-thinking mode for tool-bearing requests.
-        body.insert("thinking".to_string(), json!({ "type": "disabled" }));
+    }
+    if let Some(thinking) = thinking {
+        body.insert("thinking".to_string(), thinking.body);
+        if let Some(level) = thinking.reasoning_effort {
+            body.insert(
+                "reasoning_effort".to_string(),
+                Value::String(level.to_string()),
+            );
+        }
     }
 
     let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|_| {
@@ -315,9 +336,110 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
     Ok(tools)
 }
 
-fn encode_messages(input: &[Message]) -> Vec<Value> {
+/// Chat Completions messages. `replayed` counts emitted assistant turns that
+/// carried a valid replay for the target; `complete` is false when any
+/// emitted assistant turn lacked one (its `reasoning_content` was not
+/// filled). Only `Omitted` consults these; explicit thinking fills gaps.
+struct EncodedHistory {
+    messages: Vec<Value>,
+    replayed: usize,
+    complete: bool,
+}
+
+/// The `thinking` body value and optional `reasoning_effort` for one request.
+struct Thinking {
+    body: Value,
+    reasoning_effort: Option<&'static str>,
+}
+
+/// Return the `reasoning_content` carried by `replay` when it is valid for
+/// this exact provider, connection and model. Anything else is treated as
+/// absent continuation material.
+fn target_reasoning(replay: &ProviderReplay, resolved: &ResolvedModel) -> Option<String> {
+    replay
+        .validate_for(PROVIDER, &resolved.connection_id, &resolved.model_id)
+        .ok()?;
+    let [item] = replay.payload.as_slice() else {
+        return None;
+    };
+    item.get("reasoning_content")?.as_str().map(str::to_string)
+}
+
+/// Whether this native effort sends thinking enabled, so every emitted
+/// assistant turn must carry `reasoning_content` (filled with `""` when no
+/// valid replay exists).
+fn fills_reasoning(native: &NativeEffort) -> bool {
+    match native {
+        NativeEffort::Boolean(true) => true,
+        NativeEffort::Level(level) => *level != EffortLevel::Off,
+        NativeEffort::Omitted | NativeEffort::Boolean(false) | NativeEffort::Budget(_) => false,
+    }
+}
+
+/// Decide the `thinking` field for one request.
+///
+/// * `Boolean(false)` and `Level(Off)`: thinking disabled.
+/// * `Omitted`: tool-bearing requests keep the historical disabled mode
+///   unless the history is safe for thinking; other requests send no field.
+/// * `Level(_)` and `Boolean(true)`: thinking enabled. Turns without valid
+///   replay were already filled with `""`, so the effort is never dropped.
+/// * `Budget(_)` is not a DeepSeek control and is rejected.
+fn thinking_for(
+    native: NativeEffort,
+    tool_bearing: bool,
+    history: &EncodedHistory,
+) -> Result<Option<Thinking>, ModelError> {
+    let disabled = Some(Thinking {
+        body: json!({ "type": "disabled" }),
+        reasoning_effort: None,
+    });
+    match native {
+        NativeEffort::Omitted => {
+            let safe = history.complete && history.replayed > 0;
+            if tool_bearing && !safe {
+                Ok(disabled)
+            } else {
+                Ok(None)
+            }
+        }
+        NativeEffort::Boolean(false) | NativeEffort::Level(EffortLevel::Off) => Ok(disabled),
+        NativeEffort::Boolean(true) => Ok(Some(Thinking {
+            body: json!({ "type": "enabled" }),
+            reasoning_effort: None,
+        })),
+        NativeEffort::Level(level) => Ok(Some(Thinking {
+            body: json!({ "type": "enabled" }),
+            reasoning_effort: Some(deepseek_effort(level)),
+        })),
+        NativeEffort::Budget(_) => Err(ModelError::with_code(
+            Stop::Failed,
+            "unsupported_effort",
+            "OpenCode Go accepts only off, low, high or max effort",
+        )),
+    }
+}
+
+/// DeepSeek's documented mapping: minimal aliases low; medium and xhigh
+/// alias high.
+fn deepseek_effort(level: EffortLevel) -> &'static str {
+    match level {
+        EffortLevel::Minimal | EffortLevel::Low => "low",
+        EffortLevel::Medium | EffortLevel::High | EffortLevel::XHigh => "high",
+        EffortLevel::Max => "max",
+        // `Off` is handled by the caller; keep the mapping total.
+        EffortLevel::Off => "low",
+    }
+}
+
+fn encode_messages(
+    input: &[Message],
+    resolved: &ResolvedModel,
+    fill_missing: bool,
+) -> EncodedHistory {
     let mut instructions: Vec<&str> = Vec::new();
     let mut messages: Vec<Value> = Vec::new();
+    let mut replayed = 0;
+    let mut complete = true;
     for message in input {
         match message {
             Message::Instruction(text) => {
@@ -330,33 +452,54 @@ fn encode_messages(input: &[Message]) -> Vec<Value> {
                     messages.push(json!({ "role": "user", "content": text }));
                 }
                 Entry::Assistant(reply) => {
-                    if reply.calls.is_empty() {
-                        if !reply.text.is_empty() {
-                            messages.push(json!({
-                                "role": "assistant",
-                                "content": reply.text,
-                            }));
-                        }
+                    let reasoning = reply
+                        .replay
+                        .as_ref()
+                        .and_then(|replay| target_reasoning(replay, resolved));
+                    if reply.calls.is_empty() && reply.text.is_empty() && reasoning.is_none() {
+                        // Nothing to send for an empty turn without reasoning.
                     } else {
-                        let calls: Vec<Value> = reply
-                            .calls
-                            .iter()
-                            .map(|call| {
-                                json!({
-                                    "id": call.id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": call.name,
-                                        "arguments": call.args,
-                                    },
+                        let mut message = Map::new();
+                        message.insert("role".to_string(), Value::String("assistant".into()));
+                        message.insert("content".to_string(), Value::String(reply.text.clone()));
+                        if !reply.calls.is_empty() {
+                            let calls: Vec<Value> = reply
+                                .calls
+                                .iter()
+                                .map(|call| {
+                                    json!({
+                                        "id": call.id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": call.name,
+                                            "arguments": call.args,
+                                        },
+                                    })
                                 })
-                            })
-                            .collect();
-                        messages.push(json!({
-                            "role": "assistant",
-                            "content": reply.text,
-                            "tool_calls": calls,
-                        }));
+                                .collect();
+                            message.insert("tool_calls".to_string(), Value::Array(calls));
+                        }
+                        match reasoning {
+                            Some(reasoning) => {
+                                message.insert(
+                                    "reasoning_content".to_string(),
+                                    Value::String(reasoning),
+                                );
+                                replayed += 1;
+                            }
+                            None => {
+                                // Foreign, cross-model or malformed continuation is
+                                // never copied. Thinking mode only needs a field.
+                                if fill_missing {
+                                    message.insert(
+                                        "reasoning_content".to_string(),
+                                        Value::String(String::new()),
+                                    );
+                                }
+                                complete = false;
+                            }
+                        }
+                        messages.push(Value::Object(message));
                     }
                 }
                 Entry::Tool(outcome) => {
@@ -380,7 +523,11 @@ fn encode_messages(input: &[Message]) -> Vec<Value> {
             }),
         );
     }
-    messages
+    EncodedHistory {
+        messages,
+        replayed,
+        complete,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +770,7 @@ pub struct OpenCodeGoSession {
     response_id: Option<String>,
     model: Option<String>,
     text: String,
+    reasoning: String,
     fragments: BTreeMap<u64, Fragment>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
@@ -641,6 +789,7 @@ impl OpenCodeGoSession {
             response_id: None,
             model: None,
             text: String::new(),
+            reasoning: String::new(),
             fragments: BTreeMap::new(),
             finish_reason: None,
             usage: None,
@@ -927,6 +1076,18 @@ impl OpenCodeGoSession {
                 }
             }
         }
+        if let Some(reasoning) = delta.get("reasoning_content") {
+            if !reasoning.is_null() {
+                let Some(reasoning) = reasoning.as_str() else {
+                    return Some(self.stop(malformed(
+                        "malformed_event",
+                        "provider delta reasoning_content is not a string",
+                    )));
+                };
+                // Continuation material only: never previewed as answer text.
+                self.reasoning.push_str(reasoning);
+            }
+        }
         if let Some(tool_calls) = delta.get("tool_calls") {
             if !tool_calls.is_null() {
                 let Some(tool_calls) = tool_calls.as_array() else {
@@ -1008,7 +1169,18 @@ impl OpenCodeGoSession {
             .model
             .clone()
             .unwrap_or_else(|| self.resolved.model_id.clone());
+        let replay = (!self.reasoning.is_empty()).then(|| ProviderReplay {
+            version: 1,
+            provider: self.resolved.provider.clone(),
+            connection: self.resolved.connection_id.clone(),
+            model: self.resolved.model_id.clone(),
+            payload: vec![json!({
+                "reasoning_content": std::mem::take(&mut self.reasoning),
+            })],
+        });
         let reply = Reply {
+            effort: None,
+            replay,
             text: std::mem::take(&mut self.text),
             calls,
             usage: self.usage.clone(),
@@ -1027,6 +1199,9 @@ fn delta_has_payload(delta: &Map<String, Value>) -> bool {
     delta
         .get("content")
         .is_some_and(|value| !value.is_null() && value.as_str().is_none_or(|text| !text.is_empty()))
+        || delta.get("reasoning_content").is_some_and(|value| {
+            !value.is_null() && value.as_str().is_none_or(|text| !text.is_empty())
+        })
         || delta.get("tool_calls").is_some_and(|value| {
             !value.is_null() && value.as_array().is_none_or(|calls| !calls.is_empty())
         })
@@ -1305,6 +1480,7 @@ mod tests {
     use crate::contracts::{
         Availability, CancelToken, ExtensionEntry, Limits, Model, Outcome, Status,
     };
+    use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort};
     use crate::providers::{
         Credential, ExpectedRequest, FixtureTransport, ProviderClient, StaticCatalog,
         StaticCredentialSource,
@@ -1314,6 +1490,7 @@ mod tests {
 
     fn resolved(kind: ConnectionKind) -> ResolvedModel {
         ResolvedModel {
+            effort_support: Default::default(),
             alias: "go".to_string(),
             model_id: MODEL_ID.to_string(),
             connection_id: CONNECTION_ID.to_string(),
@@ -1329,6 +1506,7 @@ mod tests {
 
     fn request() -> Request {
         Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![
@@ -1337,6 +1515,8 @@ mod tests {
                 Message::Instruction("sys two".to_string()),
                 Message::Conversation(Entry::User("hi".to_string())),
                 Message::Conversation(Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
                     text: "Checking.".to_string(),
                     calls: vec![Call {
                         id: "call_read_1".to_string(),
@@ -1357,6 +1537,8 @@ mod tests {
                     payload: json!({"hidden": true}),
                 })),
                 Message::Conversation(Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
                     text: "done".to_string(),
                     calls: vec![],
                     usage: None,
@@ -1487,6 +1669,7 @@ mod tests {
     fn encode_without_tools_or_instructions_omits_optional_fields() {
         let decoder = OpenCodeGoDecoder::new("ses_plain").with_user_agent("mote-test/1.0");
         let req = Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![Message::Conversation(Entry::User("ping".to_string()))],
@@ -2169,6 +2352,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![Message::Conversation(Entry::User("hi".to_string()))],
@@ -2242,6 +2426,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Arc::new(Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![Message::Conversation(Entry::User("hi".to_string()))],
@@ -2291,6 +2476,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ChatGptSubscription);
         let req = Arc::new(Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![Message::Conversation(Entry::User("hi".to_string()))],
@@ -2320,6 +2506,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
             input: vec![Message::Conversation(Entry::User("hi".to_string()))],
@@ -2362,6 +2549,7 @@ mod tests {
         miswired.connection_id = crate::providers::catalog::API_KEY_CONNECTION_ID.to_string();
         let connection = miswired.connection_id.clone();
         let req = Arc::new(Request {
+            effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: connection.clone(),
             input: vec![Message::Conversation(Entry::User("hi".to_string()))],
@@ -2386,5 +2574,426 @@ mod tests {
         );
         assert!(transport.seen().is_empty());
         transport.check().expect("no transport call was made");
+    }
+
+    // ----- Reasoning continuation and effort mapping -----------------------
+
+    fn effort_for(level: EffortLevel) -> ResolvedEffort {
+        crate::effort::resolve_for_route(
+            PROVIDER,
+            crate::effort::OPENCODE_GO_COMPLETIONS,
+            MODEL_ID,
+            EffortChoice::Level(level),
+            ResolveMode::Explicit,
+        )
+        .expect("Go route supports this level")
+    }
+
+    fn native(native: NativeEffort) -> ResolvedEffort {
+        ResolvedEffort {
+            native,
+            ..Default::default()
+        }
+    }
+
+    fn read_tool() -> Vec<Definition> {
+        request().tools
+    }
+
+    fn replay_with(model: &str, payload: Vec<Value>) -> ProviderReplay {
+        ProviderReplay {
+            version: 1,
+            provider: PROVIDER.to_string(),
+            connection: CONNECTION_ID.to_string(),
+            model: model.to_string(),
+            payload,
+        }
+    }
+
+    fn reasoning_replay(reasoning: &str) -> ProviderReplay {
+        replay_with(MODEL_ID, vec![json!({"reasoning_content": reasoning})])
+    }
+
+    fn assistant(text: &str, calls: Vec<Call>, replay: Option<ProviderReplay>) -> Message {
+        Message::Conversation(Entry::Assistant(Reply {
+            text: text.to_string(),
+            effort: None,
+            replay,
+            calls,
+            usage: None,
+            metadata: None,
+        }))
+    }
+
+    fn read_call() -> Vec<Call> {
+        vec![Call {
+            id: "call_read_1".to_string(),
+            name: "read".to_string(),
+            args: "{\"path\":\"a.txt\"}".to_string(),
+        }]
+    }
+
+    fn user(text: &str) -> Message {
+        Message::Conversation(Entry::User(text.to_string()))
+    }
+
+    fn encode_with(
+        effort: ResolvedEffort,
+        input: Vec<Message>,
+        tools: Vec<Definition>,
+    ) -> Result<Value, ModelError> {
+        let decoder = OpenCodeGoDecoder::new("ses_effort");
+        let req = Request {
+            effort,
+            model: MODEL_ID.to_string(),
+            connection: CONNECTION_ID.to_string(),
+            input,
+            tools,
+        };
+        let encoded = decoder.encode(&resolved(ConnectionKind::ApiKey), &req)?;
+        Ok(serde_json::from_slice(&encoded.body).expect("json body"))
+    }
+
+    fn tool_stream_chunks() -> Vec<Value> {
+        vec![
+            json!({"id":"chatcmpl_go_r","model":MODEL_ID,"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Need to read. "},"finish_reason":null}]}),
+            json!({"id":"chatcmpl_go_r","model":MODEL_ID,"choices":[{"index":0,"delta":{"reasoning_content":"Use the read tool."},"finish_reason":null}]}),
+            json!({"id":"chatcmpl_go_r","model":MODEL_ID,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_read_1","type":"function","function":{"name":"read","arguments":"{\"path\":"}}]},"finish_reason":null}]}),
+            json!({"id":"chatcmpl_go_r","model":MODEL_ID,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]},"finish_reason":"tool_calls"}]}),
+            json!({"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}),
+        ]
+    }
+
+    #[test]
+    fn streamed_reasoning_becomes_versioned_replay_for_tool_and_text_turns() {
+        let decoder = OpenCodeGoDecoder::new("ses_replay");
+        let tool_bytes = sse_chunks(&tool_stream_chunks());
+        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
+        let (update, previews) = feed(&mut session, &tool_bytes, 11);
+        let reply = completed(update);
+        assert_eq!(reply.text, "");
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(
+            reply.replay,
+            Some(reasoning_replay("Need to read. Use the read tool."))
+        );
+        assert!(
+            previews
+                .iter()
+                .all(|preview| !matches!(preview, Preview::Text(text) if text.contains("Need"))),
+            "reasoning must never be previewed as answer text"
+        );
+
+        let text_bytes = sse_chunks(&[
+            json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Plain."},"finish_reason":null}]}),
+            json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]}),
+        ]);
+        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
+        let reply = completed(feed(&mut session, &text_bytes, 64).0);
+        assert_eq!(reply.text, "Done.");
+        assert_eq!(reply.replay, Some(reasoning_replay("Plain.")));
+
+        let plain_bytes = sse_chunks(&[
+            json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":"stop"}]}),
+        ]);
+        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
+        let reply = completed(feed(&mut session, &plain_bytes, 64).0);
+        assert_eq!(reply.replay, None, "no reasoning means no replay");
+    }
+
+    #[test]
+    fn cancelled_or_truncated_reasoning_streams_produce_no_replay() {
+        let decoder = OpenCodeGoDecoder::new("ses_partial");
+        // The stream ends after the tool call but before [DONE].
+        let bytes = sse_chunks(&tool_stream_chunks());
+        let without_done = &bytes[..bytes.len() - "data: [DONE]\n\n".len()];
+        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
+        let (update, _) = feed(&mut session, without_done, 9);
+        assert_eq!(update, SessionUpdate::Pending);
+        let error = stopped(session.finish());
+        assert_eq!(error.code.as_deref(), Some("early_eof"));
+
+        // Output-limit truncation after reasoning.
+        let truncated = sse_chunks(&[
+            json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"reasoning_content":"partial"},"finish_reason":"length"}]}),
+        ]);
+        let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
+        let error = stopped(feed(&mut session, &truncated, 32).0);
+        assert_eq!(error.stop, Stop::Truncated);
+    }
+
+    #[test]
+    fn explicit_effort_maps_to_deepseek_thinking_controls() {
+        let tools = read_tool();
+        let cases = [
+            (EffortLevel::Low, Some("low")),
+            (EffortLevel::High, Some("high")),
+            (EffortLevel::Max, Some("max")),
+            (EffortLevel::Off, None),
+        ];
+        for (level, reasoning) in cases {
+            let body =
+                encode_with(effort_for(level), vec![user("hi")], tools.clone()).expect("encode");
+            match reasoning {
+                Some(reasoning) => {
+                    assert_eq!(body["thinking"], json!({"type": "enabled"}), "{level:?}");
+                    assert_eq!(body["reasoning_effort"], json!(reasoning), "{level:?}");
+                }
+                None => {
+                    assert_eq!(body["thinking"], json!({"type": "disabled"}), "{level:?}");
+                    assert!(body.get("reasoning_effort").is_none(), "{level:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn omitted_effort_keeps_tool_thinking_disabled_unless_history_is_replayed() {
+        let tools = read_tool();
+        // A fresh tool-bearing conversation keeps the historical disabled mode.
+        let body = encode_with(
+            native(NativeEffort::Omitted),
+            vec![user("hi")],
+            tools.clone(),
+        )
+        .expect("encode");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+
+        // Replayed history on every assistant turn is safe for thinking.
+        let input = vec![
+            user("hi"),
+            assistant("Hello.", vec![], Some(reasoning_replay("Greeting."))),
+            user("read a.txt"),
+            assistant(
+                "Checking.",
+                read_call(),
+                Some(reasoning_replay("Need to read.")),
+            ),
+            Message::Conversation(Entry::Tool(Outcome::new(
+                "call_read_1",
+                Status::Succeeded,
+                "file body",
+            ))),
+        ];
+        let body = encode_with(native(NativeEffort::Omitted), input.clone(), tools.clone())
+            .expect("encode");
+        assert!(body.get("thinking").is_none(), "provider default when safe");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[1]["reasoning_content"], json!("Greeting."));
+        assert_eq!(messages[3]["reasoning_content"], json!("Need to read."));
+
+        // Without tools, Omitted sends no thinking field, whatever the history.
+        let body = encode_with(native(NativeEffort::Omitted), input, vec![]).expect("encode");
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn explicit_effort_fills_unreplayable_turns_with_empty_reasoning() {
+        let tools = read_tool();
+        let foreign = [
+            // Turn with tool calls but no replay, for example from another provider.
+            assistant("Checking.", read_call(), None),
+            // Replay from another model on the same connection.
+            assistant(
+                "Checking.",
+                read_call(),
+                Some(replay_with(
+                    "deepseek-other",
+                    vec![json!({"reasoning_content": "x"})],
+                )),
+            ),
+            // Replay from another provider.
+            assistant(
+                "Checking.",
+                read_call(),
+                Some(ProviderReplay {
+                    provider: "openai".to_string(),
+                    ..reasoning_replay("x")
+                }),
+            ),
+            // Payload that does not match the version-1 shape.
+            assistant(
+                "Checking.",
+                read_call(),
+                Some(replay_with(
+                    MODEL_ID,
+                    vec![
+                        json!({"reasoning_content": "a"}),
+                        json!({"reasoning_content": "b"}),
+                    ],
+                )),
+            ),
+        ];
+        for previous in foreign {
+            let input = vec![user("read a.txt"), previous.clone()];
+
+            // Thinking enabled: the turn is filled with "", never with foreign content.
+            let body = encode_with(effort_for(EffortLevel::High), input.clone(), tools.clone())
+                .expect("explicit effort still encodes");
+            assert_eq!(body["thinking"], json!({"type": "enabled"}));
+            assert_eq!(body["reasoning_effort"], json!("high"));
+            assert_eq!(body["messages"][1]["reasoning_content"], json!(""));
+            assert_eq!(
+                body["messages"][1]["tool_calls"][0]["id"],
+                json!("call_read_1")
+            );
+
+            // Without tools the same fill applies, since thinking is still enabled.
+            let body = encode_with(effort_for(EffortLevel::High), input.clone(), vec![])
+                .expect("no tools encodes");
+            assert_eq!(body["messages"][1]["reasoning_content"], json!(""));
+
+            // Effort off disables thinking and sends no reasoning field for the turn.
+            let body = encode_with(effort_for(EffortLevel::Off), input, tools.clone())
+                .expect("off encodes");
+            assert_eq!(body["thinking"], json!({"type": "disabled"}));
+            assert!(body["messages"][1].get("reasoning_content").is_none());
+        }
+    }
+
+    #[test]
+    fn reply_without_reasoning_then_tool_request_is_accepted_at_explicit_effort() {
+        // The model returned no reasoning for an earlier turn, then a tool
+        // request follows at a non-off effort.
+        let input = vec![
+            user("read a.txt"),
+            assistant("Checking.", read_call(), None),
+            Message::Conversation(Entry::Tool(Outcome::new(
+                "call_read_1",
+                Status::Succeeded,
+                "file body",
+            ))),
+            user("summarize"),
+        ];
+        let body = encode_with(effort_for(EffortLevel::Max), input, read_tool())
+            .expect("no reasoning on a prior turn must not block the request");
+        assert_eq!(body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(body["reasoning_effort"], json!("max"));
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[1]["role"], json!("assistant"));
+        assert_eq!(messages[1]["reasoning_content"], json!(""));
+        assert_eq!(messages[2]["role"], json!("tool"));
+        assert_eq!(messages[2]["tool_call_id"], json!("call_read_1"));
+    }
+
+    #[test]
+    fn omitted_effort_with_foreign_tool_history_disables_thinking() {
+        let input = vec![
+            user("read a.txt"),
+            assistant(
+                "Checking.",
+                read_call(),
+                Some(replay_with(
+                    "deepseek-other",
+                    vec![json!({"reasoning_content": "x"})],
+                )),
+            ),
+        ];
+        let body = encode_with(native(NativeEffort::Omitted), input, read_tool()).expect("encode");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+        assert!(body["messages"][1].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn unsupported_budget_effort_is_rejected_before_send() {
+        let error = encode_with(native(NativeEffort::Budget(2048)), vec![user("hi")], vec![])
+            .expect_err("budgets are not a DeepSeek control");
+        assert_eq!(error.code.as_deref(), Some("unsupported_effort"));
+    }
+
+    #[tokio::test]
+    async fn reasoning_reply_round_trips_into_next_request_with_effort() {
+        let decoder = OpenCodeGoDecoder::new("ses_round_trip");
+        let resolved = resolved(ConnectionKind::ApiKey);
+        let effort = effort_for(EffortLevel::High);
+        let transport = Arc::new(FixtureTransport::new());
+        let catalog = Arc::new(StaticCatalog::new(vec![resolved.clone()]));
+        let credentials = Arc::new(StaticCredentialSource::new().with_credential(
+            CONNECTION_ID,
+            Credential::api_key(CONNECTION_ID, "oc_sk_fake_secret"),
+        ));
+        let client = provider_client(catalog, credentials, transport.clone(), decoder.clone());
+
+        // Step 1: reasoning plus a tool call, at high effort.
+        let first = Request {
+            effort: effort.clone(),
+            model: MODEL_ID.to_string(),
+            connection: CONNECTION_ID.to_string(),
+            input: vec![user("read a.txt")],
+            tools: read_tool(),
+        };
+        let first_body = decoder.encode(&resolved, &first).expect("encode first");
+        let first_json: Value = serde_json::from_slice(&first_body.body).unwrap();
+        assert_eq!(first_json["thinking"], json!({"type": "enabled"}));
+        assert_eq!(first_json["reasoning_effort"], json!("high"));
+        transport.expect(ExpectedRequest::stream(
+            CONNECTION_ID,
+            CHAT_COMPLETIONS_ENDPOINT,
+            first_body.body.clone(),
+            200,
+            sse_chunks(&tool_stream_chunks())
+                .chunks(17)
+                .map(|chunk| chunk.to_vec())
+                .collect(),
+        ));
+        let reply = client
+            .attempt(Arc::new(first), CancelToken::new(), Arc::new(|_| {}))
+            .await
+            .expect("tool reply completes");
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(
+            reply.replay,
+            Some(reasoning_replay("Need to read. Use the read tool."))
+        );
+
+        // Step 2: saved turns, including a text-only turn with its own replay.
+        let input = vec![
+            user("hi"),
+            assistant("Hello.", vec![], Some(reasoning_replay("Greeting."))),
+            user("read a.txt"),
+            Message::Conversation(Entry::Assistant(reply.clone())),
+            Message::Conversation(Entry::Tool(Outcome::new(
+                "call_read_1",
+                Status::Succeeded,
+                "file body",
+            ))),
+        ];
+        let second = Request {
+            effort,
+            model: MODEL_ID.to_string(),
+            connection: CONNECTION_ID.to_string(),
+            input,
+            tools: read_tool(),
+        };
+        let second_body = decoder.encode(&resolved, &second).expect("encode second");
+        transport.expect(ExpectedRequest::stream(
+            CONNECTION_ID,
+            CHAT_COMPLETIONS_ENDPOINT,
+            second_body.body.clone(),
+            200,
+            sse_chunks(&[json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]})])
+                .chunks(64)
+                .map(|chunk| chunk.to_vec())
+                .collect(),
+        ));
+        client
+            .attempt(Arc::new(second), CancelToken::new(), Arc::new(|_| {}))
+            .await
+            .expect("next request completes");
+
+        let seen = transport.seen();
+        assert_eq!(seen.len(), 2);
+        let captured: Value = serde_json::from_slice(&seen[1].body).expect("captured json");
+        assert_eq!(captured["thinking"], json!({"type": "enabled"}));
+        assert_eq!(captured["reasoning_effort"], json!("high"));
+        let messages = captured["messages"].as_array().expect("messages");
+        assert_eq!(messages[1]["reasoning_content"], json!("Greeting."));
+        assert_eq!(messages[3]["content"], json!(""));
+        assert_eq!(
+            messages[3]["reasoning_content"],
+            json!("Need to read. Use the read tool.")
+        );
+        assert_eq!(messages[3]["tool_calls"][0]["id"], json!("call_read_1"));
+        transport.check().expect("fixtures satisfied");
     }
 }

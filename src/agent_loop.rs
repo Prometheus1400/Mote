@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::contracts::{
-    ActiveTurn, Call, CancelToken, Entry, Fault, Feedback, Model, Next, Outcome, Pending, Phase,
-    Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd, Tools,
+    ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, Next, Outcome,
+    Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd, Tools,
 };
 
 /// Grace a dispatched tool gets to settle after cancellation is
@@ -112,6 +112,15 @@ async fn run_inner(
 
     loop {
         turn.set_phase(Phase::Preparing);
+        // Freeze the confirmed effort selection before anything else in this
+        // step is read. A change accepted later applies to the next step.
+        let boundary = match race_cancel(turn.effort_boundary(through), cancel).await {
+            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+            Raced::Done(Ok(boundary)) => boundary,
+            Raced::Done(Err(fault)) => {
+                return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+            }
+        };
         // Scoped async listing (availability + configured
         // restrictions + dynamic filters) inside the same
         // cancellation race as preparation itself.
@@ -120,8 +129,17 @@ async fn run_inner(
             Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
             Raced::Done(definitions) => definitions,
         };
+        let resolved = match prepare.resolve_effort(boundary.requested.clone()) {
+            Ok(resolved) => resolved,
+            Err(fault) => return fail_or_interrupt(turn, cancel, Vec::new(), fault).await,
+        };
+        let effort = EffortBoundary {
+            through: boundary.through,
+            requested: boundary.requested,
+            resolved,
+        };
         let request = match race_cancel(
-            prepare.build(turn.view(through), through, definitions),
+            prepare.build_at_boundary(turn.view(through), effort, definitions),
             cancel,
         )
         .await
@@ -132,8 +150,10 @@ async fn run_inner(
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
+        // Retries reuse this exact request; the published settings describe it.
+        turn.set_active_effort(Some(request.effort.clone()));
 
-        let reply = match race_cancel(
+        let mut reply = match race_cancel(
             attempt(turn, model, Arc::clone(&request), cancel.clone()),
             cancel,
         )
@@ -146,6 +166,11 @@ async fn run_inner(
             }
         };
 
+        // Successful replies keep the effective settings they ran with.
+        // Provider-default requests stay unstamped so old histories are unchanged.
+        if reply.effort.is_none() && request.effort != Default::default() {
+            reply.effort = Some(request.effort.clone());
+        }
         let calls = reply.calls.clone();
         let proposal = reply.text.clone();
         let assistant_pos = match turn.record(Entry::Assistant(reply)).await {
@@ -608,6 +633,7 @@ mod tests {
             let request = match planned {
                 Some(result) => result,
                 None => Ok(Request {
+                    effort: Default::default(),
                     model: "scripted".to_owned(),
                     connection: "scripted".to_owned(),
                     input: Vec::new(),
@@ -685,6 +711,9 @@ mod tests {
 
     fn reply(text: &str, calls: Vec<Call>) -> Reply {
         Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: text.to_owned(),
@@ -1680,6 +1709,7 @@ mod tests {
                     let _ = release.await;
                 }
                 Ok(Request {
+                    effort: Default::default(),
                     model: "scripted".to_owned(),
                     connection: "scripted".to_owned(),
                     input: Vec::new(),

@@ -82,6 +82,7 @@ fn active_core() -> TerminalCore {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     });
     core
 }
@@ -363,6 +364,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     });
     let plain = |lines: &[StyledLine]| lines.iter().map(StyledLine::plain_text).collect::<Vec<_>>();
 
@@ -427,6 +429,8 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "First\n\nSecond more\n\nThird final".to_string(),

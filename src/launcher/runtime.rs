@@ -16,6 +16,7 @@ use mote::contracts::{
     CancelToken, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
     ResultOf, Stop,
 };
+use mote::effort::EffortChoice;
 use mote::headless::{PreparedRoute, ProviderActions};
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
@@ -1487,6 +1488,27 @@ impl ProviderActions for Runtime {
 
     fn selection_committed(&self, _session_id: &str, key: &ModelKey) {
         self.state.remember(key);
+    }
+
+    fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {
+        Ok(self.settings.effort_default())
+    }
+
+    fn model_effort(&self, key: &ModelKey) -> ResultOf<Option<EffortChoice>> {
+        Ok(self.settings.model_effort(key))
+    }
+
+    fn save_effort_default(&self, choice: Option<EffortChoice>) -> ResultOf<()> {
+        self.settings
+            .save_effort_default(choice)
+            .map_err(RuntimeState::setting_fault)
+    }
+
+    fn save_model_effort(&self, key: &ModelKey, choice: Option<EffortChoice>) -> ResultOf<()> {
+        self.state.remember(key);
+        self.settings
+            .save_model_effort(key, choice)
+            .map_err(RuntimeState::setting_fault)
     }
 
     fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {

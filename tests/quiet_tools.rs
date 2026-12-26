@@ -58,6 +58,8 @@ fn assistant(calls: Vec<Call>) -> Record {
     record(
         1,
         Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: String::new(),
             calls,
             usage: None,

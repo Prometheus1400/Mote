@@ -107,6 +107,8 @@ impl QueueModel {
 
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: text.to_string(),

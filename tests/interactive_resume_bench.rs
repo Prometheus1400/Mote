@@ -20,6 +20,8 @@ impl Model for ScriptedModel {
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         let reply = Reply {
+            effort: None,
+            replay: None,
             text: "offline scripted response".into(),
             calls: Vec::new(),
             usage: None,
@@ -37,6 +39,8 @@ impl DirectModel for ScriptedModel {
         Box::pin(async move {
             cancel.check()?;
             Ok(Reply {
+                effort: None,
+                replay: None,
                 text: "offline scripted response".into(),
                 calls: Vec::new(),
                 usage: None,

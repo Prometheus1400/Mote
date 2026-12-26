@@ -51,6 +51,8 @@ async fn run_policy(backend_name: &str, indexed_latest: bool) -> Vec<Record> {
         .append(Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "answer".into(),

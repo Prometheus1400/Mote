@@ -3580,4 +3580,107 @@ end }
                 .any(|line| line.plain_text().contains('▏'))
         );
     }
+
+    #[tokio::test]
+    async fn shift_tab_routes_once_to_the_bundled_effort_action_and_keeps_the_draft() {
+        let loaded = load_plugins(&[(
+            "bundled.effort",
+            include_str!("../../bundled/effort/cycle.lua"),
+        )])
+        .await;
+        let mut c = Composer::new();
+        let ctx = RouteContext::composer();
+        for ch in "keep".chars() {
+            let out = c.route_key(&loaded, &KeyStroke::character(ch), &ctx).await;
+            assert!(
+                matches!(out, RouteOutcome::DefaultEdited | RouteOutcome::Unhandled),
+                "{out:?}"
+            );
+        }
+        let out = c
+            .route_key(&loaded, &KeyStroke::new("shift+tab"), &ctx)
+            .await;
+        match out {
+            RouteOutcome::ViewAction(action) => {
+                assert_eq!(action.owner, "bundled.effort");
+                assert_eq!(action.action_name, "cycle-effort");
+                assert_eq!(action.scope, ActionScope::Global);
+            }
+            other => panic!("expected the bundled effort action, got {other:?}"),
+        }
+        // Routing only selects the action; the draft is untouched.
+        assert_eq!(c.draft(), "keep");
+    }
+
+    /// A user action on shift+tab with the given priority, beside the bundled one.
+    fn user_shift_tab(priority: i64) -> String {
+        format!(
+            r#"return {{ setup = function()
+    mote.register_action("user-cycle", function(_ctx) return "user" end,
+        {{ scope = "global", shortcut = "shift+tab", priority = {priority} }})
+end }}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn user_shift_tab_action_follows_the_global_priority_rules() {
+        let bundled = include_str!("../../bundled/effort/cycle.lua");
+        let press = |loaded: Loaded| async move {
+            let mut c = Composer::new();
+            let ctx = RouteContext::composer();
+            for ch in "keep".chars() {
+                let _ = c.route_key(&loaded, &KeyStroke::character(ch), &ctx).await;
+            }
+            let out = c
+                .route_key(&loaded, &KeyStroke::new("shift+tab"), &ctx)
+                .await;
+            assert_eq!(c.draft(), "keep", "routing never edits the draft");
+            out
+        };
+
+        // Equal priority: a tie invokes neither action and reports the owners.
+        let tied = load_plugins(&[
+            ("bundled.effort", bundled),
+            ("user.keys", user_shift_tab(0).as_str()),
+        ])
+        .await;
+        match press(tied).await {
+            RouteOutcome::ShortcutTie { stage, resolution } => {
+                assert_eq!(stage, ShortcutStage::Global);
+                let ShortcutResolution::Tie { warning, .. } = resolution else {
+                    panic!("expected a tie resolution");
+                };
+                assert!(
+                    warning.contains("bundled.effort") && warning.contains("user.keys"),
+                    "{warning}"
+                );
+            }
+            other => panic!("expected a shortcut tie, got {other:?}"),
+        }
+
+        // Higher priority: the user action overrides the bundled binding.
+        let overriding = load_plugins(&[
+            ("bundled.effort", bundled),
+            ("user.keys", user_shift_tab(1).as_str()),
+        ])
+        .await;
+        match press(overriding).await {
+            RouteOutcome::ViewAction(action) => {
+                assert_eq!(action.owner, "user.keys");
+                assert_eq!(action.action_name, "user-cycle");
+            }
+            other => panic!("expected the user action, got {other:?}"),
+        }
+
+        // Lower priority: the bundled action keeps shift+tab.
+        let losing = load_plugins(&[
+            ("bundled.effort", bundled),
+            ("user.keys", user_shift_tab(-1).as_str()),
+        ])
+        .await;
+        match press(losing).await {
+            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "bundled.effort"),
+            other => panic!("expected the bundled action, got {other:?}"),
+        }
+    }
 }

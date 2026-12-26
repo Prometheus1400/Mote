@@ -45,6 +45,8 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             "user asks to inspect the latest change",
         )));
         add(Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: text(1024, round, "checking relevant files"),
             calls: vec![Call {
                 id: format!("call-{round}"),
@@ -61,6 +63,8 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             children: vec![],
         }));
         add(Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: text(
                 sizes[(round + 2) % 4],
                 round,
@@ -90,6 +94,8 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             "Can you explain what changed?",
         )));
         add(Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: text(1024, round, "I will explain the observed change."),
             calls: vec![],
             usage: None,

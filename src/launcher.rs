@@ -703,6 +703,7 @@ mod tests {
         let outcome = direct
             .request(
                 mote::contracts::DirectRequest {
+                    effort: None,
                     model: Some("bogus".to_string()),
                     input: vec![],
                     tools: vec![],
@@ -716,6 +717,7 @@ mod tests {
         let outcome = direct
             .request(
                 mote::contracts::DirectRequest {
+                    effort: None,
                     model: None,
                     input: vec![],
                     tools: vec![],

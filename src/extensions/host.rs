@@ -58,8 +58,9 @@ use serde_json::json;
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
-    PluginDispatcher, command_complete_export, command_handler_export, is_valid_command_name,
-    normalize_command_name,
+    PluginDispatcher, command_complete_export, command_handler_export, effort_badge,
+    effort_choice_label, effort_status_report, is_valid_command_name, normalize_command_name,
+    parse_effort_choice,
 };
 use crate::contracts::{
     ActionScope, AutocompleteContributorRef, AutocompleteFilterRef, AutocompleteRankerRef,
@@ -68,6 +69,7 @@ use crate::contracts::{
     Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle, TokenEstimator,
     ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
 };
+use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::{RoleChoice, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 
@@ -523,6 +525,12 @@ impl Loaded {
         self.shared.actions.lock().unwrap().clone()
     }
 
+    /// Install the services factory used by view actions that are invoked
+    /// without explicit services. Replaces any earlier factory.
+    pub fn set_action_services(&self, factory: ServicesFactory) {
+        *self.shared.action_services.lock().unwrap() = Some(factory);
+    }
+
     pub fn editor_refs(&self) -> Vec<EditorRef> {
         self.shared.editors.lock().unwrap().clone()
     }
@@ -711,6 +719,10 @@ impl Loaded {
                     "action '{action_name}' is not registered by '{owner}'"
                 ))
             })?;
+        // Without explicit services, a view action gets the session-scoped
+        // services (for example `mote.effort`) when a factory is installed.
+        let factory = self.shared.action_services.lock().unwrap().clone();
+        let services = services.or_else(|| factory.map(|factory| factory()));
         self.invoke_with(
             owner,
             &registration.export,
@@ -1099,9 +1111,16 @@ struct EventQueue {
     draining: bool,
 }
 
+/// Builds the services for one invocation that does not supply its own
+/// (session-scoped controls such as `mote.effort`). Installed by the
+/// headless core for the current VM generation.
+pub type ServicesFactory = Arc<dyn Fn() -> HostServices + Send + Sync>;
+
 struct Shared {
     /// Per-coroutine services, keyed by Lua thread pointer.
     services: Mutex<HashMap<usize, Arc<HostServices>>>,
+    /// Services for view actions invoked without explicit services.
+    action_services: Mutex<Option<ServicesFactory>>,
     main_key: OnceLock<usize>,
     functions: Mutex<BTreeMap<(String, String), Value>>,
     listeners: Mutex<Vec<ListenerInfo>>,
@@ -1165,6 +1184,7 @@ impl Shared {
             themes: Mutex::new(BTreeMap::new()),
             ui: Mutex::new(BTreeMap::new()),
             selected_theme: Mutex::new(None),
+            action_services: Mutex::new(None),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
             actions: Mutex::new(Vec::new()),
@@ -1986,6 +2006,45 @@ fn runtime_err(message: impl Into<String>) -> mlua::Error {
 
 fn fault_err(fault: Fault) -> mlua::Error {
     runtime_err(format!("{fault:?}"))
+}
+
+/// Effort refusals read as their message (route explanations belong in
+/// status text); other faults keep their debug form.
+fn effort_err(fault: Fault) -> mlua::Error {
+    match fault {
+        Fault::Invalid(message) => runtime_err(message),
+        other => fault_err(other),
+    }
+}
+
+/// Lua-facing view of an effort status. `effective` is the level the next
+/// request resolves to; `pending` is an unconfirmed save; `support` is
+/// `levels`, `fixed`, `unsupported` or `unknown`.
+fn effort_status_json(status: &crate::contracts::EffortStatus) -> JsonValue {
+    let labels = |levels: &[crate::effort::EffortLevel]| -> Vec<String> {
+        levels
+            .iter()
+            .map(|level| effort_choice_label(EffortChoice::Level(*level)))
+            .collect()
+    };
+    let (support, available) = match &status.support {
+        EffortSupport::Unknown => ("unknown", Vec::new()),
+        EffortSupport::Unsupported => ("unsupported", Vec::new()),
+        EffortSupport::Levels(levels) if levels.levels().len() == 1 => {
+            ("fixed", labels(levels.levels()))
+        }
+        EffortSupport::Levels(levels) => ("levels", labels(levels.levels())),
+    };
+    json!({
+        "requested": effort_choice_label(status.state.selected),
+        "effective": status.next.effective.map(|level| effort_choice_label(EffortChoice::Level(level))),
+        "pending": status.state.pending.map(effort_choice_label),
+        "active": status.state.active.as_ref().and_then(|active| active.effective).map(|level| effort_choice_label(EffortChoice::Level(level))),
+        "support": support,
+        "available": available,
+        "badge": effort_badge(&status.state, &status.support, &status.next),
+        "report": effort_status_report(status),
+    })
 }
 
 fn services_or_err(shared: &Shared, lua: &Lua) -> mlua::Result<Arc<HostServices>> {
@@ -3719,10 +3778,22 @@ end"#,
                         }
                         None => Vec::new(),
                     };
+                    // Optional explicit effort. Omitted inherits the session
+                    // choice for the active target; it never changes the session.
+                    let effort = match object.get("effort") {
+                        None | Some(JsonValue::Null) => None,
+                        Some(JsonValue::String(text)) => {
+                            Some(parse_effort_choice(text).map_err(runtime_err)?)
+                        }
+                        Some(_) => {
+                            return Err(runtime_err("model.request effort must be a string"));
+                        }
+                    };
                     let reply = direct
                         .request(
                             DirectRequest {
                                 model,
+                                effort,
                                 input: input
                                     .into_iter()
                                     .map(crate::contracts::Message::from)
@@ -3742,6 +3813,70 @@ end"#,
             })?,
         )?;
         mote.raw_set("model", model_table)?;
+    }
+
+    // --- effort: session-scoped, never saves a default ---
+    {
+        let effort_table = lua.create_table()?;
+        let c = ctx.clone();
+        effort_table.raw_set(
+            "get",
+            lua.create_async_function(move |lua: Lua, ()| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let control = services
+                        .effort
+                        .clone()
+                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                    let status = control.status().await.map_err(effort_err)?;
+                    json_to_lua(&lua, &effort_status_json(&status))
+                }
+            })?,
+        )?;
+        let c = ctx.clone();
+        effort_table.raw_set(
+            "set",
+            lua.create_async_function(move |lua: Lua, choice: String| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let control = services
+                        .effort
+                        .clone()
+                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                    let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
+                    let change = control.set(choice).await.map_err(effort_err)?;
+                    Ok(Value::Boolean(matches!(
+                        change,
+                        crate::contracts::EffortChange::Recorded(_)
+                    )))
+                }
+            })?,
+        )?;
+        let c = ctx.clone();
+        effort_table.raw_set(
+            "cycle",
+            lua.create_async_function(move |lua: Lua, ()| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let control = services
+                        .effort
+                        .clone()
+                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                    let change = control.cycle().await.map_err(effort_err)?;
+                    Ok(Value::Boolean(matches!(
+                        change,
+                        crate::contracts::EffortChange::Recorded(_)
+                    )))
+                }
+            })?,
+        )?;
+        mote.raw_set("effort", effort_table)?;
     }
 
     // --- byte store IO ---
@@ -4771,6 +4906,10 @@ async fn load_inner(
             shared.diagnostic(Some(&spec.owner), "reserved model selection namespace");
             continue;
         }
+        if spec.owner == crate::contracts::EFFORT_OWNER {
+            shared.diagnostic(Some(&spec.owner), "reserved effort namespace");
+            continue;
+        }
         if !spec.enabled {
             continue;
         }
@@ -5230,6 +5369,8 @@ mote.register_export("api_probe", {
             );
             Box::pin(async move {
                 Ok(crate::contracts::Reply {
+                    effort: None,
+                    replay: None,
                     usage: None,
                     metadata: None,
                     text,
@@ -9405,5 +9546,130 @@ return {
         let drained = loaded.drain_refresh_requests();
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].generation, loaded.host.generation());
+    }
+}
+
+#[cfg(test)]
+mod effort_api_tests {
+    use super::*;
+    use crate::contracts::EFFORT_OWNER;
+    use crate::contracts::{
+        EffortChange, EffortControl, EffortState, EffortStatus, Pending, ResultOf,
+    };
+    use crate::effort::{EffortChoice, EffortLevel, EffortSupport, NativeEffort, ResolvedEffort};
+
+    struct Recorder {
+        sets: std::sync::Mutex<Vec<EffortChoice>>,
+    }
+
+    impl EffortControl for Recorder {
+        fn status(&self) -> Pending<'_, ResultOf<EffortStatus>> {
+            Box::pin(async move {
+                Ok(EffortStatus {
+                    state: EffortState {
+                        selected: EffortChoice::Level(EffortLevel::Low),
+                        pending: None,
+                        active: None,
+                    },
+                    support: EffortSupport::validated(vec![EffortLevel::Low, EffortLevel::High])
+                        .unwrap(),
+                    next: ResolvedEffort {
+                        requested: EffortChoice::Level(EffortLevel::Low),
+                        effective: Some(EffortLevel::Low),
+                        native: NativeEffort::Level(EffortLevel::Low),
+                        output_reserve: 0,
+                        adjustment: None,
+                    },
+                })
+            })
+        }
+        fn set(&self, choice: EffortChoice) -> Pending<'_, ResultOf<EffortChange>> {
+            Box::pin(async move {
+                self.sets.lock().unwrap().push(choice);
+                Ok(EffortChange::Recorded(7))
+            })
+        }
+        fn cycle(&self) -> Pending<'_, ResultOf<EffortChange>> {
+            Box::pin(async move { Ok(EffortChange::Unchanged) })
+        }
+    }
+
+    const EFFORT_PLUGIN: &str = r#"return { setup = function()
+        mote.register_action("probe", function(_ctx)
+            local status = mote.effort.get()
+            return status.support .. " " .. status.requested .. " " .. status.report
+        end, { scope = "global", shortcut = "f7" })
+        mote.register_action("strict", function(_ctx)
+            return mote.effort.set("turbo")
+        end, { scope = "global", shortcut = "f8" })
+        mote.register_action("select", function(_ctx)
+            return mote.effort.set("high")
+        end, { scope = "global", shortcut = "f9" })
+    end }"#;
+
+    #[tokio::test]
+    async fn lua_effort_api_reads_status_and_sets_through_the_session_control() {
+        let loaded = load(None, vec![("test.effort".into(), EFFORT_PLUGIN.into())])
+            .await
+            .unwrap();
+        let recorder = Arc::new(Recorder {
+            sets: std::sync::Mutex::new(Vec::new()),
+        });
+        let factory_control = recorder.clone();
+        loaded.set_action_services(Arc::new(move || {
+            let mut services = HostServices::new(1, CancelToken::new(), Arc::new(CharEstimator));
+            services.effort = Some(factory_control.clone());
+            services
+        }));
+
+        let probe = loaded
+            .invoke_action("test.effort", "probe", vec![json!({})], None)
+            .await
+            .unwrap();
+        let text = probe.as_str().unwrap();
+        assert!(text.starts_with("levels low "), "{text}");
+        assert!(text.contains("effort: requested low"), "{text}");
+
+        // A refusal raises a Lua error carrying the Rust message.
+        let strict = loaded
+            .invoke_action("test.effort", "strict", vec![json!({})], None)
+            .await;
+        assert!(strict.is_err(), "unknown effort must fail");
+        assert!(
+            format!("{strict:?}").contains("unknown effort"),
+            "{strict:?}"
+        );
+
+        let selected = loaded
+            .invoke_action("test.effort", "select", vec![json!({})], None)
+            .await
+            .unwrap();
+        assert_eq!(selected, json!(true));
+        assert_eq!(
+            recorder.sets.lock().unwrap().as_slice(),
+            &[EffortChoice::Level(EffortLevel::High)]
+        );
+    }
+
+    #[tokio::test]
+    async fn plugins_cannot_claim_the_reserved_effort_owner() {
+        let loaded = load(None, vec![(EFFORT_OWNER.into(), EFFORT_PLUGIN.into())])
+            .await
+            .unwrap();
+        assert!(
+            loaded
+                .action_registrations()
+                .iter()
+                .all(|action| action.owner != EFFORT_OWNER),
+            "the reserved owner registers nothing"
+        );
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("reserved effort namespace")),
+            "{:?}",
+            loaded.diagnostics
+        );
     }
 }

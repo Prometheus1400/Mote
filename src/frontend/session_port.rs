@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    ControlReply, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos, ResultOf, SessionId,
-    Snapshot, TurnId,
+    ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos,
+    ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
@@ -36,6 +36,26 @@ pub struct SessionAppearance {
     pub model: Option<String>,
     pub context_window: Option<u64>,
     pub context_used: Option<u64>,
+    /// Reasoning-effort facts for the footer, derived by the frontend
+    /// core from the confirmed session effort state.
+    pub effort: EffortDisplay,
+}
+
+/// Display text for reasoning effort. Each field is `None` when the fact
+/// does not apply (no route capability yet, or no pending or fallback
+/// distinction to show). Text only: a border colour never carries it alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffortDisplay {
+    /// Compact badge: `medium`, `medium · next high`, `high (using medium)`,
+    /// or an explanation for routes without effort control.
+    pub badge: Option<String>,
+    /// The confirmed requested choice (`default` or a level).
+    pub requested: Option<String>,
+    /// The level the next request resolves to on this route.
+    pub effective: Option<String>,
+    /// The next request's level when it differs from the in-flight one,
+    /// or the unconfirmed save in flight.
+    pub next: Option<String>,
 }
 
 /// A live-event stream independent of the concrete receiver type, so
@@ -183,5 +203,24 @@ pub trait SessionPort: Send + Sync {
     /// Remove stored access for `/logout`.
     fn provider_logout(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
         Box::pin(async { provider_unavailable() })
+    }
+    /// Current effort view (confirmed, pending and active state plus the
+    /// route's capability). Read-only; never starts a model request.
+    fn effort_status(&self) -> Pending<'_, ResultOf<EffortStatus>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "effort is not available in this session".to_string(),
+            ))
+        })
+    }
+    /// Run the arguments of `/effort` and return the status text to show.
+    /// Errors are returned as faults and shown in the status line, never
+    /// in the draft.
+    fn effort_command(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "effort is not available in this session".to_string(),
+            ))
+        })
     }
 }

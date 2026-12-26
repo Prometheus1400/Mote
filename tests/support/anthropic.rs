@@ -42,6 +42,7 @@ use mote::providers::{ConnectionKind, ResolvedModel};
 pub fn anthropic_resolved() -> ResolvedModel {
     ResolvedModel {
         alias: "claude".to_string(),
+        effort_support: mote::effort::EffortSupport::Unknown,
         model_id: "claude-fake".to_string(),
         connection_id: "anthropic-1".to_string(),
         kind: ConnectionKind::ApiKey,
@@ -66,12 +67,15 @@ pub fn lookup_tool() -> Definition {
 /// assistant text + `lookup` call, tool outcome, user follow-up.
 pub fn neutral_request() -> Request {
     Request {
+        effort: Default::default(),
         model: "claude-fake".to_string(),
         connection: "anthropic-1".to_string(),
         input: vec![
             Message::Instruction("Be terse.".to_string()),
             Message::Conversation(Entry::User("Weather in Paris?".to_string())),
             Message::Conversation(Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: "Let me look that up. One moment.".to_string(),
                 calls: vec![Call {
                     id: "toolu_01".to_string(),
@@ -96,6 +100,8 @@ pub fn neutral_request() -> Request {
 #[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn expected_tool_reply() -> Reply {
     Reply {
+        effort: None,
+        replay: None,
         text: "Let me look that up. One moment.".to_string(),
         calls: vec![Call {
             id: "toolu_01".to_string(),

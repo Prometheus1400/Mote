@@ -50,6 +50,8 @@ fn records_with(name: &str, content: &str) -> Vec<Record> {
         Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![call],
                 usage: None,

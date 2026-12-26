@@ -58,9 +58,10 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, Reply, Request, Stop,
-    Usage,
+    Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
+    Request, Stop, Usage,
 };
+use crate::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
     ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, SessionUpdate,
     default_http_error,
@@ -128,14 +129,24 @@ fn encode_request(resolved: &ResolvedModel, req: &Request) -> Result<EncodedRequ
     }
 
     let tools = encode_tools(&req.tools)?;
-    let (instructions, mut input) = encode_input(&req.input)?;
+    let reasoning_effort = reasoning_effort_value(&req.effort.native)?;
+    let (instructions, mut input) = encode_input(&req.input, resolved, &model)?;
 
     let mut body = serde_json::Map::new();
-    body.insert("model".to_string(), Value::String(model));
+    body.insert("model".to_string(), Value::String(model.clone()));
     body.insert("stream".to_string(), Value::Bool(true));
     body.insert("store".to_string(), Value::Bool(false));
     if let Some(instructions) = instructions {
         body.insert("instructions".to_string(), Value::String(instructions));
+    }
+    if let Some(effort) = reasoning_effort {
+        // Reasoning in play: ask for the encrypted reasoning items so a
+        // later turn can replay them (stateless continuation, store=false).
+        body.insert("reasoning".to_string(), json!({ "effort": effort }));
+        body.insert(
+            "include".to_string(),
+            json!(["reasoning.encrypted_content"]),
+        );
     }
 
     if resolved.kind == ConnectionKind::ChatGptSubscription {
@@ -222,10 +233,72 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
     Ok(tools)
 }
 
+/// Map the resolved native effort to the Responses `reasoning.effort`
+/// value. `Omitted` sends no reasoning field. A budget or boolean is not
+/// a Responses shape, so it fails closed instead of silently dropping an
+/// explicit effort.
+fn reasoning_effort_value(native: &NativeEffort) -> Result<Option<&'static str>, ModelError> {
+    match native {
+        NativeEffort::Omitted => Ok(None),
+        NativeEffort::Level(EffortLevel::Off) => Ok(Some("none")),
+        NativeEffort::Level(EffortLevel::Minimal) => Ok(Some("minimal")),
+        NativeEffort::Level(EffortLevel::Low) => Ok(Some("low")),
+        NativeEffort::Level(EffortLevel::Medium) => Ok(Some("medium")),
+        NativeEffort::Level(EffortLevel::High) => Ok(Some("high")),
+        NativeEffort::Level(EffortLevel::XHigh) => Ok(Some("xhigh")),
+        NativeEffort::Level(EffortLevel::Max) => Ok(Some("max")),
+        NativeEffort::Boolean(_) | NativeEffort::Budget(_) => Err(ModelError::with_code(
+            Stop::Failed,
+            "unsupported_native_effort",
+            "effort is not expressible as a Responses reasoning effort",
+        )),
+    }
+}
+
+/// True when `item` is a complete reasoning output item carrying the
+/// encrypted continuation content this adapter replays.
+fn is_replayable_reasoning(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str) == Some("reasoning")
+        && item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && item
+            .get("encrypted_content")
+            .and_then(Value::as_str)
+            .is_some_and(|content| !content.is_empty())
+        && item
+            .get("status")
+            .is_none_or(|status| status.as_str() == Some("completed"))
+}
+
+/// The reply's continuation payload, only when it validates for this
+/// exact target (provider, connection and model) and every item is a
+/// replayable reasoning item. Anything else is omitted, never coerced.
+fn usable_replay<'a>(
+    reply: &'a Reply,
+    resolved: &ResolvedModel,
+    model: &str,
+) -> Option<&'a ProviderReplay> {
+    let replay = reply.replay.as_ref()?;
+    replay
+        .validate_for(&resolved.provider, &resolved.connection_id, model)
+        .ok()?;
+    replay
+        .payload
+        .iter()
+        .all(is_replayable_reasoning)
+        .then_some(replay)
+}
+
 /// Encode the selected input. [`Message::Instruction`]s are joined in
 /// order into the top-level instructions string; conversation entries
 /// become Responses input items. Returns `(instructions, items)`.
-fn encode_input(input: &[Message]) -> Result<(Option<String>, Vec<Value>), ModelError> {
+fn encode_input(
+    input: &[Message],
+    resolved: &ResolvedModel,
+    model: &str,
+) -> Result<(Option<String>, Vec<Value>), ModelError> {
     let mut instructions: Vec<&str> = Vec::new();
     let mut items: Vec<Value> = Vec::new();
     for message in input {
@@ -240,6 +313,11 @@ fn encode_input(input: &[Message]) -> Result<(Option<String>, Vec<Value>), Model
                     items.push(json!({ "role": "user", "content": text }));
                 }
                 Entry::Assistant(reply) => {
+                    // Reasoning items precede the turn's text and calls,
+                    // the order the provider produced them in.
+                    if let Some(replay) = usable_replay(reply, resolved, model) {
+                        items.extend(replay.payload.iter().cloned());
+                    }
                     if !reply.text.is_empty() {
                         items.push(json!({ "role": "assistant", "content": reply.text }));
                     }
@@ -1039,6 +1117,12 @@ impl OpenAiSession {
         }
         let mut text = String::new();
         let mut final_calls: Vec<FinalCall> = Vec::new();
+        // Reasoning items are continuation material, not reply content.
+        // They replay only when complete and when every one precedes the
+        // turn's visible output, since replay places them first.
+        let mut reasoning: Vec<Value> = Vec::new();
+        let mut replay_faithful = true;
+        let mut seen_visible_output = false;
         for (index, item) in items.iter().enumerate() {
             if !item.is_object() {
                 return Some(self.stop(malformed(
@@ -1047,7 +1131,15 @@ impl OpenAiSession {
                 )));
             }
             match item.get("type").and_then(Value::as_str) {
+                Some("reasoning") => {
+                    if seen_visible_output || !is_replayable_reasoning(item) {
+                        replay_faithful = false;
+                    } else {
+                        reasoning.push(item.clone());
+                    }
+                }
                 Some("message") => {
+                    seen_visible_output = true;
                     // An explicitly incomplete message, a message
                     // with no content, or a malformed content part
                     // rejects the whole completion -- including any
@@ -1113,6 +1205,7 @@ impl OpenAiSession {
                     }
                 }
                 Some("function_call") => {
+                    seen_visible_output = true;
                     if let Some(status) = item.get("status") {
                         if status.as_str() != Some("completed") {
                             return Some(self.stop(malformed(
@@ -1164,7 +1257,8 @@ impl OpenAiSession {
                 // An item with no type, or a tool-shaped item this
                 // adapter does not execute, is malformed tool output:
                 // silently dropping it would accept a partial reply.
-                // Other typed items (e.g. reasoning) carry no reply.
+                // Reasoning items are handled above as continuation
+                // material; other typed items carry no reply.
                 Some(other) if other.contains("tool") || other.contains("function") => {
                     return Some(self.stop(malformed(
                         "malformed_completion",
@@ -1308,8 +1402,20 @@ impl OpenAiSession {
                 }
             });
 
+        // Origin is the resolved route the request was pinned to; a
+        // snapshot name in the response must not orphan the continuation.
+        let replay = (replay_faithful && !reasoning.is_empty()).then(|| ProviderReplay {
+            version: 1,
+            provider: self.resolved.provider.clone(),
+            connection: self.resolved.connection_id.clone(),
+            model: self.resolved.model_id.clone(),
+            payload: reasoning,
+        });
+
         Some(self.complete(Reply {
             text,
+            effort: None,
+            replay,
             calls,
             usage,
             metadata: Some(ProviderMetadata {
@@ -1492,6 +1598,7 @@ impl DecodeSession for OpenAiSession {
 mod tests {
     use super::*;
     use crate::contracts::{Limits, Outcome, Status};
+    use crate::effort::ResolvedEffort;
     use std::cell::RefCell;
     use std::path::PathBuf;
 
@@ -1504,10 +1611,15 @@ mod tests {
     }
 
     fn resolved(kind: ConnectionKind) -> ResolvedModel {
+        resolved_on(kind, "conn-1")
+    }
+
+    fn resolved_on(kind: ConnectionKind, connection: &str) -> ResolvedModel {
         ResolvedModel {
+            effort_support: Default::default(),
             alias: "fast".to_string(),
             model_id: "gpt-fake".to_string(),
-            connection_id: "conn-1".to_string(),
+            connection_id: connection.to_string(),
             kind,
             provider: "openai".to_string(),
             limits: Limits {
@@ -1520,6 +1632,8 @@ mod tests {
 
     fn request() -> Request {
         let assistant = Reply {
+            effort: None,
+            replay: None,
             text: "looking".to_string(),
             calls: vec![Call {
                 id: "call_prev".to_string(),
@@ -1530,6 +1644,7 @@ mod tests {
             metadata: None,
         };
         Request {
+            effort: Default::default(),
             model: "gpt-fake".to_string(),
             connection: "conn-1".to_string(),
             input: vec![
@@ -2397,5 +2512,300 @@ mod tests {
         assert_eq!(previews, vec![Preview::Text("hi".to_string())]);
         let error = stopped(session.finish());
         assert_eq!(error.code.as_deref(), Some("early_eof"));
+    }
+
+    // -----------------------------------------------------------------
+    // Reasoning effort and continuation replay.
+    // -----------------------------------------------------------------
+
+    /// A completed reply whose output is one encrypted reasoning item
+    /// followed by a function call (no visible text).
+    const REASONING_TOOL_STREAM: &str = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_r1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc-abc\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]}}\n\n",
+    );
+
+    fn encode_body(model: &ResolvedModel, req: &Request) -> Value {
+        let encoded = OpenAiDecoder::new().encode(model, req).expect("encode");
+        serde_json::from_slice(&encoded.body).expect("body json")
+    }
+
+    /// The next turn after `reply`: the user prompt, the assistant turn
+    /// as the agent loop saved it, and the result of its call.
+    fn next_turn(reply: Reply, native: NativeEffort) -> Request {
+        let mut req = request();
+        req.effort = ResolvedEffort {
+            native,
+            ..ResolvedEffort::default()
+        };
+        req.input = vec![
+            Message::Conversation(Entry::User("read a.txt".to_string())),
+            Message::Conversation(Entry::Assistant(reply)),
+            Message::Conversation(Entry::Tool(Outcome {
+                children: Vec::new(),
+                id: "call_1".to_string(),
+                status: Status::Succeeded,
+                content: "contents".to_string(),
+            })),
+        ];
+        req
+    }
+
+    fn position_of(input: &[Value], kind: &str) -> usize {
+        input
+            .iter()
+            .position(|item| item["type"] == kind)
+            .unwrap_or_else(|| panic!("no `{kind}` item in {input:?}"))
+    }
+
+    #[test]
+    fn reasoning_effort_encodes_native_levels_on_both_connection_kinds() {
+        let cases: [(NativeEffort, Option<&str>); 8] = [
+            (NativeEffort::Omitted, None),
+            (NativeEffort::Level(EffortLevel::Off), Some("none")),
+            (NativeEffort::Level(EffortLevel::Minimal), Some("minimal")),
+            (NativeEffort::Level(EffortLevel::Low), Some("low")),
+            (NativeEffort::Level(EffortLevel::Medium), Some("medium")),
+            (NativeEffort::Level(EffortLevel::High), Some("high")),
+            (NativeEffort::Level(EffortLevel::XHigh), Some("xhigh")),
+            (NativeEffort::Level(EffortLevel::Max), Some("max")),
+        ];
+        for kind in [ConnectionKind::ApiKey, ConnectionKind::ChatGptSubscription] {
+            for (native, expected) in cases.clone() {
+                let mut req = request();
+                req.effort = ResolvedEffort {
+                    native: native.clone(),
+                    ..ResolvedEffort::default()
+                };
+                let body = encode_body(&resolved(kind.clone()), &req);
+                assert_eq!(body["store"], false, "{kind:?} {native:?}");
+                match expected {
+                    None => {
+                        assert!(body.get("reasoning").is_none(), "{kind:?} {native:?}");
+                        assert!(body.get("include").is_none(), "{kind:?} {native:?}");
+                    }
+                    Some(level) => {
+                        assert_eq!(body["reasoning"]["effort"], level, "{kind:?}");
+                        assert_eq!(
+                            body["include"],
+                            json!(["reasoning.encrypted_content"]),
+                            "{kind:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Shapes this route cannot express fail before anything is sent.
+        for native in [NativeEffort::Boolean(false), NativeEffort::Budget(1024)] {
+            let mut req = request();
+            req.effort = ResolvedEffort {
+                native: native.clone(),
+                ..ResolvedEffort::default()
+            };
+            let error = OpenAiDecoder::new()
+                .encode(&resolved(ConnectionKind::ApiKey), &req)
+                .expect_err("unexpressible effort");
+            assert_eq!(error.stop, Stop::Failed, "{native:?}");
+            assert_eq!(
+                error.code.as_deref(),
+                Some("unsupported_native_effort"),
+                "{native:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_reply_replays_before_its_function_call_on_the_next_request() {
+        let mut session = make_session(ConnectionKind::ApiKey);
+        let (update, _) = feed(&mut session, REASONING_TOOL_STREAM.as_bytes(), 9);
+        let reply = completed(update);
+        let replay = reply.replay.clone().expect("reasoning replay");
+        assert_eq!(replay.version, 1);
+        assert_eq!(replay.provider, "openai");
+        assert_eq!(replay.connection, "conn-1");
+        assert_eq!(replay.model, "gpt-fake");
+        assert_eq!(replay.payload.len(), 1);
+        assert_eq!(replay.payload[0]["encrypted_content"], "enc-abc");
+
+        let req = next_turn(reply, NativeEffort::Level(EffortLevel::High));
+        let body = encode_body(&resolved(ConnectionKind::ApiKey), &req);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        let input = body["input"].as_array().expect("input array");
+        assert_eq!(input.len(), 4, "{input:?}");
+        let reasoning_at = position_of(input, "reasoning");
+        let call_at = position_of(input, "function_call");
+        assert!(
+            reasoning_at < call_at,
+            "reasoning precedes its call: {input:?}"
+        );
+        assert_eq!(input[reasoning_at]["id"], "rs_1");
+        assert_eq!(input[reasoning_at]["encrypted_content"], "enc-abc");
+        assert_eq!(input[call_at]["call_id"], "call_1");
+        assert_eq!(input[call_at + 1]["type"], "function_call_output");
+    }
+
+    #[test]
+    fn foreign_origin_or_unusable_replay_is_omitted() {
+        let mut session = make_session(ConnectionKind::ApiKey);
+        let reply = completed(feed(&mut session, REASONING_TOOL_STREAM.as_bytes(), 9).0);
+        let payload = reply.replay.clone().expect("replay").payload;
+        let origin = |provider: &str, connection: &str, model: &str| ProviderReplay {
+            version: 1,
+            provider: provider.to_string(),
+            connection: connection.to_string(),
+            model: model.to_string(),
+            payload: payload.clone(),
+        };
+        let mut cases = vec![
+            ("other provider", origin("anthropic", "conn-1", "gpt-fake")),
+            (
+                "other connection",
+                origin("openai", "conn-other", "gpt-fake"),
+            ),
+            ("other model", origin("openai", "conn-1", "gpt-other")),
+            ("unsupported version", {
+                let mut replay = origin("openai", "conn-1", "gpt-fake");
+                replay.version = 2;
+                replay
+            }),
+            ("empty payload", {
+                let mut replay = origin("openai", "conn-1", "gpt-fake");
+                replay.payload.clear();
+                replay
+            }),
+            ("non-reasoning payload", {
+                let mut replay = origin("openai", "conn-1", "gpt-fake");
+                replay.payload = vec![json!({"type": "message", "content": []})];
+                replay
+            }),
+        ];
+        cases.push(("matching origin", origin("openai", "conn-1", "gpt-fake")));
+
+        for (label, replay) in cases {
+            let mut turn = reply.clone();
+            turn.replay = Some(replay);
+            let req = next_turn(turn, NativeEffort::Level(EffortLevel::High));
+            let body = encode_body(&resolved(ConnectionKind::ApiKey), &req);
+            let input = body["input"].as_array().expect("input array");
+            let replayed = input.iter().any(|item| item["type"] == "reasoning");
+            assert_eq!(replayed, label == "matching origin", "{label}: {input:?}");
+            assert!(
+                input.iter().any(|item| item["type"] == "function_call"),
+                "{label}: the call itself is always kept"
+            );
+        }
+    }
+
+    #[test]
+    fn subscription_and_api_key_continuations_stay_on_their_own_route() {
+        let subscription = resolved_on(ConnectionKind::ChatGptSubscription, "conn-sub");
+        let mut session = OpenAiSession::new(&subscription);
+        let reply = completed(feed(&mut session, REASONING_TOOL_STREAM.as_bytes(), 9).0);
+        assert_eq!(
+            reply.replay.as_ref().expect("replay").connection,
+            "conn-sub"
+        );
+
+        // Same subscription route: replayed, tools grouped, no top-level tools.
+        let body = encode_body(
+            &subscription,
+            &next_turn(reply.clone(), NativeEffort::Level(EffortLevel::High)),
+        );
+        assert!(body.get("tools").is_none(), "{body}");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["reasoning"]["effort"], "high");
+        let input = body["input"].as_array().expect("input array");
+        assert_eq!(input[0]["type"], "additional_tools");
+        assert!(position_of(input, "reasoning") < position_of(input, "function_call"));
+
+        // The API-key connection never receives the subscription's replay.
+        let api_key = resolved_on(ConnectionKind::ApiKey, "conn-1");
+        let body = encode_body(
+            &api_key,
+            &next_turn(reply.clone(), NativeEffort::Level(EffortLevel::High)),
+        );
+        assert!(body.get("additional_tools").is_none());
+        assert_eq!(body["tools"][0]["name"], "read");
+        let input = body["input"].as_array().expect("input array");
+        assert!(
+            input.iter().all(|item| item["type"] != "reasoning"),
+            "{input:?}"
+        );
+
+        // And the reverse: an API-key replay is not sent on the subscription route.
+        let mut api_session = OpenAiSession::new(&api_key);
+        let api_reply = completed(feed(&mut api_session, REASONING_TOOL_STREAM.as_bytes(), 9).0);
+        let body = encode_body(
+            &subscription,
+            &next_turn(api_reply, NativeEffort::Level(EffortLevel::High)),
+        );
+        let input = body["input"].as_array().expect("input array");
+        assert!(
+            input.iter().all(|item| item["type"] != "reasoning"),
+            "{input:?}"
+        );
+    }
+
+    #[test]
+    fn truncated_cancelled_or_failed_streams_produce_no_replay() {
+        let reasoning_only = concat!(
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"enc-abc\"}}\n\n",
+        );
+
+        // Truncated: the stream reports an incomplete response.
+        let truncated = format!(
+            "{reasoning_only}event: response.incomplete\ndata: {{\"type\":\"response.incomplete\",\"response\":{{\"id\":\"resp_r1\",\"status\":\"incomplete\",\"incomplete_details\":{{\"reason\":\"max_output_tokens\"}}}}}}\n\n"
+        );
+        let error = stopped(run_stream(&truncated, ConnectionKind::ApiKey));
+        assert_eq!(error.stop, Stop::Truncated);
+
+        // Failed: the stream reports a failure after the reasoning item.
+        let failed = format!(
+            "{reasoning_only}event: response.failed\ndata: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"resp_r1\",\"status\":\"failed\",\"error\":{{\"code\":\"server_error\"}}}}}}\n\n"
+        );
+        let error = stopped(run_stream(&failed, ConnectionKind::ApiKey));
+        assert_eq!(error.stop, Stop::Transient);
+
+        // Cancelled or disconnected: no completion ever arrives.
+        let mut session = make_session(ConnectionKind::ApiKey);
+        let (update, _) = feed(&mut session, reasoning_only.as_bytes(), 1024);
+        assert_eq!(update, SessionUpdate::Pending);
+        let error = stopped(session.finish());
+        assert_eq!(error.code.as_deref(), Some("early_eof"));
+    }
+
+    #[test]
+    fn incomplete_or_misordered_reasoning_completes_without_replay() {
+        // A reasoning item lacking its encrypted content cannot be replayed
+        // faithfully; the reply still completes, without replay.
+        let no_content = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_r1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]}}\n\n",
+        );
+        let reply = completed(run_stream(no_content, ConnectionKind::ApiKey));
+        assert!(reply.replay.is_none());
+        assert_eq!(reply.calls.len(), 1);
+
+        // A reasoning item with a non-completed status is not complete.
+        let in_progress = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_r1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"status\":\"in_progress\",\"encrypted_content\":\"enc-abc\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]}}\n\n",
+        );
+        let reply = completed(run_stream(in_progress, ConnectionKind::ApiKey));
+        assert!(reply.replay.is_none());
+
+        // Reasoning that follows visible output cannot be placed faithfully
+        // (replay puts reasoning first), so it is not replayed.
+        let after_message = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_r1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]},{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"enc-abc\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]}}\n\n",
+        );
+        let reply = completed(run_stream(after_message, ConnectionKind::ApiKey));
+        assert!(reply.replay.is_none());
+        assert_eq!(reply.text, "hi");
     }
 }

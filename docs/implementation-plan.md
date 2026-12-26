@@ -25,9 +25,9 @@
 
 Phases 1–9 contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
 
-## Proposed follow-up: first-class effort
+## First-class effort
 
-[Reasoning effort research](research/reasoning-effort.md) and the [delivery plan](implementation/reasoning-effort.md) cover model-aware Shift+Tab cycling, session persistence, public controls and provider continuation. Research is complete; all work orders are unstarted and require contract review. This proposal does not change Phase 10's status or delivery priority.
+[Decision 0085](decisions/0085-first-class-effort.md) accepts model-aware Shift+Tab cycling, confirmed session state, frozen per-step settings and provider continuation. The [delivery plan](implementation/reasoning-effort.md) has landed offline on `feat/reasoning-effort` (work orders A–E, 2026-12-26), with Luna workers explicitly requested by Kaleb for this delivery; live provider compatibility is unverified. [Research](research/reasoning-effort.md) records the rationale. This work does not change Phase 10's status.
 
 ## Who does what
 

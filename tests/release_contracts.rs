@@ -295,6 +295,7 @@ fn assert_lookup_exchange(records: &[Record], expected_call_id: &str, final_text
 fn openai_resolved() -> ResolvedModel {
     ResolvedModel {
         alias: "fast".to_string(),
+        effort_support: mote::effort::EffortSupport::Unknown,
         model_id: OPENAI_MODEL.to_string(),
         connection_id: OPENAI_CONNECTION.to_string(),
         kind: ConnectionKind::ApiKey,

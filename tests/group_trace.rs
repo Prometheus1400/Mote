@@ -305,6 +305,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let fx = Fixture::new();
     let gate = Gate::new();
     let calls_reply = Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: String::new(),
@@ -318,6 +320,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         ],
     };
     let final_reply = Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: FINAL_TEXT.to_string(),

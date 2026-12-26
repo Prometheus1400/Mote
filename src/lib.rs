@@ -2,6 +2,7 @@ pub mod agent_loop;
 pub mod commands;
 pub mod context;
 pub mod contracts;
+pub mod effort;
 pub mod extensions;
 pub mod headless;
 pub mod paths;

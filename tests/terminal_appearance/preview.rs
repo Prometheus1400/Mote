@@ -62,6 +62,8 @@ fn assistant(pos: Pos, text: &str, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: text.to_string(),
             calls,
             usage: None,
@@ -483,6 +485,7 @@ impl SessionPort for PreviewScriptPort {
             partial_reply: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            effort: Default::default(),
         };
         let source = PreviewSource {
             events: self.events.iter().cloned().collect(),

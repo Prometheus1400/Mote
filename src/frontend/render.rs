@@ -579,7 +579,12 @@ pub fn render_record(record: &Record, width: usize) -> Vec<String> {
             }
             lines
         }
-        Entry::Extension(ext) if ext.owner == crate::contracts::MODEL_OWNER => Vec::new(),
+        Entry::Extension(ext)
+            if ext.owner == crate::contracts::MODEL_OWNER
+                || ext.owner == crate::contracts::EFFORT_OWNER =>
+        {
+            Vec::new()
+        }
         Entry::Extension(ext) => wrap_line(&format!("· {}:{}", ext.owner, ext.kind), width),
     }
 }
@@ -712,7 +717,12 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
             }
             lines
         }
-        Entry::Extension(ext) if ext.owner == crate::contracts::MODEL_OWNER => Vec::new(),
+        Entry::Extension(ext)
+            if ext.owner == crate::contracts::MODEL_OWNER
+                || ext.owner == crate::contracts::EFFORT_OWNER =>
+        {
+            Vec::new()
+        }
         Entry::Extension(ext) => {
             let line = StyledLine::new(vec![styled_span(
                 format!("· {}:{}", ext.owner, ext.kind),
@@ -1016,5 +1026,24 @@ mod tests {
         assert_eq!(stable_prefix_len("one\n\ntwo"), 5);
         assert_eq!(stable_prefix_len("one\n\ntwo\n\nthree"), 10);
         assert_eq!(stable_prefix_len("one\n"), 0);
+    }
+
+    #[test]
+    fn host_control_records_render_no_rows() {
+        let record = |owner: &str| Record {
+            pos: crate::contracts::Pos::default(),
+            entry: Entry::Extension(crate::contracts::ExtensionEntry {
+                owner: owner.to_string(),
+                kind: "selected".to_string(),
+                payload: serde_json::json!({"requested": "high"}),
+            }),
+        };
+        assert!(render_record(&record(crate::contracts::EFFORT_OWNER), 40).is_empty());
+        assert!(render_record_styled(&record(crate::contracts::EFFORT_OWNER), 40).is_empty());
+        assert!(render_record(&record(crate::contracts::MODEL_OWNER), 40).is_empty());
+        assert_eq!(
+            render_record(&record("ext.plugin"), 40),
+            vec!["· ext.plugin:selected"]
+        );
     }
 }

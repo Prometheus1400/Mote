@@ -51,6 +51,7 @@ fn idle_snapshot() -> Snapshot {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     }
 }
 
@@ -216,6 +217,8 @@ fn history_turn(prior_pairs: usize, start: Pos) -> Vec<Record> {
         records.push(Record {
             pos: pos + 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: format!("{HISTORY_MARKER} prior answer {index}"),
                 calls: Vec::new(),
                 usage: None,
@@ -240,6 +243,8 @@ fn tool_group(start: Pos) -> Vec<Record> {
         Record {
             pos: start + 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: String::new(),
                 calls: vec![call],
                 usage: None,
@@ -349,6 +354,8 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
         record: Record {
             pos: final_pos,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 text: preview,
                 calls: Vec::new(),
                 usage: None,

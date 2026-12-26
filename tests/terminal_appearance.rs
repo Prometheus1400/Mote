@@ -105,6 +105,7 @@ impl SessionPort for ScriptPort {
             partial_reply: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            effort: Default::default(),
         };
         let source = ScriptSource {
             events: self.events.iter().cloned().collect(),
@@ -297,6 +298,8 @@ fn sample_records() -> Vec<Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "Answer block.\n\ntail end".to_string(),
@@ -598,6 +601,8 @@ async fn semantic_spans_flow_through_live_commits_and_viewer() {
                 record: Record {
                     pos: 4,
                     entry: Entry::Assistant(Reply {
+                        effort: None,
+                        replay: None,
                         usage: None,
                         metadata: None,
                         text: "live answer tail".to_string(),
@@ -858,6 +863,8 @@ async fn every_output_path_sanitizes_terminal_controls() {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: malicious.to_string(),

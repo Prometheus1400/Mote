@@ -57,6 +57,7 @@ fn idle_snapshot(through: Pos) -> Snapshot {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     }
 }
 
@@ -301,6 +302,8 @@ end)
                 record: Record {
                     pos: 1,
                     entry: Entry::Assistant(Reply {
+                        effort: None,
+                        replay: None,
                         usage: None,
                         metadata: None,
                         text: accepted,
@@ -407,6 +410,8 @@ fn viewer_renders_accepted_markdown_independently_with_active_style() {
     let _ = core.on_attached(idle_snapshot(0));
 
     let accepted = Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: "# Viewer heading\n\nParagraph **bold**.".to_string(),
@@ -450,6 +455,8 @@ fn viewer_renders_accepted_markdown_independently_with_active_style() {
         records: vec![Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "# Viewer heading\n\nParagraph **bold**.".to_string(),
@@ -564,6 +571,8 @@ fn accepted_corrected_tail_consumes_its_preview_by_identity_once() {
         record: Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "Stable\n\nCorrected".to_string(),
@@ -636,6 +645,8 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: "Stable\n\nTail final".to_string(),
@@ -700,6 +711,8 @@ end)
                 record: Record {
                     pos: 2,
                     entry: Entry::Assistant(Reply {
+                        effort: None,
+                        replay: None,
                         usage: None,
                         metadata: None,
                         text: "Stable\n\nCorrected".to_string(),
@@ -809,6 +822,8 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     let assistant = Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: "hello".to_string(),

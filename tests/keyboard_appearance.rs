@@ -513,6 +513,7 @@ impl SessionPort for LoopPort {
             partial_reply: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
+            effort: Default::default(),
         };
         Box::pin(async move {
             Ok(Attached {

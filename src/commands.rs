@@ -39,10 +39,159 @@ use crate::contracts::{
     ActionScope, CommandHandler, Fault, InvokeOutcome, JsonValue, Pending, ResultOf,
     ViewActionRegistration,
 };
+use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::resolve_role;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use crate::terminal::frontend::composer::normalize_key;
 use crate::terminal::frontend::input::NEWLINE_KEY;
+
+/// Parse an effort choice as written on the command line or in `/effort`:
+/// `default` (provider default) or one of the level names. Trimmed and
+/// case-insensitive; anything else is an error naming the valid values.
+pub fn parse_effort_choice(text: &str) -> Result<EffortChoice, String> {
+    let value = text.trim().to_ascii_lowercase();
+    let level = match value.as_str() {
+        "default" => return Ok(EffortChoice::ProviderDefault),
+        "off" => EffortLevel::Off,
+        "minimal" => EffortLevel::Minimal,
+        "low" => EffortLevel::Low,
+        "medium" => EffortLevel::Medium,
+        "high" => EffortLevel::High,
+        "xhigh" => EffortLevel::XHigh,
+        "max" => EffortLevel::Max,
+        "" => {
+            return Err(
+                "effort needs a level: default, off, minimal, low, medium, high, xhigh or max"
+                    .to_string(),
+            );
+        }
+        other => {
+            return Err(format!(
+                "unknown effort `{other}`: use default, off, minimal, low, medium, high, xhigh or max"
+            ));
+        }
+    };
+    Ok(EffortChoice::Level(level))
+}
+
+/// One parsed `/effort` invocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffortCommand {
+    /// `/effort`: show requested, effective and available levels.
+    Show,
+    /// `/effort LEVEL|default`: session-only selection.
+    Set(EffortChoice),
+    /// `/effort save LEVEL|default`: global saved default.
+    SaveDefault(EffortChoice),
+    /// `/effort save-model LEVEL|default`: default for the active model.
+    SaveModel(EffortChoice),
+}
+
+pub const EFFORT_USAGE: &str =
+    "usage: /effort [LEVEL|default | save LEVEL|default | save-model LEVEL|default]";
+
+/// Parse the arguments after `/effort`. Errors are status text; the
+/// caller never writes them into the draft.
+pub fn parse_effort_command(arguments: &[String]) -> Result<EffortCommand, String> {
+    match arguments {
+        [] => Ok(EffortCommand::Show),
+        [word] if word.eq_ignore_ascii_case("save") || word.eq_ignore_ascii_case("save-model") => {
+            Err(format!("/effort {word} needs a level; {EFFORT_USAGE}"))
+        }
+        [word, value] if word.eq_ignore_ascii_case("save") => {
+            Ok(EffortCommand::SaveDefault(parse_effort_choice(value)?))
+        }
+        [word, value] if word.eq_ignore_ascii_case("save-model") => {
+            Ok(EffortCommand::SaveModel(parse_effort_choice(value)?))
+        }
+        [value] => Ok(EffortCommand::Set(parse_effort_choice(value)?)),
+        _ => Err(EFFORT_USAGE.to_string()),
+    }
+}
+
+/// Short label for a choice: `default` or the level name.
+pub fn effort_choice_label(choice: EffortChoice) -> String {
+    choice.to_string()
+}
+
+/// Label for a resolved effort: the effective level, or the requested
+/// choice when the provider default applies.
+fn resolved_label(resolved: &crate::effort::ResolvedEffort) -> String {
+    match resolved.effective {
+        Some(level) => effort_choice_label(EffortChoice::Level(level)),
+        None => effort_choice_label(resolved.requested),
+    }
+}
+
+/// The compact effort badge shown beside the model in live status, or
+/// `None` when there is nothing to show. Text only; border colour is
+/// never the sole signal. Forms: `medium`, `medium · next high`,
+/// `high (using medium)`, `high (fixed)`, and explanations for routes
+/// without effort support.
+pub fn effort_badge(
+    state: &crate::contracts::EffortState,
+    support: &crate::effort::EffortSupport,
+    next: &crate::effort::ResolvedEffort,
+) -> Option<String> {
+    use crate::effort::EffortSupport;
+    match support {
+        EffortSupport::Unknown => return Some("effort unknown on this route".to_string()),
+        EffortSupport::Unsupported => return Some("effort unsupported".to_string()),
+        EffortSupport::Levels(levels) if levels.levels().len() == 1 => {
+            let only = levels.levels()[0];
+            return Some(format!(
+                "{} (fixed)",
+                effort_choice_label(EffortChoice::Level(only))
+            ));
+        }
+        EffortSupport::Levels(_) => {}
+    }
+    let shown = state.active.clone().unwrap_or_else(|| next.clone());
+    let mut text = if shown.adjustment.is_some() && shown.effective.is_some() {
+        format!(
+            "{} (using {})",
+            effort_choice_label(shown.requested),
+            resolved_label(&shown)
+        )
+    } else {
+        resolved_label(&shown)
+    };
+    if let Some(pending) = state.pending {
+        text = format!("{text} · next {}", effort_choice_label(pending));
+    } else if let Some(active) = &state.active
+        && active.effective != next.effective
+    {
+        text = format!("{text} · next {}", resolved_label(next));
+    }
+    Some(text)
+}
+
+/// Report for `/effort`: requested, effective, any save in flight, the
+/// fallback note, and the levels available on this route.
+pub fn effort_status_report(status: &crate::contracts::EffortStatus) -> String {
+    use crate::effort::EffortSupport;
+    let requested = effort_choice_label(status.state.selected);
+    let effective = resolved_label(&status.next);
+    let available = match &status.support {
+        EffortSupport::Unknown => "unknown on this route".to_string(),
+        EffortSupport::Unsupported => "not supported on this route".to_string(),
+        EffortSupport::Levels(levels) => levels
+            .levels()
+            .iter()
+            .map(|level| effort_choice_label(EffortChoice::Level(*level)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let mut text = format!("effort: requested {requested} · effective {effective}");
+    if let Some(pending) = status.state.pending {
+        text.push_str(&format!(" · saving {}", effort_choice_label(pending)));
+    }
+    if let Some(note) = &status.next.adjustment {
+        text.push_str(&format!(" · {note}"));
+    }
+    text.push_str(&format!(" · available: {available}"));
+    text
+}
 
 /// Owner attributed to the built-in registrations.
 pub const BUILTIN_OWNER: &str = "builtin";
@@ -57,6 +206,7 @@ pub const COMMAND_LOGIN: &str = "login";
 pub const COMMAND_LOGOUT: &str = "logout";
 pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
+pub const COMMAND_EFFORT: &str = "effort";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -253,6 +403,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
         builtin(
             COMMAND_THEME,
             "Preview and save the terminal color theme",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_EFFORT,
+            "Show or set reasoning effort: /effort [level|default|save LEVEL|save-model LEVEL]",
             CommandTarget::Frontend,
             0,
         ),
@@ -1234,7 +1390,8 @@ mod tests {
         assert_eq!(
             names(&registry),
             [
-                "compact", "fork", "help", "login", "logout", "model", "models", "reload", "theme"
+                "compact", "effort", "fork", "help", "login", "logout", "model", "models",
+                "reload", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");
@@ -1542,5 +1699,188 @@ mod tests {
         assert!(!is_valid_command_name("bad name"));
         assert!(!is_valid_command_name("a/b"));
         assert_eq!(normalize_command_name(" /fork "), "fork");
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+    use crate::contracts::{EffortState, EffortStatus};
+    use crate::effort::{EffortLevel, EffortSupport, NativeEffort, ResolvedEffort};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    fn levels(values: &[EffortLevel]) -> EffortSupport {
+        EffortSupport::validated(values.to_vec()).unwrap()
+    }
+
+    fn resolved(choice: EffortChoice, effective: Option<EffortLevel>) -> ResolvedEffort {
+        ResolvedEffort {
+            requested: choice,
+            effective,
+            native: effective.map(NativeEffort::Level).unwrap_or_default(),
+            output_reserve: 0,
+            adjustment: None,
+        }
+    }
+
+    #[test]
+    fn effort_command_parses_show_set_and_saves() {
+        assert_eq!(parse_effort_command(&args(&[])), Ok(EffortCommand::Show));
+        assert_eq!(
+            parse_effort_command(&args(&["High"])),
+            Ok(EffortCommand::Set(EffortChoice::Level(EffortLevel::High)))
+        );
+        assert_eq!(
+            parse_effort_command(&args(&["default"])),
+            Ok(EffortCommand::Set(EffortChoice::ProviderDefault))
+        );
+        assert_eq!(
+            parse_effort_command(&args(&["save", "low"])),
+            Ok(EffortCommand::SaveDefault(EffortChoice::Level(
+                EffortLevel::Low
+            )))
+        );
+        assert_eq!(
+            parse_effort_command(&args(&["save-model", "default"])),
+            Ok(EffortCommand::SaveModel(EffortChoice::ProviderDefault))
+        );
+    }
+
+    #[test]
+    fn effort_command_errors_name_the_problem_and_usage() {
+        let unknown = parse_effort_command(&args(&["turbo"])).unwrap_err();
+        assert!(unknown.contains("unknown effort `turbo`"), "{unknown}");
+        let missing = parse_effort_command(&args(&["save"])).unwrap_err();
+        assert!(missing.contains("needs a level"), "{missing}");
+        let extra = parse_effort_command(&args(&["high", "now"])).unwrap_err();
+        assert_eq!(extra, EFFORT_USAGE);
+        assert!(parse_effort_choice("").is_err());
+    }
+
+    #[test]
+    fn badge_shows_pending_next_and_fallback_in_text() {
+        let support = levels(&[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High]);
+        let medium = resolved(
+            EffortChoice::Level(EffortLevel::Medium),
+            Some(EffortLevel::Medium),
+        );
+        let high = resolved(
+            EffortChoice::Level(EffortLevel::High),
+            Some(EffortLevel::High),
+        );
+
+        // Idle: just the level the next request uses.
+        let idle = EffortState {
+            selected: EffortChoice::Level(EffortLevel::Medium),
+            pending: None,
+            active: None,
+        };
+        assert_eq!(
+            effort_badge(&idle, &support, &medium).as_deref(),
+            Some("medium")
+        );
+
+        // In flight at medium, confirmed selection moved to high.
+        let in_flight = EffortState {
+            selected: EffortChoice::Level(EffortLevel::High),
+            pending: None,
+            active: Some(medium.clone()),
+        };
+        assert_eq!(
+            effort_badge(&in_flight, &support, &high).as_deref(),
+            Some("medium · next high")
+        );
+
+        // Save of high not yet confirmed while medium is in flight.
+        let saving = EffortState {
+            selected: EffortChoice::Level(EffortLevel::Medium),
+            pending: Some(EffortChoice::Level(EffortLevel::High)),
+            active: Some(medium.clone()),
+        };
+        assert_eq!(
+            effort_badge(&saving, &support, &medium).as_deref(),
+            Some("medium · next high")
+        );
+
+        // Fallback: requested xhigh resolved to high on this route.
+        let fallback = ResolvedEffort {
+            requested: EffortChoice::Level(EffortLevel::XHigh),
+            effective: Some(EffortLevel::High),
+            native: NativeEffort::Level(EffortLevel::High),
+            output_reserve: 0,
+            adjustment: Some("XHigh is unavailable; using High".to_string()),
+        };
+        let idle_fallback = EffortState {
+            selected: EffortChoice::Level(EffortLevel::XHigh),
+            pending: None,
+            active: None,
+        };
+        assert_eq!(
+            effort_badge(&idle_fallback, &support, &fallback).as_deref(),
+            Some("xhigh (using high)")
+        );
+    }
+
+    #[test]
+    fn badge_explains_fixed_unsupported_and_unknown_routes() {
+        let idle = EffortState::default();
+        let fixed = levels(&[EffortLevel::High]);
+        assert_eq!(
+            effort_badge(
+                &idle,
+                &fixed,
+                &resolved(
+                    EffortChoice::Level(EffortLevel::High),
+                    Some(EffortLevel::High)
+                )
+            )
+            .as_deref(),
+            Some("high (fixed)")
+        );
+        assert_eq!(
+            effort_badge(
+                &idle,
+                &EffortSupport::Unsupported,
+                &ResolvedEffort::default()
+            )
+            .as_deref(),
+            Some("effort unsupported")
+        );
+        assert_eq!(
+            effort_badge(&idle, &EffortSupport::Unknown, &ResolvedEffort::default()).as_deref(),
+            Some("effort unknown on this route")
+        );
+    }
+
+    #[test]
+    fn status_report_lists_requested_effective_and_available() {
+        let status = EffortStatus {
+            state: EffortState {
+                selected: EffortChoice::Level(EffortLevel::High),
+                pending: None,
+                active: None,
+            },
+            support: levels(&[EffortLevel::Low, EffortLevel::High]),
+            next: resolved(
+                EffortChoice::Level(EffortLevel::High),
+                Some(EffortLevel::High),
+            ),
+        };
+        assert_eq!(
+            effort_status_report(&status),
+            "effort: requested high · effective high · available: low, high"
+        );
+        let unknown = EffortStatus {
+            state: EffortState::default(),
+            support: EffortSupport::Unknown,
+            next: ResolvedEffort::default(),
+        };
+        assert_eq!(
+            effort_status_report(&unknown),
+            "effort: requested default · effective default · available: unknown on this route"
+        );
     }
 }

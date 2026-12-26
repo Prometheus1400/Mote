@@ -964,6 +964,9 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: text.to_string(),
@@ -1863,6 +1866,9 @@ mote.register_store({
         ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
             Box::pin(async {
                 Ok(crate::contracts::Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),

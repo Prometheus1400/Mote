@@ -73,6 +73,8 @@ impl ModelResolver for Resolver {
 }
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text: text.into(),

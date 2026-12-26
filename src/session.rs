@@ -13,6 +13,11 @@ use crate::contracts::{
     OpenedSession, Outcome, Page, Pending, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record,
     ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, TurnId,
 };
+use crate::contracts::{
+    EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
+    EffortState,
+};
+use crate::effort::{EffortChoice, ResolvedEffort};
 use crate::store::BackendWriter;
 
 type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
@@ -87,6 +92,31 @@ enum Command {
     },
     Shutdown {
         reply: oneshot::Sender<()>,
+    },
+    /// Append a host-owned effort selection record. Runs in the inbox, so
+    /// it never waits for the turn-wide operation guard.
+    SetEffort {
+        choice: EffortChoice,
+        diagnostic: JsonValue,
+        reply: oneshot::Sender<ResultOf<EffortChange>>,
+    },
+    /// Install a selection read from history or launch configuration. No
+    /// record is appended.
+    RestoreEffort {
+        choice: EffortChoice,
+        reply: oneshot::Sender<ResultOf<()>>,
+    },
+    EffortState {
+        reply: oneshot::Sender<ResultOf<EffortState>>,
+    },
+    EffortBoundary {
+        turn: TurnId,
+        through: Pos,
+        reply: oneshot::Sender<ResultOf<EffortSelectionBoundary>>,
+    },
+    SetActiveEffort {
+        turn: TurnId,
+        resolved: Option<ResolvedEffort>,
     },
 }
 
@@ -615,6 +645,48 @@ impl Session {
         }))
     }
 
+    /// Current selected (confirmed), pending and active-request effort.
+    pub async fn effort_state(&self) -> ResultOf<EffortState> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::EffortState { reply: reply_tx })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Request a session effort selection. The record is appended now and
+    /// becomes the selected value only after its save is confirmed; an
+    /// unchanged request appends nothing. Use [`Session::wait_confirmed`]
+    /// on the returned position to wait for confirmation.
+    pub async fn set_effort(
+        &self,
+        choice: EffortChoice,
+        diagnostic: JsonValue,
+    ) -> ResultOf<EffortChange> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::SetEffort {
+                choice,
+                diagnostic,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Install a selection restored from history or launch configuration
+    /// without appending a record.
+    pub async fn restore_effort(&self, choice: EffortChoice) -> ResultOf<()> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::RestoreEffort {
+                choice,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
     pub(crate) async fn save_failure(&self) -> Fault {
         let mut rx = self.save_rx.clone();
         let current = rx.borrow().clone();
@@ -759,6 +831,28 @@ impl ActiveTurn for TurnHandle {
         let _ = self.tx.send(Command::SetPhase {
             turn: self.turn,
             phase,
+        });
+    }
+
+    fn effort_boundary(&self, through: Pos) -> Pending<'_, ResultOf<EffortSelectionBoundary>> {
+        let tx = self.tx.clone();
+        let turn = self.turn;
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(Command::EffortBoundary {
+                turn,
+                through,
+                reply: reply_tx,
+            })
+            .map_err(|_| Fault::StaleTurn)?;
+            reply_rx.await.map_err(|_| Fault::StaleTurn)?
+        })
+    }
+
+    fn set_active_effort(&self, resolved: Option<ResolvedEffort>) {
+        let _ = self.tx.send(Command::SetActiveEffort {
+            turn: self.turn,
+            resolved,
         });
     }
 }
@@ -1034,6 +1128,12 @@ struct InboxState {
     /// A follow-up already accepted into history, awaiting handoff
     /// via `take_next_turn`.
     ready_turn: Option<PendingTurn>,
+    /// Confirmed selection: the value a step boundary freezes.
+    effort_selected: EffortChoice,
+    /// Accepted selection records awaiting confirmation, in position order.
+    effort_pending: VecDeque<(Pos, EffortChoice)>,
+    /// Resolved settings of the request currently being prepared or run.
+    effort_active: Option<ResolvedEffort>,
     subscribers: Vec<Subscriber>,
 }
 
@@ -1085,6 +1185,9 @@ impl InboxState {
             follow_ups_paused: false,
             resume_requested: false,
             ready_turn: None,
+            effort_selected: EffortChoice::ProviderDefault,
+            effort_pending: VecDeque::new(),
+            effort_active: None,
             subscribers: Vec::new(),
         }
     }
@@ -1144,7 +1247,46 @@ impl InboxState {
             partial_reply: self.partial_text.clone(),
             provisional_tool: self.provisional_tool.clone(),
             calls: self.calls.clone(),
+            effort: self.effort_state(),
         }
+    }
+
+    fn effort_state(&self) -> EffortState {
+        EffortState {
+            selected: self.effort_selected,
+            pending: self.effort_pending.back().map(|(_, choice)| *choice),
+            active: self.effort_active.clone(),
+        }
+    }
+
+    /// Newest accepted selection, confirmed or not: the no-op reference.
+    fn effort_latest_choice(&self) -> EffortChoice {
+        self.effort_pending
+            .back()
+            .map(|(_, choice)| *choice)
+            .unwrap_or(self.effort_selected)
+    }
+
+    /// Apply every pending selection whose record is now confirmed.
+    fn apply_effort_confirmed(&mut self, ack: Pos) -> bool {
+        let mut applied = false;
+        while let Some((pos, choice)) = self.effort_pending.front().copied() {
+            if pos > ack {
+                break;
+            }
+            self.effort_pending.pop_front();
+            self.effort_selected = choice;
+            applied = true;
+        }
+        if applied {
+            self.publish_effort();
+        }
+        applied
+    }
+
+    fn publish_effort(&mut self) {
+        let state = self.effort_state();
+        self.broadcast_reliable(LiveEvent::Effort(state));
     }
 
     fn begin_turn(&mut self) {
@@ -1171,6 +1313,9 @@ impl InboxState {
     }
 
     fn clear_finished_turn(&mut self) {
+        if self.effort_active.take().is_some() {
+            self.publish_effort();
+        }
         self.step = 0;
         self.attempt = 0;
         self.partial_text.clear();
@@ -1389,6 +1534,7 @@ impl InboxState {
             return;
         }
         self.save_fault = Some(fault.clone());
+        self.effort_pending.clear();
         if let Some(held) = self.held.take() {
             let _ = held.reply().send(Err(fault.clone()));
         }
@@ -1431,6 +1577,7 @@ impl InboxState {
         self.confirmed_through = ack;
         self.confirmed.store(ack, Ordering::SeqCst);
         let _ = self.confirmed_tx.send(ack);
+        self.apply_effort_confirmed(ack);
         if self.release_on_ack {
             self.history
                 .lock()
@@ -2100,6 +2247,84 @@ async fn inbox_task(
                         };
                         let _ = reply.send(result);
                     }
+                    Command::SetEffort {
+                        choice,
+                        diagnostic,
+                        reply,
+                    } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if state.effort_latest_choice() == choice {
+                            Ok(EffortChange::Unchanged)
+                        } else {
+                            let active_turn = state.active_turn_id();
+                            let live_turn = if state.active.is_some() || state.held.is_some() {
+                                active_turn
+                            } else {
+                                0
+                            };
+                            let entry = Entry::Extension(ExtensionEntry {
+                                owner: EFFORT_OWNER.to_string(),
+                                kind: EFFORT_KIND.to_string(),
+                                payload: serde_json::json!({
+                                    "version": 1,
+                                    EFFORT_REQUESTED_KEY: choice,
+                                    "diagnostic": diagnostic,
+                                }),
+                            });
+                            match state.accept(active_turn, live_turn, entry, &writer_tx) {
+                                Ok(pos) => {
+                                    state.effort_pending.push_back((pos, choice));
+                                    state.publish_effort();
+                                    Ok(EffortChange::Recorded(pos))
+                                }
+                                Err(fault) => Err(fault),
+                            }
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::RestoreEffort { choice, reply } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else {
+                            if state.effort_selected != choice {
+                                state.effort_selected = choice;
+                                state.publish_effort();
+                            }
+                            Ok(())
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::EffortState { reply } => {
+                        let result = match state.save_fault.clone() {
+                            Some(fault) => Err(fault),
+                            None => Ok(state.effort_state()),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::EffortBoundary {
+                        turn,
+                        through,
+                        reply,
+                    } => {
+                        let result = if let Some(fault) = state.save_fault.clone() {
+                            Err(fault)
+                        } else if !state.is_active(turn) {
+                            Err(Fault::StaleTurn)
+                        } else {
+                            Ok(EffortSelectionBoundary {
+                                through,
+                                requested: state.effort_selected,
+                            })
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::SetActiveEffort { turn, resolved } => {
+                        if state.is_active(turn) && state.effort_active != resolved {
+                            state.effort_active = resolved;
+                            state.publish_effort();
+                        }
+                    }
                     Command::Shutdown { reply } => {
                         state.sync_save_fault(&save_rx);
                         if state.save_fault.is_none()
@@ -2284,6 +2509,9 @@ mod tests {
 
     fn assistant_call(id: &str, name: &str) -> Entry {
         Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: String::new(),
@@ -2399,6 +2627,9 @@ mod tests {
         assert!(matches!(narrow.read(1, 4).await, Err(Fault::Read(_))));
 
         let entry6 = Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: "Changed recieve to receive.".into(),
@@ -2754,6 +2985,9 @@ mod tests {
         );
 
         let answer = Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: "done".into(),
@@ -3170,6 +3404,9 @@ mod tests {
             Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "earlier".into(),
@@ -4163,6 +4400,9 @@ mod tests {
 
     fn answer(text: &str) -> Entry {
         Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: text.to_string(),
@@ -4340,6 +4580,9 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "edit both").await;
         let two_edits = Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: String::new(),

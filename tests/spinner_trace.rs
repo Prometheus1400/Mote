@@ -343,6 +343,8 @@ async fn run_history(entries: usize) {
     let model = HeldModel::new(
         Arc::clone(&gate),
         Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: "trace reply".to_string(),

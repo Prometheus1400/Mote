@@ -74,6 +74,8 @@ impl QueueModel {
 
     fn reply(&self, text: &str, calls: Vec<mote::contracts::Call>) {
         self.queue.lock().unwrap().push_back(Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: text.to_string(),

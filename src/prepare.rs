@@ -5,14 +5,18 @@ use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
     Appender, CallbackFailure, CancelToken, CharEstimator, CompactContext, ContextManager,
     Definition, DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits,
-    Message, PrepareContext, SessionId, TokenEstimator,
+    Message, PrepareContext, SessionId, TokenEstimator, is_host_control,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::contracts::{Call, Outcome, Pending, Pos, Prepare, Reply, Request, ResultOf, Status};
+use crate::contracts::{
+    Call, EffortBoundary, Outcome, Pending, Pos, Prepare, Reply, Request, ResultOf, Status,
+};
+use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
+use crate::providers::EffortRoute;
 
 const FIXED_GUIDANCE: &str = "Report file changes.";
 
@@ -20,6 +24,7 @@ pub struct StepBuilder {
     model: String,
     connection: String,
     limits: Limits,
+    effort_route: EffortRoute,
     preparations: AtomicUsize,
 }
 
@@ -29,18 +34,43 @@ impl StepBuilder {
             model,
             connection,
             limits,
+            effort_route: EffortRoute::unknown(),
             preparations: AtomicUsize::new(0),
         }
+    }
+
+    /// Capability identity of the route this builder prepares for.
+    pub fn with_effort_route(mut self, route: EffortRoute) -> StepBuilder {
+        self.effort_route = route;
+        self
+    }
+
+    fn resolve_for(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+        resolve_for_route(
+            &self.effort_route.provider,
+            self.effort_route.protocol,
+            &self.model,
+            choice,
+            ResolveMode::Restored,
+        )
+        .map_err(|_| Fault::Invalid("effort resolution failed".into()))
     }
 
     pub fn preparations(&self) -> usize {
         self.preparations.load(Ordering::Relaxed)
     }
 
-    fn remaining_budget(&self, tools: &[Definition], estimator: &Estimator) -> ResultOf<usize> {
-        let fixed = self
-            .limits
-            .reserve
+    /// Room kept for the answer: the larger of the configured reserve and
+    /// the effort's output requirement (which already includes answer room),
+    /// so the two are never added together.
+    fn remaining_budget(
+        &self,
+        tools: &[Definition],
+        estimator: &Estimator,
+        effort: &ResolvedEffort,
+    ) -> ResultOf<usize> {
+        let reserve = self.limits.reserve.max(effort.output_reserve);
+        let fixed = reserve
             .checked_add(self.limits.framing)
             .and_then(|used| used.checked_add(estimator.definitions(tools)))
             .ok_or(Fault::Budget)?;
@@ -53,13 +83,15 @@ impl StepBuilder {
         view: Arc<dyn HistoryView>,
         through: Pos,
         tools: Vec<Definition>,
+        effort: ResolvedEffort,
     ) -> ResultOf<Request> {
         self.preparations.fetch_add(1, Ordering::Relaxed);
         let estimator = Estimator;
-        let budget = self.remaining_budget(&tools, &estimator)?;
+        let budget = self.remaining_budget(&tools, &estimator, &effort)?;
         let items = manager.select(budget, FIXED_GUIDANCE, &estimator, through)?;
         let input = resolve_items(items, view.as_ref(), budget, &estimator).await?;
         Ok(Request {
+            effort,
             model: self.model.clone(),
             connection: self.connection.clone(),
             input,
@@ -76,8 +108,33 @@ impl Prepare for StepBuilder {
         tools: Vec<Definition>,
     ) -> Pending<'a, ResultOf<Request>> {
         Box::pin(async move {
+            let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
             let mut manager = LocalManager;
-            self.prepare_with(&mut manager, view, through, tools).await
+            self.prepare_with(&mut manager, view, through, tools, effort)
+                .await
+        })
+    }
+
+    fn resolve_effort(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+        self.resolve_for(choice)
+    }
+
+    fn build_at_boundary<'a>(
+        &'a self,
+        view: Arc<dyn HistoryView>,
+        boundary: EffortBoundary,
+        tools: Vec<Definition>,
+    ) -> Pending<'a, ResultOf<Request>> {
+        Box::pin(async move {
+            let mut manager = LocalManager;
+            self.prepare_with(
+                &mut manager,
+                view,
+                boundary.through,
+                tools,
+                boundary.resolved,
+            )
+            .await
         })
     }
 }
@@ -191,6 +248,11 @@ async fn resolve_items(
             }
             Item::History(first, last) => {
                 for record in view.read(first, last).await? {
+                    // Host control records (effort selections) are state,
+                    // never conversation text.
+                    if is_host_control(&record.entry) {
+                        continue;
+                    }
                     let message = Message::Conversation(record.entry);
                     push_within_budget(&mut input, message, &mut used, budget, estimator)?;
                 }
@@ -215,6 +277,11 @@ async fn resolve_items_with(
             }
             Item::History(first, last) => {
                 for record in view.read(first, last).await? {
+                    // Host control records (effort selections) are state,
+                    // never conversation text.
+                    if is_host_control(&record.entry) {
+                        continue;
+                    }
                     let message = Message::Conversation(record.entry);
                     push_within_budget_tok(&mut input, message, &mut used, budget, estimator)?;
                 }
@@ -291,6 +358,7 @@ pub struct ContextAdapter {
     idle_appender: Option<Arc<dyn Appender>>,
     idle_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     directory: Option<PathBuf>,
+    effort_route: EffortRoute,
     preparations: AtomicUsize,
     gate: Arc<std::sync::atomic::AtomicBool>,
     failures: Arc<Mutex<Vec<CallbackFailure>>>,
@@ -377,6 +445,7 @@ impl ContextAdapter {
             idle_appender: None,
             idle_check: None,
             directory: None,
+            effort_route: EffortRoute::unknown(),
             preparations: AtomicUsize::new(0),
             gate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             failures: Arc::new(Mutex::new(Vec::new())),
@@ -414,6 +483,24 @@ impl ContextAdapter {
     pub fn with_directory(mut self, directory: PathBuf) -> ContextAdapter {
         self.directory = Some(directory);
         self
+    }
+
+    /// Capability identity of the route this adapter prepares for. Without
+    /// it the adapter keeps provider defaults.
+    pub fn with_effort_route(mut self, route: EffortRoute) -> ContextAdapter {
+        self.effort_route = route;
+        self
+    }
+
+    fn resolve_for(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+        resolve_for_route(
+            &self.effort_route.provider,
+            self.effort_route.protocol,
+            &self.model,
+            choice,
+            ResolveMode::Restored,
+        )
+        .map_err(|_| Fault::Invalid("effort resolution failed".into()))
     }
 
     /// `(owner, export)` contribution pairs (e.g. from
@@ -469,10 +556,11 @@ impl ContextAdapter {
         self.failures.lock().unwrap().clone()
     }
 
-    fn remaining_budget(&self, tools: &[Definition]) -> ResultOf<usize> {
-        let fixed = self
-            .limits
-            .reserve
+    /// See [`StepBuilder`]: the reserve is the larger of the configured
+    /// reserve and the effort output requirement, never their sum.
+    fn remaining_budget(&self, tools: &[Definition], effort: &ResolvedEffort) -> ResultOf<usize> {
+        let reserve = self.limits.reserve.max(effort.output_reserve);
+        let fixed = reserve
             .checked_add(self.limits.framing)
             .and_then(|used| used.checked_add(self.estimator.definitions(tools)))
             .ok_or(Fault::Budget)?;
@@ -597,7 +685,8 @@ impl ContextAdapter {
         let Some(manager) = &self.manager else {
             return Ok(None);
         };
-        let budget = self.remaining_budget(&tools)?;
+        let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
+        let budget = self.remaining_budget(&tools, &effort)?;
         let (generation, cancel) = self.generation_cancel();
         let append = self
             .idle_appender
@@ -628,6 +717,96 @@ fn contribution_text(value: &JsonValue) -> Option<String> {
     }
 }
 
+/// Direct model for one step's context services: requests for the active
+/// target without an explicit effort use the step's frozen selection, so
+/// summaries and budgeting agree with the step they serve.
+struct FrozenStepDirect {
+    inner: Arc<dyn DirectModel>,
+    choice: EffortChoice,
+}
+
+impl DirectModel for FrozenStepDirect {
+    fn request(
+        &self,
+        mut req: crate::contracts::DirectRequest,
+        cancel: CancelToken,
+    ) -> Pending<'_, ResultOf<Reply>> {
+        if req.effort.is_none() && req.model.is_none() {
+            req.effort = Some(self.choice);
+        }
+        self.inner.request(req, cancel)
+    }
+}
+
+/// The frozen step default is the resolved effective level, which is always
+/// supported by the active route, so it can never fail strict validation.
+fn frozen_choice(resolved: &ResolvedEffort) -> EffortChoice {
+    match resolved.effective {
+        Some(level) => EffortChoice::Level(level),
+        None => EffortChoice::ProviderDefault,
+    }
+}
+
+impl ContextAdapter {
+    /// One step's preparation with its frozen effort settings. The budget
+    /// reserves the effort's output room before any history is selected.
+    async fn build_frozen(
+        &self,
+        view: Arc<dyn HistoryView>,
+        through: Pos,
+        tools: Vec<Definition>,
+        effort: ResolvedEffort,
+    ) -> ResultOf<Request> {
+        let _guard = GateGuard::acquire(&self.gate)?;
+        self.preparations.fetch_add(1, Ordering::Relaxed);
+        let budget = self.remaining_budget(&tools, &effort)?;
+        let guidance = self.collect_guidance(view.clone(), through, &tools).await?;
+        let items = match &self.manager {
+            Some(manager) => {
+                let (generation, cancel) = self.generation_cancel();
+                let ctx = PrepareContext {
+                    session_id: self.session_id.clone(),
+                    generation,
+                    cancel,
+                    view: view.clone(),
+                    append: self.appender.clone(),
+                    through,
+                    guidance,
+                    remaining_tokens: budget,
+                    estimator: self.estimator.clone(),
+                    tools: tools.clone(),
+                    direct_model: Arc::new(FrozenStepDirect {
+                        inner: self.direct_model.clone(),
+                        choice: frozen_choice(&effort),
+                    }),
+                };
+                let items = manager.select(ctx).await?;
+                crate::context::validate_items(&items, through)?;
+                items
+            }
+            None => {
+                let mut items = Vec::new();
+                if !guidance.is_empty() {
+                    items.push(Item::New(Message::Instruction(guidance)));
+                }
+                if through > 0 {
+                    items.push(Item::History(1, through));
+                }
+                items
+            }
+        };
+        let input =
+            resolve_items_with(items, view.as_ref(), budget, self.estimator.as_ref()).await?;
+        Ok(Request {
+            effort,
+            model: self.model.clone(),
+            connection: self.connection.clone(),
+            input,
+            tools,
+        })
+    }
+}
+
 impl Prepare for ContextAdapter {
     fn build<'a>(
         &'a self,
@@ -636,49 +815,24 @@ impl Prepare for ContextAdapter {
         tools: Vec<Definition>,
     ) -> Pending<'a, ResultOf<Request>> {
         Box::pin(async move {
-            let _guard = GateGuard::acquire(&self.gate)?;
-            self.preparations.fetch_add(1, Ordering::Relaxed);
-            let budget = self.remaining_budget(&tools)?;
-            let guidance = self.collect_guidance(view.clone(), through, &tools).await?;
-            let items = match &self.manager {
-                Some(manager) => {
-                    let (generation, cancel) = self.generation_cancel();
-                    let ctx = PrepareContext {
-                        session_id: self.session_id.clone(),
-                        generation,
-                        cancel,
-                        view: view.clone(),
-                        append: self.appender.clone(),
-                        through,
-                        guidance,
-                        remaining_tokens: budget,
-                        estimator: self.estimator.clone(),
-                        tools: tools.clone(),
-                        direct_model: self.direct_model.clone(),
-                    };
-                    let items = manager.select(ctx).await?;
-                    crate::context::validate_items(&items, through)?;
-                    items
-                }
-                None => {
-                    let mut items = Vec::new();
-                    if !guidance.is_empty() {
-                        items.push(Item::New(Message::Instruction(guidance)));
-                    }
-                    if through > 0 {
-                        items.push(Item::History(1, through));
-                    }
-                    items
-                }
-            };
-            let input =
-                resolve_items_with(items, view.as_ref(), budget, self.estimator.as_ref()).await?;
-            Ok(Request {
-                model: self.model.clone(),
-                connection: self.connection.clone(),
-                input,
-                tools,
-            })
+            let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
+            self.build_frozen(view, through, tools, effort).await
+        })
+    }
+
+    fn resolve_effort(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+        self.resolve_for(choice)
+    }
+
+    fn build_at_boundary<'a>(
+        &'a self,
+        view: Arc<dyn HistoryView>,
+        boundary: EffortBoundary,
+        tools: Vec<Definition>,
+    ) -> Pending<'a, ResultOf<Request>> {
+        Box::pin(async move {
+            self.build_frozen(view, boundary.through, tools, boundary.resolved)
+                .await
         })
     }
 }
@@ -789,7 +943,13 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         let request = builder
-            .prepare_with(&mut probe, view.clone(), 1, tools.clone())
+            .prepare_with(
+                &mut probe,
+                view.clone(),
+                1,
+                tools.clone(),
+                Default::default(),
+            )
             .await
             .unwrap();
 
@@ -825,7 +985,7 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         builder
-            .prepare_with(&mut probe, view.clone(), 1, tools)
+            .prepare_with(&mut probe, view.clone(), 1, tools, Default::default())
             .await
             .unwrap();
 
@@ -840,7 +1000,7 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         let fault = tight
-            .prepare_with(&mut probe, view(), 1, Vec::new())
+            .prepare_with(&mut probe, view(), 1, Vec::new(), Default::default())
             .await
             .unwrap_err();
 
@@ -850,7 +1010,7 @@ mod tests {
         let exact = StepBuilder::new("scripted".into(), "scripted".into(), limits(7, 0, 0));
         let mut probe = ProbeManager::default();
         let request = exact
-            .prepare_with(&mut probe, view(), 1, Vec::new())
+            .prepare_with(&mut probe, view(), 1, Vec::new(), Default::default())
             .await
             .unwrap();
 
@@ -909,7 +1069,7 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         let fault = builder
-            .prepare_with(&mut probe, view.clone(), 1, Vec::new())
+            .prepare_with(&mut probe, view.clone(), 1, Vec::new(), Default::default())
             .await
             .unwrap_err();
 
@@ -934,6 +1094,9 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),
@@ -991,7 +1154,13 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         let fault = builder
-            .prepare_with(&mut probe, view.clone(), 1, fixture_definitions())
+            .prepare_with(
+                &mut probe,
+                view.clone(),
+                1,
+                fixture_definitions(),
+                Default::default(),
+            )
             .await
             .unwrap_err();
 
@@ -1007,7 +1176,7 @@ mod tests {
         let mut probe = ProbeManager::default();
 
         let fault = builder
-            .prepare_with(&mut probe, view.clone(), 1, Vec::new())
+            .prepare_with(&mut probe, view.clone(), 1, Vec::new(), Default::default())
             .await
             .unwrap_err();
 
@@ -1023,7 +1192,13 @@ mod tests {
         for expected in 1..=2 {
             let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
             builder
-                .prepare_with(&mut ProbeManager::default(), view, 1, fixture_definitions())
+                .prepare_with(
+                    &mut ProbeManager::default(),
+                    view,
+                    1,
+                    fixture_definitions(),
+                    Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(builder.preparations(), expected);
@@ -1031,7 +1206,13 @@ mod tests {
 
         let view = StaticView::failing(Fault::Read("boom".into()));
         let _ = builder
-            .prepare_with(&mut ProbeManager::default(), view, 1, fixture_definitions())
+            .prepare_with(
+                &mut ProbeManager::default(),
+                view,
+                1,
+                fixture_definitions(),
+                Default::default(),
+            )
             .await;
         assert_eq!(builder.preparations(), 3);
     }
@@ -1504,6 +1685,9 @@ return {
         .await
         .unwrap();
         let direct = ScriptedDirect::new(vec![Reply {
+            effort: None,
+            replay: None,
+
             usage: None,
             metadata: None,
             text: "model guidance".into(),
@@ -1562,6 +1746,9 @@ return {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),
@@ -1660,6 +1847,9 @@ return {
             vec![
                 Message::Instruction("retrieved note".into()),
                 Message::Conversation(Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),

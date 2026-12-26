@@ -121,6 +121,7 @@ impl SessionPort for FakePort {
                 partial_reply: String::new(),
                 provisional_tool: None,
                 calls: Vec::new(),
+                effort: Default::default(),
             };
             Ok(Attached {
                 snapshot,
@@ -326,6 +327,8 @@ fn assistant(pos: Pos, text: &str) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: text.to_string(),
             calls: Vec::new(),
             usage: None,

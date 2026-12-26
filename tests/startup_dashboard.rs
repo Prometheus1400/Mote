@@ -114,6 +114,8 @@ impl QueueModel {
 
     fn reply(&self, text: &str) {
         self.queue.lock().unwrap().push_back(Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: text.to_string(),
@@ -455,6 +457,7 @@ fn fresh_snapshot() -> Snapshot {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     }
 }
 

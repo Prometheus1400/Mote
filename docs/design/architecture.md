@@ -198,11 +198,11 @@ The session accepts [`/reload` only while idle](../decisions/0015-idle-only-relo
 
 Native primitives may provide filesystem, process, network, and terminal operations to extensions. Native modules must match the Lua 5.4 ABI; loading them grants trusted in-process access under the process's permissions and failure domain, not a sandbox. The capability model and resource lifecycle need later design; the existence of a Lua 5.4 VM alone establishes no OS isolation guarantee.
 
-## Proposed: first-class reasoning effort
+## First-class reasoning effort
 
-The [effort investigation](../research/reasoning-effort.md) and [Pi source trace](../research/references/pi-effort.md) identify a missing session/request contract. Kaleb requires first-class effort and Shift+Tab cycling. The proposed design makes Rust own typed selection, capability resolution, confirmed persistence and frozen per-step settings; a bundled Lua action and replaceable live status expose them through public APIs. Provider support includes reasoning continuation, not only a request parameter.
+[Decision 0085](../decisions/0085-first-class-effort.md) makes Rust own typed effort selection, capability resolution, confirmed persistence and frozen per-step settings. A bundled Shift+Tab action and replaceable live status expose effort through public APIs. Provider support includes reasoning continuation, not only a request parameter. See the [effort investigation](../research/reasoning-effort.md), [Pi source trace](../research/references/pi-effort.md) and [capability evidence](../research/references/effort-capabilities.md).
 
-The [delivery plan](../implementation/reasoning-effort.md) is unstarted. Defaults, normalization, model-switch precedence, active-turn timing and Lua mutation authority remain proposed, not accepted decisions. Effort updates at a request boundary would not relax idle-only conversation-model switching.
+Status 2026-12-26: the offline [delivery plan](../implementation/reasoning-effort.md) work orders A–E have landed; live provider compatibility is unverified. Changes during a turn apply at the next unprepared step and leave in-flight retries unchanged; a held save never blocks input or cancellation. Effort updates do not relax idle-only conversation-model switching.
 
 ## Retrying a model request
 

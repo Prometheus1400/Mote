@@ -43,12 +43,14 @@ use crate::contracts::{
     Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview,
     Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools,
 };
+use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
     load_with_home,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
+use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
@@ -106,6 +108,74 @@ impl DirectModel for ConversationAliasModel {
     }
 }
 
+/// The level one Shift+Tab press selects. A selection the route lacks is
+/// cycled from the level it actually runs at (the next one up, else the
+/// highest), so every press changes the effective effort.
+fn next_effort_level(current: EffortChoice, levels: &[EffortLevel]) -> EffortLevel {
+    let EffortChoice::Level(level) = current else {
+        return levels[0];
+    };
+    let rank = |x: EffortLevel| EffortLevel::ORDERED.iter().position(|o| *o == x);
+    let effective = levels
+        .iter()
+        .position(|v| rank(*v) >= rank(level))
+        .unwrap_or(levels.len() - 1);
+    levels[(effective + 1) % levels.len()]
+}
+
+/// Application default for a route's capability (see
+/// [`HeadlessCore::application_effort_default`]).
+fn default_effort_for(support: &crate::effort::EffortSupport) -> EffortChoice {
+    match support {
+        crate::effort::EffortSupport::Levels(_) => {
+            EffortChoice::Level(crate::effort::EffortLevel::Medium)
+        }
+        _ => EffortChoice::ProviderDefault,
+    }
+}
+
+/// [`EffortControl`] bound to one session id and VM generation. A retired
+/// core, another session, or another generation fails with `StaleTurn`.
+struct ScopedEffort {
+    core: Weak<HeadlessCore>,
+    session_id: String,
+    generation: crate::contracts::Generation,
+}
+
+impl ScopedEffort {
+    fn live(&self) -> ResultOf<Arc<HeadlessCore>> {
+        let core = self.core.upgrade().ok_or(Fault::StaleTurn)?;
+        let current_session = core.session_id();
+        let current_generation = core
+            .state
+            .lock()
+            .unwrap()
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.host.generation());
+        if current_session.as_deref() != Some(self.session_id.as_str())
+            || current_generation != Some(self.generation)
+        {
+            return Err(Fault::StaleTurn);
+        }
+        Ok(core)
+    }
+}
+
+impl crate::contracts::EffortControl for ScopedEffort {
+    fn status(&self) -> Pending<'_, ResultOf<crate::contracts::EffortStatus>> {
+        Box::pin(async move { self.live()?.effort_status().await })
+    }
+
+    fn set(&self, choice: EffortChoice) -> Pending<'_, ResultOf<crate::contracts::EffortChange>> {
+        Box::pin(async move { self.live()?.request_effort(choice).await })
+    }
+
+    fn cycle(&self) -> Pending<'_, ResultOf<crate::contracts::EffortChange>> {
+        Box::pin(async move { self.live()?.cycle_effort().await })
+    }
+}
+
 /// Route prepared by injected provider actions for an idle model
 /// switch. The model, resolver and context limits are installed
 /// together so identity and limits never come from different choices.
@@ -136,6 +206,21 @@ pub trait ProviderActions: Send + Sync {
     fn clear_legacy_session_choice(&self, _session_id: &str) -> ResultOf<()> {
         Ok(())
     }
+    /// Saved global effort default. Defaults to none (application default).
+    fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {
+        Ok(None)
+    }
+    fn model_effort(&self, _key: &ModelKey) -> ResultOf<Option<EffortChoice>> {
+        Ok(None)
+    }
+    /// Explicit default saves fail by default: an unwired host must not
+    /// present a saved default it did not persist.
+    fn save_effort_default(&self, _choice: Option<EffortChoice>) -> ResultOf<()> {
+        Err(Fault::Invalid("effort defaults are not configured".into()))
+    }
+    fn save_model_effort(&self, _key: &ModelKey, _choice: Option<EffortChoice>) -> ResultOf<()> {
+        Err(Fault::Invalid("effort defaults are not configured".into()))
+    }
     fn login(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>>;
     fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>>;
     fn cancel_secret(&self) -> Pending<'_, ResultOf<()>>;
@@ -150,6 +235,8 @@ struct ActiveRoute {
     alias: Option<String>,
     limits: Limits,
     key: Option<ModelKey>,
+    /// Effort capability identity; unknown routes keep provider defaults.
+    effort: EffortRoute,
 }
 
 /// Direct-model handle whose backing route is read atomically at each
@@ -162,7 +249,7 @@ struct RoutedDirectModel {
 impl DirectModel for RoutedDirectModel {
     fn request(
         &self,
-        req: DirectRequest,
+        mut req: DirectRequest,
         cancel: CancelToken,
     ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
         let Some(core) = self.core.upgrade() else {
@@ -173,14 +260,61 @@ impl DirectModel for RoutedDirectModel {
             });
         };
         Box::pin(async move {
-            let (model, resolver, alias, key) = {
+            let (model, resolver, alias, key, address, route_effort) = {
                 let state = core.state.lock().unwrap();
                 let route = state
                     .route
                     .clone()
                     .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))?;
-                (route.model, route.resolver, route.alias, route.key)
+                (
+                    route.model,
+                    route.resolver,
+                    route.alias,
+                    route.key,
+                    route.address,
+                    route.effort,
+                )
             };
+            // Effort is settled at admission: an override is strict, an
+            // active-target call inherits the confirmed session choice, and
+            // another target uses its own default for its capability.
+            let is_active = match req.model.as_deref() {
+                None => true,
+                Some(name) => name == address.model || Some(name) == alias.as_deref(),
+            };
+            let (identity, target_model) = if is_active {
+                (route_effort, address.model.clone())
+            } else {
+                let target = resolver.resolve(req.model.as_deref())?;
+                (
+                    EffortRoute::for_connection(&target.connection),
+                    target.model,
+                )
+            };
+            let support =
+                crate::effort::capability(&identity.provider, identity.protocol, &target_model);
+            let choice = match req.effort {
+                Some(explicit) => {
+                    crate::effort::resolve_explicit(explicit, &support).map_err(|error| {
+                        Fault::Invalid(format!("effort {explicit} rejected: {error:?}"))
+                    })?;
+                    explicit
+                }
+                None if is_active => match core.session() {
+                    Some(session) => session.effort_state().await?.selected,
+                    None => default_effort_for(&support),
+                },
+                None => default_effort_for(&support),
+            };
+            req.effort = Some(choice);
+            let resolved = crate::effort::resolve_for_route(
+                &identity.provider,
+                identity.protocol,
+                &target_model,
+                choice,
+                crate::effort::ResolveMode::Restored,
+            )
+            .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
             // A selected catalog key pins direct requests to that exact
             // address (including the account behind the prepared
             // model) instead of asking the resolver to re-pick it.
@@ -189,6 +323,7 @@ impl DirectModel for RoutedDirectModel {
             {
                 cancel.check()?;
                 let request = Arc::new(Request {
+                    effort: resolved.clone(),
                     model: key.model,
                     connection: key.connection,
                     input: req.input,
@@ -202,8 +337,11 @@ impl DirectModel for RoutedDirectModel {
                     result = &mut attempt => result,
                 };
                 return match outcome {
-                    Ok(reply) => {
+                    Ok(mut reply) => {
                         cancel.check()?;
+                        if reply.effort.is_none() && resolved != Default::default() {
+                            reply.effort = Some(resolved);
+                        }
                         Ok(reply)
                     }
                     Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
@@ -271,6 +409,11 @@ struct State {
     /// failed save retires the session (or a clean shutdown).
     /// While a session is open its own position wins.
     retired_confirmed: Pos,
+    /// Launch-only effort (`--effort`): applied once, at the initial
+    /// activation, with no history record.
+    launch_effort: Option<EffortChoice>,
+    /// Selection carried across a reload of the same session.
+    effort_carry: Option<EffortChoice>,
 }
 
 /// Persistent headless host. Public operations take `&self` and are
@@ -321,6 +464,8 @@ impl PersistentHeadless {
                 last_preparations: 0,
                 retired_confirmed: 0,
                 shutting_down: false,
+                launch_effort: None,
+                effort_carry: None,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             session_cell: Arc::new(Mutex::new(None)),
@@ -493,6 +638,8 @@ impl HeadlessCore {
             services.tools = tools.map(|tools| Arc::new(tools) as Arc<dyn Tools>);
             services.direct_model = direct_model;
             services.store_io = byte_store.map(|store| store as Arc<dyn ByteStore>);
+            let session_id = core.session_id();
+            services.effort = session_id.map(|id| core.effort_control(id, generation));
             services
         })
     }
@@ -747,6 +894,7 @@ impl HeadlessCore {
         // committed registrations before the loaded VM is
         // installed. Resolution diagnostics join the load-time
         // diagnostics below, attributed to no single owner.
+        loaded.set_action_services(self.command_services());
         let registry =
             Arc::new(loaded.command_registry(self.builtin_handlers(), self.command_services()));
         let registry_diagnostics: Vec<String> = registry.diagnostics().to_vec();
@@ -768,6 +916,10 @@ impl HeadlessCore {
             resolver: Arc::clone(&self.cfg.resolver),
             alias,
             limits: self.cfg.limits.clone(),
+            effort: key
+                .as_ref()
+                .map(|key| EffortRoute::for_connection(&key.connection))
+                .unwrap_or_else(EffortRoute::unknown),
             key,
         });
         state.loaded = Some(Arc::new(loaded));
@@ -954,6 +1106,11 @@ impl HeadlessCore {
             self.finish_retirement().await;
             return Err(fault);
         }
+        if let Err(fault) = self.restore_session_effort(&session, read_history).await {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
         // Install this generation's fresh registry on the new
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
@@ -1051,7 +1208,20 @@ impl HeadlessCore {
             .session_id()
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
         let fresh = self.state.lock().unwrap().session_fresh;
-        self.enter(&id, fresh).await?;
+        // Reload preserves the in-memory selection, including launch-only
+        // values that have no history record.
+        let carried = match self.session() {
+            Some(session) => session
+                .effort_state()
+                .await
+                .ok()
+                .map(|state| state.selected),
+            None => None,
+        };
+        self.state.lock().unwrap().effort_carry = carried;
+        let result = self.enter(&id, fresh).await;
+        self.state.lock().unwrap().effort_carry = None;
+        result?;
         Ok(())
     }
 
@@ -1132,6 +1302,7 @@ impl HeadlessCore {
             resolver: prepared.resolver,
             alias: Some(key.model.clone()),
             limits: prepared.limits,
+            effort: EffortRoute::for_connection(&key.connection),
             key: Some(key),
         });
     }
@@ -1953,6 +2124,116 @@ impl HeadlessCore {
         Ok(())
     }
 
+    /// Effort precedence at activation: launch override (initial
+    /// activation only), then the selection carried over a reload, then
+    /// the latest recorded selection at or before the confirmed position,
+    /// then the application default. No record is written here.
+    async fn restore_session_effort(&self, session: &Session, read_history: bool) -> ResultOf<()> {
+        let (launch, carried) = {
+            let mut state = self.state.lock().unwrap();
+            (state.launch_effort.take(), state.effort_carry.take())
+        };
+        if let Some(choice) = launch {
+            let support = self.current_effort_support();
+            crate::effort::resolve_explicit(choice, &support)
+                .map_err(|error| Fault::Invalid(format!("launch effort rejected: {error:?}")))?;
+            return session.restore_effort(choice).await;
+        }
+        if let Some(choice) = carried {
+            return session.restore_effort(choice).await;
+        }
+        if !read_history {
+            let choice = self.configured_effort_default()?;
+            return session.restore_effort(choice).await;
+        }
+        let record = session
+            .view(session.confirmed_through())
+            .latest(
+                crate::contracts::EFFORT_OWNER,
+                crate::contracts::EFFORT_REQUESTED_KEY,
+            )
+            .await?;
+        let Some(record) = record else {
+            let choice = self.configured_effort_default()?;
+            return session.restore_effort(choice).await;
+        };
+        let Entry::Extension(extension) = record.entry else {
+            return Err(Fault::Invalid("effort history entry is invalid".into()));
+        };
+        let choice = extension
+            .payload
+            .get(crate::contracts::EFFORT_REQUESTED_KEY)
+            .cloned()
+            .ok_or_else(|| Fault::Invalid("effort history payload is invalid".into()))
+            .and_then(|value| {
+                serde_json::from_value::<crate::effort::EffortChoice>(value)
+                    .map_err(|_| Fault::Invalid("effort history choice is invalid".into()))
+            })?;
+        session.restore_effort(choice).await
+    }
+
+    /// Default for a selection that has no record: the active model's saved
+    /// default, then the global default, then the application default.
+    fn configured_effort_default(&self) -> ResultOf<EffortChoice> {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|r| r.key.clone());
+        if let Some(actions) = self.provider_actions() {
+            if let Some(key) = key {
+                if let Some(choice) = actions.model_effort(&key)? {
+                    return Ok(choice);
+                }
+            }
+            if let Some(choice) = actions.effort_default()? {
+                return Ok(choice);
+            }
+        }
+        Ok(self.application_effort_default())
+    }
+
+    /// Explicit, persisted global default. Does not change the current selection.
+    pub fn save_effort_default(&self, choice: EffortChoice) -> ResultOf<()> {
+        self.require_provider_actions()?
+            .save_effort_default(Some(choice))
+    }
+
+    /// Explicit, persisted default for the exact active model key. Does not
+    /// change the current selection.
+    pub fn save_model_effort(&self, choice: EffortChoice) -> ResultOf<()> {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|route| route.key.clone())
+            .ok_or_else(|| Fault::Invalid("the active model has no saved-default key".into()))?;
+        self.require_provider_actions()?
+            .save_model_effort(&key, Some(choice))
+    }
+
+    /// Capability of the active route; unknown without an installed route.
+    fn current_effort_support(&self) -> crate::effort::EffortSupport {
+        match self.state.lock().unwrap().route.clone() {
+            Some(route) => crate::effort::capability(
+                &route.effort.provider,
+                route.effort.protocol,
+                &route.address.model,
+            ),
+            None => crate::effort::EffortSupport::Unknown,
+        }
+    }
+
+    /// Application default: medium on routes with verified levels (visibly
+    /// normalized to the supported set on restore), provider default elsewhere.
+    fn application_effort_default(&self) -> EffortChoice {
+        default_effort_for(&self.current_effort_support())
+    }
+
     fn ensure_switch_idle(&self) -> ResultOf<()> {
         let (shutting_down, session) = {
             let state = self.state.lock().unwrap();
@@ -2012,11 +2293,173 @@ impl HeadlessCore {
                 actions.selection_committed(&id, &key);
             }
         }
+        // Effort follows the target: its saved default wins; otherwise the
+        // current requested session choice is kept and normalized by the
+        // target's capability at resolution time.
+        let target_effort = actions.model_effort(&key)?;
         self.install_route(prepared, key.clone());
+        if let (Some(choice), Some(session)) = (target_effort, self.session()) {
+            let diagnostic = serde_json::json!({ "model": key.model });
+            if let crate::contracts::EffortChange::Recorded(pos) =
+                session.set_effort(choice, diagnostic).await?
+            {
+                session.wait_confirmed(pos).await?;
+            }
+        }
         Ok(if save_default {
             format!("model {} selected and saved as default", model_label(&key))
         } else {
             format!("model {} selected for this session", model_label(&key))
+        })
+    }
+
+    /// Route identity and capability of the active route, plus its model.
+    fn effort_route_identity(&self) -> (EffortRoute, String, crate::effort::EffortSupport) {
+        match self.state.lock().unwrap().route.clone() {
+            Some(route) => {
+                let support = crate::effort::capability(
+                    &route.effort.provider,
+                    route.effort.protocol,
+                    &route.address.model,
+                );
+                (route.effort, route.address.model, support)
+            }
+            None => (
+                EffortRoute::unknown(),
+                String::new(),
+                crate::effort::EffortSupport::Unknown,
+            ),
+        }
+    }
+
+    fn effort_session(&self) -> ResultOf<Arc<Session>> {
+        self.session()
+            .ok_or_else(|| Fault::Invalid("no session is open".into()))
+    }
+
+    /// Effort state of the open session plus what the selected choice
+    /// resolves to on the active route.
+    pub async fn effort_status(&self) -> ResultOf<crate::contracts::EffortStatus> {
+        let session = self.effort_session()?;
+        let state = session.effort_state().await?;
+        let (route, model, support) = self.effort_route_identity();
+        let next = crate::effort::resolve_for_route(
+            &route.provider,
+            route.protocol,
+            &model,
+            state.selected,
+            crate::effort::ResolveMode::Restored,
+        )
+        .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+        Ok(crate::contracts::EffortStatus {
+            state,
+            support,
+            next,
+        })
+    }
+
+    /// Strict explicit selection for the open session, returning once the
+    /// selection record is confirmed. Headless callers that need the applied
+    /// value use this; interactive surfaces use [`HeadlessCore::request_effort`]
+    /// so a held save never stalls input or cancellation.
+    pub async fn set_effort(
+        &self,
+        choice: EffortChoice,
+    ) -> ResultOf<crate::contracts::EffortChange> {
+        let (session, change) = self.request_effort_recorded(choice).await?;
+        if let crate::contracts::EffortChange::Recorded(pos) = change {
+            session.wait_confirmed(pos).await?;
+        }
+        Ok(change)
+    }
+
+    /// Strict explicit selection that returns once the record is accepted.
+    /// The selection shows as pending until its save is confirmed, then
+    /// becomes the selected value; a failed save never applies it.
+    pub async fn request_effort(
+        &self,
+        choice: EffortChoice,
+    ) -> ResultOf<crate::contracts::EffortChange> {
+        Ok(self.request_effort_recorded(choice).await?.1)
+    }
+
+    /// Validate against the active route and accept the record without
+    /// waiting for confirmation. An unsupported level fails before anything
+    /// is recorded; a no-op records nothing.
+    async fn request_effort_recorded(
+        &self,
+        choice: EffortChoice,
+    ) -> ResultOf<(Arc<Session>, crate::contracts::EffortChange)> {
+        let session = self.effort_session()?;
+        let (route, model, support) = self.effort_route_identity();
+        let resolved = crate::effort::resolve_for_route(
+            &route.provider,
+            route.protocol,
+            &model,
+            choice,
+            crate::effort::ResolveMode::Explicit,
+        )
+        .map_err(|error| {
+            Fault::Invalid(format!(
+                "effort {choice} rejected: {error:?} (support {support:?})"
+            ))
+        })?;
+        let diagnostic = serde_json::json!({
+            "model": model,
+            "effective": resolved.effective,
+        });
+        let change = session.set_effort(choice, diagnostic).await?;
+        Ok((session, change))
+    }
+
+    /// Session-only cycle through the supported levels of the active route,
+    /// wrapping; provider default is never a cycle step. It steps from the
+    /// newest accepted selection (pending or confirmed), so two quick presses
+    /// move two steps. Returns once the record is accepted.
+    pub async fn cycle_effort(&self) -> ResultOf<crate::contracts::EffortChange> {
+        let session = self.effort_session()?;
+        let (_, _, support) = self.effort_route_identity();
+        let levels = support
+            .levels()
+            .ok_or_else(|| Fault::Invalid("effort is not available on this route".into()))?
+            .levels()
+            .to_vec();
+        if levels.len() == 1 {
+            return Err(Fault::Invalid(format!(
+                "effort is fixed at {:?} on this route",
+                levels[0]
+            )));
+        }
+        let state = session.effort_state().await?;
+        let current = state.pending.unwrap_or(state.selected);
+        let next = next_effort_level(current, &levels);
+        self.request_effort(EffortChoice::Level(next)).await
+    }
+
+    /// Launch-only effort (`--effort`). Validated strictly when a route is
+    /// active; otherwise checked at activation. Writes no history record.
+    pub fn set_launch_effort(&self, choice: EffortChoice) -> ResultOf<()> {
+        let route_active = self.state.lock().unwrap().route.is_some();
+        if route_active {
+            let support = self.effort_route_identity().2;
+            crate::effort::resolve_explicit(choice, &support)
+                .map_err(|error| Fault::Invalid(format!("launch effort rejected: {error:?}")))?;
+        }
+        self.state.lock().unwrap().launch_effort = Some(choice);
+        Ok(())
+    }
+
+    /// Effort controls bound to one session and VM generation. Calls fail
+    /// with `Fault::StaleTurn` once either has been retired.
+    pub fn effort_control(
+        &self,
+        session_id: String,
+        generation: crate::contracts::Generation,
+    ) -> Arc<dyn crate::contracts::EffortControl> {
+        Arc::new(ScopedEffort {
+            core: self.weak_self().unwrap_or_default(),
+            session_id,
+            generation,
         })
     }
 
@@ -2159,6 +2602,67 @@ impl HeadlessCore {
         actions.logout(arguments).await
     }
 
+    /// `/effort` arguments: show, select for this session, or save a
+    /// default. Returns the status text. Unsupported levels are refused
+    /// before anything is recorded; errors never touch the draft.
+    pub async fn effort_command(&self, arguments: Vec<String>) -> ResultOf<String> {
+        use crate::commands::{
+            EffortCommand, effort_choice_label, effort_status_report, parse_effort_command,
+        };
+        let command = parse_effort_command(&arguments).map_err(Fault::Invalid)?;
+        match command {
+            EffortCommand::Show => Ok(effort_status_report(&self.effort_status().await?)),
+            EffortCommand::Set(choice) => {
+                let status = self.effort_status().await?;
+                if let EffortChoice::Level(level) = choice {
+                    match status.support.levels() {
+                        Some(levels) if levels.contains(level) => {}
+                        Some(levels) => {
+                            let available = levels
+                                .levels()
+                                .iter()
+                                .map(|v| effort_choice_label(EffortChoice::Level(*v)))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(Fault::Invalid(format!(
+                                "effort {} is not available on this route; available: {available}",
+                                effort_choice_label(choice)
+                            )));
+                        }
+                        None => {
+                            return Err(Fault::Invalid(
+                                "effort is not available on this route".to_string(),
+                            ));
+                        }
+                    }
+                }
+                let label = effort_choice_label(choice);
+                match self.request_effort(choice).await? {
+                    crate::contracts::EffortChange::Recorded(_) => {
+                        Ok(format!("effort set to {label} for this session (saving)"))
+                    }
+                    crate::contracts::EffortChange::Unchanged => {
+                        Ok(format!("effort is already {label}"))
+                    }
+                }
+            }
+            EffortCommand::SaveDefault(choice) => {
+                self.save_effort_default(choice)?;
+                Ok(format!(
+                    "saved default effort {} for new sessions",
+                    effort_choice_label(choice)
+                ))
+            }
+            EffortCommand::SaveModel(choice) => {
+                self.save_model_effort(choice)?;
+                Ok(format!(
+                    "saved effort {} for the active model",
+                    effort_choice_label(choice)
+                ))
+            }
+        }
+    }
+
     /// Cached read-only appearance metadata for the live terminal footer.
     /// Only the current directory, git branch (cached per directory), route
     /// identity and configured context window are known; token usage is not
@@ -2204,6 +2708,7 @@ impl HeadlessCore {
             model,
             context_window,
             context_used: None,
+            effort: Default::default(),
         }
     }
 }
@@ -2386,6 +2891,16 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         Box::pin(async move { core.provider_cycle().await })
     }
 
+    fn effort_status(&self) -> Pending<'_, ResultOf<crate::contracts::EffortStatus>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.effort_status().await })
+    }
+
+    fn effort_command(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.effort_command(arguments).await })
+    }
+
     fn provider_model(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.provider_model(arguments).await })
@@ -2453,6 +2968,9 @@ mod tests {
             *self.seen.lock().unwrap() = Some(req.model.clone());
             Box::pin(async {
                 Ok(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "ok".to_string(),
@@ -2464,6 +2982,7 @@ mod tests {
 
     fn direct_request() -> DirectRequest {
         DirectRequest {
+            effort: None,
             model: None,
             input: Vec::new(),
             tools: Vec::new(),
@@ -2536,6 +3055,8 @@ mod tests {
             self.seen.lock().unwrap().push(format!("{:?}", req.input));
             Box::pin(async move {
                 Ok(Reply {
+                    effort: None,
+                    replay: None,
                     usage: None,
                     metadata: None,
                     text,
@@ -2603,5 +3124,27 @@ mod tests {
         assert!(seen[2].contains("guides-v2-token"), "{}", seen[2]);
         assert!(!seen[2].contains("guides-v1-token"), "{}", seen[2]);
         hl.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod effort_cycle_tests {
+    use super::{EffortChoice, EffortLevel, next_effort_level};
+    use EffortLevel::{High, Low, Max, Medium, Off, XHigh};
+
+    #[test]
+    fn cycling_advances_from_the_effective_level() {
+        let levels = [Off, Low, High, Max];
+        let next = |choice| next_effort_level(choice, &levels);
+        assert_eq!(next(EffortChoice::ProviderDefault), Off);
+        assert_eq!(next(EffortChoice::Level(Low)), High);
+        assert_eq!(next(EffortChoice::Level(Max)), Off);
+        // Medium runs as high here, so one press must leave high.
+        assert_eq!(next(EffortChoice::Level(Medium)), Max);
+        // Above every supported level: runs as the highest, so wrap.
+        assert_eq!(
+            next_effort_level(EffortChoice::Level(XHigh), &[Off, High]),
+            Off
+        );
     }
 }

@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+
+use crate::effort::{EffortChoice, ResolvedEffort};
 use tokio::sync::{Notify, mpsc};
 
 pub type Pos = u64;
@@ -279,9 +281,51 @@ pub struct ProviderMetadata {
     pub response_id: Option<String>,
 }
 
+/// Opaque provider continuation material. Only adapters may interpret payload items.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderReplay {
+    pub version: u32,
+    pub provider: String,
+    pub connection: String,
+    pub model: String,
+    pub payload: Vec<JsonValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplayValidationError {
+    UnsupportedVersion(u32),
+    EmptyPayload,
+    OriginMismatch,
+}
+
+impl ProviderReplay {
+    /// Validate generic envelope invariants before an adapter examines opaque payload.
+    pub fn validate_for(
+        &self,
+        provider: &str,
+        connection: &str,
+        model: &str,
+    ) -> Result<(), ReplayValidationError> {
+        if self.version != 1 {
+            return Err(ReplayValidationError::UnsupportedVersion(self.version));
+        }
+        if self.payload.is_empty() {
+            return Err(ReplayValidationError::EmptyPayload);
+        }
+        if self.provider != provider || self.connection != connection || self.model != model {
+            return Err(ReplayValidationError::OriginMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ResolvedEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ProviderReplay>,
     pub calls: Vec<Call>,
     /// Absent in rows recorded before provider accounting existed;
     /// `#[serde(default)]` keeps old JSONL readable.
@@ -441,6 +485,7 @@ impl Message {
 pub struct Request {
     pub model: String,
     pub connection: String,
+    pub effort: ResolvedEffort,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
 }
@@ -514,6 +559,10 @@ impl From<CallData> for Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplyData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ResolvedEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ProviderReplay>,
     #[serde(default)]
     pub calls: Vec<CallData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -526,6 +575,8 @@ impl From<&Reply> for ReplyData {
     fn from(reply: &Reply) -> ReplyData {
         ReplyData {
             text: reply.text.clone(),
+            effort: reply.effort.clone(),
+            replay: reply.replay.clone(),
             calls: reply.calls.iter().map(CallData::from).collect(),
             usage: reply.usage.clone(),
             metadata: reply.metadata.clone(),
@@ -537,6 +588,8 @@ impl From<ReplyData> for Reply {
     fn from(data: ReplyData) -> Reply {
         Reply {
             text: data.text,
+            effort: data.effort,
+            replay: data.replay,
             calls: data.calls.into_iter().map(Call::from).collect(),
             usage: data.usage,
             metadata: data.metadata,
@@ -1108,8 +1161,44 @@ pub trait Tools: Send + Sync {
     fn set_report_sink(&self, _sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {}
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffortSelectionBoundary {
+    pub through: Pos,
+    pub requested: EffortChoice,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffortBoundary {
+    pub through: Pos,
+    pub requested: EffortChoice,
+    pub resolved: ResolvedEffort,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffortState {
+    pub selected: EffortChoice,
+    pub pending: Option<EffortChoice>,
+    pub active: Option<ResolvedEffort>,
+}
+
 pub trait ActiveTurn: Send + Sync {
     fn view(&self, through: Pos) -> Arc<dyn HistoryView>;
+
+    /// Capture the current confirmed-or-accepted selection and its history
+    /// bound in session order. Implementations without session effort support
+    /// retain provider defaults and the supplied turn bound.
+    fn effort_boundary(&self, through: Pos) -> Pending<'_, ResultOf<EffortSelectionBoundary>> {
+        Box::pin(async move {
+            Ok(EffortSelectionBoundary {
+                through,
+                requested: EffortChoice::ProviderDefault,
+            })
+        })
+    }
+
+    /// Publish the resolved effort currently being prepared for this turn.
+    fn set_active_effort(&self, _resolved: Option<ResolvedEffort>) {}
+
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>>;
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>>;
     fn progress(&self, preview: Preview);
@@ -1159,6 +1248,27 @@ pub trait Prepare: Send + Sync {
         through: Pos,
         tools: Vec<Definition>,
     ) -> Pending<'a, ResultOf<Request>>;
+
+    /// Resolve a frozen selection against this immutable request route.
+    /// Existing injected preparations default to provider-default behavior.
+    fn resolve_effort(&self, _choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+        Ok(ResolvedEffort::default())
+    }
+
+    /// Preparation entry point with the already-frozen effort settings.
+    /// The default preserves legacy implementations and stamps the result.
+    fn build_at_boundary<'a>(
+        &'a self,
+        view: Arc<dyn HistoryView>,
+        boundary: EffortBoundary,
+        tools: Vec<Definition>,
+    ) -> Pending<'a, ResultOf<Request>> {
+        Box::pin(async move {
+            let mut request = self.build(view, boundary.through, tools).await?;
+            request.effort = boundary.resolved;
+            Ok(request)
+        })
+    }
 }
 
 pub struct Services {
@@ -1279,6 +1389,7 @@ pub struct Snapshot {
     pub partial_reply: String,
     pub provisional_tool: Option<String>,
     pub calls: Vec<CallActivity>,
+    pub effort: EffortState,
 }
 
 /// Live subscription events, delivered in session order. Reliable
@@ -1329,6 +1440,7 @@ pub enum LiveEvent {
     PendingInput {
         pending_input: Vec<String>,
     },
+    Effort(EffortState),
     /// The turn was interrupted by cancellation, confirmed through
     /// `through`.
     Interrupted {
@@ -1598,6 +1710,8 @@ pub trait ModelResolver: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct DirectRequest {
     pub model: Option<String>,
+    /// Optional explicit override; `None` inherits the admission-time default.
+    pub effort: Option<EffortChoice>,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
 }
@@ -1685,6 +1799,47 @@ pub struct OpenedSession {
 }
 
 pub const MODEL_OWNER: &str = "mote.model";
+
+/// Host-owned reserved owner for confirmed effort selections. Records
+/// under this owner are control state: they are never sent as model input.
+pub const EFFORT_OWNER: &str = "mote.effort";
+/// Kind of an [`EFFORT_OWNER`] selection record.
+pub const EFFORT_KIND: &str = "selected";
+/// Payload key holding the requested [`EffortChoice`] of a selection record.
+pub const EFFORT_REQUESTED_KEY: &str = "requested";
+
+/// True for host control records that must never reach a model as text.
+pub fn is_host_control(entry: &Entry) -> bool {
+    matches!(entry, Entry::Extension(ext) if ext.owner == EFFORT_OWNER)
+}
+
+/// Outcome of a session effort mutation. `Unchanged` appends nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffortChange {
+    Recorded(Pos),
+    Unchanged,
+}
+
+/// Effort view for host surfaces: confirmed, pending and active state, the
+/// capability of the current route, and what the selected choice resolves to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffortStatus {
+    pub state: EffortState,
+    pub support: crate::effort::EffortSupport,
+    pub next: ResolvedEffort,
+}
+
+/// Session- and generation-scoped effort controls shared by headless, slash,
+/// Lua and key-binding surfaces. Every call re-checks its scope: a retired
+/// generation or a different session fails with `Fault::StaleTurn`.
+/// Controls never start a model request.
+pub trait EffortControl: Send + Sync {
+    fn status(&self) -> Pending<'_, ResultOf<EffortStatus>>;
+    /// Strict explicit selection; unsupported levels fail before any record.
+    fn set(&self, choice: EffortChoice) -> Pending<'_, ResultOf<EffortChange>>;
+    /// Next supported level for the current route (session-only).
+    fn cycle(&self) -> Pending<'_, ResultOf<EffortChange>>;
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForkRequest {
@@ -1936,6 +2091,9 @@ mod tests {
         let record = Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                effort: None,
+                replay: None,
+
                 usage: None,
                 metadata: None,
                 text: "hi".into(),
@@ -1974,6 +2132,8 @@ mod tests {
     #[test]
     fn reply_usage_and_metadata_round_trip_through_dto() {
         let reply = Reply {
+            effort: None,
+            replay: None,
             text: "hi".into(),
             calls: vec![],
             usage: Some(Usage {

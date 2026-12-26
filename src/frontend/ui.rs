@@ -46,7 +46,7 @@ use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
 use super::core::{Effect, TerminalCore};
 use super::input::{InputEvent, PointerInput, PointerKind};
-use super::session_port::SessionAppearance;
+use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
@@ -106,6 +106,8 @@ pub fn valid_semantic_token(token: &str) -> bool {
 
 /// Owner of the bundled working/queue widgets (decision 0025).
 const STATUS_OWNER: &str = "bundled.status";
+/// Owner of the bundled Shift+Tab effort action (`bundled/effort/cycle.lua`).
+const BUNDLED_EFFORT_OWNER: &str = "bundled.effort";
 
 /// Display-only facts available to the structured status/footer renderer.
 /// These never include prompt, reply or pending-input text.
@@ -121,6 +123,7 @@ pub struct StatusDisplay {
     pub phase: String,
     pub elapsed_millis: u64,
     pub queued_count: usize,
+    pub effort: EffortDisplay,
 }
 
 /// One field selected by a UI hook for the footer. Rust owns its formatting and
@@ -135,6 +138,11 @@ pub enum StatusField {
     Elapsed,
     Queued,
     Phase,
+    /// Effort badge beside the model: `medium`, `medium · next high`, ...
+    Effort,
+    EffortRequested,
+    EffortEffective,
+    EffortNext,
 }
 
 impl StatusField {
@@ -148,6 +156,10 @@ impl StatusField {
             StatusField::Elapsed => "elapsed",
             StatusField::Queued => "queued",
             StatusField::Phase => "phase",
+            StatusField::Effort => "effort",
+            StatusField::EffortRequested => "effort_requested",
+            StatusField::EffortEffective => "effort_effective",
+            StatusField::EffortNext => "effort_next",
         }
     }
 
@@ -161,6 +173,10 @@ impl StatusField {
             "elapsed" => StatusField::Elapsed,
             "queued" => StatusField::Queued,
             "phase" => StatusField::Phase,
+            "effort" => StatusField::Effort,
+            "effort_requested" => StatusField::EffortRequested,
+            "effort_effective" => StatusField::EffortEffective,
+            "effort_next" => StatusField::EffortNext,
             _ => return None,
         })
     }
@@ -175,6 +191,10 @@ impl StatusField {
             StatusField::Elapsed => "accent",
             StatusField::Queued => "warning",
             StatusField::Phase => "text.secondary",
+            StatusField::Effort
+            | StatusField::EffortRequested
+            | StatusField::EffortEffective
+            | StatusField::EffortNext => "accent",
         }
     }
 }
@@ -220,6 +240,7 @@ impl Default for StatusPresentation {
             right: vec![
                 StatusItem::new(StatusField::Provider),
                 StatusItem::new(StatusField::Model),
+                StatusItem::new(StatusField::Effort),
                 StatusItem::new(StatusField::Context),
                 StatusItem::new(StatusField::Elapsed),
                 StatusItem::new(StatusField::Queued),
@@ -434,6 +455,10 @@ fn status_field_text(field: StatusField, display: &StatusDisplay) -> Option<Stri
             Some(display.phase.clone())
         }
         StatusField::Phase => None,
+        StatusField::Effort => display.effort.badge.clone().filter(|text| !text.is_empty()),
+        StatusField::EffortRequested => display.effort.requested.clone(),
+        StatusField::EffortEffective => display.effort.effective.clone(),
+        StatusField::EffortNext => display.effort.next.clone(),
     }
 }
 
@@ -607,6 +632,7 @@ impl StyleStatusSnapshot {
             phase: self.phase.clone(),
             elapsed_millis: self.elapsed_millis,
             queued_count: self.queued_count,
+            effort: self.appearance.effort.clone(),
         }
     }
 }
@@ -1070,6 +1096,10 @@ impl UiBridge {
                 "context_window": snapshot.appearance.context_window,
                 "context_used": snapshot.appearance.context_used,
                 "queued_count": snapshot.queued_count,
+                "effort": snapshot.appearance.effort.badge,
+                "effort_requested": snapshot.appearance.effort.requested,
+                "effort_effective": snapshot.appearance.effort.effective,
+                "effort_next": snapshot.appearance.effort.next,
             });
             let owner = component.owner().map(str::to_string);
             let result = loaded
@@ -1184,7 +1214,9 @@ impl UiBridge {
                     .invoke_named_action(&loaded, &registration.owner, &registration.action_name)
                     .await
                 {
-                    ActionOutcome::Invoked { action, .. } => Some(self.after_action(core, &action)),
+                    ActionOutcome::Invoked { action, result } => {
+                        Some(self.after_action_with_result(core, &action, &result))
+                    }
                     // The registration vanished between routing and
                     // invocation: fall back to the default behavior
                     // for the key rather than swallowing it.
@@ -1268,6 +1300,24 @@ impl UiBridge {
     /// (decision 0051 — the session accepts cancellation, Rust
     /// carries it out). A local plugin action that merely shares
     /// the name never cancels anything as a side effect.
+    /// Like [`Self::after_action`], but the bundled effort action's text
+    /// result (its new level, or why the route cannot change) becomes the
+    /// status line. Other actions keep their results out of the status.
+    fn after_action_with_result(
+        &mut self,
+        core: &mut TerminalCore,
+        action: &ViewActionRegistration,
+        result: &serde_json::Value,
+    ) -> Vec<Effect> {
+        if action.owner == BUNDLED_EFFORT_OWNER
+            && let Some(text) = result.as_str().filter(|text| !text.is_empty())
+        {
+            self.dirty = true;
+            return core.set_status(text.to_string());
+        }
+        self.after_action(core, action)
+    }
+
     fn after_action(
         &mut self,
         core: &mut TerminalCore,
@@ -1506,5 +1556,74 @@ mod tests {
             assert!(valid_semantic_token(token), "{token} must be accepted");
         }
         assert!(!valid_semantic_token("tool.unknown"));
+    }
+
+    #[test]
+    fn default_footer_shows_the_effort_badge_beside_the_model() {
+        use super::super::session_port::EffortDisplay;
+        use super::{StatusDisplay, StatusPresentation, render_status_frame};
+        let display = StatusDisplay {
+            model: Some("m1".to_string()),
+            effort: EffortDisplay {
+                badge: Some("high".to_string()),
+                ..EffortDisplay::default()
+            },
+            ..StatusDisplay::default()
+        };
+        let text: String = render_status_frame(&StatusPresentation::default(), &display, 80)
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.clone()))
+            .collect();
+        assert!(text.contains("m1 · high"), "{text}");
+    }
+
+    #[test]
+    fn effort_status_fields_render_badge_and_parts_as_text() {
+        use super::super::session_port::EffortDisplay;
+        use super::{
+            StatusDisplay, StatusField, StatusItem, StatusPresentation, render_status_frame,
+        };
+        assert_eq!(StatusField::parse("effort"), Some(StatusField::Effort));
+        assert_eq!(
+            StatusField::parse("effort_next"),
+            Some(StatusField::EffortNext)
+        );
+        let presentation = StatusPresentation {
+            separator: " · ".to_string(),
+            left: vec![
+                StatusItem::new(StatusField::Model),
+                StatusItem::new(StatusField::Effort),
+            ],
+            right: vec![
+                StatusItem::new(StatusField::EffortRequested),
+                StatusItem::new(StatusField::EffortEffective),
+                StatusItem::new(StatusField::EffortNext),
+            ],
+        };
+        let display = StatusDisplay {
+            model: Some("m".to_string()),
+            effort: EffortDisplay {
+                badge: Some("medium · next high".to_string()),
+                requested: Some("medium".to_string()),
+                effective: Some("medium".to_string()),
+                next: Some("high".to_string()),
+            },
+            ..StatusDisplay::default()
+        };
+        let text: String = render_status_frame(&presentation, &display, 200)
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("medium · next high"), "{text}");
+        assert!(text.contains("medium"), "{text}");
+        assert!(text.contains("high"), "{text}");
+        // Absent facts stay absent: no badge text without route capability.
+        let empty = StatusDisplay::default();
+        let blank: String = render_status_frame(&presentation, &empty, 200)
+            .iter()
+            .map(|line| line.plain_text())
+            .collect();
+        assert!(!blank.contains("effort"), "{blank}");
     }
 }

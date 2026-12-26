@@ -1299,6 +1299,9 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),
@@ -1330,6 +1333,9 @@ mod tests {
             record(
                 6,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "editing".into(),
@@ -1436,6 +1442,9 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: String::new(),
@@ -1458,6 +1467,9 @@ mod tests {
             record(
                 4,
                 Entry::Assistant(Reply {
+                    effort: None,
+                    replay: None,
+
                     usage: None,
                     metadata: None,
                     text: "done".into(),

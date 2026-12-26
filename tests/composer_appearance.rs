@@ -56,6 +56,7 @@ fn active_core() -> TerminalCore {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     });
     core
 }
@@ -583,6 +584,7 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
         phase: "running".to_string(),
         elapsed_millis: 62_300,
         queued_count: 2,
+        effort: Default::default(),
     };
     let wide = render_status_frame(&presentation, &display, 140);
     assert_eq!(wide.len(), 1);
@@ -721,6 +723,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
         model: Some("gpt-5".to_string()),
         context_window: Some(200_000),
         context_used: Some(50_000),
+        effort: Default::default(),
     });
     bridge.sync_host(Some(loaded.clone()), &mut core);
     assert!(bridge.refresh(&mut core).await);
@@ -765,6 +768,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
         model: Some("gpt-5".to_string()),
         context_window: Some(128_000),
         context_used: None,
+        effort: Default::default(),
     });
     assert!(bridge.refresh(&mut core).await);
     let updated = composed_text(&bridge, &core);
@@ -921,6 +925,7 @@ async fn crowded_narrow_picker_keeps_query_and_highlight_over_live_and_hint() {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     });
     let entries = vec![
         model("openai", "Alpha", "gpt-4", true),

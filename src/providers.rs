@@ -60,12 +60,63 @@ pub enum ConnectionKind {
     ChatGptSubscription,
 }
 
+/// Effort capability identity of a route: provider tag plus wire protocol.
+/// An empty provider is an unknown route, which keeps provider defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffortRoute {
+    pub provider: String,
+    pub protocol: &'static str,
+}
+
+impl EffortRoute {
+    pub fn unknown() -> EffortRoute {
+        EffortRoute::default()
+    }
+
+    /// Route identity for a configured connection of the given provider and kind.
+    pub fn new(provider: &str, kind: &ConnectionKind) -> EffortRoute {
+        let protocol = match (provider, kind) {
+            ("openai", ConnectionKind::ChatGptSubscription) => {
+                crate::effort::OPENAI_RESPONSES_CHATGPT
+            }
+            ("openai", ConnectionKind::ApiKey) => crate::effort::OPENAI_RESPONSES_API_KEY,
+            ("opencode-go", _) => crate::effort::OPENCODE_GO_COMPLETIONS,
+            ("anthropic", _) => crate::effort::ANTHROPIC_GENAI_MESSAGES,
+            _ => return EffortRoute::unknown(),
+        };
+        EffortRoute {
+            provider: provider.to_string(),
+            protocol,
+        }
+    }
+
+    /// Route identity for a built-in connection id (`chatgpt`, `api-key`,
+    /// `opencode-go`, `anthropic`); other ids are unknown.
+    pub fn for_connection(connection_id: &str) -> EffortRoute {
+        match connection_id {
+            catalog::CHATGPT_CONNECTION_ID => EffortRoute::new(
+                catalog::OPENAI_PROVIDER,
+                &ConnectionKind::ChatGptSubscription,
+            ),
+            catalog::API_KEY_CONNECTION_ID => {
+                EffortRoute::new(catalog::OPENAI_PROVIDER, &ConnectionKind::ApiKey)
+            }
+            catalog::OPENCODE_GO_CONNECTION_ID => {
+                EffortRoute::new(catalog::OPENCODE_GO_PROVIDER, &ConnectionKind::ApiKey)
+            }
+            ANTHROPIC_CONNECTION_ID => EffortRoute::new("anthropic", &ConnectionKind::ApiKey),
+            _ => EffortRoute::unknown(),
+        }
+    }
+}
+
 /// One alias resolved to everything an attempt needs. `limits` come from
 /// the selected model/connection and drive Rust-side budgeting (the
 /// provider limit is never trusted to fit the step; ADR 0078).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedModel {
     pub alias: String,
+    pub effort_support: crate::effort::EffortSupport,
     pub model_id: String,
     pub connection_id: String,
     pub kind: ConnectionKind,
@@ -631,6 +682,9 @@ impl ProviderClient {
                                     response_id: None,
                                 });
                             }
+                            if reply.effort.is_none() && req.effort != Default::default() {
+                                reply.effort = Some(req.effort.clone());
+                            }
                             return Ok(reply);
                         }
                         SessionUpdate::Stopped(error) => {
@@ -649,6 +703,9 @@ impl ProviderClient {
                                     connection: resolved.connection_id.clone(),
                                     response_id: None,
                                 });
+                            }
+                            if reply.effort.is_none() && req.effort != Default::default() {
+                                reply.effort = Some(req.effort.clone());
                             }
                             return Ok(reply);
                         }
@@ -697,6 +754,7 @@ impl DirectModel for ProviderClient {
                 .resolve(alias)
                 .map_err(|error| Fault::Model(error))?;
             let request = Request {
+                effort: Default::default(),
                 model: resolved.model_id.clone(),
                 connection: resolved.connection_id.clone(),
                 input: req.input,
@@ -748,6 +806,8 @@ mod tests {
                 ))
             } else {
                 SessionUpdate::Completed(Reply {
+                    effort: None,
+                    replay: None,
                     text: frame,
                     calls: vec![],
                     usage: Some(Usage {
@@ -787,6 +847,7 @@ mod tests {
 
     fn resolved() -> ResolvedModel {
         ResolvedModel {
+            effort_support: Default::default(),
             alias: "fast".to_string(),
             model_id: "gpt-fake".to_string(),
             connection_id: "conn-1".to_string(),
@@ -802,6 +863,7 @@ mod tests {
 
     fn step_request() -> Request {
         Request {
+            effort: Default::default(),
             model: "gpt-fake".to_string(),
             connection: "conn-1".to_string(),
             input: vec![Message::Instruction("hi".to_string())],
@@ -836,6 +898,34 @@ mod tests {
                 as Arc<dyn Fn(Preview) + Send + Sync>
         };
         (seen, sink)
+    }
+
+    #[tokio::test]
+    async fn completed_reply_carries_the_request_effort() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"ok\n"],
+        ));
+        let (client, _catalog) = make_client(transport.clone(), key_credentials());
+        let (_previews, emit) = collect();
+        let mut request = step_request();
+        request.effort = crate::effort::ResolvedEffort {
+            requested: crate::effort::EffortChoice::Level(crate::effort::EffortLevel::High),
+            effective: Some(crate::effort::EffortLevel::High),
+            native: crate::effort::NativeEffort::Level(crate::effort::EffortLevel::High),
+            output_reserve: 0,
+            adjustment: None,
+        };
+        let expected = request.effort.clone();
+        let reply = client
+            .attempt(Arc::new(request), CancelToken::new(), emit)
+            .await
+            .expect("completes");
+        assert_eq!(reply.effort, Some(expected));
     }
 
     #[tokio::test]
@@ -1041,6 +1131,7 @@ mod tests {
         let reply = client
             .request(
                 DirectRequest {
+                    effort: None,
                     model: Some("fast".to_string()),
                     input: vec![Message::Instruction("q".to_string())],
                     tools: vec![],
@@ -1056,6 +1147,7 @@ mod tests {
         let error = client
             .request(
                 DirectRequest {
+                    effort: None,
                     model: Some("nope".to_string()),
                     input: vec![],
                     tools: vec![],
@@ -1173,6 +1265,7 @@ mod tests {
             &[b"second\n"],
         ));
         let second = ResolvedModel {
+            effort_support: Default::default(),
             alias: "second".to_string(),
             model_id: "gpt-second".to_string(),
             ..resolved()

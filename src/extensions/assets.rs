@@ -59,6 +59,11 @@ pub const ASSET_STATUS_VIEW: BundledAsset = BundledAsset {
     relative_path: "ui/status.lua",
     embedded: include_str!("../../bundled/ui/status.lua"),
 };
+pub const ASSET_EFFORT_CYCLE: BundledAsset = BundledAsset {
+    owner: "bundled.effort",
+    relative_path: "effort/cycle.lua",
+    embedded: include_str!("../../bundled/effort/cycle.lua"),
+};
 pub const ASSET_THEME_DEFAULT_DARK: BundledAsset = BundledAsset {
     owner: "bundled.theme.default-dark",
     relative_path: "ui/themes/default-dark.lua",
@@ -185,6 +190,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_SKILL_GUIDANCE,
     ASSET_SESSION_STORE,
     ASSET_STATUS_VIEW,
+    ASSET_EFFORT_CYCLE,
     ASSET_THEME_DEFAULT_DARK,
     ASSET_THEME_DEFAULT_LIGHT,
     ASSET_THEME_TERMINAL,

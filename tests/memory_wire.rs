@@ -18,6 +18,7 @@ const LEDGER: &str = include_str!("../bundled/memory/ledger.lua");
 fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedModel {
     ResolvedModel {
         alias: "wire-test".into(),
+        effort_support: mote::effort::EffortSupport::Unknown,
         model_id: model_id.into(),
         connection_id: connection_id.into(),
         kind: ConnectionKind::ApiKey,
@@ -32,6 +33,7 @@ fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedMode
 
 fn request(input: Vec<Message>) -> Request {
     Request {
+        effort: Default::default(),
         model: "test-model".into(),
         connection: "test".into(),
         input,
@@ -159,6 +161,8 @@ impl ManagerFixture {
                             .collect::<mlua::Result<Vec<_>>>()
                             .unwrap();
                         Message::Conversation(Entry::Assistant(Reply {
+                            effort: None,
+                            replay: None,
                             text: r.get("text").unwrap_or_default(),
                             calls,
                             usage: None,
@@ -623,6 +627,8 @@ fn historical_summary_between_users_remains_assistant_on_provider_wires() {
     let input = vec![
         Message::Conversation(Entry::User("first user entry".into())),
         Message::Conversation(Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             text: summary.into(),
             calls: vec![],
             usage: None,

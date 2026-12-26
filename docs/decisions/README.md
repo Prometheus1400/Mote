@@ -88,6 +88,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0082. Use Lua 5.4 with native modules for extensions](0082-lua54-extension-runtime.md) | Accepted |
 | [0083. Bundle SQLite as the default session store](0083-bundled-sqlite-session-store.md) | Accepted |
 | [0084. Keep conversation model selection host-owned](0084-host-owned-model-selection.md) | Accepted |
+| [0085. Make reasoning effort confirmed session state](0085-first-class-effort.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

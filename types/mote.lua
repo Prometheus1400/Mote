@@ -230,6 +230,7 @@
 
 ---@class MoteModelRequest
 ---@field model? string
+---@field effort? string Explicit level (`default` or a level); an unsupported level raises an error. Omitted inherits the session choice for the active model and never changes it.
 ---@field input? MoteMessageData[]
 ---@field tools? MoteDefinition[]
 
@@ -896,6 +897,10 @@
 ---@field context_window? number
 ---@field context_used? number
 ---@field queued_count number
+---@field effort? string Effort badge, e.g. `medium` or `medium · next high`
+---@field effort_requested? string Confirmed choice (`default` or a level)
+---@field effort_effective? string Level the next request resolves to
+---@field effort_next? string Pending save or a fallback next level
 
 ---@alias MoteStatusResult MoteStatusPresentation|MoteUiReturn
 ---@alias MoteStatusHandler fun(ctx: MoteStatusContext): MoteStatusResult
@@ -994,6 +999,7 @@
 
 ---@class Mote
 ---@field null MoteNull
+---@field effort MoteEffortApi
 mote = {}
 
 ---@class MoteJsonApi
@@ -1082,6 +1088,41 @@ mote.model = {}
 ---@param request MoteModelRequest
 ---@return MoteReplyData
 function mote.model.request(request) end
+
+---Session reasoning-effort view. `requested` is the confirmed choice
+---(`default` or a level). `effective` is the level the next request resolves
+---to; it is nil for the provider default. `pending` is an unconfirmed save,
+---`active` the in-flight request's level. `support` is `levels` (choose from
+---`available`), `fixed` (one level, cannot change), `unsupported` or `unknown`.
+---@class MoteEffortStatus
+---@field requested string
+---@field effective string?
+---@field pending string?
+---@field active string?
+---@field support "levels"|"fixed"|"unsupported"|"unknown"
+---@field available string[]
+---@field badge string?
+---@field report string
+
+---Session-only effort controls. They never save a default and never start a
+---model request. Refusals (unsupported level, fixed or unknown route) raise an
+---error with the explanation.
+---@class MoteEffortApi
+mote.effort = {}
+
+---@return MoteEffortStatus
+function mote.effort.get() end
+
+---Record `choice` for this session: `default`, `off`, `minimal`, `low`,
+---`medium`, `high`, `xhigh` or `max`. Returns false when nothing changed.
+---@param choice string
+---@return boolean recorded
+function mote.effort.set(choice) end
+
+---Move to the next supported level on this route, wrapping. Provider default
+---is not a cycle step. Returns false when nothing changed.
+---@return boolean recorded
+function mote.effort.cycle() end
 
 ---@class MoteSqliteDb
 local MoteSqliteDb = {}

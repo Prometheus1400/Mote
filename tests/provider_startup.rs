@@ -249,6 +249,8 @@ fn scripted_reply(input: &[Message]) -> Reply {
         }
     };
     Reply {
+        effort: None,
+        replay: None,
         usage: None,
         metadata: None,
         text,

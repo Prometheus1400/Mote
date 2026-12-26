@@ -73,6 +73,8 @@ fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
             usage: None,
             metadata: None,
             text: text.into(),
@@ -106,6 +108,7 @@ fn snapshot(through: Pos) -> Snapshot {
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
+        effort: Default::default(),
     }
 }
 

@@ -70,6 +70,8 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: text.to_string(),
@@ -93,6 +95,8 @@ impl QueueModel {
     fn reply_gated(&self, text: &str, hold: Gate, started: GateOpener, previews: Vec<Preview>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                effort: None,
+                replay: None,
                 usage: None,
                 metadata: None,
                 text: text.to_string(),

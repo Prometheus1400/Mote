@@ -297,8 +297,12 @@ impl ConfiguredCatalog {
                 model_id,
             });
         }
+        let route = crate::providers::EffortRoute::new(&connection.provider, &connection.kind);
+        let effort_support =
+            crate::effort::capability(&connection.provider, route.protocol, &model_id);
         self.entries.push(ResolvedModel {
             alias,
+            effort_support,
             model_id,
             connection_id: connection_id.to_string(),
             kind: connection.kind.clone(),
