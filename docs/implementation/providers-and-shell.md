@@ -13,7 +13,7 @@ The [launcher](../../src/main.rs) defaults to the offline echo model. To use a p
 - `mote --connection api-key --model ID` reads `OPENAI_API_KEY`.
 - `mote --login chatgpt` opens browser sign-in. Then run `mote --connection chatgpt --model ID` with a model available to that account. Add `--account ID` to select among signed-in accounts.
 
-Both modes enable native `read`, `edit`, `write` and `shell` with the user's permissions. Shell commands run in the session directory. Lua 5.4 extensions can check or replace each tool.
+Both modes enable native `read`, `edit`, `write` and `shell` with the user's permissions. Shell commands run in the session directory, with no time limit unless the call sets `timeout_seconds`. Cancelling or timing out stops the command's processes, including children that moved to their own process group or session. A process that fully detached (double fork, re-parented to pid 1) cannot be found and may keep running. A timeout returns the output so far, even when a detached process still holds the pipe. `read` and `edit` refuse files over 10 MiB and anything that is not a regular file. `write` and `edit` replace the file through a temporary file where they can. Lua 5.4 extensions can check or replace each tool.
 
 ## Offline test boundary
 

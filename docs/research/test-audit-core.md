@@ -35,8 +35,8 @@ Not fixed: each needs a decision or a larger change.
 | A shell or MCP call cancelled in flight is recorded as `Cancelled` | `src/tools/shell.rs`, `src/tools/mcp.rs` | [Decision 0032](../decisions/0032-cancellation-grace-period.md) asks for an unknown outcome when a write may have started. `tests/nested_tools.rs::cancellation_gated_child_attaches_cancelled` pins today's behaviour |
 | MCP tool discovery has no timeout | `src/tools/mcp.rs` `discover_inner` | A server that connects and then hangs on `tools/list` blocks discovery |
 | Images in a mixed MCP text and image result are dropped silently | `src/tools/mcp.rs` `translate_call_result` | The model is not told |
-| `write` and `edit` replace files in place | `src/tools/files.rs` | A crash mid-write can truncate the file |
-| `read` has no size limit; the shell tool has no timeout; Code Mode has no memory limit | `src/tools/` | Shell runs until cancelled |
+| `write` and `edit` replace files in place | `src/tools/files.rs` | Fixed on `fix/tools-bugs`: they replace through a temporary file, or write in place and restore the original when a rename would lose something |
+| `read` has no size limit; the shell tool has no timeout; Code Mode has no memory limit | `src/tools/` | Fixed on `fix/tools-bugs`: 10 MiB read limit, optional `timeout_seconds`, 256 MiB Code Mode heap cap |
 | `StepBuilder` and its helpers have no callers | `src/prepare.rs` | Left for the owner to delete; [the first-turn contract](../implementation/first-turn-contracts.md) still names it |
 
 ## Added
@@ -141,4 +141,4 @@ Six probes initially survived. They showed that one removed test and one removed
 
 - `interactive_resume_bench`, `memory_bench`, `session_resume_bench` and the startup timing in `provider_startup` measure and are already `#[ignore]`.
 - `tests/release_contracts.rs::bundled_memory_modules_are_present…` partly restates a file list. Kept: a missing bundled module breaks every install.
-- Not covered: a full disk, power loss during a write, a shell descendant that leaves its process group while holding the output pipe, and simultaneous writes inside the JSONL window described above.
+- Not covered: power loss during a write, a shell descendant that fully detaches (double fork) while holding the output pipe, and simultaneous writes inside the JSONL window described above. Full disks are covered by a child-process test; a shell descendant that leaves its group or session is now stopped on cancel and timeout.
