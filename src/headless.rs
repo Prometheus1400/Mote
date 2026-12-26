@@ -46,7 +46,7 @@ use crate::contracts::{
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    load_with_home,
+    load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
@@ -392,6 +392,8 @@ struct State {
     /// context limits swapped together only on an idle switch.
     route: Option<ActiveRoute>,
     diagnostics: Vec<Diagnostic>,
+    /// Where extensions' `mote.settings` are stored.
+    settings_root: Option<PathBuf>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
     /// Selected command registry for the current VM generation,
@@ -459,6 +461,7 @@ impl PersistentHeadless {
                 directory,
                 route: None,
                 diagnostics: Vec::new(),
+                settings_root: None,
                 commands: None,
                 last_recovery: Vec::new(),
                 last_preparations: 0,
@@ -495,6 +498,13 @@ impl PersistentHeadless {
     /// with the caller's settings/auth implementation.
     pub fn with_provider_actions(self, actions: Arc<dyn ProviderActions>) -> PersistentHeadless {
         self.core.set_provider_actions(actions);
+        self
+    }
+
+    /// Let extensions save settings under `root` (`mote.settings`). Without
+    /// this they read defaults and cannot save.
+    pub fn with_settings_root(self, root: PathBuf) -> PersistentHeadless {
+        self.core.state.lock().unwrap().settings_root = Some(root);
         self
     }
 
@@ -855,8 +865,14 @@ impl HeadlessCore {
         // release, disk on reload in debug; user plugins still load
         // from disk inside `load_with_home`.
         let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
-        let loaded =
-            load_with_home(self.cfg.init.as_deref(), bundled, self.cfg.home.clone()).await?;
+        let settings_root = self.state.lock().unwrap().settings_root.clone();
+        let loaded = load_with_settings(
+            self.cfg.init.as_deref(),
+            bundled,
+            self.cfg.home.clone(),
+            settings_root,
+        )
+        .await?;
         // Required services only — never silently substitute a
         // built-in for a role selection did not produce.
         let store_owner = Self::require_selected(&loaded, ROLE_SESSION_STORE)?;

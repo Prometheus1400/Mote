@@ -899,7 +899,8 @@ async fn run() -> Result<(), String> {
         },
         options,
     )
-    .with_provider_actions(runtime.clone());
+    .with_provider_actions(runtime.clone())
+    .with_settings_root(paths.config.clone());
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }

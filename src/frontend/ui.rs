@@ -983,6 +983,27 @@ impl UiBridge {
         }
     }
 
+    /// The host's look changed (`mote.ui.set_look`): drop every row drawn by
+    /// the old one. Open tool calls, pending timers and the draft stay.
+    pub fn on_look_changed(&mut self, core: &mut TerminalCore) {
+        if let Some(loaded) = &self.host {
+            self.views.restyle(&loaded.view_registrations());
+        }
+        self.frame = ViewFrame::default();
+        self.drawn = None;
+        self.ui_status = None;
+        self.style_rows.clear();
+        self.ui_status_key = None;
+        self.status_output = None;
+        self.ui_startup_key = None;
+        self.startup_rows.clear();
+        self.last_ui_diagnostic = None;
+        self.dirty = true;
+        core.set_footer_height(0);
+        core.set_external_widgets(false);
+        core.set_above_composer_styled_rows(Vec::new());
+    }
+
     /// A session switch discards tracker state the manager cannot
     /// clear piecemeal: replace the manager wholesale (focus falls
     /// back to the composer) and let the loop re-seed live calls.
@@ -991,6 +1012,16 @@ impl UiBridge {
         self.views.set_expanded(self.expanded);
         self.frame = ViewFrame::default();
         self.dirty = true;
+    }
+
+    /// Reset the views after the transcript was replaced, keeping the tool
+    /// calls that have no outcome yet: the replacement leaves them out, and
+    /// their outcome has to find them.
+    pub fn reset_views_after_replay(&mut self) {
+        let previous = std::mem::take(&mut self.views);
+        self.reset_views();
+        self.views.set_clock(self.clock.clone());
+        self.views.carry_unresolved(&previous);
     }
 
     pub fn mark_dirty(&mut self) {

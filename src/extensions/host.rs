@@ -71,6 +71,7 @@ use crate::contracts::{
     ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
+use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 
@@ -252,30 +253,44 @@ impl Loaded {
     /// default is used (ties resolve to the latest registration).
     pub fn tool_detail_components(&self, name: &str) -> Vec<UiComponent> {
         let mut components = Vec::with_capacity(2);
-        if let Some(selection) = self
-            .shared
-            .ui
-            .lock()
-            .unwrap()
-            .get(&tool_detail_ui_key(name))
-        {
-            components.push(selection.component.clone());
+        if let Some((_, _, component)) = self.shared.effective_ui(&tool_detail_ui_key(name)) {
+            components.push(component);
         }
 
-        let defaults = self.shared.tool_detail_defaults.lock().unwrap();
-        let selected_owner = self.selected(&format!("tool.{name}"));
-        let default = match selected_owner {
-            Some(owner) => defaults
-                .iter()
+        // (owner, rank, order, component), with each look's after the
+        // committed ones so an owner's look beats its own base default.
+        let mut defaults: Vec<(String, UiRank, u64, UiComponent)> = self
+            .shared
+            .tool_detail_defaults
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.name == name)
+            .map(|entry| {
+                (
+                    entry.owner.clone(),
+                    entry.rank,
+                    entry.order,
+                    entry.component.clone(),
+                )
+            })
+            .collect();
+        for (owner, look) in &self.shared.looks.lock().unwrap().active {
+            if let Some(component) = look.tool_details.get(name) {
+                defaults.push((owner.clone(), look.rank, look.order, component.clone()));
+            }
+        }
+        let default = match self.selected(&format!("tool.{name}")) {
+            Some(selected) => defaults
+                .into_iter()
                 .rev()
-                .find(|entry| entry.name == name && entry.owner == owner),
+                .find(|(owner, ..)| *owner == selected),
             None => defaults
-                .iter()
-                .filter(|entry| entry.name == name)
-                .max_by_key(|entry| (entry.rank, entry.order)),
+                .into_iter()
+                .max_by_key(|(_, rank, order, _)| (*rank, *order)),
         };
-        if let Some(default) = default {
-            components.push(default.component.clone());
+        if let Some((.., component)) = default {
+            components.push(component);
         }
         components
     }
@@ -285,16 +300,40 @@ impl Loaded {
     /// selected owner of the tool. `None` leaves presentation to inference
     /// from the recorded call.
     pub fn tool_display(&self, name: &str) -> Option<ToolDisplay> {
-        let displays = self.shared.tool_displays.lock().unwrap();
         let selected_owner = self.selected(&format!("tool.{name}"));
-        displays
+        let applies = |explicit: bool, owner: &str| {
+            explicit
+                || selected_owner
+                    .as_deref()
+                    .is_none_or(|selected| selected == owner)
+        };
+        let mut best = self
+            .shared
+            .tool_displays
+            .lock()
+            .unwrap()
             .iter()
-            .filter(|entry| entry.name == name)
-            .filter(|entry| {
-                entry.explicit || selected_owner.is_none_or(|owner| owner == entry.owner)
+            .filter(|entry| entry.name == name && applies(entry.explicit, &entry.owner))
+            .map(|entry| {
+                (
+                    (entry.explicit, entry.rank, entry.order),
+                    entry.display.clone(),
+                )
             })
-            .max_by_key(|entry| (entry.explicit, entry.rank, entry.order))
-            .map(|entry| entry.display.clone())
+            .max_by_key(|(key, _)| *key);
+        for (owner, look) in &self.shared.looks.lock().unwrap().active {
+            for (display_name, display, explicit) in &look.tool_displays {
+                let key = (*explicit, look.rank, look.order);
+                // `>=`: a look's own entry wins over its base one.
+                if display_name == name
+                    && applies(*explicit, owner)
+                    && best.as_ref().is_none_or(|(current, _)| key >= *current)
+                {
+                    best = Some((key, display.clone()));
+                }
+            }
+        }
+        best.map(|(_, display)| display)
     }
 
     /// Committed `mote.register_command` registrations (live: commands
@@ -471,6 +510,12 @@ impl Loaded {
         self.shared.ui_revision.load(Ordering::SeqCst)
     }
 
+    /// Counts `mote.ui.set_look` swaps. A frontend that sees it change drops
+    /// every cached row and redraws the transcript.
+    pub fn look_revision(&self) -> u64 {
+        self.shared.look_revision.load(Ordering::SeqCst)
+    }
+
     /// All committed theme definitions by name. Definitions stay structured;
     /// theme resolution (inheritance, color parsing and fallback) is owned by
     /// the terminal appearance layer and sees the same public data as `/theme`.
@@ -492,22 +537,16 @@ impl Loaded {
 
     /// The committed component for one UI surface, if any.
     pub fn ui_component(&self, surface: &str) -> Option<UiComponent> {
-        let ui = self.shared.ui.lock().unwrap();
-        if surface == "tool_group" {
-            let group = ui.get("tool_group")?;
-            let Some(tools) = ui.get("tools") else {
-                return Some(group.component.clone());
-            };
-            let same_owner = group.component.owner().is_some()
-                && group.component.owner() == tools.component.owner();
-            let tools_suppress_group =
-                tools.rank > group.rank || (tools.rank == group.rank && tools.order > group.order);
-            if !same_owner && tools_suppress_group {
+        let (rank, order, component) = self.shared.effective_ui(surface)?;
+        if surface == "tool_group"
+            && let Some((tools_rank, tools_order, tools)) = self.shared.effective_ui("tools")
+        {
+            let same_owner = component.owner().is_some() && component.owner() == tools.owner();
+            if !same_owner && (tools_rank, tools_order) > (rank, order) {
                 return None;
             }
-            return Some(group.component.clone());
         }
-        ui.get(surface).map(|selection| selection.component.clone())
+        Some(component)
     }
 
     /// Invoke or read one UI component. Callback errors are returned to the
@@ -535,8 +574,24 @@ impl Loaded {
         }
     }
 
+    /// Committed views in drawing order. An owner's look views sit at its
+    /// load position and replace its other views of the same ID.
     pub fn view_registrations(&self) -> Vec<ViewRegistration> {
-        self.shared.views.lock().unwrap().clone()
+        let mut views = self.shared.views.lock().unwrap().clone();
+        let looks = self.shared.looks.lock().unwrap();
+        if !looks.active.is_empty() {
+            views.retain(|(_, view)| {
+                looks
+                    .active
+                    .get(&view.owner)
+                    .is_none_or(|look| !look.views.iter().any(|over| over.view_id == view.view_id))
+            });
+            for look in looks.active.values() {
+                views.extend(look.views.iter().map(|view| (look.order, view.clone())));
+            }
+            views.sort_by_key(|(order, _)| *order);
+        }
+        views.into_iter().map(|(_, view)| view).collect()
     }
 
     pub fn action_registrations(&self) -> Vec<ViewActionRegistration> {
@@ -925,7 +980,67 @@ struct PendingRegs {
     themes: Vec<(String, JsonValue)>,
     ui: Vec<PendingUi>,
     selected_theme: Option<String>,
+    /// The last `mote.ui.set_look` made during setup (`Some(None)` for nil).
+    look: Option<Option<LookRegs>>,
 }
+
+/// Registrations collected while one `mote.ui.set_look` function runs.
+#[derive(Default)]
+struct LookRegs {
+    ui: Vec<PendingUi>,
+    views: Vec<(String, String, bool, Value)>,
+    tool_detail_defaults: Vec<(String, Value)>,
+    tool_displays: Vec<(String, ToolDisplay, bool)>,
+}
+
+/// One owner's committed look. It is kept apart from the other
+/// registrations, so removing it brings back what was there before.
+struct Look {
+    rank: UiRank,
+    /// The owner's load position, so a swap never changes who wins.
+    order: u64,
+    ui: BTreeMap<String, UiComponent>,
+    views: Vec<ViewRegistration>,
+    tool_details: BTreeMap<String, UiComponent>,
+    tool_displays: Vec<(String, ToolDisplay, bool)>,
+    /// Keys in the function table, dropped after the look is replaced.
+    exports: Vec<String>,
+}
+
+#[derive(Default)]
+struct Looks {
+    active: BTreeMap<String, Look>,
+    /// Function keys of each owner's previous look. They stay until the next
+    /// swap, for a frontend call already on its way.
+    retired: BTreeMap<String, Vec<String>>,
+}
+
+/// `mote` functions that register something other than UI, which
+/// `mote.ui.set_look` refuses, as `(subtable, name)`.
+const NOT_IN_A_LOOK: [(&str, &str); 19] = [
+    ("", "on"),
+    ("", "register_export"),
+    ("", "register_check"),
+    ("", "register_tool_check"),
+    ("", "register_tool_filter"),
+    ("", "register_tool"),
+    ("", "register_command"),
+    ("", "register_context"),
+    ("", "register_store"),
+    ("", "register_prompt_builder"),
+    ("", "register_prompt_contributor"),
+    ("", "register_theme"),
+    ("", "register_action"),
+    ("", "register_editor"),
+    ("", "register_autocomplete_contributor"),
+    ("", "register_autocomplete_filter"),
+    ("", "register_autocomplete_ranker"),
+    ("ui", "set_theme"),
+    ("extensions", "use"),
+];
+
+/// Reserved refresh target that wakes the frontend after a look swap.
+const LOOK_REFRESH_TARGET: &str = "<look>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
@@ -1338,9 +1453,16 @@ struct Shared {
     tool_displays: Mutex<Vec<ToolDisplayEntry>>,
     themes: Mutex<BTreeMap<String, ThemeRegistration>>,
     ui: Mutex<BTreeMap<String, UiSelection>>,
+    looks: Mutex<Looks>,
+    look_revision: AtomicU64,
+    /// Where `mote.settings` files live. `None` refuses writes.
+    settings_root: Option<PathBuf>,
+    /// Owners already told that their settings file is unusable.
+    settings_reported: Mutex<BTreeSet<String>>,
     selected_theme: Mutex<Option<String>>,
     commands: Mutex<Vec<PluginCommand>>,
-    views: Mutex<Vec<ViewRegistration>>,
+    /// Views with the order they were committed in.
+    views: Mutex<Vec<(u64, ViewRegistration)>>,
     actions: Mutex<Vec<ViewActionRegistration>>,
     editors: Mutex<Vec<EditorRef>>,
     autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
@@ -1392,6 +1514,10 @@ impl Shared {
             tool_displays: Mutex::new(Vec::new()),
             themes: Mutex::new(BTreeMap::new()),
             ui: Mutex::new(BTreeMap::new()),
+            looks: Mutex::new(Looks::default()),
+            look_revision: AtomicU64::new(0),
+            settings_root: None,
+            settings_reported: Mutex::new(BTreeSet::new()),
             selected_theme: Mutex::new(None),
             action_services: Mutex::new(None),
             commands: Mutex::new(Vec::new()),
@@ -1561,15 +1687,19 @@ impl Shared {
         for (view_id, area, focusable, value) in pending.views {
             let export = format!("view.{view_id}.render");
             self.insert_function(owner, &export, value);
+            let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut views = self.views.lock().unwrap();
-            views.retain(|view| !(view.owner == owner && view.view_id == view_id));
-            views.push(ViewRegistration {
-                owner: owner.to_string(),
-                view_id,
-                area,
-                focusable,
-                export,
-            });
+            views.retain(|(_, view)| !(view.owner == owner && view.view_id == view_id));
+            views.push((
+                order,
+                ViewRegistration {
+                    owner: owner.to_string(),
+                    view_id,
+                    area,
+                    focusable,
+                    export,
+                },
+            ));
         }
         for (action_name, view_id, scope, shortcut, priority, value) in pending.actions {
             let export = format!("action.{action_name}");
@@ -1702,6 +1832,115 @@ impl Shared {
             .insert(owner.to_string());
     }
 
+    /// The winning component of one surface among the committed
+    /// registrations and the looks: highest rank, then latest position.
+    fn effective_ui(&self, surface: &str) -> Option<(UiRank, u64, UiComponent)> {
+        let base = self
+            .ui
+            .lock()
+            .unwrap()
+            .get(surface)
+            .map(|selection| (selection.rank, selection.order, selection.component.clone()));
+        let looks = self.looks.lock().unwrap();
+        let look = looks
+            .active
+            .values()
+            .filter_map(|look| {
+                look.ui
+                    .get(surface)
+                    .map(|component| (look.rank, look.order, component))
+            })
+            .max_by_key(|(rank, order, _)| (*rank, *order));
+        match (base, look) {
+            (Some(base), Some(look)) if (base.0, base.1) > (look.0, look.1) => Some(base),
+            (_, Some((rank, order, component))) => Some((rank, order, component.clone())),
+            (base, None) => base,
+        }
+    }
+
+    /// Replace `owner`'s look with `regs`, or remove it with `None`. Returns
+    /// whether anything changed.
+    fn swap_look(&self, owner: &str, rank: UiRank, order: u64, regs: Option<LookRegs>) -> bool {
+        let mut looks = self.looks.lock().unwrap();
+        let previous = looks.active.remove(owner);
+        if previous.is_none() && regs.is_none() {
+            return false;
+        }
+        if let Some(stale) = looks.retired.remove(owner) {
+            let mut functions = self.functions.lock().unwrap();
+            for export in stale {
+                functions.remove(&(owner.to_string(), export));
+            }
+        }
+        if let Some(previous) = previous {
+            looks.retired.insert(owner.to_string(), previous.exports);
+        }
+        if let Some(regs) = regs {
+            let look = self.build_look(owner, rank, order, regs);
+            looks.active.insert(owner.to_string(), look);
+        }
+        self.ui_revision.fetch_add(1, Ordering::SeqCst);
+        self.look_revision.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    /// Give every callback of a look its own function key, so it never
+    /// overwrites one registered outside the look.
+    fn build_look(&self, owner: &str, rank: UiRank, order: u64, regs: LookRegs) -> Look {
+        let prefix = format!("look:{}", self.next_id());
+        let mut exports = BTreeSet::new();
+        let mut callback = |name: String, value: Value| {
+            let export = format!("{prefix}:{name}");
+            self.insert_function(owner, &export, value);
+            exports.insert(export.clone());
+            export
+        };
+        let component = |export: String| UiComponent::Callback {
+            owner: owner.to_string(),
+            export,
+        };
+        let mut ui = BTreeMap::new();
+        for registration in regs.ui {
+            let drawn = match registration.callback {
+                Some(value) => component(callback(format!("ui.{}", registration.surface), value)),
+                None => registration.component,
+            };
+            ui.insert(registration.surface, drawn);
+        }
+        let mut views: Vec<ViewRegistration> = Vec::new();
+        for (view_id, area, focusable, value) in regs.views {
+            let export = callback(format!("view.{view_id}.render"), value);
+            views.retain(|view| view.view_id != view_id);
+            views.push(ViewRegistration {
+                owner: owner.to_string(),
+                view_id,
+                area,
+                focusable,
+                export,
+            });
+        }
+        let mut tool_details = BTreeMap::new();
+        for (name, value) in regs.tool_detail_defaults {
+            let export = callback(format!("tool-detail:{name}"), value);
+            tool_details.insert(name, component(export));
+        }
+        let mut tool_displays: Vec<(String, ToolDisplay, bool)> = Vec::new();
+        for (name, display, explicit) in regs.tool_displays {
+            tool_displays
+                .retain(|(other, _, was_explicit)| !(*other == name && *was_explicit == explicit));
+            tool_displays.push((name, display, explicit));
+        }
+        Look {
+            rank,
+            order,
+            ui,
+            views,
+            tool_details,
+            tool_displays,
+            exports: exports.into_iter().collect(),
+        }
+    }
+
     /// Bundled definitions establish defaults only: an already committed
     /// user definition wins, and a bundled registration can replace an
     /// earlier bundled registration during a reload. Repeated registration
@@ -1786,6 +2025,10 @@ struct PluginCtx {
     allow_use: bool,
     ui_rank: UiRank,
     committed: std::sync::atomic::AtomicBool,
+    /// Load position, set at commit. Looks keep it across swaps.
+    slot: AtomicU64,
+    /// Present while a `mote.ui.set_look` function runs.
+    capture: Mutex<Option<LookRegs>>,
 }
 
 impl PluginCtx {
@@ -1798,7 +2041,50 @@ impl PluginCtx {
             allow_use,
             ui_rank,
             committed: std::sync::atomic::AtomicBool::new(false),
+            slot: AtomicU64::new(0),
+            capture: Mutex::new(None),
         })
+    }
+
+    fn in_look(&self) -> bool {
+        self.capture.lock().unwrap().is_some()
+    }
+
+    /// `mote.ui.set_look`. `build` runs to completion on the caller's thread,
+    /// so it cannot await and no other callback can register in between.
+    fn set_look(&self, lua: &Lua, build: Option<Function>) -> mlua::Result<()> {
+        {
+            let mut capture = self.capture.lock().unwrap();
+            if capture.is_some() {
+                return Err(runtime_err("mote.ui.set_look cannot be nested"));
+            }
+            if build.is_some() {
+                *capture = Some(LookRegs::default());
+            }
+        }
+        let regs = match build {
+            Some(build) => {
+                let result = build.call::<()>(());
+                let regs = self.capture.lock().unwrap().take().unwrap_or_default();
+                // On failure the collected registrations are dropped, and
+                // the old look stays.
+                result?;
+                Some(regs)
+            }
+            None => None,
+        };
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(pending) = &mut *pending {
+            pending.look = Some(regs);
+            return Ok(());
+        }
+        drop(pending);
+        let slot = self.slot.load(Ordering::SeqCst);
+        if self.shared.swap_look(&self.owner, self.ui_rank, slot, regs) {
+            self.shared
+                .queue_refresh(&self.owner, LOOK_REFRESH_TARGET, self.generation_for(lua));
+        }
+        Ok(())
     }
 
     fn is_committed(&self) -> bool {
@@ -1825,8 +2111,16 @@ impl PluginCtx {
 
     fn commit(&self) {
         let taken = self.pending.lock().unwrap().take();
-        if let Some(pending) = taken {
+        if let Some(mut pending) = taken {
+            let look = pending.look.take();
             self.shared.apply_pending(&self.owner, pending);
+            // Taken after this owner's own registrations, so its look beats
+            // them, and before any later owner's.
+            let slot = self.shared.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
+            self.slot.store(slot, Ordering::SeqCst);
+            if let Some(look) = look {
+                self.shared.swap_look(&self.owner, self.ui_rank, slot, look);
+            }
         }
         self.committed.store(true, Ordering::SeqCst);
     }
@@ -1912,6 +2206,10 @@ impl PluginCtx {
             callback,
             rank: self.ui_rank,
         };
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.ui.push(registration);
+            return Ok(());
+        }
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
             Some(pending) => pending.ui.push(registration),
@@ -2015,6 +2313,10 @@ impl PluginCtx {
     }
 
     fn add_tool_detail_default(&self, name: String, value: Value) {
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.tool_detail_defaults.push((name, value));
+            return;
+        }
         let registration = (name, value, self.ui_rank);
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
@@ -2033,6 +2335,10 @@ impl PluginCtx {
     }
 
     fn add_tool_display(&self, name: String, display: ToolDisplay, explicit: bool) {
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.tool_displays.push((name, display, explicit));
+            return;
+        }
         let registration = (name, display, explicit, self.ui_rank);
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
@@ -2085,6 +2391,10 @@ impl PluginCtx {
     }
 
     fn add_view(&self, view_id: String, area: String, focusable: bool, value: Value) {
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.views.push((view_id, area, focusable, value));
+            return;
+        }
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
             Some(pending) => pending.views.push((view_id, area, focusable, value)),
@@ -2197,6 +2507,34 @@ impl PluginCtx {
                 );
             }
         }
+    }
+
+    /// The message of a settings failure. An unusable file is also recorded
+    /// once as this owner's diagnostic, and shown as a warning when nothing
+    /// else would show it (after setup).
+    fn report_settings(&self, error: &settings::SettingsError) -> String {
+        let message = match error {
+            settings::SettingsError::Malformed(message) => message,
+            settings::SettingsError::Failed(message) => return message.clone(),
+        };
+        if self
+            .shared
+            .settings_reported
+            .lock()
+            .unwrap()
+            .insert(self.owner.clone())
+        {
+            self.shared.diagnostic(Some(&self.owner), message.clone());
+            if self.is_committed() {
+                self.shared.notices.lock().unwrap().push(PendingNotice {
+                    owner: None,
+                    text: format!("{}: {message}", self.owner),
+                    level: "warning".to_string(),
+                    persist: false,
+                });
+            }
+        }
+        message.clone()
     }
 
     /// Queue a notice from `mote.ui.notify`. Rate-limited per owner: after
@@ -2832,6 +3170,65 @@ fn schema_from_value(value: &Value) -> mlua::Result<String> {
 // ---------------------------------------------------------------------------
 // The public `mote` API, installed per plugin owner.
 // ---------------------------------------------------------------------------
+
+/// `mote.settings.get` and `mote.settings.set`, stored per owner.
+fn install_settings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
+    fn check_key(key: &str) -> mlua::Result<()> {
+        if key.is_empty() || key.len() > settings::MAX_KEY_BYTES {
+            return Err(runtime_err(format!(
+                "mote.settings: a key must be 1 to {} bytes",
+                settings::MAX_KEY_BYTES
+            )));
+        }
+        Ok(())
+    }
+    let table = lua.create_table()?;
+    {
+        let c = ctx.clone();
+        table.raw_set(
+            "get",
+            lua.create_function(move |lua, (key, default): (String, Value)| {
+                check_key(&key)?;
+                let Some(root) = &c.shared.settings_root else {
+                    return Ok(default);
+                };
+                match settings::read(root, &c.owner) {
+                    Ok(values) => match values.get(&key) {
+                        Some(value) => json_to_lua(lua, value),
+                        None => Ok(default),
+                    },
+                    Err(error) => {
+                        c.report_settings(&error);
+                        Ok(default)
+                    }
+                }
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
+            "set",
+            lua.create_function(move |lua, (key, value): (String, Value)| {
+                check_key(&key)?;
+                let value = match value {
+                    Value::Nil => None,
+                    value => Some(lua_to_json(&value).map_err(runtime_err)?),
+                };
+                let failure = match &c.shared.settings_root {
+                    None => "no settings directory is configured, so nothing was saved".to_string(),
+                    Some(root) => match settings::update(root, &c.owner, &key, value) {
+                        Ok(()) => return Ok((Value::Boolean(true), Value::Nil)),
+                        Err(error) => c.report_settings(&error),
+                    },
+                };
+                let failure = lua.create_string(format!("mote.settings.set: {failure}"))?;
+                Ok((Value::Nil, Value::String(failure)))
+            })?,
+        )?;
+    }
+    mote.raw_set("settings", table)
+}
 
 fn make_mote_table(
     lua: &Lua,
@@ -4549,6 +4946,49 @@ end"#,
         // `load_with_home`: explicit home (tests/embedders inject fixtures).
         Some(home) => crate::context::install_api_with_home(lua, &mote, home.clone())?,
     }
+
+    // --- looks and settings (decision 0090) ---
+    {
+        let c = ctx.clone();
+        ui.raw_set(
+            "set_look",
+            lua.create_function(move |lua, value: Value| {
+                let build = match value {
+                    Value::Nil => None,
+                    Value::Function(func) => Some(func),
+                    other => {
+                        return Err(runtime_err(format!(
+                            "mote.ui.set_look expects a function or nil, got {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                c.set_look(lua, build)
+            })?,
+        )?;
+    }
+    install_settings(lua, &mote, ctx)?;
+    for (table, name) in NOT_IN_A_LOOK {
+        let target = match table {
+            "" => mote.clone(),
+            table => mote.raw_get::<Table>(table)?,
+        };
+        let inner: Function = target.raw_get(name)?;
+        let c = ctx.clone();
+        target.raw_set(
+            name,
+            lua.create_function(move |_lua, args: MultiValue| {
+                if c.in_look() {
+                    let dot = if table.is_empty() { "" } else { "." };
+                    return Err(runtime_err(format!(
+                        "mote.{table}{dot}{name} is not allowed inside mote.ui.set_look: \
+                         only UI registrations are"
+                    )));
+                }
+                inner.call::<MultiValue>(args)
+            })?,
+        )?;
+    }
     Ok(mote)
 }
 
@@ -4641,10 +5081,67 @@ fn make_module_loader(lua: &Lua, name: &str, chunk: &str, source: &str) -> mlua:
         .map_err(|err| runtime_err(format!("require '{name}' failed: {err}")))
 }
 
+/// The module an explicit relative `name` means to the caller: an embedded
+/// name, or a canonical file path. `None` when there is no such module.
+fn resolve_relative(lua: &Lua, bundled: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    match caller_origin(lua, bundled)? {
+        ModuleOrigin::Bundled(owner) => {
+            resolve_embedded_module(&owner, name).filter(|found| bundled.contains_key(found))
+        }
+        ModuleOrigin::File(source) => {
+            let parent = source.parent().unwrap_or_else(|| Path::new(""));
+            let found = std::fs::canonicalize(parent.join(name)).ok()?;
+            Some(found.to_str()?.to_string())
+        }
+    }
+}
+
+/// `package.loaded` is keyed by the spelling, so `./draw.lua` asked for from
+/// two folders would be one module. Cache relative names by what they resolve
+/// to instead. This is a metatable and not a `require` wrapper because a Lua
+/// frame there would hide the caller of `return require(...)`.
+fn install_relative_cache(
+    lua: &Lua,
+    loaded: &Table,
+    bundled: Arc<BTreeMap<String, String>>,
+) -> mlua::Result<()> {
+    let resolve = lua.create_function(move |lua, name: Value| {
+        let Value::String(name) = &name else {
+            return Ok(None);
+        };
+        let name = name.to_str()?;
+        if !(name.starts_with("./") || name.starts_with("../")) {
+            return Ok(None);
+        }
+        Ok(resolve_relative(lua, &bundled, &name))
+    })?;
+    // The chunk name has no `@`, so it is never taken for the calling file.
+    let metatable: Table = lua
+        .load(
+            r#"local resolve = ...
+local rawset = rawset
+local modules = {}
+return {
+    __index = function(_, name)
+        local key = resolve(name)
+        if key then return modules[key] end
+    end,
+    __newindex = function(loaded, name, value)
+        local key = resolve(name)
+        if key then modules[key] = value else rawset(loaded, name, value) end
+    end,
+}"#,
+        )
+        .set_name("=mote.require")
+        .call(resolve)?;
+    loaded.set_metatable(Some(metatable))
+}
+
 fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> mlua::Result<()> {
     let globals = lua.globals();
     let package: Table = globals.get("package")?;
     let searchers: Table = package.get("searchers")?;
+    install_relative_cache(lua, &package.get::<Table>("loaded")?, bundled.clone())?;
     let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Value> {
         if let Some(source) = bundled.get(&name) {
             let loader = make_module_loader(lua, &name, &name, source)?;
@@ -5236,7 +5733,7 @@ async fn call_lua_services(
 /// active (the session layer's guard), then bump the old generation so
 /// outstanding callbacks are cancelled and late results discarded.
 pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> ResultOf<Loaded> {
-    load_inner(init, bundled, None).await
+    load_inner(init, bundled, None, None).await
 }
 
 /// [`load`] with an explicit home directory for context discovery
@@ -5250,7 +5747,18 @@ pub async fn load_with_home(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home)).await
+    load_inner(init, bundled, Some(home), None).await
+}
+
+/// [`load_with_home`] with the directory `mote.settings` writes under.
+/// Without one, settings read as their defaults and cannot be saved.
+pub async fn load_with_settings(
+    init: Option<&Path>,
+    bundled: Vec<(String, String)>,
+    home: Option<PathBuf>,
+    settings_root: Option<PathBuf>,
+) -> ResultOf<Loaded> {
+    load_inner(init, bundled, Some(home), settings_root).await
 }
 
 fn is_embedded_module(owner: &str) -> bool {
@@ -5312,9 +5820,13 @@ async fn load_inner(
     init: Option<&Path>,
     bundled: Vec<(String, String)>,
     install_home: Option<Option<PathBuf>>,
+    settings_root: Option<PathBuf>,
 ) -> ResultOf<Loaded> {
     let lua = new_lua_vm();
-    let shared = Arc::new(Shared::new());
+    let shared = Arc::new(Shared {
+        settings_root,
+        ..Shared::new()
+    });
 
     let main_key = lua.current_thread().to_pointer() as usize;
     let _ = shared.main_key.set(main_key);
@@ -6012,6 +6524,376 @@ mote.register_export("api_probe", {
         }
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    // ---- mote.ui.set_look and mote.settings ----
+
+    /// Run one export of the `probe` owner and return its value.
+    async fn probe(loaded: &Loaded, name: &str, args: Vec<JsonValue>) -> JsonValue {
+        let export = format!("probe.{name}");
+        call_ok(loaded, "probe", &export, CallbackKind::Export, args).await
+    }
+
+    #[tokio::test]
+    async fn set_look_accepts_ui_registrations_only() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+mote.register_export("probe", {
+    check = function()
+        local refused = { { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" } }
+        -- Deny by default: a new register_* function has to be added to
+        -- NOT_IN_A_LOOK or named here as presentation.
+        local presentation = { register_view = true, register_tool_detail = true, register_tool_display = true }
+        for name, value in pairs(mote) do
+            if type(value) == "function" and name:match("^register_")
+                and not name:match("^register_ui_") and not presentation[name] then
+                refused[#refused + 1] = { mote, name }
+            end
+        end
+        local failures = {}
+        mote.ui.set_look(function()
+            for _, entry in ipairs(refused) do
+                local ok, err = pcall(entry[1][entry[2]])
+                if ok or not tostring(err):find("not allowed inside mote.ui.set_look", 1, true) then
+                    failures[#failures + 1] = entry[2] .. ": " .. tostring(err)
+                end
+            end
+            local ok, err = pcall(mote.ui.set_look, nil)
+            if ok or not tostring(err):find("cannot be nested", 1, true) then
+                failures[#failures + 1] = "nesting: " .. tostring(err)
+            end
+        end)
+        -- Awaiting is an error, and the next call still works.
+        local awaited = pcall(mote.ui.set_look, function() mote.history.read(1, 1) end)
+        if awaited then failures[#failures + 1] = "awaited" end
+        mote.ui.set_look(nil)
+        local wrong, message = pcall(mote.ui.set_look, "codex")
+        if wrong or not tostring(message):find("function or nil", 1, true) then
+            failures[#failures + 1] = "type: " .. tostring(message)
+        end
+        return table.concat(failures, "; ") .. " refused=" .. tostring(#refused)
+    end,
+})
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            probe(&loaded, "check", vec![]).await,
+            json!(format!(" refused={}", NOT_IN_A_LOOK.len()))
+        );
+    }
+
+    async fn shown(loaded: &Loaded, surface: &str) -> String {
+        let Some(component) = loaded.ui_component(surface) else {
+            return String::new();
+        };
+        let value = loaded
+            .invoke_ui_component(&component, vec![], None)
+            .await
+            .unwrap();
+        value.as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_look_swaps_as_a_unit_and_keeps_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return { "first", "probe", "later" }"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[
+                (
+                    "first",
+                    r#"mote.register_ui_status(function() return "first" end)"#,
+                ),
+                (
+                    "probe",
+                    r#"
+local function look(name)
+    return function()
+        mote.register_ui_status(function() return name end)
+        mote.register_ui_picker(function() return name end)
+        mote.register_view({ id = name, area = "footer", render = function() return { lines = {} } end })
+    end
+end
+mote.register_ui_composer(function() return "direct" end)
+mote.register_ui_startup(function() return "direct" end)
+mote.ui.set_look(look("one"))
+mote.register_export("probe", {
+    use = function(name)
+        if name == "none" then
+            mote.ui.set_look(nil)
+        elseif name == "broken" then
+            return (pcall(mote.ui.set_look, function()
+                mote.register_ui_status(function() return "broken" end)
+                error("no")
+            end))
+        elseif name == "composer" then
+            mote.ui.set_look(function()
+                mote.register_ui_composer(function() return "composer" end)
+            end)
+        else
+            mote.ui.set_look(look(name))
+        end
+        return true
+    end,
+})
+"#,
+                ),
+                (
+                    "later",
+                    r#"mote.register_ui_picker(function() return "later" end)"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        /// status, picker, composer, startup, view ids
+        async fn state(loaded: &Loaded) -> [String; 5] {
+            let views: Vec<String> = loaded
+                .view_registrations()
+                .iter()
+                .map(|view| view.view_id.clone())
+                .collect();
+            [
+                shown(loaded, "status").await,
+                shown(loaded, "picker").await,
+                shown(loaded, "composer").await,
+                shown(loaded, "startup").await,
+                views.join(","),
+            ]
+        }
+        let one = ["one", "later", "direct", "direct", "one"];
+        assert_eq!(state(&loaded).await, one);
+
+        let revision = loaded.ui_revision();
+        probe(&loaded, "use", vec![json!("two")]).await;
+        assert!(loaded.ui_revision() > revision);
+        assert_eq!(
+            state(&loaded).await,
+            ["two", "later", "direct", "direct", "two"]
+        );
+
+        // The look beats this owner's own setup registration while it lasts.
+        probe(&loaded, "use", vec![json!("composer")]).await;
+        assert_eq!(
+            state(&loaded).await,
+            ["first", "later", "composer", "direct", ""]
+        );
+
+        probe(&loaded, "use", vec![json!("one")]).await;
+        assert_eq!(state(&loaded).await, one);
+        assert_eq!(
+            probe(&loaded, "use", vec![json!("broken")]).await,
+            json!(false)
+        );
+        assert_eq!(state(&loaded).await, one);
+
+        probe(&loaded, "use", vec![json!("none")]).await;
+        assert_eq!(
+            state(&loaded).await,
+            ["first", "later", "direct", "direct", ""]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_setup_leaves_no_look_behind() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+mote.ui.set_look(function() mote.register_ui_status(function() return "x" end) end)
+error("setup fails")
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.ui_component("status").is_none());
+    }
+
+    const SETTINGS_PROBE: &str = r#"
+mote.register_export("probe", {
+    get = function(key) return mote.settings.get(key, "default") end,
+    delete = function(key) return (mote.settings.set(key, nil)) end,
+    set = function(key, value)
+        local ok, err = mote.settings.set(key, value)
+        return { ok = ok or false, err = err or "" }
+    end,
+    bad = function()
+        return {
+            (pcall(mote.settings.get, "")),
+            (pcall(mote.settings.set, string.rep("k", 257), 1)),
+            (pcall(mote.settings.set, "f", function() end)),
+        }
+    end,
+})
+"#;
+
+    async fn settings_host(owner: &str, root: Option<&Path>) -> Loaded {
+        load_with_settings(
+            None,
+            bundled(&[(owner, SETTINGS_PROBE)]),
+            None,
+            root.map(Path::to_path_buf),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn settings_are_kept_between_loads_and_apart_by_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = settings_host("probe", Some(dir.path())).await;
+        assert_eq!(
+            probe(&loaded, "get", vec![json!("look")]).await,
+            json!("default")
+        );
+        let value = json!({ "name": "codex", "n": 2, "list": [1, 2] });
+        assert_eq!(
+            probe(&loaded, "set", vec![json!("look"), value.clone()]).await,
+            json!({ "ok": true, "err": "" })
+        );
+        assert_eq!(probe(&loaded, "get", vec![json!("look")]).await, value);
+        assert_eq!(
+            probe(&loaded, "bad", vec![]).await,
+            json!([false, false, false])
+        );
+
+        let other = settings_host("other", Some(dir.path())).await;
+        assert_eq!(
+            call_ok(
+                &other,
+                "other",
+                "probe.get",
+                CallbackKind::Export,
+                vec![json!("look")]
+            )
+            .await,
+            json!("default")
+        );
+
+        let again = settings_host("probe", Some(dir.path())).await;
+        assert_eq!(probe(&again, "get", vec![json!("look")]).await, value);
+        probe(&again, "delete", vec![json!("look")]).await;
+        assert_eq!(
+            probe(&again, "get", vec![json!("look")]).await,
+            json!("default")
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_without_a_root_read_defaults_and_refuse_writes() {
+        let loaded = settings_host("probe", None).await;
+        assert_eq!(
+            probe(&loaded, "get", vec![json!("look")]).await,
+            json!("default")
+        );
+        let refused = probe(&loaded, "set", vec![json!("look"), json!("codex")]).await;
+        assert_eq!(refused["ok"], json!(false));
+        assert!(
+            refused["err"]
+                .as_str()
+                .unwrap()
+                .contains("no settings directory"),
+            "{refused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_settings_file_is_a_diagnostic_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = settings_host("probe", Some(dir.path())).await;
+        probe(&loaded, "set", vec![json!("look"), json!("codex")]).await;
+        let file = std::fs::read_dir(dir.path().join(settings::SETTINGS_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        std::fs::write(&file, "{ not json").unwrap();
+
+        assert_eq!(
+            probe(&loaded, "get", vec![json!("look")]).await,
+            json!("default")
+        );
+        let refused = probe(&loaded, "set", vec![json!("look"), json!("quiet")]).await;
+        assert_eq!(refused["ok"], json!(false));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+        let diagnostics: Vec<_> = loaded
+            .live_diagnostics()
+            .into_iter()
+            .filter(|diagnostic| diagnostic.owner.as_deref() == Some("probe"))
+            .collect();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let notices = loaded.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].text.starts_with("probe: "),
+            "{}",
+            notices[0].text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_plugin_requires_its_own_folders_with_embedded_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("elsewhere/my-plugin");
+        write_file(&plugin, "shared.lua", r#"return { name = "shared" }"#);
+        for look in ["alpha", "beta"] {
+            write_file(
+                &plugin,
+                &format!("{look}/init.lua"),
+                r#"
+local draw = require("./draw.lua")
+assert(require("./draw.lua") == draw and package.loaded["./draw.lua"] == draw)
+return { draw = draw, shared = require("../shared.lua") }
+"#,
+            );
+            write_file(
+                &plugin,
+                &format!("{look}/draw.lua"),
+                &format!(r#"return {{ name = "{look}" }}"#),
+            );
+        }
+        write_file(
+            &plugin,
+            "broken/init.lua",
+            r#"return require("./draw.lua")"#,
+        );
+        write_file(&plugin, "broken/draw.lua", r#"error({ code = 7 })"#);
+        let entry = write_file(
+            &plugin,
+            "init.lua",
+            r#"
+local alpha, beta = require("./alpha/init.lua"), require("./beta/init.lua")
+local ok, err = pcall(require, "./broken/init.lua")
+mote.register_export("probe", {
+    names = function()
+        return { alpha.draw.name, beta.draw.name, alpha.shared == beta.shared, ok, err.code }
+    end,
+})
+"#,
+        );
+        let owner = entry.display().to_string();
+        let init = write_file(dir.path(), "init.lua", &format!("return {{ [[{owner}]] }}"));
+        let embedded = assets::BundledSources::embedded_only().specs();
+        let loaded = load(Some(&init), embedded).await.unwrap();
+        let names = call_ok(&loaded, &owner, "probe.names", CallbackKind::Export, vec![]).await;
+        assert_eq!(
+            names,
+            json!(["alpha", "beta", true, false, 7]),
+            "{:?}",
+            loaded.live_diagnostics()
+        );
     }
 
     const COUNTER: &str = r#"

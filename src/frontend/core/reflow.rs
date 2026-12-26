@@ -624,12 +624,15 @@ async fn render_replay_rows(
                 _ => continue,
             }
         }
-        // A notifier's rows replace the native rows; `None` (hidden) drops it.
+        // A notifier's rows replace the native ones. Without a notifier, or
+        // when it answers nil, the native look draws; no rows hides it.
         let rows = match notice_rows.get(&notice.order) {
-            Some(None) => continue,
             Some(Some(rows)) => rows.clone(),
-            None => replay_notice_rows(notice, width),
+            _ => replay_notice_rows(notice, width),
         };
+        if rows.is_empty() {
+            continue;
+        }
         events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
     }
     // Saved notices come from the session's own records, so a resumed or

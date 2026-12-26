@@ -421,6 +421,49 @@ impl OpenGroup {
         self.upsert(call);
     }
 
+    /// The part of this group whose calls have no outcome yet, or `None`
+    /// when every call has one.
+    fn unresolved(&self) -> Option<OpenGroup> {
+        let accepted_calls: HashMap<String, Call> = self
+            .accepted_calls
+            .iter()
+            .filter(|(id, _)| !self.outcomes.contains_key(*id))
+            .map(|(id, call)| (id.clone(), call.clone()))
+            .collect();
+        let open = |call: &&CallActivity| call.outcome.is_none();
+        let top: BTreeSet<&str> = self
+            .calls
+            .iter()
+            .filter(open)
+            .filter(|call| call.parent.is_none())
+            .map(|call| call.id.as_str())
+            .collect();
+        let calls: Vec<CallActivity> = self
+            .calls
+            .iter()
+            .filter(|call| match &call.parent {
+                Some(parent) => {
+                    top.contains(parent.as_str()) || accepted_calls.contains_key(parent)
+                }
+                None => call.outcome.is_none(),
+            })
+            .cloned()
+            .collect();
+        if calls.is_empty() && accepted_calls.is_empty() {
+            return None;
+        }
+        let mut carried = OpenGroup::new();
+        carried.seen_calls = calls
+            .iter()
+            .map(|call| call.id.clone())
+            .chain(accepted_calls.keys().cloned())
+            .collect();
+        carried.starts = self.starts.clone();
+        carried.calls = calls;
+        carried.accepted_calls = accepted_calls;
+        Some(carried)
+    }
+
     fn feed_record(&mut self, record: &Record, now: Option<Instant>) -> bool {
         match &record.entry {
             Entry::User(_) => {
@@ -695,6 +738,13 @@ impl ToolGroupTracker {
             self.gap = gap;
             self.cached_open = None;
         }
+    }
+
+    /// Continue the calls `previous` was still waiting for. A transcript
+    /// replacement has printed the others.
+    pub fn carry_unresolved(&mut self, previous: &ToolGroupTracker) {
+        self.open = previous.open.as_ref().and_then(OpenGroup::unresolved);
+        self.cached_open = None;
     }
 
     /// Drop hook-derived header and live caches while retaining active
@@ -1600,6 +1650,20 @@ impl ViewManager {
         retired
     }
 
+    /// The registrations were swapped by `mote.ui.set_look`: every cached row
+    /// is stale, even under a view ID both looks use, and the views draw in
+    /// registration order again.
+    pub fn restyle(&mut self, registrations: &[ViewRegistration]) {
+        self.invalidate_all();
+        self.reset_tool_style_cache();
+        self.sync_registrations(registrations);
+        self.order.sort_by_key(|key| {
+            registrations
+                .iter()
+                .position(|view| ViewKey::from_registration(view) == *key)
+        });
+    }
+
     fn repair_focus_after_retire(&mut self, retired: &[ViewKey]) {
         let surviving = |registrations: &BTreeMap<ViewKey, ViewRegistration>, key: &ViewKey| {
             registrations.contains_key(key)
@@ -2169,6 +2233,11 @@ impl ViewManager {
     pub fn set_expanded(&mut self, expanded: bool) {
         self.tools.set_expanded(expanded);
         self.invalidate_all();
+    }
+
+    /// Continue the tool calls `previous` was still waiting for.
+    pub fn carry_unresolved(&mut self, previous: &ViewManager) {
+        self.tools.carry_unresolved(&previous.tools);
     }
 
     /// Retain active calls/groups but discard hook headers for a changed host.

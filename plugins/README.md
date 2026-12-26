@@ -49,6 +49,35 @@ mote.ui.set_theme("terminal")
 
 The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day`, `rose-pine-main`, `rose-pine-moon` and `rose-pine-dawn`.
 
+## Switch a look and remember it
+
+`mote.ui.set_look(build)` replaces the UI registrations from your previous `set_look` call, all at once, even during a turn. `mote.settings` keeps a few values per plugin. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md).
+
+```lua
+-- my-looks/init.lua, enabled with { "./my-looks/init.lua" }
+local looks = { plain = require("./plain.lua"), loud = require("./loud.lua") }
+
+local function show(name)
+    local look = looks[name]
+    mote.ui.set_look(look and function() look(mote) end)
+end
+
+return {
+    setup = function()
+        show(mote.settings.get("look"))
+        mote.register_command("look", function(call)
+            local name = call.arguments[1]
+            if not looks[name] then name = nil end
+            show(name)
+            mote.settings.set("look", name)
+            return "Look: " .. (name or "none")
+        end, { completions = { "plain", "loud", "none" } })
+    end,
+}
+```
+
+A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path is named by its `init.lua`, not its folder.
+
 ## Write a tool that displays well
 
 A tool's recorded arguments decide how its call looks. Give the presentation what it needs:

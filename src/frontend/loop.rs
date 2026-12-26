@@ -634,6 +634,7 @@ where
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
     let mut ui_hooks_loaded = false;
     let mut ui_hooks_key: Option<u64> = None;
+    let mut look_seen = port.ui_host().map(|loaded| loaded.look_revision());
     let mut history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
     let mut history_catchup_active = false;
 
@@ -730,6 +731,24 @@ where
                     NoticeLevel::Warning,
                     format!("theme: {}", diagnostics.join("; ")),
                 ));
+            }
+        }
+        // `mote.ui.set_look` swapped the look: redraw as Ctrl+O does, after
+        // the hooks below are read again. A new host replays on its own.
+        let look = current_host.as_ref().map(|loaded| loaded.look_revision());
+        if look_seen != look {
+            look_seen = look;
+            if !host_changed {
+                bridge.on_look_changed(&mut core);
+                replay_future = None;
+                replay_capture = None;
+                if initial_resume_pending {
+                    initial_reflow_until = Some(clock.now());
+                } else {
+                    view_replay_pending = true;
+                    reflow.clear_pending_reflow();
+                }
+                pending_effects.push(core.render_live());
             }
         }
         let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
@@ -1824,7 +1843,7 @@ where
                             // its open group cannot commit those calls again when
                             // the turn settles, and track only the calls still
                             // open, as the initial replay does.
-                            bridge.reset_views();
+                            bridge.reset_views_after_replay();
                             let open_calls = core.open_calls();
                             if !open_calls.is_empty() {
                                 bridge.seed_tool_calls(&open_calls);

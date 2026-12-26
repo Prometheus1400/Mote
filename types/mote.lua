@@ -1609,6 +1609,46 @@ function mote.json.array() end
 ---@return number
 function mote.ui.display_width(text) end
 
+--- Replace this extension's "look": the UI registrations made by its previous
+--- `set_look` call, as one unit. `build` calls `mote.register_ui_*`,
+--- `mote.register_view`, `mote.register_tool_detail` or
+--- `mote.register_tool_display`; anything else raises, as does nesting. It runs
+--- to completion before `set_look` returns, so it cannot await. If it raises,
+--- the previous look stays and the error reaches the caller. `nil` removes the
+--- look.
+---
+--- A look takes this extension's place among the others, fixed when its setup
+--- finished: it beats the extension's own setup registrations, loses to later
+--- extensions of the same rank, and switching never changes that. The
+--- transcript is redrawn in place. Do not call it from a drawing hook.
+---@param build fun()|nil
+---@return nil
+function mote.ui.set_look(build) end
+
+--- Small per-user storage for this extension, kept under the user's settings
+--- directory and shared by all Mote processes. No extension can read another's.
+--- It is keyed by the extension's name, which for a plugin loaded by path is the
+--- path as written in `init.lua`.
+---@class MoteSettingsApi
+mote.settings = {}
+
+--- The saved value, or `default` when there is none, the file is unusable
+--- (reported once as a diagnostic) or there is no settings directory.
+---@param key string  1 to 256 bytes
+---@param default? any
+---@return any
+function mote.settings.get(key, default) end
+
+--- Save a JSON value, or delete the key with `nil`. Returns `true`, or `nil`
+--- and a message when nothing was saved: no settings directory, a malformed
+--- file (which is left as it is), over 64 KiB for this extension, or a write
+--- error. Raises for a bad key or a value that is not JSON.
+---@param key string  1 to 256 bytes
+---@param value MoteJsonValue|nil
+---@return true|nil
+---@return string|nil err
+function mote.settings.set(key, value) end
+
 ---@param registration MoteComposerRegistration
 ---@return nil
 function mote.register_ui_composer(registration) end

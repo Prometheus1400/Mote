@@ -144,6 +144,8 @@ The proposed setup phase lets an extension import code, read its options and reg
 
 [Failed setup](../decisions/0016-extension-load-failures.md) discards that owner’s pending registrations and reports the error. If the counter throws after registering its listener, no partial listener survives. Other extensions continue loading. A missing required store prevents the affected session from opening. Discarding registrations cannot reverse external writes made during setup.
 
+After setup, one set of registrations can still change. [`mote.ui.set_look`](../decisions/0090-runtime-looks-and-plugin-settings.md) swaps an owner’s UI registrations as a unit, without a reload, and `mote.settings` keeps the owner’s choice between runs.
+
 ## Configuration and composition
 
 The user can make three independent choices in Lua 5.4.
