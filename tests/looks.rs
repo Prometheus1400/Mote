@@ -621,6 +621,9 @@ async fn a_tool_that_sets_a_look_redraws_without_any_input() {
         .push(Vec::new(), None, "", vec![call("t1", "restyle", json!({}))]);
     fixture.model.say("RESTYLED");
     let terminal = Terminal::start(&hl);
+    // Attach before the turn: a terminal that attaches while the tool runs
+    // can draw the call and its result as separate native rows.
+    terminal.shows("ALPHA-FOOTER").await;
     within(turn(&hl, "restyle yourself"))
         .await
         .unwrap()
