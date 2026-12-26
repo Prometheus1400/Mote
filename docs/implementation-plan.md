@@ -23,7 +23,7 @@
 | 9 · [Terminal reflow](implementation/terminal-reflow.md) | Rebuild retained scrollback on resize, reload and theme confirmation | `terminal_reflow` |
 | 10 · [Reversible working memory](implementation/reversible-memory.md) and [behavioral parity work orders](implementation/memory-parity.md) | Opt-in Lua manager for selective summaries, search, recall and model-guided compression | `reversible_memory`, `memory_invariants`, `memory_wire`; [combined checks](implementation/memory-parity.md#exit-and-rollback) |
 
-Phases 1–9 contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
+Phases 1–9 contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Test files are grouped into [suites](../tests/suites/). Once a target exists, run `cargo test --locked --test <suite> <target>::` from the repository root. Keep the first README scenario passing as each phase lands.
 
 ## First-class effort
 
@@ -59,7 +59,7 @@ Integrate phases in order. After phase 1, a worker can prepare the synthetic Ope
 
 **Complete.** The [persistent headless client](../src/headless.rs) runs Lua 5.4 extensions, prepares context and saves sessions. The [offline integration suite](../tests/extensions_storage.rs) runs the README edit with the reader, context manager and store replaced one at a time via `init.lua`.
 
-**Regression checks** · Run `cargo test --locked --test extensions_storage` alongside `readme_turn`.
+**Regression checks** · Run `cargo test --locked --test agent extensions_storage::` alongside `readme_turn`.
 
 - Collect guidance once per step, reuse it on retry and refresh cached project instructions and skills on idle reload. Check that competing editors warn and keep the native default.
 - Resume in the original working directory. Only the selected store lists and opens its sessions. Fork before the edit and verify the child sees no later history or callbacks from the parent VM.
@@ -69,19 +69,19 @@ Integrate phases in order. After phase 1, a worker can prepare the synthetic Ope
 
 **Complete.** The [CLI](../src/main.rs) runs an offline scripted model. The [terminal](design/frontend.md) and headless client share [turn controls](design/session-runtime-and-agent-loop.md), commands and history. The terminal keeps committed output in native scrollback and pages through history in a separate viewer.
 
-**Regression checks** · Run `cargo test --locked --test terminal_controls` for client parity, Lua 5.4 replacements, interruption, failed saves and recovery without replay. The [render trace and startup measurements](implementation/terminal-and-controls.md#exit-evidence) show no committed writes during spinner ticks. The first launch after building exceeded 50 ms.
+**Regression checks** · Run `cargo test --locked --test ui terminal_controls::` for client parity, Lua 5.4 replacements, interruption, failed saves and recovery without replay. The [render trace and startup measurements](implementation/terminal-and-controls.md#exit-evidence) show no committed writes during spinner ticks. The first launch after building exceeded 50 ms.
 
 ### 4. Connect providers and finish native file and shell tools
 
 **Complete.** The [launcher](implementation/providers-and-shell.md#running-mote) supports explicit API-key and ChatGPT connections through one OpenAI Responses adapter. Native `write` and `shell` use the same Lua 5.4 checks and replacement rules as `read` and `edit`.
 
-**Regression checks** · Run `cargo test --locked --test provider_tools` for [fixture routes and call counts](implementation/providers-and-shell.md#exit-evidence), retry identity, cancellation and direct Lua 5.4 usage. A simulated plan limit left the file unchanged and made zero API-key requests. Live accounts were not tested.
+**Regression checks** · Run `cargo test --locked --test agent provider_tools::` for [fixture routes and call counts](implementation/providers-and-shell.md#exit-evidence), retry identity, cancellation and direct Lua 5.4 usage. A simulated plan limit left the file unchanged and made zero API-key requests. Live accounts were not tested.
 
 ### 5. Add parallel and external tools
 
 **Complete.** [Code Mode and MCP](implementation/code-mode-and-mcp.md#using-the-tools) share a registry with native and Lua 5.4 tools. Each script runs in a fresh QuickJS runtime. The frontend and session history retain child outcomes while the model receives one parent result.
 
-**Regression checks** · Run `cargo test --locked --test nested_tools` for [child settlement, cancellation and filtering](implementation/code-mode-and-mcp.md#exit-evidence). A gated, unawaited edit blocked the next direct call until release. A filtered MCP tool received zero calls.
+**Regression checks** · Run `cargo test --locked --test agent nested_tools::` for [child settlement, cancellation and filtering](implementation/code-mode-and-mcp.md#exit-evidence). A gated, unawaited edit blocked the next direct call until release. A filtered MCP tool received zero calls.
 
 ### 6. Exercise the full extension and provider contracts
 
@@ -93,19 +93,19 @@ The [composer and extension views](design/frontend.md) support Lua 5.4 editors, 
 
 **Complete.** [Provider management and model selection](implementation/provider-management.md#connecting-a-provider) supports `/login`, `/logout`, `/models` and OpenCode Go. Model route precedence is explicit CLI model, saved session selection, configured default, then unconfigured. `/models` can change the model while idle; a `mote.model` selection record must be confirmed before switching routes. CLI and global-default choices do not append records. Legacy JSONL settings migrate on open only when no saved selection exists ([Decision 0084](decisions/0084-host-owned-model-selection.md)).
 
-**Regression checks** · Run `cargo test --locked --test provider_management` for route precedence, refresh, switching and logout. `cargo test --locked --bin mote` holds discovery during submission, cancellation and quit. The [startup probe](implementation/provider-management.md#exit-evidence) measures the first echoed key separately from provider readiness.
+**Regression checks** · Run `cargo test --locked --test agent provider_management::` for route precedence, refresh, switching and logout. `cargo test --locked --bin mote` holds discovery during submission, cancellation and quit. The [startup probe](implementation/provider-management.md#exit-evidence) measures the first echoed key separately from provider readiness.
 
 ### 8. Terminal design, presets and themes
 
 **Complete.** The [default preset](design/terminal-appearance.md) is an ordinary plugin using six public `mote.ui` hooks. `/theme` previews and saves one of 14 bundled palettes. Phase 8 leaves printed rows unchanged. Streaming Markdown, tool summaries, diffs and the history viewer use the same styled lines.
 
-**Regression checks** · Run `cargo test --locked --test terminal_appearance` for the visual matrix and `cargo test --locked --test keyboard_appearance` for input and `/help`. The [release measurements](implementation/terminal-appearance.md#exit-evidence) show constant spinner work, but fresh launches and 10,000-entry sessions exceeded 50 ms.
+**Regression checks** · Run `cargo test --locked --test ui terminal_appearance::` for the visual matrix and `cargo test --locked --test ui keyboard_appearance::` for input and `/help`. The [release measurements](implementation/terminal-appearance.md#exit-evidence) show constant spinner work, but fresh launches and 10,000-entry sessions exceeded 50 ms.
 
 ### 9. Rebuild the inline transcript
 
 **Complete.** Resize, successful `/reload` and a saved theme change rebuild the most recent 1,000 rows. [Decision 0081](decisions/0081-rebuildable-terminal-output.md) allows Mote to clear earlier shell output in the pane. The session log and shell command history are unaffected.
 
-**Regression checks** · Run `cargo test --locked --test terminal_reflow` for plugin reload, streaming and resize parity. The [release probes](implementation/terminal-reflow.md#exit-evidence) verify native scrollback in Rex, tmux and WezTerm.
+**Regression checks** · Run `cargo test --locked --test ui terminal_reflow::` for plugin reload, streaming and resize parity. The [release probes](implementation/terminal-reflow.md#exit-evidence) verify native scrollback in Rex, tmux and WezTerm.
 
 ### 10. Recall evidence from a summarized investigation
 

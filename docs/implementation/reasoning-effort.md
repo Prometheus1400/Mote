@@ -82,11 +82,11 @@ Worked acceptance scenario:
 **Proposed commands after implementation:**
 
 ```sh
-cargo test --locked --test reasoning_effort
-cargo test --locked --test provider_management --test provider_tools
-cargo test --locked --test terminal_controls --test keyboard_appearance
-cargo test --locked --test extensions_storage --test release_contracts
-cargo test --locked --test memory_wire
+cargo test --locked --test agent reasoning_effort::
+cargo test --locked --test agent -- provider_management:: provider_tools::
+cargo test --locked --test ui -- terminal_controls:: keyboard_appearance::
+cargo test --locked --test agent -- extensions_storage:: release_contracts::
+cargo test --locked --test agent memory_wire::
 cargo test --locked --bin mote
 ```
 
@@ -116,9 +116,9 @@ Work orders A–E are implemented with offline tests. Nothing here contacts a li
 ### Commands run
 
 ```sh
-cargo test --locked --test reasoning_effort      # 15 passed
-cargo test --locked --test effort_routes         # 2 passed
-cargo test --locked --test effort_contract       # 4 passed (full run)
+cargo test --locked --test agent reasoning_effort::      # 15 passed
+cargo test --locked --test agent effort_routes::         # 2 passed
+cargo test --locked --test agent effort_contract::       # 4 passed (full run)
 cargo test --locked --lib bundled_shift_tab      # 2 passed
 cargo test --locked --lib user_shift_tab_action  # 1 passed
 cargo test --locked --no-fail-fast               # 1129 passed, 0 failed, 6 ignored (rerun after orchestrator fixes)

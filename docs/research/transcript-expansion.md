@@ -19,7 +19,7 @@ Decision record: [0088](../decisions/0088-in-place-expansion.md). Design: [expan
 ## Command
 
 ```sh
-cargo test --release --test transcript_expansion -- --ignored --nocapture bench_toggle
+cargo test --release --test ui transcript_expansion::bench_toggle -- --ignored --nocapture
 ```
 
 ## Results (single run, ms)

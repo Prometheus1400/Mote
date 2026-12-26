@@ -11,7 +11,7 @@ Use the [project workflow](../implementation-plan.md#how-the-orchestrator-runs-a
 Check the approved branch, `git status --short --branch` and `git rev-parse HEAD`. Preserve unrelated edits. Record the starting revision. Do not switch an active checkout or assume permission to push. Run the baseline below before dispatch; a pre-existing failure is not a parity regression. Resolve it or get a documented waiver before proceeding.
 
 ```sh
-cargo test --locked --test memory_invariants --test memory_wire --test reversible_memory
+cargo test --locked --test agent -- memory_invariants:: memory_wire:: reversible_memory::
 ```
 
 | Batch | Launch | Wait for and verify before advancing |
@@ -53,7 +53,7 @@ notification support must be a small general facility, not a settlement framewor
 A1 — Verify A01 with existing contracts. No dispatch API, clock binding or new
 policy store is needed. Own tests/memory_host.rs. Prove the existing limits and
 clock are available to a replacement Lua manager and retries reuse prepared input.
-Run cargo test --locked --test memory_host --test extensions_storage.
+Run `cargo test --locked --test agent -- memory_host:: extensions_storage::`.
 ```
 
 ```text
@@ -61,14 +61,14 @@ B — Own M/projection.lua, M/blocks.lua, tests/memory_invariants.rs. Implement 
 Use manager.lua as the reference for projection and compact_args; F will switch its
 caller. Reuse validation for both suggestions and apply. Preserve checkpoint v1,
 manual ranges and exact revisions. Load projection directly in the test harness.
-Run cargo test --locked --test memory_invariants.
+Run `cargo test --locked --test agent memory_invariants::`.
 ```
 
 ```text
 C — Own M/guidance.lua, tests/memory_guidance.rs. Implement C01. Use only Mote tool
 syntax and stable text. Address ongoing objectives, historical instructions, when to
 wait, batching, tiers, preservation and recall. Do not add changing usage or tool data.
-Run cargo test --locked --test memory_guidance.
+Run `cargo test --locked --test agent memory_guidance::`.
 ```
 
 ```text
@@ -76,7 +76,7 @@ E — Own M/ledger.lua, tests/memory_ledger.rs. Implement L01–L05 as pure func
 Read src/providers/{openai,opencode_go,shared_crate}.rs for counter semantics.
 Keep incomplete evidence explicit. Provide F a fixture with one measured fold, one
 missing sample and a route change. No provider edits. Load the module directly.
-Run cargo test --locked --test memory_ledger.
+Run `cargo test --locked --test agent memory_ledger::`.
 ```
 
 ```text
@@ -84,7 +84,7 @@ D — Own M/policy.lua, tests/memory_policy.rs. Implement P01–P23 and the orde
 algorithm. Use synthetic Facts and events with explicit times. Assert inputs are
 unchanged and repeated preparation IDs are idempotent. Exercise the real renderer with
 B's span shape; verify its example uses only currently offered numeric boundaries.
-Run cargo test --locked --test memory_policy.
+Run `cargo test --locked --test agent memory_policy::`.
 ```
 
 ```text
@@ -92,8 +92,8 @@ A2 — Packaging only after B, D and E. Own src/extensions/assets.rs, src/contex
 and tests/memory_host.rs. Register bundled.memory.projection, .ledger and .policy
 alongside existing modules. Prove they load from disk and embedded assets without
 registering the plugin by default. No placeholders. Run both:
-cargo test --locked --test memory_host --test release_contracts
-cargo test --locked --release --test memory_host --test release_contracts
+cargo test --locked --test agent -- memory_host:: release_contracts::
+cargo test --locked --release --test agent -- memory_host:: release_contracts::
 ```
 
 ```text
@@ -102,7 +102,7 @@ context limits and bounded history; count nudges in fitting prepared requests. I
 E's bounded usage and fold evidence, publish the shared snapshot/report, and verify
 manual vs emergency paths. Check all three final provider encodings, not just Lua
 items. Do not edit provider adapters. Hand init.lua to H when finished.
-Run cargo test --locked --test memory_wire --test reversible_memory.
+Run `cargo test --locked --test agent -- memory_wire:: reversible_memory::`.
 ```
 
 ```text
@@ -110,7 +110,7 @@ G — Own M/tools.lua, M/presentation.lua, tests/memory_status.rs. Implement G01
 an injected runtime fixture, including absent/stale snapshots. Retain the three-arg
 setup caller, recall and paging. No selection, user-message writes or dispatch from
 report formatting. Automatic terminal echoes remain open under the approved narrow host scope; status is the diagnostic surface. Run:
-cargo test --locked --test memory_status --test memory_invariants
+cargo test --locked --test agent -- memory_status:: memory_invariants::
 ```
 
 ```text
@@ -137,10 +137,10 @@ failures separately. Run the combined commands in memory-parity.md, Exit and rol
 **Independent verification · 2026-12-25:** 57 tests passed across the nine targets below, with zero failures or ignored tests. Owner coverage, prepared-request retry identity and the release-profile source probe each passed one additional check. Tests use scripted models or fixture transports, never real LLMs. `cargo fmt --all -- --check` and `git diff --check` passed; 407 local Markdown file links across the nine changed documents resolve.
 
 ```sh
-cargo test --locked --test memory_host --test memory_invariants --test memory_guidance --test memory_policy --test memory_ledger --test memory_wire --test memory_status --test reversible_memory --test release_contracts
+cargo test --locked --test agent -- memory_host:: memory_invariants:: memory_guidance:: memory_policy:: memory_ledger:: memory_wire:: memory_status:: reversible_memory:: release_contracts::
 cargo test --locked --lib context::tests::bundled_sources_cover_all_owners
-cargo test --locked --test extensions_storage transient_retry_reuses_prepared_request
-cargo test --locked --release --test release_contracts bundled_memory_modules_are_present_in_embedded_and_selected_sources
+cargo test --locked --test agent extensions_storage::transient_retry_reuses_prepared_request
+cargo test --locked --release --test agent release_contracts::bundled_memory_modules_are_present_in_embedded_and_selected_sources
 ```
 
 Results distinguish matched fixture behavior from Mote-specific adaptations. The [separate performance and interactive targets](reversible-memory.md#coverage-and-remaining-work) keep Phase 10 in progress; offline acceptance does not establish live cache hits.

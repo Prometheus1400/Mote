@@ -173,7 +173,7 @@ def measure(binary, root, backend, mode, timeout):
         termios.tcsetattr(0, termios.TCSANOW, attrs)
         env = os.environ.copy()
         env.update(MOTE_RESUME_ROOT=str(root), MOTE_RESUME_STORE=backend, MOTE_RESUME_MODE=mode, TERM="xterm-256color", COLUMNS="100", LINES="30")
-        os.execve(str(binary), [str(binary), "--ignored", "--exact", "interactive_resume_probe", "--nocapture"], env)
+        os.execve(str(binary), [str(binary), "--ignored", "--exact", "interactive_resume_bench::interactive_resume_probe", "--nocapture"], env)
     start = time.monotonic()
     buf = bytearray()
     startup = visible = echo = None
@@ -251,8 +251,8 @@ def main():
     ap.add_argument("--fresh-repeat", type=int, default=3)
     a = ap.parse_args()
     flag = "-Wl,-export_dynamic" if os.uname().sysname == "Darwin" else "-Wl,--export-dynamic"
-    subprocess.run(["cargo", "rustc", "--release", "--test", "interactive_resume_bench", "--", "-C", f"link-arg={flag}"], cwd=ROOT, check=True)
-    binaries = sorted((ROOT / "target/release/deps").glob("interactive_resume_bench-*"), key=lambda p: p.stat().st_mtime)
+    subprocess.run(["cargo", "rustc", "--release", "--test", "bench", "--", "-C", f"link-arg={flag}"], cwd=ROOT, check=True)
+    binaries = sorted((ROOT / "target/release/deps").glob("bench-*"), key=lambda p: p.stat().st_mtime)
     binary = next(p for p in reversed(binaries) if p.is_file() and os.access(p, os.X_OK))
     print(f"binary={binary}; {subprocess.check_output(['rustc', '--version'], text=True).strip()}", flush=True)
     for size in a.sizes:

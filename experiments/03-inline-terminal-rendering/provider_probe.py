@@ -3,19 +3,19 @@
 
 Build the release test executable first:
 
-    cargo test --release --locked --test provider_startup --no-run
+    cargo test --release --locked --test bench --no-run
 
 Then run this probe with the executable (or let it find the newest
-`target/release/deps/provider_startup-*` binary):
+`target/release/deps/bench-*` binary):
 
-    provider_probe.py [--runs N] [--smoke] PATH_TO_PROVIDER_STARTUP
+    provider_probe.py [--runs N] [--smoke] PATH_TO_BENCH
 
 For every scenario (`scripted`, `chatgpt`, `opencode-go` with empty and
 warm provider caches, plus stalled ChatGPT discovery) the probe makes a
 fresh binary copy outside the source tree, then makes `--runs` launches in
 fresh isolated trees against that scenario copy. Each child runs the real
 release test executable with
-`--ignored --exact provider_startup_probe --nocapture`, real `Runtime` + injected
+`--ignored --exact provider_startup::provider_startup_probe --nocapture`, real `Runtime` + injected
 offline auth/discovery/transport fixtures, real `PersistentHeadless`, and
 the real terminal on a PTY. No production credential, network client,
 ambient API key, or model request is reachable; any attempted provider
@@ -62,7 +62,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.realpath(os.path.join(HERE, "..", ".."))
-TEST_NAME = "provider_startup_probe"
+TEST_NAME = "provider_startup::provider_startup_probe"
 
 
 def load_module(name, path):
@@ -384,7 +384,7 @@ def summarize(label, results, key):
 def find_default_binary():
     deps = os.path.join(REPO_ROOT, "target", "release", "deps")
     candidates = []
-    for path in glob.glob(os.path.join(deps, "provider_startup-*")):
+    for path in glob.glob(os.path.join(deps, "bench-*")):
         if os.path.isfile(path) and os.access(path, os.X_OK) and not path.endswith(".d"):
             candidates.append(path)
     if not candidates:
@@ -467,8 +467,8 @@ def main(argv):
                         help="run two isolated launches per scenario and "
                              "assert trace/readiness expectations")
     parser.add_argument("binary", nargs="?",
-                        help="release provider_startup test executable "
-                             "(default: newest target/release/deps/provider_startup-*)")
+                        help="release bench test executable "
+                             "(default: newest target/release/deps/bench-*)")
     opts = parser.parse_args(argv)
     if opts.entries < 0:
         print("error: --entries must be >= 0", file=sys.stderr)
@@ -483,7 +483,7 @@ def main(argv):
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         print(f"error: test executable not found/executable: {binary or '(auto)'}",
               file=sys.stderr)
-        print("build it with: cargo test --release --locked --test provider_startup --no-run",
+        print("build it with: cargo test --release --locked --test bench --no-run",
               file=sys.stderr)
         return 2
     trace_dir = opts.trace_dir or os.path.join(

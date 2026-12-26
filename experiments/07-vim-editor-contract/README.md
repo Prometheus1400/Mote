@@ -9,11 +9,11 @@ Three throwaway integration tests drive a small Lua editor through `Composer::ro
 From the repository root:
 
 ```sh
-cp experiments/07-vim-editor-contract/contract.rs tests/vim_probe.rs
-cp experiments/07-vim-editor-contract/undo.rs tests/vim_undo_probe.rs
-cp experiments/07-vim-editor-contract/timer.rs tests/vim_timer_probe.rs
-cargo test --offline --test vim_probe --test vim_undo_probe --test vim_timer_probe -- --nocapture
-rm tests/vim_probe.rs tests/vim_undo_probe.rs tests/vim_timer_probe.rs
+for probe in contract undo timer; do
+  printf '#[path = "../../experiments/07-vim-editor-contract/%s.rs"]\nmod vim_%s;\n' $probe $probe >> tests/suites/bench.rs
+done
+cargo test --offline --test bench vim_ -- --nocapture
+git restore tests/suites/bench.rs
 ```
 
 ## Results before Decision 0093
@@ -39,9 +39,9 @@ The timer case drives `take_after_requests` and `run_after` itself. It does not 
 **Run · 2026-12-26.** [Decision 0093](../../docs/decisions/0093-editor-contract.md) sends an editor the whole draft on every key. `latency.rs` times `route_key` with the finished plugin: 21 keys per case after one frame at 80 columns, with the cursor mid-draft.
 
 ```sh
-cp experiments/07-vim-editor-contract/latency.rs tests/vim_latency.rs
-cargo test --release --offline --locked --test vim_latency -- --nocapture
-rm tests/vim_latency.rs
+printf '#[path = "../../experiments/07-vim-editor-contract/latency.rs"]\nmod vim_latency;\n' >> tests/suites/bench.rs
+cargo test --release --offline --locked --test bench vim_latency:: -- --nocapture
+git restore tests/suites/bench.rs
 ```
 
 Median (maximum) milliseconds per key:

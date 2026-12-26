@@ -22,7 +22,7 @@
 //! barrier (gate started, live-frame contents, live-write counts,
 //! confirmed store position) under a modest deadlock guard.
 //!
-//! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test group_trace -- --nocapture`
+//! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui group_trace:: -- --nocapture`
 
 use std::{
     path::PathBuf,

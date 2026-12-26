@@ -53,7 +53,7 @@ After 5A–5C the integration worker wires `src/session.rs` and `src/tools.rs` a
 
 ## Exit evidence
 
-On 2026-12-21 the working tree passed `cargo fmt --check`, `cargo check --locked --all-targets` and `cargo test --locked` (472 passed, none ignored). `cargo test --locked --test nested_tools` passed all nine tests in three consecutive runs. Cargo ran offline and the macOS sandbox denied outbound connections during tests.
+On 2026-12-21 the working tree passed `cargo fmt --check`, `cargo check --locked --all-targets` and `cargo test --locked` (472 passed, none ignored). `cargo test --locked --test agent nested_tools::` passed all nine tests in three consecutive runs. Cargo ran offline and the macOS sandbox denied outbound connections during tests.
 
 - [QuickJS tests](../../src/tools/codemode.rs) started two reads before releasing either. The second finished first; the parent waited for the first.
 - [Integration tests](../../tests/nested_tools.rs) held an unawaited MCP edit. Neither the parent result nor the next direct call appeared before release. A filtered server tool received zero invocations, and indirect recursion through Lua 5.4 was rejected.

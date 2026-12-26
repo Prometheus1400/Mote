@@ -49,7 +49,7 @@ The fixture serializes each `args` object into `Call.args`. Set both model and c
 | 1E · Loop | `src/agent_loop.rs` | Only successful whole messages authorize dispatch after acceptance. A dropped stream reuses prepared input and executes no preview. |
 | 1F · Test fixtures | `tests/support/` and `tests/fixtures.rs` | Test the scripted model against matching and deliberately wrong requests. Hold store confirmations with signals, avoiding sleeps. |
 
-Each module worker runs `cargo test --locked --lib`. The fixture worker runs `cargo test --locked --test fixtures`. Report named tests and failures. If a signature breaks, pause dependent work. Send the orchestrator the failing call and smallest proposed change. The setup worker applies the agreed fix. Affected workers update to the new baseline and rerun their checks.
+Each module worker runs `cargo test --locked --lib`. The fixture worker runs `cargo test --locked --test agent fixtures::`. Report named tests and failures. If a signature breaks, pause dependent work. Send the orchestrator the failing call and smallest proposed change. The setup worker applies the agreed fix. Affected workers update to the new baseline and rerun their checks.
 
 **1G · Integrate after 1B–1F.** The orchestrator reviews the patches against the trace. One integration worker combines them and connects the real session, preparation, loop and tools in `src/headless.rs`. It writes `tests/readme_turn.rs` using the scripted model and controlled store from test support. The client uses the submission and observation operations the terminal will use.
 
@@ -65,7 +65,7 @@ Run these commands from the repository root after integration. Confirm the inten
 
 ```sh
 cargo fmt --check
-cargo test --locked --test readme_turn
+cargo test --locked --test agent readme_turn::
 cargo test --locked
 ```
 

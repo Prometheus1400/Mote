@@ -93,10 +93,10 @@ Cover idle, multiline drafts, streaming, a Markdown document, successful edits, 
 ```sh
 cargo fmt --check
 cargo check --locked --all-targets
-cargo test --locked --test terminal_appearance
-cargo test --locked --test terminal_controls
-cargo test --locked --test release_contracts
-cargo test --locked --test spinner_trace -- --nocapture
+cargo test --locked --test ui terminal_appearance::
+cargo test --locked --test ui terminal_controls::
+cargo test --locked --test agent release_contracts::
+cargo test --locked --test ui spinner_trace:: -- --nocapture
 cargo test --locked
 cargo build --release --locked
 ```
@@ -106,7 +106,7 @@ Repeat the [Phase 6 rendering measurements](extensions-and-release.md#exit-evide
 To step through the 13 scripted states in a terminal, run:
 
 ```sh
-MOTE_APPEARANCE_PAUSE=1 cargo test --locked --test terminal_appearance -- --ignored --exact preview::interactive_appearance_preview --nocapture
+MOTE_APPEARANCE_PAUSE=1 cargo test --locked --test ui -- --ignored --exact terminal_appearance::preview::interactive_appearance_preview --nocapture
 ```
 
 The preview uses `default-dark` at 80×24. The automated matrix also checks narrow and wide layouts, all 14 themes and truecolor, 256-color, basic ANSI and colorless output.
@@ -125,14 +125,14 @@ Only the default **preset** ships. Palettes and presentation callbacks use the p
 
 ### Rendering work
 
-`cargo test --locked --test spinner_trace -- --nocapture` held a scripted reply after catch-up. Three clock ticks drew 24 live lines at each size, up from [12 in Phase 6](extensions-and-release.md#exit-evidence). The unrelated widget stayed at one callback. The taller composer costs more live output but the cost per tick did not grow with history.
+`cargo test --locked --test ui spinner_trace:: -- --nocapture` held a scripted reply after catch-up. Three clock ticks drew 24 live lines at each size, up from [12 in Phase 6](extensions-and-release.md#exit-evidence). The unrelated widget stayed at one callback. The taller composer costs more live output but the cost per tick did not grow with history.
 
 | Records | Live writes | Committed writes | Committed lines |
 | ---: | ---: | ---: | ---: |
 | 10 | 17 → 20 | 11 → 11 | 23 → 23 |
 | 10,000 | 173 → 176 | 10,001 → 10,001 | 20,003 → 20,003 |
 
-`cargo test --locked --test markdown_stream -- --nocapture` compared streamed output with a single render. For 1,000 paragraphs delivered one per update (52,999 source bytes), the parser processed 52,000 bytes as committed blocks and 52,000 as live text. No update reparsed more than 52 live bytes. With byte-sized updates to a 205-byte document, the live parser processed 7,131 bytes, versus 203 committed bytes. The cost of previewing an unfinished block depends on how often it changes.
+`cargo test --locked --test ui markdown_stream:: -- --nocapture` compared streamed output with a single render. For 1,000 paragraphs delivered one per update (52,999 source bytes), the parser processed 52,000 bytes as committed blocks and 52,000 as live text. No update reparsed more than 52 live bytes. With byte-sized updates to a 205-byte document, the live parser processed 7,131 bytes, versus 203 committed bytes. The cost of previewing an unfinished block depends on how often it changes.
 
 ### Release startup
 
@@ -159,7 +159,7 @@ The [provider probe](../../experiments/03-inline-terminal-rendering/provider_pro
 
 ```sh
 export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
-cargo test --release --locked --test provider_startup --no-run
+cargo test --release --locked --test bench --no-run
 d=experiments/03-inline-terminal-rendering
 p='(version 1)(allow default)(deny network-outbound)'
 sandbox-exec -p "$p" python3 -B "$d/release_probe.py" --smoke target/release/mote

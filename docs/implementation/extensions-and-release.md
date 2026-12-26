@@ -36,7 +36,7 @@ Check a tool exchange, interrupted stream, truncation, overflow and missing conn
 
 ## 6D · Package and verify
 
-Own final wiring in `src/main.rs` and `src/providers.rs`, `tests/release_contracts.rs` and any packaging scripts. Run `cargo test --locked --test release_contracts` and `cargo test --release --locked --test release_contracts`. In-process tests use the same fixture plugins against both adapters and both frontends.
+Own final wiring in `src/main.rs` and `src/providers.rs`, `tests/release_contracts.rs` and any packaging scripts. Run `cargo test --locked --test agent release_contracts::` and `cargo test --release --locked --test agent release_contracts::`. In-process tests use the same fixture plugins against both adapters and both frontends.
 
 Launch the release binary from a fresh temporary directory with an isolated configuration and no credentials. Stop at the first editable frame without submitting a prompt. Check bundled widget availability, plugin diagnostics and startup without the source checkout. Verify that a development reload picks up an edited test asset while the release still uses its embedded copy.
 
@@ -60,9 +60,9 @@ The [startup target](../brief.md#motivation-and-regressions-to-avoid) is under 5
 The separate [captured spinner test](../../tests/spinner_trace.rs) held a scripted reply after catch-up. Three manual ticks drew 12 live lines at each history size, with no committed writes and no additional calls to the unrelated widget.
 
 ```sh
-cargo test --locked --test release_contracts
-cargo test --release --locked --test release_contracts
-cargo test --locked --test spinner_trace --test group_trace -- --nocapture
+cargo test --locked --test agent release_contracts::
+cargo test --release --locked --test agent release_contracts::
+cargo test --locked --test ui -- spinner_trace:: group_trace:: --nocapture
 cargo build --release --locked
 python3 -B experiments/03-inline-terminal-rendering/release_probe.py --smoke target/release/mote
 python3 -B experiments/03-inline-terminal-rendering/release_probe.py target/release/mote

@@ -18,7 +18,7 @@
 //! the spinner glyph in the live frame changes every tick, with
 //! exactly three live writes and zero committed writes/lines.
 //!
-//! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test spinner_trace -- --nocapture`
+//! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui spinner_trace:: -- --nocapture`
 //! The `[spinner-trace]` lines are the measurement output.
 
 #[path = "support/jsonl.rs"]

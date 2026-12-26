@@ -39,19 +39,19 @@ Own `src/providers/auth.rs`, `src/providers/catalog.rs` and user settings persis
 
 Own `src/commands.rs`, `src/headless.rs`, `src/session.rs` and frontend picker code. Use the [shared command registry](../decisions/0068-shared-command-registry.md) and existing view and focus contracts. Keep authentication in Rust. Preserve the draft on dismissal and selection. Reject switches during an active turn so retries retain the same route. On an idle switch, update model identity and context limits together. Persist a changed session choice as an immutable `mote.model` extension entry with `payload.selection = ModelKey`. Wait for its confirmation before installing the new route; on failure retain the prior route. On legacy JSONL open, migrate matching ID-and-store-root settings only if no saved selection exists, then clear the legacy setting after confirmation.
 
-**Gate:** Run `cargo test --locked --test terminal_controls` and focused picker tests. Cover filtering, duplicate IDs, keyboard navigation, remembered selection versus a one-off launch override, resume, unavailable selections and a refresh that reorders the highlighted row.
+**Gate:** Run `cargo test --locked --test ui terminal_controls::` and focused picker tests. Cover filtering, duplicate IDs, keyboard navigation, remembered selection versus a one-off launch override, resume, unavailable selections and a refresh that reorders the highlighted row.
 
 ### 7D · Connect OpenCode Go
 
 Own the OpenCode Go adapter and synthetic fixtures. Verify the subscription’s documented credential flow, endpoints, model IDs and per-model wire formats before choosing an adapter. Record sources and access dates. Reuse existing transports where compatible. Do not infer compatibility from Pi’s worker model ID or substitute a separately billed endpoint. Surface unsupported subscription paths before implementing them.
 
-**Gate:** Run `cargo test --locked --test provider_tools` and focused adapter fixtures. Check route and credential isolation, streamed tool arguments, call IDs, usage, interruption and quota failures. A failed stream releases no calls.
+**Gate:** Run `cargo test --locked --test agent provider_tools::` and focused adapter fixtures. Check route and credential isolation, streamed tool arguments, call IDs, usage, interruption and quota failures. A failed stream releases no calls.
 
 ### 7E · Integrate and measure
 
 Own final CLI and provider wiring, `tests/provider_management.rs` and the startup probe. Exercise login, selection, restart without flags, override, resume, switch and logout across two fixture providers. Repeat 7A through the integrated frontend. Use the [offline test boundary](../decisions/0080-offline-model-tests.md) for every route, including discovery and authentication. Missing fixtures must fail closed.
 
-Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo test --locked --test provider_management`, `cargo test --locked` and `cargo build --release --locked`. Report the actual number of tests run.
+Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo test --locked --test agent provider_management::`, `cargo test --locked` and `cargo build --release --locked`. Report the actual number of tests run.
 
 **Performance evidence:** Compare scripted, configured ChatGPT and OpenCode Go fixture routes with empty and populated caches. Time process spawn to first prompt and to the first echoed keystroke separately from provider readiness. Include a stalled discovery case. Report first launch and repeated runs separately, with terminal, hardware, build, history size and plugins. Compare against the [under-50-ms target](../brief.md#motivation-and-regressions-to-avoid). A cursor glyph alone does not prove the editor works. No live service is required for acceptance.
 
@@ -61,7 +61,7 @@ The 7E checks passed: 24 tests in `provider_management`, 631 passing test execut
 
 ```sh
 export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
-cargo test --release --locked --test provider_startup --no-run
+cargo test --release --locked --test bench --no-run
 sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' python3 -B experiments/03-inline-terminal-rendering/provider_probe.py --runs 5 --timeout 30
 ```
 

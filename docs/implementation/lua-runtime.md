@@ -48,8 +48,8 @@ All model-dependent tests use strict fixtures under [ADR 0080](../decisions/0080
 The [SQLite store example](../../examples/sqlite-store/README.md) uses the public store contract and the lsqlite3 API. [`sqlite_store`](../../tests/sqlite_store.rs) exercises native SQLite persistence, cross-process reopen, append, read and fork, preserving opaque context summaries and child metadata. Its native fixture implements the consumed API subset against system SQLite3; an installed third-party lsqlite3 build was not tested.
 
 ```sh
-cargo test --locked --test lua_native --test sqlite_store
-cargo test --release --locked --test lua_native --test sqlite_store
+cargo test --locked --test agent -- lua_native:: sqlite_store::
+cargo test --release --locked --test agent -- lua_native:: sqlite_store::
 ```
 
 Tests need a C compiler and SQLite3 development headers/library. CI installs `libsqlite3-dev` during networked image preparation, then runs acceptance tests with networking disabled. Local native loading was verified on macOS arm64; Linux linkage and CI image preparation were not executed locally. SQLite calls in the example are synchronous and block the Lua host thread.

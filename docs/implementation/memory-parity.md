@@ -86,9 +86,10 @@ flowchart LR
 Astra reviews each diff and independently runs the combined suite after the new targets exist. Use [offline fixtures only](../decisions/0080-offline-model-tests.md), including direct summary requests. Unexpected calls fail the test.
 
 ```sh
-cargo test --locked --test memory_host --test memory_invariants --test memory_guidance --test memory_ledger \
-  --test memory_policy --test memory_wire --test memory_status --test reversible_memory
-cargo test --locked --test extensions_storage --test release_contracts --test readme_turn
+cargo test --locked --test agent \
+ -- memory_host:: memory_invariants:: memory_guidance:: memory_ledger:: \
+  memory_policy:: memory_wire:: memory_status:: reversible_memory::
+cargo test --locked --test agent -- extensions_storage:: release_contracts:: readme_turn::
 git diff --check
 ```
 

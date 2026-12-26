@@ -139,7 +139,7 @@ Existing tests around `src/agent_loop.rs:906` assert a single retry. Change them
 
 1. A fixture returning 529 three times and then a reply completes the turn with no user action, and the countdown is visible.
 2. A fixture that always fails leaves the error block. `/retry` with a working fixture finishes the task without repeating the earlier `read`.
-3. `cargo test --locked --test provider_tools` still passes.
+3. `cargo test --locked --test agent provider_tools::` still passes.
 
 ## Risks and open decisions
 

@@ -1201,7 +1201,7 @@ async fn representative_styled_cell_goldens() {
         } else {
             let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
                 panic!(
-                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test terminal_appearance representative_styled_cell_goldens",
+                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test ui representative_styled_cell_goldens",
                     path.display()
                 )
             });
@@ -1268,8 +1268,8 @@ fn print_styled_frame(title: &str, cells: &[Vec<SnapshotCell>], color: bool) {
 }
 
 /// Repeatable scripted preview for visual review. Run with:
-/// `cargo test --locked --test terminal_appearance -- --ignored --exact
-/// preview::interactive_appearance_preview --nocapture`
+/// `cargo test --locked --test ui -- --ignored --exact
+/// terminal_appearance::preview::interactive_appearance_preview --nocapture`
 ///
 /// It never waits for input unless `MOTE_APPEARANCE_PAUSE=1` is set while
 /// running in a real terminal, so automated `--ignored` runs exit promptly

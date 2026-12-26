@@ -89,7 +89,7 @@ Repeat the matrix command with `--entries 60`. Across both sizes and all three t
 
 ## Bounded source preparation
 
-`cargo test --release --offline --locked --test reflow_source replay_stats_report_small_and_long_histories -- --nocapture` lays out one-line assistant records (`stat N`) at 80×24 without plugins. This isolates the in-memory source path, not JSONL or terminal I/O. Peak source counts retained payload bytes, not process memory or temporary allocations. The baseline had no equivalent counters.
+`cargo test --release --offline --locked --test ui reflow_source::replay_stats_report_small_and_long_histories -- --nocapture` lays out one-line assistant records (`stat N`) at 80×24 without plugins. This isolates the in-memory source path, not JSONL or terminal I/O. Peak source counts retained payload bytes, not process memory or temporary allocations. The baseline had no equivalent counters.
 
 | Entries | Pages | Records read | Rows emitted | Peak source | Preparation (one run) |
 | ---: | ---: | ---: | ---: | ---: | ---: |

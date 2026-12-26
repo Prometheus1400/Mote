@@ -32,6 +32,8 @@ Mote is in active development. Do not add backward compatibility: no aliases for
 
 [Unit and integration tests must never call a real LLM](docs/decisions/0080-offline-model-tests.md), even when a developer has credentials or a local inference server. Inject scripted responses or a fixture transport. Missing fixtures must fail the test without falling back to a provider.
 
+Test files compile into three suites, so few binaries are linked: `agent`, `ui` and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. While iterating, run `cargo test --locked --lib` or one file with `cargo test --locked --test ui themes::`. Run the full suite before merging.
+
 ## Scope and checks
 
 Preserve the project's stated Rust/Lua 5.4, extensibility, and native-scrollback direction. Surface conflicts with those goals explicitly. Keep the core execution mechanism separate from replaceable behavior; bundled defaults should use the same public extension contracts as user replacements.

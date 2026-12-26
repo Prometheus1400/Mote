@@ -66,7 +66,7 @@ Own `src/frontend/{loop,ui,theme,clock}.rs` and scheduler fixtures. Use the exis
 
 After handoff, own cross-file integration, `tests/terminal_reflow.rs`, terminal probes and the exit report. Change a real temporary Lua 5.4 plugin’s message and tool hooks, run `/reload`, and verify past and future rows use the new hooks. Confirm an unchanged session log and no extra model or tool calls. Repeat with a broken hook: only that surface falls back, with an attributed diagnostic.
 
-Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo test --locked --test terminal_reflow`, `cargo test --locked` and `cargo build --locked --release`. Run tests offline per [0080](../decisions/0080-offline-model-tests.md). Extend the [tmux probe](../../experiments/03-inline-terminal-rendering/appearance_probe.py) and repeat the 9A terminal matrix on the release binary. Verify the actual scrollback, not just the last frame.
+Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo test --locked --test ui terminal_reflow::`, `cargo test --locked` and `cargo build --locked --release`. Run tests offline per [0080](../decisions/0080-offline-model-tests.md). Extend the [tmux probe](../../experiments/03-inline-terminal-rendering/appearance_probe.py) and repeat the 9A terminal matrix on the release binary. Verify the actual scrollback, not just the last frame.
 
 Compare 10 and 10,000 scripted entries before and after. Record first editable frame, key echo during resize, time from final resize to stable output, replay count, rendered rows, bytes, reads and peak retained source. Separate debounce time from rendering time. Report missed targets, unsupported terminals and all unrun checks. No live provider or account is required.
 

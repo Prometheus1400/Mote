@@ -76,7 +76,7 @@ Measured 2026-12-26. One replay (what a resize, Ctrl+O or theme change redraws) 
 Environment: Apple M3 (8 cores, 24 GiB), macOS 27.2.1, rustc 1.97.0-nightly (d7f14d3d8 2026-05-15), release build, one-minute load average about 8. Command:
 
 ```sh
-cargo test --release --locked --test extensions_storage notice_replay_cost -- --ignored --nocapture
+cargo test --release --locked --test agent extensions_storage::notice_replay_cost -- --ignored --nocapture
 ```
 
 A notifier adds about 9 to 15 ms, under the 50 ms at which a cache of drawn rows would be worth its invalidation rules. **Mote caches no notice rows.** The result does not cover a slow notifier, long multi-line notices or slower hardware.

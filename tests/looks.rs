@@ -776,7 +776,7 @@ async fn tab_completes_a_plugin_command_argument() {
 /// The cost of one switch in the real loop, from the key press to the
 /// replaced transcript, over a long resumed session with the shipped Codex
 /// and Claude Code presets as the two looks. Run with:
-/// `cargo test --release --locked --test looks look_switch_cost -- --ignored --nocapture`
+/// `cargo test --release --locked --test ui looks::look_switch_cost -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "measurement, not a check"]
 async fn look_switch_cost() {

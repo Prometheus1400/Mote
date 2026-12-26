@@ -72,6 +72,6 @@ The integration worker owns final registry and launcher wiring, `tests/support/t
 
 ## Exit evidence
 
-`cargo test --locked --test provider_tools -- --nocapture` reports the [fixture routes](../../tests/provider_tools.rs). Each account made three `/v1/responses` requests: write, shell check and explanation. A disconnect after the write preview raised the API-key count to four with identical retry bytes and one write. The subscription limit stopped after one request, with no edit or API-key access. The direct Lua 5.4 summary used one request and left history empty.
+`cargo test --locked --test agent provider_tools:: -- --nocapture` reports the [fixture routes](../../tests/provider_tools.rs). Each account made three `/v1/responses` requests: write, shell check and explanation. A disconnect after the write preview raised the API-key count to four with identical retry bytes and one write. The subscription limit stopped after one request, with no edit or API-key access. The direct Lua 5.4 summary used one request and left history empty.
 
 Run `cargo test --locked` for the full regression suite. These checks do not verify live account access or service compatibility.

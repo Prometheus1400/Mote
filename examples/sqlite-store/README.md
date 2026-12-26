@@ -67,7 +67,7 @@ not inherit the entrypoint's private `mote` global.
 
 ## Verification
 
-`cargo test --locked --test sqlite_store` exercises the production binary with
+`cargo test --locked --test agent sqlite_store::` exercises the production binary with
 real disk SQLite through a test-only native implementation of the consumed
 lsqlite3 API subset. It covers cross-process resume, append, read and fork,
 including opaque context summaries and child-call metadata. It does not test

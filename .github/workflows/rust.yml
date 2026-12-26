@@ -35,8 +35,36 @@ jobs:
             '
           docker commit mote-prepare mote-rust-sqlite:bookworm
           docker rm mote-prepare
+          rustc=$(docker run --rm -v mote-rustup:/usr/local/rustup mote-rust-sqlite:bookworm rustc -V)
+          echo "RUST_CACHE_KEY=$(echo "$rustc" | tr -c 'a-zA-Z0-9.\n' '-')" >> "$GITHUB_ENV"
+
+      # Holds compiled dependencies only. Mote and its tests always rebuild.
+      - name: Cache compiled dependencies
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: deps-${{ env.RUST_CACHE_KEY }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
       - name: Run acceptance checks offline
+        run: |
+          docker run --rm --network none \
+            --tmpfs /tmp:exec \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -v mote-rustup:/usr/local/rustup \
+            -v mote-cargo-registry:/usr/local/cargo/registry \
+            -e CARGO_NET_OFFLINE=true \
+            -e CARGO_INCREMENTAL=0 \
+            mote-rust-sqlite:bookworm \
+            sh -eu -c '
+              cargo fmt --check
+              cargo test --locked --test agent readme_turn::
+              cargo test --locked
+            '
+
+      - name: Drop Mote's own build output before saving the cache
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           docker run --rm --network none \
             -v "$GITHUB_WORKSPACE:/work" \
@@ -45,8 +73,5 @@ jobs:
             -v mote-cargo-registry:/usr/local/cargo/registry \
             -e CARGO_NET_OFFLINE=true \
             mote-rust-sqlite:bookworm \
-            sh -eu -c '
-              cargo fmt --check
-              cargo test --locked --test readme_turn
-              cargo test --locked
-            '
+            cargo clean --locked -p mote
+          du -sh target

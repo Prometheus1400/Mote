@@ -36,13 +36,13 @@ The separate viewer requests pages through its captured position. Check viewer, 
 
 ## 3D · Connect the clients
 
-The integration worker owns `src/main.rs`, `src/headless.rs` and `tests/terminal_controls.rs`. Both clients share the session and registry. Inject scripted dependencies before startup. Run `cargo test --locked --test terminal_controls` with no TTY. Compare both clients’ histories and terminal outcomes, including the phase 2 replacements. Cover save failure exit, interrupted resume without replay, overflow, resize and stale pages.
+The integration worker owns `src/main.rs`, `src/headless.rs` and `tests/terminal_controls.rs`. Both clients share the session and registry. Inject scripted dependencies before startup. Run `cargo test --locked --test ui terminal_controls::` with no TTY. Compare both clients’ histories and terminal outcomes, including the phase 2 replacements. Cover save failure exit, interrupted resume without replay, overflow, resize and stale pages.
 
 ## Exit evidence
 
 The [offline acceptance tests](../../tests/terminal_controls/acceptance.rs) compare terminal and headless history, outcomes and closure for the README edit with native defaults and each of the three Lua 5.4 replacements. They also exercise interrupted resume, failed saves, overflow, stale pages and resize.
 
-On 2026-12-21, with the Phase 3 worktree based on `3815112`, three manual spinner ticks increased live writes from 45 to 48. Committed output stayed at five writes and seven lines. Reproduce with `cargo test --locked --test terminal_controls terminal_interrupt_resumes -- --nocapture`.
+On 2026-12-21, with the Phase 3 worktree based on `3815112`, three manual spinner ticks increased live writes from 45 to 48. Committed output stayed at five writes and seven lines. Reproduce with `cargo test --locked --test ui terminal_interrupt_resumes -- --nocapture`.
 
 ### First editable frame
 

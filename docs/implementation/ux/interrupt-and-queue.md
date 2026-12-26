@@ -154,7 +154,7 @@ The existing test at `src/frontend/core.rs:4576` expects one press to quit and E
 
 1. During a scripted tool batch, press Enter with a correction, then Esc. The correction stays visible as paused, and Enter runs it.
 2. Repeat with Alt+Up. The text is in the composer, the queue is empty, and history has no copy of it.
-3. `cargo test --locked --test terminal_controls` and the `session` unit tests pass.
+3. `cargo test --locked --test ui terminal_controls::` and the `session` unit tests pass.
 
 ## Risks and open decisions
 

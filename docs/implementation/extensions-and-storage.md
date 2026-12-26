@@ -23,7 +23,7 @@ fork(parent_id, through, directory_override) -> child descriptor
 
 Add namespaced extension entries to history. The session retains pending entries, merges them with store reads through the requested boundary and rejects out-of-range references. Give Lua 5.4 a read-only view. All direct model requests use the injected model. Never block the session inbox while a handler waits.
 
-Run `cargo test --locked --test readme_turn` before splitting 2B–2D among workers. Astra 6.3 verifies the shared build, then dispatches those tasks in parallel.
+Run `cargo test --locked --test agent readme_turn::` before splitting 2B–2D among workers. Astra 6.3 verifies the shared build, then dispatches those tasks in parallel.
 
 ## 2B · Plugin specs and runtime ownership
 
@@ -55,4 +55,4 @@ Persist directory and lineage. Scan once on open, index record offsets in memory
 
 The 2A owner connects these modules in `src/session.rs`, `src/agent_loop.rs`, `src/tools.rs` and `src/headless.rs`. On reopen the session appends and confirms an unknown result for each unmatched saved top-level call. Never replay it. A failed save stops dispatch and exits cleanly. Use explicit barriers for held saves and callbacks.
 
-Run `cargo test --locked --test extensions_storage` against `tests/extensions_storage.rs`. Run the README case with the Lua 5.4 reader, context manager and store swapped one at a time. Check a scripted summary, a held save, a second reopen with no duplicate recovery result, a fork before the edit, and idle reload during a pending extension request. A new VM inherits no live closures. Compare records fetched on cold open and warm continuation.
+Run `cargo test --locked --test agent extensions_storage::` against `tests/extensions_storage.rs`. Run the README case with the Lua 5.4 reader, context manager and store swapped one at a time. Check a scripted summary, a held save, a second reopen with no duplicate recovery result, a fork before the edit, and idle reload during a pending extension request. A new VM inherits no live closures. Compare records fetched on cold open and warm continuation.
