@@ -730,6 +730,14 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
             .is_err()
     );
 
+    // Interrupt only once the model has been asked: a turn stopped earlier
+    // would leave its scripted reply for the next one.
+    within(async {
+        while model.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(
         within(hl.interrupt(turn)).await.unwrap(),
         ControlReply::Stopping(turn)
