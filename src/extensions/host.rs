@@ -3284,6 +3284,15 @@ fn make_mote_table(
     let tokens = lua.create_table()?;
     let extensions = lua.create_table()?;
     let json_table = lua.create_table()?;
+    let text = lua.create_table()?;
+    text.raw_set(
+        "graphemes",
+        lua.create_function(|lua, text: String| {
+            use unicode_segmentation::UnicodeSegmentation as _;
+            lua.create_sequence_from(text.graphemes(true))
+        })?,
+    )?;
+    mote.raw_set("text", text)?;
     mote.raw_set("ui", ui.clone())?;
     mote.raw_set("history", history.clone())?;
     mote.raw_set("tokens", tokens.clone())?;

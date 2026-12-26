@@ -2520,6 +2520,117 @@ mod tests {
         );
     }
 
+    /// `x` replaces the draft and dismisses the menu. Escape is deferred only
+    /// while a turn runs.
+    const MENU_AND_TURN_EDITOR: &str = r##"return { setup = function()
+        mote.register_editor(function(ctx)
+            if ctx.key == "x" then
+                return { ops = { { op = "replace_range", start = 0, ["end"] = ctx.cursor, text = "al" } }, menu = "dismiss" }
+            end
+            if ctx.key == "escape" and not ctx.turn_active then return { handled = true } end
+            return { handled = false }
+        end)
+    end }"##;
+
+    async fn run_editor(
+        events: Vec<InputEvent>,
+        live_events: Vec<LiveEvent>,
+    ) -> (Vec<crate::contracts::TurnId>, Vec<Vec<String>>) {
+        use crate::terminal::frontend::composer::editor_fixtures::{
+            WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE,
+        };
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let trace = sink.trace_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(
+            load_host(&[
+                (WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE),
+                ("editor", MENU_AND_TURN_EDITOR),
+            ])
+            .await,
+        );
+        let state = Arc::new(StdMutex::new(initial));
+        run_terminal(
+            Arc::new(fake_port(&state, live_events)),
+            QueueInput::new(events),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let frames = trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Live)
+            .map(|entry| entry.lines.clone())
+            .collect();
+        let interrupts = state.lock().unwrap().interrupts.clone();
+        (interrupts, frames)
+    }
+
+    #[tokio::test]
+    async fn loop_editor_edit_keeps_a_dismissed_menu_closed() {
+        let shows = |lines: &[String], text: &str| lines.iter().any(|line| line.contains(text));
+        let (_, frames) = run_editor(typed("ax"), Vec::new()).await;
+        assert!(
+            frames.iter().any(|lines| shows(lines, "alpha")),
+            "typing opened the menu"
+        );
+        let last = frames.last().expect("a live frame");
+        assert!(shows(last, "al▏"), "{last:?}");
+        assert!(!shows(last, "alpha"), "the edit reopened it: {last:?}");
+    }
+
+    /// Keys that a loaded host routes show the cursor at once, as they do
+    /// without one, even when its blink was in the hidden half.
+    #[tokio::test]
+    async fn a_routed_key_restarts_the_cursor_blink() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(40, 10);
+        core.set_clock(clock.clone());
+        let mut bridge = UiBridge::new();
+        let host = load_host(&[("editor", MENU_AND_TURN_EDITOR)]).await;
+        bridge.sync_host(Some(host), &mut core);
+        core.on_input(InputEvent::Char('a'));
+        clock.advance(Duration::from_millis(600));
+        let cursor_shown = |effects: &[Effect]| {
+            effects.iter().any(|effect| match effect {
+                Effect::Live(lines) => lines.iter().any(|line| line.contains('▏')),
+                _ => false,
+            })
+        };
+        assert!(!cursor_shown(&[core.render_live()]), "hidden half");
+        let effects = bridge
+            .route_input(&mut core, &InputEvent::Left)
+            .await
+            .expect("routed");
+        assert!(cursor_shown(&effects));
+    }
+
+    #[tokio::test]
+    async fn loop_editor_defers_escape_to_a_running_turn_only() {
+        // `z` matches no suggestion, so no menu takes the Escape.
+        let events = || vec![InputEvent::Char('z'), InputEvent::Escape];
+        let running = vec![LiveEvent::Preview {
+            turn: 1,
+            step: 1,
+            attempt: 1,
+            preview: crate::contracts::Preview::Text("working".to_string()),
+        }];
+        let (interrupts, frames) = run_editor(events(), running).await;
+        assert_eq!(interrupts, vec![1]);
+        assert!(
+            frames.last().unwrap().iter().any(|line| line == "z▏"),
+            "{frames:?}"
+        );
+
+        let (interrupts, frames) = run_editor(events(), Vec::new()).await;
+        assert!(interrupts.is_empty());
+        assert!(frames.last().unwrap().iter().any(|line| line == "z▏"));
+    }
+
     const INTERRUPT_ACTION_SOURCE: &str = r##"return { setup = function() mote.register_action("interrupt", function(t) return "ok" end, { shortcut = "ctrl+c", scope = "global" }) end }"##;
 
     #[tokio::test]

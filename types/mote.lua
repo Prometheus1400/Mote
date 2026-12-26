@@ -620,9 +620,14 @@
 ---@field end number
 ---@field prefix string
 
+---@class MoteEditorRow
+---@field start number
+---@field end number exclusive
+
+---Offsets count Unicode scalar values from 0, as `utf8.len` does.
 ---@class MoteEditorContext
 ---@field key string
----@field text string
+---@field text string|nil what the key types or pastes
 ---@field draft string
 ---@field cursor number
 ---@field selection MoteEditorSelection|nil
@@ -631,6 +636,15 @@
 ---@field menu_selected boolean
 ---@field selected_suggestion string|nil
 ---@field suggestion_count number
+---@field rows MoteEditorRow[] the draft's rows as wrapped on screen; a line break belongs to no row
+---@field turn_active boolean whether a turn is running
+---@field draft_epoch number changes when the draft is submitted, cleared, restored, loaded or edited externally
+
+---How the composer is drawn, until the next one. It resets when `draft_epoch`
+---changes, on reload and when the editor fails.
+---@class MoteEditorPresentation
+---@field cursor? "default"|"block" `default` is the look's own cursor; `block` covers the character at the cursor
+---@field label? string short text shown in a row the composer already has, or left out when there is no room
 
 ---@alias MoteEditOpName
 ---| "insert"
@@ -660,7 +674,7 @@
 ---@field value? string
 ---@field at? number
 ---@field index? number
----@field cursor? number
+---@field cursor? number with `set_selection`: where the cursor goes, `head` when unset
 ---@field start? number
 ---@field end? number
 ---@field from? number
@@ -673,6 +687,9 @@
 ---@field head? number
 ---@field selection? MoteEditorSelection
 
+---`menu = "dismiss"` also keeps this response's edits from reopening the menu.
+---A group opened with `undo_group = "begin"` stays open while the editor defers
+---keys, until it returns `"end"` or the draft is undone, redone or replaced.
 ---@class MoteEditorResponse
 ---@field handled? boolean
 ---@field defer? boolean
@@ -690,6 +707,7 @@
 ---@field end_group? boolean
 ---@field group_undo? boolean
 ---@field undo_group? MoteUndoGroupDirective
+---@field presentation? MoteEditorPresentation
 
 ---@alias MoteEditorResult MoteEditorResponse|string|boolean|nil
 ---@alias MoteEditorHandler fun(ctx: MoteEditorContext): MoteEditorResult
@@ -1036,6 +1054,14 @@ mote.json = {}
 
 ---@class MoteTokensApi
 mote.tokens = {}
+
+mote.text = {}
+
+---Split text into what a reader sees as characters, such as an emoji with its
+---skin tone or a letter with its accent.
+---@param text string
+---@return string[]
+function mote.text.graphemes(text) end
 
 ---@class MoteExtensionsApi
 mote.extensions = {}

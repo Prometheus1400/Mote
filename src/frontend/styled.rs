@@ -105,6 +105,8 @@ pub struct Attributes {
     pub dim: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Swap foreground and background. Rust uses it for the block cursor.
+    pub reverse: bool,
 }
 
 impl Attributes {
@@ -113,6 +115,7 @@ impl Attributes {
         dim: false,
         italic: false,
         underline: false,
+        reverse: false,
     };
 
     pub const fn bold() -> Attributes {
@@ -143,6 +146,13 @@ impl Attributes {
         }
     }
 
+    pub const fn reverse() -> Attributes {
+        Attributes {
+            reverse: true,
+            ..Attributes::NONE
+        }
+    }
+
     pub const fn with_bold(mut self, value: bool) -> Attributes {
         self.bold = value;
         self
@@ -169,6 +179,7 @@ impl Attributes {
             dim: self.dim || other.dim,
             italic: self.italic || other.italic,
             underline: self.underline || other.underline,
+            reverse: self.reverse || other.reverse,
         }
     }
 }

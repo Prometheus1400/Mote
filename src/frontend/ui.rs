@@ -976,6 +976,7 @@ impl UiBridge {
         self.work_started = None;
         self.last_work_active = false;
         self.dirty = true;
+        core.composer_mut().reset_editor();
         core.on_ui_host_changed();
         if self.host.is_none() {
             core.set_above_composer_rows(Vec::new());
@@ -1480,17 +1481,24 @@ impl UiBridge {
         }
         core.reset_cursor_blink();
         let draft_before = core.composer().draft().to_string();
+        let context = RouteContext {
+            turn_active: core.active_turn().is_some(),
+            ..RouteContext::composer()
+        };
         let outcome = core
             .composer_mut()
-            .route_key(&loaded, &stroke, &RouteContext::composer())
+            .route_key(&loaded, &stroke, &context)
             .await;
         match outcome {
-            RouteOutcome::EditorHandled | RouteOutcome::DefaultEdited => {
+            // The editor dismissed the menu along with its edit, so the new
+            // text must not bring it back.
+            RouteOutcome::EditorHandled {
+                menu_dismissed: true,
+            } => Some(vec![core.render_live()]),
+            RouteOutcome::EditorHandled { .. } | RouteOutcome::DefaultEdited => {
                 // Refresh suggestions only when the text actually
-                // changed: an editor-handled Escape (leave insert
-                // mode, dismiss the menu) must not reopen the menu
-                // it just closed by re-running contributors on an
-                // unchanged draft.
+                // changed: a key that only moves the cursor must not
+                // reopen a closed menu.
                 if core.composer().draft() != draft_before {
                     self.refresh_suggestions(core, &loaded).await;
                 }
