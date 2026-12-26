@@ -1220,14 +1220,14 @@ function mote.store.io.create_exclusive(path) end
 ---@return string
 function mote.store.io.read_at(handle, offset, len) end
 
+-- Appends `bytes` only if the file is exactly `expected_len` bytes long,
+-- then flushes it durably. Returns the confirmed length, or nil without
+-- writing when the length differs (another writer moved the file).
 ---@param handle number
+---@param expected_len number
 ---@param bytes string
----@return true
-function mote.store.io.append(handle, bytes) end
-
----@param handle number
----@return number
-function mote.store.io.sync(handle) end
+---@return number?
+function mote.store.io.append(handle, expected_len, bytes) end
 
 ---@param handle number
 ---@return number

@@ -155,7 +155,7 @@ pub async fn latest_session(&self, directory: &Path) -> ResultOf<Option<SessionD
 
 | Question | Recommendation |
 | --- | --- |
-| Two processes may open the same session. The store checks order against memory, so the second writer probably fails its save and exits. Not tested. `--continue` makes this easier to hit. | Take an advisory lock per session and report "open in another Mote". Do this in order A, or drop `--continue` until it exists. |
+| Two processes may open the same session. A JSONL save checks the file length under an exclusive lock, so one save wins, the other fails with "changed on disk" and writes nothing, and the session reopens with the winner's records. Tested in-process and across two processes. On a filesystem with no lock support (some NFS, SMB and FUSE mounts) the save runs unlocked, so two writers are not fully protected there. Both may still open it, and `--continue` makes this easier to hit. | Decide whether a second open should be refused ("open in another Mote"). Until then the save-time check is the only guard. |
 | Sessions live in `.mote/store` under the directory where Mote starts, so a subdirectory has its own list. | Leave the location alone here. Show the store path in `/session`. |
 | Generated titles need a model request. | Do not add them. The first prompt is a good label and costs nothing. |
 | Should `mote` alone continue the last session? | No. Fresh start stays the default. |

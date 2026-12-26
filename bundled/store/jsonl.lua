@@ -2,8 +2,9 @@
 --
 -- All layout/index/fork policy lives here; Rust supplies only rooted byte
 -- primitives via mote.store.io.{list,open,create_exclusive,read_at,append,
--- sync}. A position is confirmed only after sync() reports the expected
--- contiguous byte length.
+-- len}. append() takes the byte length this policy expects and writes only
+-- if the file still has it, under an exclusive lock. A position is
+-- confirmed only after append() reports the expected contiguous length.
 --
 -- File layout, one file per session ("<id>.jsonl"):
 --   line 1: header {"mote_header":1,"id":...,"directory":...,
@@ -330,17 +331,24 @@ local function ensure_session(id)
 	return sess
 end
 
+-- Write `bytes` after the length this policy expects. Rust checks that
+-- length, writes and confirms under one lock; nil means another writer
+-- moved the file and nothing was written.
 ---@param sess BundledJsonlSession
 ---@param bytes string
 ---@return number
 local function write_all(sess, bytes)
-	mote.store.io.append(sess.handle, bytes)
 	local expected = sess.file_len + #bytes
-	local synced = mote.store.io.sync(sess.handle)
-	if synced ~= expected then
+	local confirmed = mote.store.io.append(sess.handle, sess.file_len, bytes)
+	if confirmed == nil then
+		sess.broken = true
+		fail("session " .. tostring(sess.id)
+			.. " changed on disk since it was opened; restart Mote and resume it")
+	end
+	if confirmed ~= expected then
 		sess.broken = true
 		fail("short durable write for " .. tostring(sess.id)
-			.. ": expected " .. expected .. " bytes, confirmed " .. tostring(synced))
+			.. ": expected " .. expected .. " bytes, confirmed " .. tostring(confirmed))
 	end
 	sess.file_len = expected
 	return expected
@@ -615,14 +623,6 @@ local function append_record(record)
 	local encoded_ok, encoded = pcall(mote.store.encode_record, record)
 	if not encoded_ok then
 		fail("cannot encode record: " .. tostring(encoded))
-	end
-	-- A second Mote on this session, or an earlier partial write, moved the
-	-- end of the file. Writing here would store a position twice and leave
-	-- the session impossible to open.
-	if mote.store.io.len(sess.handle) ~= sess.file_len then
-		sess.broken = true
-		fail("session " .. tostring(sess.id)
-			.. " changed on disk since it was opened; restart Mote and resume it")
 	end
 	local line = encoded .. "\n"
 	local record_offset = sess.file_len + #prefix
