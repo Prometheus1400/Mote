@@ -52,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
@@ -585,6 +586,48 @@ impl Loaded {
             .find(|ranker| ranker.owner == owner)
     }
 
+    /// Take the notices queued by `mote.ui.notify` since the last call.
+    pub fn take_notices(&self) -> Vec<PendingNotice> {
+        std::mem::take(&mut *self.shared.notices.lock().unwrap())
+    }
+
+    /// Take the `mote.ui.after` requests made since the last call.
+    pub fn take_after_requests(&self) -> Vec<AfterRequest> {
+        std::mem::take(&mut self.shared.after_timers.lock().unwrap().requests)
+    }
+
+    /// Run the `mote.ui.after` callback of `request` now. A callback that was
+    /// replaced or has already run does nothing. One from before a reload or
+    /// shutdown is [`Fault::Cancelled`]. It gets the same session services as
+    /// an action (for example `mote.effort`).
+    pub async fn run_after(&self, request: &AfterRequest) -> ResultOf<()> {
+        if self.host.generation() != request.generation {
+            return Err(Fault::Cancelled);
+        }
+        let factory = self.shared.action_services.lock().unwrap().clone();
+        let services = factory.map(|factory| factory());
+        self.invoke_with(
+            &request.owner,
+            &request.key,
+            CallbackKind::Timer,
+            vec![json!(request.id)],
+            services,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Refresh a view now, from the frontend's delay timers.
+    pub fn request_refresh_now(&self, owner: &str, view_id: &str) {
+        self.shared
+            .queue_refresh(owner, view_id, self.host.generation());
+    }
+
+    /// Take the delayed refresh requests queued since the last call.
+    pub fn take_refresh_timers(&self) -> Vec<RefreshTimer> {
+        std::mem::take(&mut *self.shared.refresh_timers.lock().unwrap())
+    }
+
     /// Drain coalesced refresh requests for the current generation.
     /// Requests stamped with an older generation are discarded:
     /// generation isolation means a pre-reload request never renders
@@ -877,7 +920,8 @@ struct PendingRegs {
     autocomplete_contributors: Vec<(String, Value)>,
     autocomplete_filters: Vec<Value>,
     autocomplete_rankers: Vec<Value>,
-    refreshes: Vec<(String, Generation)>,
+    /// View ID, generation and delay in milliseconds (0 is immediate).
+    refreshes: Vec<(String, Generation, u64)>,
     themes: Vec<(String, JsonValue)>,
     ui: Vec<PendingUi>,
     selected_theme: Option<String>,
@@ -885,7 +929,7 @@ struct PendingRegs {
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 9] = [
+const UI_SURFACES: [&str; 10] = [
     "composer",
     "messages",
     "tools",
@@ -895,7 +939,69 @@ const UI_SURFACES: [&str; 9] = [
     "picker",
     "markdown",
     "transcript",
+    "notice",
 ];
+
+/// Reserved refresh target that re-renders the footer (`status` surface).
+/// It cannot be a view ID: view IDs never contain `<` or `>`.
+pub const STATUS_REFRESH_TARGET: &str = "<status>";
+
+/// `mote.ui.notify` allows this many notices per owner in each window.
+pub const NOTIFY_LIMIT: u32 = 8;
+/// Length of the `mote.ui.notify` rate window.
+pub const NOTIFY_WINDOW: Duration = Duration::from_secs(5);
+
+/// A notice from `mote.ui.notify`, waiting for the frontend. `owner` is
+/// `None` for the rate-limit warning, which Mote itself posts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingNotice {
+    pub owner: Option<String>,
+    pub text: String,
+    pub level: String,
+    pub persist: bool,
+}
+
+/// A delayed `mote.ui.request_refresh`. The frontend keeps the timer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshTimer {
+    pub owner: String,
+    pub view_id: String,
+    pub delay_ms: u64,
+}
+
+/// Pending `mote.ui.after` callbacks one owner may hold.
+pub const AFTER_LIMIT: usize = 32;
+/// Longest delay of `mote.ui.after` and `mote.ui.request_refresh`: one day.
+pub const DELAY_MAX_MS: u64 = 24 * 60 * 60 * 1_000;
+
+/// A `mote.ui.after` request. The frontend keeps the clock; the host keeps
+/// the callback until it runs or is replaced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AfterRequest {
+    pub owner: String,
+    pub key: String,
+    pub delay_ms: u64,
+    /// This registration, so a replaced one never runs the newer callback.
+    pub id: u64,
+    /// Host generation it was made in; a reload or shutdown retires it.
+    pub generation: Generation,
+}
+
+/// The pending `mote.ui.after` callbacks of one host.
+#[derive(Default)]
+struct AfterTimers {
+    /// Requests the frontend has not taken yet.
+    requests: Vec<AfterRequest>,
+    /// Callback and registration id by (owner, key).
+    callbacks: BTreeMap<(String, String), (u64, Value)>,
+}
+
+#[derive(Debug)]
+struct NotifyWindow {
+    start: Instant,
+    count: u32,
+    dropped: bool,
+}
 
 const UI_HELPER_MAX_WIDTH: usize = u16::MAX as usize;
 const UI_HELPER_MAX_TAB_WIDTH: usize = 32;
@@ -1241,6 +1347,13 @@ struct Shared {
     autocomplete_filters: Mutex<Vec<AutocompleteFilterRef>>,
     autocomplete_rankers: Mutex<Vec<AutocompleteRankerRef>>,
     refresh_queue: Mutex<Vec<RefreshRequest>>,
+    /// Delayed refresh requests for the frontend to schedule.
+    refresh_timers: Mutex<Vec<RefreshTimer>>,
+    after_timers: Mutex<AfterTimers>,
+    /// Notices from `mote.ui.notify`, drained by the frontend.
+    notices: Mutex<Vec<PendingNotice>>,
+    /// Rate windows of `mote.ui.notify`, per owner.
+    notify_windows: Mutex<HashMap<String, NotifyWindow>>,
     /// Signalled on every effective [`Shared::queue_refresh`] push.
     /// Waiters register interest *before* checking the queue
     /// (`Notified::enable`), so a push racing the check is never
@@ -1289,6 +1402,10 @@ impl Shared {
             autocomplete_filters: Mutex::new(Vec::new()),
             autocomplete_rankers: Mutex::new(Vec::new()),
             refresh_queue: Mutex::new(Vec::new()),
+            refresh_timers: Mutex::new(Vec::new()),
+            after_timers: Mutex::new(AfterTimers::default()),
+            notices: Mutex::new(Vec::new()),
+            notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
             view_revisions: Mutex::new(BTreeMap::new()),
             ui_revision: AtomicU64::new(0),
@@ -1511,8 +1628,16 @@ impl Shared {
                 export,
             });
         }
-        for (view_id, generation) in pending.refreshes {
-            self.queue_refresh(owner, &view_id, generation);
+        for (view_id, generation, delay_ms) in pending.refreshes {
+            if delay_ms > 0 {
+                self.refresh_timers.lock().unwrap().push(RefreshTimer {
+                    owner: owner.to_string(),
+                    view_id,
+                    delay_ms,
+                });
+            } else {
+                self.queue_refresh(owner, &view_id, generation);
+            }
         }
         for (name, definition) in pending.themes {
             let mut themes = self.themes.lock().unwrap();
@@ -2074,10 +2199,122 @@ impl PluginCtx {
         }
     }
 
-    fn request_refresh(&self, view_id: String, generation: Generation) {
+    /// Queue a notice from `mote.ui.notify`. Rate-limited per owner: after
+    /// [`NOTIFY_LIMIT`] notices in one [`NOTIFY_WINDOW`] the rest are dropped,
+    /// and one warning says so.
+    fn notify(&self, text: String, level: String, persist: bool) {
+        let now = Instant::now();
+        let mut windows = self.shared.notify_windows.lock().unwrap();
+        let window = windows.entry(self.owner.clone()).or_insert(NotifyWindow {
+            start: now,
+            count: 0,
+            dropped: false,
+        });
+        if now.duration_since(window.start) >= NOTIFY_WINDOW {
+            *window = NotifyWindow {
+                start: now,
+                count: 0,
+                dropped: false,
+            };
+        }
+        let mut queue = self.shared.notices.lock().unwrap();
+        if window.count < NOTIFY_LIMIT {
+            window.count += 1;
+            queue.push(PendingNotice {
+                owner: Some(self.owner.clone()),
+                text,
+                level,
+                persist,
+            });
+        } else if !window.dropped {
+            window.dropped = true;
+            queue.push(PendingNotice {
+                owner: None,
+                text: format!(
+                    "{} sent more than {NOTIFY_LIMIT} notices in {} s; further notices are dropped for now",
+                    self.owner,
+                    NOTIFY_WINDOW.as_secs()
+                ),
+                level: "warning".to_string(),
+                persist: false,
+            });
+        }
+    }
+
+    /// Schedule `callback` to run after `delay_ms` (see `mote.ui.after`).
+    /// A later call with the same key replaces both the callback and the
+    /// pending time. An owner holds at most [`AFTER_LIMIT`] pending.
+    fn after(
+        &self,
+        key: String,
+        delay_ms: u64,
+        generation: Generation,
+        callback: Value,
+    ) -> Result<(), String> {
+        let id = self.shared.next_id();
+        let mut timers = self.shared.after_timers.lock().unwrap();
+        let slot = (self.owner.clone(), key.clone());
+        if !timers.callbacks.contains_key(&slot)
+            && timers
+                .callbacks
+                .keys()
+                .filter(|(owner, _)| *owner == self.owner)
+                .count()
+                >= AFTER_LIMIT
+        {
+            return Err(format!(
+                "mote.ui.after: {AFTER_LIMIT} callbacks are already pending"
+            ));
+        }
+        timers.callbacks.insert(slot, (id, callback));
+        timers
+            .requests
+            .retain(|request| request.owner != self.owner || request.key != key);
+        timers.requests.push(AfterRequest {
+            owner: self.owner.clone(),
+            key,
+            delay_ms,
+            id,
+            generation,
+        });
+        Ok(())
+    }
+
+    /// The host generation a callback running on `lua` belongs to.
+    fn generation_for(&self, lua: &Lua) -> Generation {
+        self.shared
+            .services_for(lua)
+            .map(|services| services.generation)
+            .or_else(|| {
+                self.shared
+                    .handle
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+                    .map(|handle| handle.generation())
+            })
+            .unwrap_or(1)
+    }
+
+    /// Queue a refresh. A delay goes to the frontend as a timer. Setup-time
+    /// requests have no frontend yet, so they refresh immediately.
+    fn request_refresh(&self, view_id: String, generation: Generation, delay_ms: u64) {
         let mut pending = self.pending.lock().unwrap();
+        if delay_ms > 0 && pending.is_none() {
+            self.shared
+                .refresh_timers
+                .lock()
+                .unwrap()
+                .push(RefreshTimer {
+                    owner: self.owner.clone(),
+                    view_id,
+                    delay_ms,
+                });
+            return;
+        }
         match &mut *pending {
-            Some(pending) => pending.refreshes.push((view_id, generation)),
+            Some(pending) => pending.refreshes.push((view_id, generation, delay_ms)),
             None => {
                 drop(pending);
                 self.shared.queue_refresh(&self.owner, &view_id, generation);
@@ -3569,25 +3806,97 @@ end"#,
     {
         let c = ctx.clone();
         ui.raw_set(
+            "notify",
+            lua.create_function(move |_lua, (text, options): (Value, Option<mlua::Table>)| {
+                let Value::String(text) = text else {
+                    return Err(runtime_err("mote.ui.notify: text must be a string"));
+                };
+                let text = text.to_str().map_err(|error| runtime_err(format!("mote.ui.notify: {error}")))?.to_string();
+                if text.trim().is_empty() {
+                    return Err(runtime_err("mote.ui.notify: text must not be empty"));
+                }
+                let mut level = "info".to_string();
+                let mut persist = false;
+                if let Some(options) = options {
+                    match options.get::<Value>("level")? {
+                        Value::Nil => {}
+                        Value::String(value) => {
+                            level = value.to_str()?.to_string();
+                            if !matches!(level.as_str(), "info" | "warning" | "error") {
+                                return Err(runtime_err(
+                                    "mote.ui.notify: level must be \"info\", \"warning\" or \"error\"",
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(runtime_err(
+                                "mote.ui.notify: level must be a string",
+                            ));
+                        }
+                    }
+                    match options.get::<Value>("persist")? {
+                        Value::Nil => {}
+                        Value::Boolean(value) => persist = value,
+                        _ => {
+                            return Err(runtime_err(
+                                "mote.ui.notify: persist must be true or false",
+                            ));
+                        }
+                    }
+                }
+                c.notify(text, level, persist);
+                Ok(())
+            })?,
+        )?;
+        let c = ctx.clone();
+        ui.raw_set(
+            "after",
+            lua.create_function(move |lua: &Lua, (key, delay, callback): (Value, Value, Value)| {
+                let Value::String(key) = key else {
+                    return Err(runtime_err("mote.ui.after: key must be a string"));
+                };
+                let key = key.to_str()?.to_string();
+                if key.trim().is_empty() {
+                    return Err(runtime_err("mote.ui.after: key must not be empty"));
+                }
+                let delay_ms = match delay {
+                    Value::Integer(ms) if ms >= 0 => Some(ms as u64),
+                    Value::Number(ms) if ms.is_finite() && ms >= 0.0 => Some(ms.round() as u64),
+                    _ => None,
+                }
+                .filter(|ms| *ms <= DELAY_MAX_MS)
+                .ok_or_else(|| {
+                    runtime_err(format!(
+                        "mote.ui.after: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
+                    ))
+                })?;
+                let Value::Function(callback) = callback else {
+                    return Err(runtime_err("mote.ui.after: callback must be a function"));
+                };
+                let generation = c.generation_for(lua);
+                c.after(key, delay_ms, generation, Value::Function(callback))
+                    .map_err(runtime_err)
+            })?,
+        )?;
+        let c = ctx.clone();
+        ui.raw_set(
             "request_refresh",
-            lua.create_async_function(move |lua: Lua, view_id: String| {
+            lua.create_async_function(move |lua: Lua, (view_id, delay): (String, Option<f64>)| {
                 let c = c.clone();
                 async move {
-                    let generation = c
-                        .shared
-                        .services_for(&lua)
-                        .map(|services| services.generation)
-                        .or_else(|| {
-                            c.shared
-                                .handle
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .and_then(Weak::upgrade)
-                                .map(|handle| handle.generation())
-                        })
-                        .unwrap_or(1);
-                    c.request_refresh(view_id, generation);
+                    let delay_ms = match delay {
+                        None => 0,
+                        Some(ms) if ms.is_finite() && ms >= 0.0 && ms <= DELAY_MAX_MS as f64 => {
+                            ms.round() as u64
+                        }
+                        Some(_) => {
+                            return Err(runtime_err(format!(
+                                "mote.ui.request_refresh: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
+                            )));
+                        }
+                    };
+                    let generation = c.generation_for(&lua);
+                    c.request_refresh(view_id, generation, delay_ms);
                     Ok(())
                 }
             })?,
@@ -4819,13 +5128,23 @@ impl VmOwner for LuaHostOwner {
         if req.generation != self.generation {
             return Box::pin(async move { Err(Fault::Cancelled) });
         }
-        let stored = self
-            .shared
-            .functions
-            .lock()
-            .unwrap()
-            .get(&((req.owner.clone()), (req.export.clone())))
-            .cloned();
+        let stored = if req.kind == CallbackKind::Timer {
+            // Taken as it starts, so the callback may arm the same key again.
+            let id = req.args.first().and_then(JsonValue::as_u64);
+            let mut timers = self.shared.after_timers.lock().unwrap();
+            let slot = (owner.clone(), export.clone());
+            if timers.callbacks.get(&slot).map(|(id, _)| *id) != id {
+                return Box::pin(async { Ok(JsonValue::Null) });
+            }
+            timers.callbacks.remove(&slot).map(|(_, callback)| callback)
+        } else {
+            self.shared
+                .functions
+                .lock()
+                .unwrap()
+                .get(&(owner.clone(), export.clone()))
+                .cloned()
+        };
         let lua = self.lua.clone();
         let shared = self.shared.clone();
         let kind = req.kind.clone();
@@ -4840,7 +5159,12 @@ impl VmOwner for LuaHostOwner {
                 return lua_to_json(&stored).map_err(|err| Fault::extension(owner, err));
             };
             let mut args = Vec::new();
-            for arg in &req.args {
+            let passed = if kind == CallbackKind::Timer {
+                &[][..]
+            } else {
+                &req.args[..]
+            };
+            for arg in passed {
                 args.push(
                     json_to_lua(&lua, arg)
                         .map_err(|err| Fault::extension(owner.clone(), err.to_string()))?,
@@ -9093,6 +9417,131 @@ return {
             }
             other => panic!("expected extension entries, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn notify_validates_and_rate_limits_per_owner() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "chatty",
+                r#"return { setup = function()
+                    local bad_level = pcall(mote.ui.notify, "dropped", { level = "loud" })
+                    local bad_text = pcall(mote.ui.notify, "")
+                    mote.ui.notify("kept", { level = "warning" })
+                    for i = 1, 10 do mote.ui.notify("n" .. i) end
+                    assert(not bad_level and not bad_text)
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let notices = loaded.take_notices();
+        let texts: Vec<&str> = notices.iter().map(|n| n.text.as_str()).collect();
+        assert!(!texts.contains(&"dropped"), "{texts:?}");
+        let kept = notices.iter().find(|n| n.text == "kept").unwrap();
+        assert_eq!(kept.level, "warning");
+        assert_eq!(kept.owner.as_deref(), Some("chatty"));
+        assert!(!kept.persist);
+        // The window keeps 8 notices per owner (kept plus n1..n7). The rest
+        // are dropped, and Mote posts one warning for the owner.
+        let owned: Vec<&str> = notices
+            .iter()
+            .filter(|n| n.owner.as_deref() == Some("chatty"))
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(owned.len(), 8, "{owned:?}");
+        assert!(!owned.contains(&"n10"));
+        let warning = notices
+            .iter()
+            .find(|n| n.owner.is_none())
+            .expect("one Mote warning for the dropped notices");
+        assert_eq!(warning.level, "warning");
+        assert!(warning.text.contains("chatty"), "{}", warning.text);
+        assert_eq!(
+            notices.iter().filter(|n| n.owner.is_none()).count(),
+            1,
+            "one warning per window"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_refresh_delay_is_validated_and_queued_as_a_timer() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "timer",
+                r#"return { setup = function()
+                    mote.ui.request_refresh("<status>", 250)
+                    assert(not pcall(mote.ui.request_refresh, "<status>", -1))
+                end }"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let timers = loaded.take_refresh_timers();
+        assert_eq!(timers.len(), 1, "{timers:?}");
+        assert_eq!(timers[0].owner, "timer");
+        assert_eq!(timers[0].view_id, "<status>");
+        assert_eq!(timers[0].delay_ms, 250);
+    }
+
+    /// `mote.ui.after` callbacks belong to their owner: the same key
+    /// replaces, each owner is limited, nothing shows up as an action or an
+    /// export, and a retired generation never runs.
+    #[tokio::test]
+    async fn after_callbacks_replace_by_key_are_limited_and_stay_private() {
+        let source = r#"return { setup = function()
+            mote.ui.after("same", 10, function() mote.ui.notify("old") end)
+            mote.ui.after("same", 20, function() mote.ui.notify("new") end)
+            mote.ui.after("broken", 0, function() error("boom") end)
+            for i = 1, 30 do mote.ui.after("k" .. i, 1, function() end) end
+            local over = pcall(mote.ui.after, "one too many", 1, function() end)
+            local replaced = pcall(mote.ui.after, "k1", 1, function() end)
+            assert(not over and replaced, "the limit counts keys")
+            assert(not pcall(mote.ui.after, "far", 1e30, function() end))
+            assert(not pcall(mote.ui.request_refresh, "<status>", 1e30))
+        end }"#;
+        let other = r#"return { setup = function()
+            mote.ui.after("same", 1, function() mote.ui.notify("other owner") end)
+        end }"#;
+        let loaded = load(None, bundled(&[("timed", source), ("other", other)]))
+            .await
+            .unwrap();
+        assert!(loaded.action_registrations().is_empty());
+        let requests = loaded.take_after_requests();
+        let mine: Vec<&AfterRequest> = requests.iter().filter(|r| r.owner == "timed").collect();
+        assert_eq!(mine.len(), AFTER_LIMIT, "{mine:?}");
+        let same: Vec<&&AfterRequest> = mine.iter().filter(|r| r.key == "same").collect();
+        assert_eq!(same.len(), 1, "one pending per key");
+        assert_eq!(same[0].delay_ms, 20, "the later time");
+
+        // A request for the replaced registration does nothing.
+        let stale = AfterRequest {
+            id: same[0].id - 1,
+            ..(*same[0]).clone()
+        };
+        loaded.run_after(&stale).await.unwrap();
+        assert!(loaded.take_notices().is_empty());
+        for request in requests.iter().filter(|r| r.key == "same") {
+            loaded.run_after(request).await.unwrap();
+        }
+        let texts: Vec<String> = loaded.take_notices().into_iter().map(|n| n.text).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(texts.contains(&"new".to_string()), "{texts:?}");
+        assert!(texts.contains(&"other owner".to_string()), "{texts:?}");
+        // It ran once; running it again does nothing.
+        loaded.run_after(same[0]).await.unwrap();
+        assert!(loaded.take_notices().is_empty());
+
+        let broken = mine.iter().find(|r| r.key == "broken").unwrap();
+        let fault = loaded.run_after(broken).await.unwrap_err();
+        assert!(format!("{fault:?}").contains("boom"), "{fault:?}");
+
+        // A reload or shutdown retires the generation.
+        let pending = mine.iter().find(|r| r.key == "k2").unwrap();
+        loaded.host.bump_generation();
+        assert_eq!(loaded.run_after(pending).await, Err(Fault::Cancelled));
     }
 
     // ---- Phase 6A: views, actions, editor, autocomplete ----

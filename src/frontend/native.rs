@@ -26,7 +26,6 @@ const GLYPH_WAITING: &str = "·";
 const GLYPH_DONE: &str = "•";
 const GLYPH_FAILED: &str = "×";
 /// Frames of the activity mote, cycled by the caller's frame counter.
-const ACTIVITY_FRAMES: [&str; 3] = ["·", "•", "∙"];
 /// Elapsed time is shown from one second on.
 const ELAPSED_THRESHOLD_MS: u64 = 1_000;
 /// Body rows are indented under the label when there is room for it.
@@ -88,29 +87,6 @@ pub fn render_tool_group_with_gap(
         out.extend(block.rows);
     }
     out
-}
-
-/// One activity row above the composer: the mote, the phase, elapsed
-/// seconds and the interrupt hint.
-pub fn activity_line(
-    label: &str,
-    frame: usize,
-    elapsed_ms: u64,
-    width: usize,
-    gutter: usize,
-) -> StyledLine {
-    let glyph = ACTIVITY_FRAMES[frame % ACTIVITY_FRAMES.len()];
-    let line = StyledLine::new(vec![
-        Span::new(" ".repeat(gutter), Token::default()),
-        Span::new(glyph, Token::new(tokens::ACCENT)),
-        Span::new(" ", Token::default()),
-        Span::new(clean_line(label), Token::new(tokens::TEXT_SECONDARY)),
-        Span::new(
-            format!(" · {}s · esc to interrupt", elapsed_ms / 1_000),
-            Token::new(tokens::TEXT_MUTED),
-        ),
-    ]);
-    clip(line, width)
 }
 
 /// Queued messages, one muted row each: ` ↳ 1. text`.
@@ -978,12 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_and_queue_rows() {
-        let activity = activity_line("running cargo test", 0, 3_200, 100, 1);
-        assert_eq!(
-            activity.plain_text(),
-            " · running cargo test · 3s · esc to interrupt"
-        );
+    fn queue_rows() {
         let queued = queue_lines(&["first".to_string()], 100, 1);
         assert_eq!(plain(&queued), vec![" ↳ 1. first".to_string()]);
     }

@@ -332,7 +332,7 @@ impl MaskedPrompt {
 
     pub fn rendered(&self) -> String {
         format!(
-            "{}: {}▌",
+            "{}: {}▏",
             self.prompt,
             "•".repeat(self.value.0.chars().count())
         )
@@ -413,7 +413,7 @@ impl Default for PickerPresentation {
         PickerPresentation {
             title: "Select model".to_string(),
             query_prefix: "models> ".to_string(),
-            query_cursor: "▌".to_string(),
+            query_cursor: "▏".to_string(),
             hint: "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close".to_string(),
             empty_configured: "no models configured — use /login to connect a provider".to_string(),
             empty_filtered: "no models match this filter".to_string(),
@@ -664,7 +664,7 @@ impl ModelPicker {
             &super::styled::sanitize_text(&presentation.query_prefix),
             width.saturating_sub(1),
         );
-        let cursor = "▌";
+        let cursor = "▏";
         let query_budget = width
             .saturating_sub(super::styled::display_width(&query_prefix))
             .saturating_sub(super::styled::display_width(cursor));
@@ -942,7 +942,7 @@ pub fn masked_prompt_frame(
     height: usize,
 ) -> MaskedPromptFrame {
     let width = width.max(1);
-    let cursor = "▌";
+    let cursor = "▏";
     let raw_prefix = format!("{}: ", super::styled::sanitize_text(prompt.prompt()));
     let prefix = super::composer::truncate_width(&raw_prefix, width.saturating_sub(1));
     let prefix_width = super::styled::display_width(&prefix);

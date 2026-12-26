@@ -61,7 +61,7 @@ return {
         local status_config = merge_table({ layout = "split" }, opts.status)
         local picker_options = type(opts.picker) == "table" and opts.picker or {}
         local startup_options = type(opts.startup) == "table" and opts.startup or {}
-        status.setup(nil, mote)
+        status.activity(mote)
         local tool_renderer, helper_exports = make_tools(mote, opts)
         local startup_renderer = make_startup(mote, helper_exports)
         if startup_options.enabled ~= false then

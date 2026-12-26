@@ -449,9 +449,10 @@ fn all_scenarios() -> Vec<Scenario> {
         ],
         inputs: vec![InputEvent::Tick],
         kind: FrameKind::Live,
-        expected: &["interrupted", "Write a message…"],
+        // The interrupt is a committed notice; the trace check below sees it.
+        expected: &["Write a message…"],
         absent: &["partial output"],
-        expected_tokens: &[tokens::TEXT_SECONDARY],
+        expected_tokens: &[],
     });
 
     scenarios
@@ -1107,7 +1108,7 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
             }
             if scenario.name == "interruption" {
                 assert!(
-                    all_text.contains("[interrupted]") || frame_text.contains("interrupted"),
+                    all_text.contains("interrupted"),
                     "interrupted state is visible in trace: {all_text:?}"
                 );
             }

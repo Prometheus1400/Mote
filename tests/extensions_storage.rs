@@ -1992,3 +1992,958 @@ async fn warm_turn_reads_less_from_store_than_cold_turn() {
     model.check_exhausted();
     within(hl.shutdown()).await;
 }
+
+// ---- persist = true notices -------------------------------------------------
+
+/// A plugin whose Ctrl+N action posts a notice that is saved with the session.
+const NOTE_PLUGIN: &str = r#"return { setup = function()
+    mote.register_action("note", function()
+        mote.ui.notify("saved note", { persist = true })
+    end)
+    mote.register_action("flash", function()
+        mote.ui.notify("footer note")
+    end)
+end }"#;
+
+/// Start the terminal loop on `headless` with an injected clock. Returns the
+/// trace, the input and the task. Stop it with [`stop_loop`].
+async fn start_loop(
+    headless: &Arc<PersistentHeadless>,
+    clock: Arc<mote::terminal::ManualClock>,
+) -> (
+    Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    mote::terminal::SharedQueueInput,
+    tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
+) {
+    use mote::terminal::{
+        CaptureSink, Clock, LoopConfig, SharedQueueInput, run_terminal_with_theme,
+    };
+    let clock: Arc<dyn Clock> = clock;
+    let sink = CaptureSink::new(clock.clone());
+    let trace = sink.trace_handle();
+    let input = SharedQueueInput::new();
+    let handle = tokio::spawn(run_terminal_with_theme(
+        Arc::clone(headless),
+        input.clone(),
+        sink,
+        clock,
+        LoopConfig {
+            width: 80,
+            height: 24,
+            tick_interval: Duration::from_millis(1),
+        },
+        None,
+        mote::terminal::frontend::theme::ColorCapability::TrueColor,
+    ));
+    (trace, input, handle)
+}
+
+/// Run the named action the way a keystroke would: invoke it on the host,
+/// then send one input so the loop draws a frame and drains its notices.
+async fn post_from_host(
+    headless: &PersistentHeadless,
+    input: &mote::terminal::SharedQueueInput,
+    action: &str,
+) {
+    let host = headless.ui_host().expect("extension host is loaded");
+    let registration = host
+        .action_registrations()
+        .into_iter()
+        .find(|reg| reg.action_name == action)
+        .unwrap_or_else(|| panic!("action {action} registered"));
+    within(host.invoke_action(&registration.owner, action, Vec::new(), None))
+        .await
+        .unwrap();
+    input.push(mote::terminal::InputEvent::Char('x'));
+}
+
+/// Wait until the live frame or the transcript satisfies `check`.
+async fn wait_trace(
+    trace: &Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    what: &str,
+    check: impl Fn(&[mote::terminal::TraceEntry]) -> bool,
+) {
+    let found = tokio::time::timeout(DEADLOCK, async {
+        loop {
+            if check(&trace.lock().unwrap()) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if found.is_err() {
+        panic!(
+            "timed out waiting for {what}: live {:?}",
+            live_text(&trace.lock().unwrap())
+        );
+    }
+}
+
+/// Stop a loop started by [`start_loop`] and return its committed rows.
+async fn stop_loop(
+    trace: &Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    input: &mote::terminal::SharedQueueInput,
+    handle: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
+) -> Vec<String> {
+    use mote::terminal::{InputEvent, WriteKind};
+    within(async {
+        while !handle.is_finished() {
+            input.push(InputEvent::InterruptKey);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    handle.await.expect("terminal task panicked").unwrap();
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.kind == WriteKind::Committed)
+        .flat_map(|entry| entry.lines.iter().cloned())
+        .collect()
+}
+
+fn live_text(trace: &[mote::terminal::TraceEntry]) -> String {
+    use mote::terminal::WriteKind;
+    trace
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live)
+        .map(|entry| entry.lines.join("\n"))
+        .unwrap_or_default()
+}
+
+/// Run the real terminal loop on `headless` until `needle` is committed to
+/// the transcript, press Ctrl+C, and return every committed row.
+async fn loop_until_committed(
+    headless: &Arc<PersistentHeadless>,
+    keys: Vec<mote::terminal::InputEvent>,
+    needle: &str,
+) -> Vec<String> {
+    // Posting from the host's own action queues the notice; the loop drains
+    // it on its first frame.
+    if let Some(host) = headless.ui_host() {
+        for action in host.action_registrations() {
+            if action.action_name == "note" {
+                let _ = within(host.invoke_action(&action.owner, "note", Vec::new(), None)).await;
+            }
+        }
+    }
+    use mote::terminal::{
+        CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
+        run_terminal_with_theme,
+    };
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let sink = CaptureSink::new(clock.clone());
+    let trace = sink.trace_handle();
+    let input = SharedQueueInput::new();
+    let handle = tokio::spawn(run_terminal_with_theme(
+        Arc::clone(headless),
+        input.clone(),
+        sink,
+        clock,
+        LoopConfig {
+            width: 80,
+            height: 24,
+            tick_interval: Duration::from_millis(1),
+        },
+        None,
+        mote::terminal::frontend::theme::ColorCapability::TrueColor,
+    ));
+    // Keys go in once the composer is drawn, so the host has loaded.
+    within(async {
+        while !trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.kind == WriteKind::Live)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    for key in keys {
+        input.push(key);
+    }
+    let found = tokio::time::timeout(DEADLOCK, async {
+        loop {
+            let seen = trace.lock().unwrap().iter().any(|entry| {
+                entry.kind == WriteKind::Committed
+                    && entry.lines.iter().any(|line| line.contains(needle))
+            });
+            if seen {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if found.is_err() {
+        let dump: Vec<String> = trace
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| format!("{:?}{:?}", e.kind, e.lines))
+            .collect();
+        panic!("notice never committed: {dump:#?}");
+    }
+    // Ctrl+C repeats until the loop exits, as in the other loop tests.
+    within(async {
+        while !handle.is_finished() {
+            input.push(InputEvent::InterruptKey);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    handle.await.expect("terminal task panicked").unwrap();
+    let entries = trace.lock().unwrap().clone();
+    entries
+        .iter()
+        .filter(|entry| entry.kind == WriteKind::Committed)
+        .flat_map(|entry| entry.lines.iter().cloned())
+        .collect()
+}
+
+/// A `persist = true` notice is saved as a `mote.notice` record, shown in the
+/// transcript on resume and after a fork (once each), and never sent to the
+/// model. Runs on both bundled store backends.
+#[tokio::test]
+async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() {
+    for backend in ["jsonl", "sqlite"] {
+        let fx = Fixture::new();
+        fx.write("plugins/notes.lua", NOTE_PLUGIN);
+        let init = if backend == "jsonl" {
+            fx.write("plugins/init.lua", r#"return { "./notes.lua" }"#)
+        } else {
+            // Naming store.lua keeps the fixture from adding its own backend.
+            fx.write(
+                "plugins/init.lua",
+                "-- store.lua: explicit backend\nreturn { {name='bundled.store',opts={backend='sqlite'}}, './notes.lua' }",
+            )
+        };
+        let model = QueueModel::new();
+        model.reply("answer-1", vec![]);
+        model.reply("answer-2", vec![]);
+
+        let (first, _r) = fx.headless(
+            model.clone(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(first.create("s1")).await.unwrap();
+        let shown = loop_until_committed(&first, Vec::new(), "saved note").await;
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|row| row.contains("saved note"))
+                .count(),
+            1,
+            "{backend}: shown once when posted"
+        );
+        if backend == "jsonl" {
+            // The save lands in the session file once the loop has run.
+            let records = session_records(&fx.store_root, "s1.jsonl");
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record["entry"]["owner"] == "mote.notice"
+                        && record.to_string().contains("saved note")),
+                "{backend}: saved notice record present: {records:?}"
+            );
+        }
+
+        turn_ok(&first, "after the note").await;
+        for request in model.requests() {
+            assert!(
+                !request_joined(&request).contains("saved note"),
+                "{backend}: the model never sees a saved notice"
+            );
+        }
+
+        // Resume in a new process-equivalent headless: shown once, in place.
+        let (resumed, _r) = fx.headless(
+            model.clone(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(resumed.resume("s1")).await.unwrap();
+        let replayed = loop_until_committed(&resumed, vec![], "saved note").await;
+        assert_eq!(
+            replayed
+                .iter()
+                .filter(|row| row.contains("saved note"))
+                .count(),
+            1,
+            "{backend}: shown once on resume"
+        );
+
+        // Fork keeps the notice in the child session.
+        let (forking, _r) = fx.headless(
+            model.clone(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(forking.resume("s1")).await.unwrap();
+        let through = forking.confirmed_through();
+        within(forking.fork(through, None)).await.unwrap();
+        let forked = loop_until_committed(&forking, vec![], "saved note").await;
+        assert_eq!(
+            forked
+                .iter()
+                .filter(|row| row.contains("saved note"))
+                .count(),
+            1,
+            "{backend}: shown once in the fork"
+        );
+    }
+}
+
+/// The notice-footer example: a notice is kept out of the transcript, shown in
+/// the footer while it is fresh (by the injected clock), and gone after its
+/// time. A saved notice shows in the footer and, like any notice, stays out of
+/// the transcript. A redraw and a resume run the notifier again with
+/// `ctx.replay`, and neither brings an old notice back to the footer.
+#[tokio::test]
+async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
+    use mote::terminal::ManualClock;
+    let fx = Fixture::new();
+    fx.write("plugins/notes.lua", NOTE_PLUGIN);
+    let init = fx.write(
+        "plugins/init.lua",
+        r#"return { "mote.examples.notice-footer", "./notes.lua" }"#,
+    );
+    let model = QueueModel::new();
+    model.reply("an answer to redraw", vec![]);
+    let (headless, _r) = fx.headless(
+        model.clone(),
+        Some(init.clone()),
+        big_limits(),
+        events_log(),
+    );
+    within(headless.create("s1")).await.unwrap();
+    turn_ok(&headless, "hello").await;
+
+    let clock = Arc::new(ManualClock::new());
+    let (trace, input, handle) = start_loop(&headless, clock.clone()).await;
+    wait_trace(&trace, "the history is drawn", |entries| {
+        entries
+            .iter()
+            .any(|entry| entry.lines.iter().any(|line| line.contains("redraw")))
+    })
+    .await;
+    post_from_host(&headless, &input, "flash").await;
+    wait_trace(&trace, "footer shows the flash notice", |entries| {
+        live_text(entries).contains("footer note")
+    })
+    .await;
+    clock.advance(Duration::from_millis(3_000));
+    tokio::task::yield_now().await;
+    assert!(
+        live_text(&trace.lock().unwrap()).contains("footer note"),
+        "still fresh at 3 s"
+    );
+    clock.advance(Duration::from_millis(2_000));
+    wait_trace(&trace, "footer note expires after 4 s", |entries| {
+        !live_text(entries).contains("footer note")
+    })
+    .await;
+
+    // A saved notice shows in the footer too, then expires.
+    post_from_host(&headless, &input, "note").await;
+    wait_trace(&trace, "saved note reaches the footer", |entries| {
+        live_text(entries).contains("saved note")
+    })
+    .await;
+    clock.advance(Duration::from_millis(5_000));
+    wait_trace(&trace, "saved note expires", |entries| {
+        !live_text(entries).contains("saved note")
+    })
+    .await;
+
+    // A resize redraws the transcript, running the notifier for the old
+    // notices again.
+    let before = trace.lock().unwrap().len();
+    input.push(mote::terminal::InputEvent::Resize {
+        width: 60,
+        height: 24,
+    });
+    let replaced = |entries: &[mote::terminal::TraceEntry]| {
+        entries[before..]
+            .iter()
+            .position(|entry| entry.kind == mote::terminal::WriteKind::Replaced)
+    };
+    within(async {
+        while replaced(&trace.lock().unwrap()).is_none() {
+            clock.advance(Duration::from_millis(100));
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // The frames after the redraw, once one more input has been drawn.
+    input.push(mote::terminal::InputEvent::Char('q'));
+    wait_trace(&trace, "a frame after the redraw", |entries| {
+        live_text(entries).contains('q')
+    })
+    .await;
+    for entry in &trace.lock().unwrap()[before..] {
+        assert!(
+            !entry
+                .lines
+                .iter()
+                .any(|line| line.contains("footer note") || line.contains("saved note")),
+            "a redraw brings no old notice back: {:?}",
+            entry.lines
+        );
+    }
+
+    let committed = stop_loop(&trace, &input, handle).await;
+    assert!(
+        !committed.iter().any(|row| row.contains("footer note")),
+        "the flash notice is kept out of the transcript: {committed:?}"
+    );
+    // The example's hook keeps every notice out of the transcript, saved or
+    // not. Saving is checked in the persist test.
+    assert!(
+        !committed.iter().any(|row| row.contains("saved note")),
+        "the saved notice is kept out of the transcript too: {committed:?}"
+    );
+    within(headless.shutdown()).await;
+
+    let (resumed, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    within(resumed.resume("s1")).await.unwrap();
+    let (trace, input, handle) = start_loop(&resumed, Arc::new(ManualClock::new())).await;
+    wait_trace(&trace, "the history is replayed", |entries| {
+        entries
+            .iter()
+            .any(|entry| entry.lines.iter().any(|line| line.contains("redraw")))
+    })
+    .await;
+    input.push(mote::terminal::InputEvent::Char('q'));
+    wait_trace(&trace, "a frame after the replay", |entries| {
+        live_text(entries).contains('q')
+    })
+    .await;
+    stop_loop(&trace, &input, handle).await;
+    for entry in trace.lock().unwrap().iter() {
+        assert!(
+            !entry.lines.iter().any(|line| line.contains("saved note")),
+            "a resume brings no old notice back: {:?}",
+            entry.lines
+        );
+    }
+}
+
+/// Mote's own notices reach the notifier like any other, with no owner.
+#[tokio::test]
+async fn motes_own_notice_reaches_the_notifier_with_no_owner() {
+    use mote::terminal::InputEvent;
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/notifier.lua",
+        r#"return { setup = function()
+    mote.register_ui_notice(function(notice)
+        return { lines = { "owner=" .. type(notice.owner) .. " " .. notice.level .. " " .. notice.text } }
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./notifier.lua" }"#);
+    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    let (trace, input, handle) =
+        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
+    wait_trace(&trace, "the composer is drawn", |entries| {
+        !live_text(entries).is_empty()
+    })
+    .await;
+    for c in "/interrupt".chars() {
+        input.push(InputEvent::Char(c));
+    }
+    input.push(InputEvent::Enter);
+    wait_trace(&trace, "the notifier drew Mote's notice", |entries| {
+        entries.iter().any(|entry| {
+            entry.kind == mote::terminal::WriteKind::Committed
+                && entry.lines.iter().any(|line| line.contains("owner="))
+        })
+    })
+    .await;
+    let rows = stop_loop(&trace, &input, handle).await;
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("owner=nil warning no active turn to interrupt")),
+        "{rows:?}"
+    );
+}
+
+/// A notifier that answers each notice with `body` (a Lua snippet that sees
+/// `notice` and `ctx`). The notice "done" always draws "DONE", so a test can
+/// wait for it after the notices under test.
+fn notifier_plugin(body: &str) -> String {
+    NOTIFIER_TEMPLATE.replace("BODY", body)
+}
+
+const NOTIFIER_TEMPLATE: &str = r#"return { setup = function()
+    mote.register_ui_notice(function(notice, ctx)
+        if notice.text == "done" then return { lines = { "DONE" } } end
+        BODY
+    end)
+    mote.register_action("note", function() mote.ui.notify("hello") end)
+    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.register_action("finish", function() mote.ui.notify("done") end)
+end }"#;
+
+/// Actions only, with no notifier of its own.
+const NOTE_ACTIONS: &str = r#"return { setup = function()
+    mote.register_action("note", function() mote.ui.notify("hello") end)
+    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.register_action("finish", function() mote.ui.notify("done") end)
+end }"#;
+
+/// Run the actions through the real loop and return the committed rows once
+/// the final "done" notice has been drawn.
+async fn committed_for_actions(
+    init: &str,
+    files: &[(&str, &str)],
+    actions: &[&str],
+) -> Vec<String> {
+    let fx = Fixture::new();
+    for (rel, source) in files {
+        fx.write(rel, source);
+    }
+    let init = fx.write("plugins/init.lua", init);
+    let model = QueueModel::new();
+    let (headless, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    let clock = Arc::new(mote::terminal::ManualClock::new());
+    let (trace, input, handle) = start_loop(&headless, clock).await;
+    for action in actions.iter().chain(std::iter::once(&"finish")) {
+        post_from_host(&headless, &input, action).await;
+    }
+    wait_trace(&trace, "the done notice is drawn", |entries| {
+        entries.iter().any(|entry| {
+            entry.kind == mote::terminal::WriteKind::Committed
+                && entry
+                    .lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("done"))
+        })
+    })
+    .await;
+    stop_loop(&trace, &input, handle).await
+}
+
+/// Notifier behaviour through the real loop: rows, nil, false, a raised
+/// error and an invalid value (native fallback plus a diagnostic), a notice
+/// posted from inside a notifier (native, no recursion).
+#[tokio::test]
+async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
+    let init = r#"return { "./notifier.lua", "./actions.lua" }"#;
+    let actions = ("plugins/actions.lua", NOTE_ACTIONS);
+    let case = |body: &str| {
+        let notifier = notifier_plugin(body);
+        let init = init.to_string();
+        async move {
+            let files = [("plugins/notifier.lua", notifier.as_str()), actions];
+            committed_for_actions(&init, &files, &["note"]).await
+        }
+    };
+
+    let rows = case(r#"return { lines = { "ROW " .. notice.text } }"#).await;
+    assert!(
+        rows.iter().any(|row| row.contains("ROW hello")),
+        "rows: {rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("hello") && !row.contains("ROW")),
+        "no native copy beside the rows: {rows:?}"
+    );
+
+    let rows = case("return nil").await;
+    assert!(
+        rows.iter().any(|row| row.contains("hello")),
+        "native look: {rows:?}"
+    );
+    assert!(!rows.iter().any(|row| row.contains("ROW")), "{rows:?}");
+
+    let rows = case("return false").await;
+    assert!(
+        !rows.iter().any(|row| row.contains("hello")),
+        "hidden: {rows:?}"
+    );
+
+    let rows = case(r#"error("boom")"#).await;
+    assert!(
+        rows.iter().any(|row| row.contains("hello")),
+        "notice kept: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("native look is used")),
+        "diagnostic: {rows:?}"
+    );
+
+    // A line object with no text is malformed. (Numbers are drawn as text by
+    // the shared parser on every surface, so they are not an invalid value.)
+    let rows = case("return { lines = { { bogus = true } } }").await;
+    assert!(
+        rows.iter().any(|row| row.contains("hello")),
+        "notice kept: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("native look is used")),
+        "diagnostic: {rows:?}"
+    );
+
+    // A notice posted from inside the notifier draws natively; the notifier
+    // is not run on it again.
+    let rows = case(
+        r#"mote.ui.notify("nested")
+        return { lines = { "ROW " .. notice.text } }"#,
+    )
+    .await;
+    assert!(rows.iter().any(|row| row.contains("ROW hello")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains("nested")), "{rows:?}");
+    assert!(
+        !rows.iter().any(|row| row.contains("ROW nested")),
+        "{rows:?}"
+    );
+}
+
+/// Override rules: a plugin notifier beats the bundled one, and the bundled
+/// codex and claude-code notifiers draw their own rows.
+#[tokio::test]
+async fn notifier_override_and_bundled_rows() {
+    let rows = committed_for_actions(
+        r#"return { "mote.ui.codex", "./actions.lua" }"#,
+        &[("plugins/actions.lua", NOTE_ACTIONS)],
+        &["note", "fail"],
+    )
+    .await;
+    assert!(
+        rows.iter().any(|row| row.contains("• hello")),
+        "codex info row: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("■ hello")),
+        "codex error row: {rows:?}"
+    );
+
+    let notifier = notifier_plugin(r#"return { lines = { "ROW " .. notice.text } }"#);
+    let rows = committed_for_actions(
+        r#"return { "mote.ui.codex", "./notifier.lua", "./actions.lua" }"#,
+        &[
+            ("plugins/notifier.lua", notifier.as_str()),
+            ("plugins/actions.lua", NOTE_ACTIONS),
+        ],
+        &["note"],
+    )
+    .await;
+    assert!(
+        rows.iter().any(|row| row.contains("ROW hello")),
+        "plugin wins: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("• hello")),
+        "bundled loses: {rows:?}"
+    );
+
+    let rows = committed_for_actions(
+        r#"return { "mote.ui.claude-code", "./actions.lua" }"#,
+        &[("plugins/actions.lua", NOTE_ACTIONS)],
+        &["note"],
+    )
+    .await;
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("⎿") && row.contains("hello")),
+        "{rows:?}"
+    );
+}
+
+/// 512 notices saved by 64 owners all come back on resume. They reach the
+/// store in the background, so the first process shuts down before the
+/// second one reads the session, as a real exit does.
+#[tokio::test]
+async fn many_saved_notices_are_all_drawn_again_on_resume() {
+    let fx = Fixture::new();
+    let mut list = String::from("return {");
+    for owner in 0..64 {
+        fx.write(
+            &format!("plugins/n{owner:02}.lua"),
+            &format!(
+                r#"return {{ setup = function()
+    mote.register_action("note{owner:02}", function()
+        for i = 1, 8 do mote.ui.notify("saved {owner:02}." .. i .. ";", {{ persist = true }}) end
+    end)
+end }}"#
+            ),
+        );
+        list.push_str(&format!("'./n{owner:02}.lua',"));
+    }
+    list.push('}');
+    let init = fx.write("plugins/init.lua", &list);
+    let (first, _r) = fx.headless(
+        QueueModel::new(),
+        Some(init.clone()),
+        big_limits(),
+        events_log(),
+    );
+    within(first.create("s1")).await.unwrap();
+    let (trace, input, handle) =
+        start_loop(&first, Arc::new(mote::terminal::ManualClock::new())).await;
+    for owner in 0..64 {
+        post_from_host(&first, &input, &format!("note{owner:02}")).await;
+    }
+    wait_trace(&trace, "the last notice is drawn", |entries| {
+        entries.iter().any(|entry| {
+            entry.kind == mote::terminal::WriteKind::Committed
+                && entry.lines.iter().any(|line| line.contains("saved 63.8;"))
+        })
+    })
+    .await;
+    stop_loop(&trace, &input, handle).await;
+    within(first.shutdown()).await;
+    let saved = session_records(&fx.store_root, "s1.jsonl")
+        .iter()
+        .filter(|record| record["entry"]["owner"] == "mote.notice")
+        .count();
+    assert_eq!(saved, 512, "every notice is saved");
+
+    let (resumed, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    within(resumed.resume("s1")).await.unwrap();
+    let rows = loop_until_committed(&resumed, vec![], "saved 63.8;").await;
+    let notices: Vec<&String> = rows.iter().filter(|row| row.contains("saved ")).collect();
+    let expected: Vec<String> = (0..64)
+        .flat_map(|owner| (1..=8).map(move |i| format!("saved {owner:02}.{i};")))
+        .collect();
+    assert_eq!(notices.len(), expected.len(), "every notice is drawn once");
+    for (row, text) in notices.iter().zip(&expected) {
+        assert!(row.contains(text), "in order: {row:?} is not {text:?}");
+    }
+}
+
+/// A view that keeps failing posts its warning into the transcript once.
+#[tokio::test]
+async fn a_failing_view_warns_once_in_the_transcript() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/broken.lua",
+        r#"return { setup = function()
+    mote.register_view("broken", function() error("boom") end)
+    mote.register_action("poke", function() mote.ui.notify("poked") end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./broken.lua" }"#);
+    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    let (trace, input, handle) =
+        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
+    for _ in 0..3 {
+        post_from_host(&headless, &input, "poke").await;
+    }
+    wait_trace(&trace, "the warning and the pokes are drawn", |entries| {
+        let committed: Vec<&String> = entries
+            .iter()
+            .filter(|entry| entry.kind == mote::terminal::WriteKind::Committed)
+            .flat_map(|entry| &entry.lines)
+            .collect();
+        committed.iter().filter(|row| row.contains("poked")).count() == 3
+            && committed.iter().any(|row| row.contains("failed to render"))
+    })
+    .await;
+    let rows = stop_loop(&trace, &input, handle).await;
+    let warnings = rows
+        .iter()
+        .filter(|row| row.contains("failed to render"))
+        .count();
+    assert_eq!(warnings, 1, "{rows:?}");
+}
+
+/// Time of one replay (what a resize, Ctrl+O or theme change redraws) with 512
+/// saved notices: native look, a trivial notifier and the codex preset's.
+/// Method and results are recorded in decision 0089.
+#[tokio::test]
+#[ignore = "benchmark: run with --release --ignored --nocapture"]
+async fn notice_replay_cost() {
+    use mote::terminal::{SessionPort, TerminalCore};
+    const NOTICES: usize = 512;
+    const RUNS: usize = 21;
+    let trivial = r#"return { setup = function()
+        mote.register_ui_notice(function(notice) return { lines = { notice.text } } end)
+    end }"#;
+    for (name, init) in [
+        ("native", "return {}"),
+        ("trivial notifier", r#"return { "./trivial.lua" }"#),
+        ("codex notifier", r#"return { "mote.ui.codex" }"#),
+    ] {
+        let fx = Fixture::new();
+        fx.write("plugins/trivial.lua", trivial);
+        let init = fx.write("plugins/init.lua", init);
+        let (writer, _r) = fx.headless(
+            QueueModel::new(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(writer.create("s1")).await.unwrap();
+        for i in 0..NOTICES {
+            let text = format!("saved notice number {i}: the effort level is now high");
+            within(writer.save_notice(json!({"text": text, "level": "info", "owner": "bench"})))
+                .await
+                .unwrap();
+        }
+        // Flush everything, then read it back as a resume does.
+        within(writer.shutdown()).await;
+        let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+        within(headless.resume("s1")).await.unwrap();
+        let attached = within(headless.attach()).await.unwrap();
+        let mut core = TerminalCore::new(80, 24);
+        let _ = core.on_attached_replaying(attached.snapshot);
+        let mut millis = Vec::new();
+        let mut rows = 0;
+        for _ in 0..RUNS {
+            let replay = core.prepare_replay(Arc::clone(&headless), headless.ui_host());
+            let replay = within(replay).await.unwrap();
+            millis.push(replay.stats.elapsed_nanos as f64 / 1e6);
+            rows = replay
+                .rows
+                .iter()
+                .filter(|row| row.plain_text().contains("saved notice number"))
+                .count();
+        }
+        millis.sort_by(f64::total_cmp);
+        eprintln!(
+            "{name}: {rows} notice rows, median {:.2} ms, min {:.2} ms, max {:.2} ms over {RUNS} runs",
+            millis[RUNS / 2],
+            millis[0],
+            millis[RUNS - 1]
+        );
+        within(headless.shutdown()).await;
+    }
+}
+
+/// `mote.ui.after` through the real loop on the injected clock: the same key
+/// debounces, a failing callback becomes its owner's diagnostic, and a reload
+/// or shutdown cancels what is pending.
+#[tokio::test]
+async fn after_callbacks_debounce_report_errors_and_stop_at_reload_and_shutdown() {
+    use mote::terminal::{InputEvent, ManualClock, WriteKind};
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/timers.lua",
+        r#"return { setup = function()
+    mote.register_action("arm", function()
+        mote.ui.after("k", 1000, function() mote.ui.notify("first fired") end)
+        mote.ui.after("k", 2000, function() mote.ui.notify("second fired") end)
+    end)
+    mote.register_action("break", function()
+        mote.ui.after("bad", 10, function() error("boom") end)
+    end)
+    mote.register_action("late", function()
+        mote.ui.after("late", 1000, function() mote.ui.notify("late fired") end)
+    end)
+    mote.register_action("flush", function() mote.ui.notify("flushed") end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);
+    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    let clock = Arc::new(ManualClock::new());
+    let (trace, input, handle) = start_loop(&headless, clock.clone()).await;
+
+    let committed = |needle: &'static str| {
+        move |entries: &[mote::terminal::TraceEntry]| {
+            entries.iter().any(|entry| {
+                entry.kind == WriteKind::Committed
+                    && entry.lines.iter().any(|line| line.contains(needle))
+            })
+        }
+    };
+    // Post the action, then wait until the loop has drawn the key that
+    // follows it, so the timer is armed before the clock moves.
+    let arm = async |action: &str, drawn: &'static str| {
+        post_from_host(&headless, &input, action).await;
+        wait_trace(&trace, "the key after the action", |entries| {
+            live_text(entries).contains(drawn)
+        })
+        .await;
+    };
+
+    arm("arm", "x").await;
+    clock.advance(Duration::from_millis(1_500));
+    arm("flush", "xx").await;
+    wait_trace(&trace, "a frame past the first time", committed("flushed")).await;
+    assert!(
+        !committed("fired")(&trace.lock().unwrap()),
+        "the replaced callback and time are gone"
+    );
+    clock.advance(Duration::from_millis(600));
+    wait_trace(&trace, "the later callback", committed("second fired")).await;
+
+    arm("break", "xxx").await;
+    clock.advance(Duration::from_millis(20));
+    wait_trace(
+        &trace,
+        "the failure notice",
+        committed("callback for 'bad'"),
+    )
+    .await;
+    let diagnostics = headless.ui_host().unwrap().live_diagnostics();
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.owner.is_some() && diagnostic.message.contains("callback for 'bad' failed")
+        }),
+        "{diagnostics:?}"
+    );
+
+    arm("late", "xxxx").await;
+    input.push(InputEvent::Escape);
+    for c in "/reload".chars() {
+        input.push(InputEvent::Char(c));
+    }
+    input.push(InputEvent::Enter);
+    wait_trace(&trace, "the reload", committed("/reload done")).await;
+    clock.advance(Duration::from_millis(5_000));
+    post_from_host(&headless, &input, "flush").await;
+    wait_trace(&trace, "a frame after the reload", |entries| {
+        entries
+            .iter()
+            .flat_map(|entry| &entry.lines)
+            .filter(|line| line.contains("flushed"))
+            .count()
+            >= 2
+    })
+    .await;
+    let rows = stop_loop(&trace, &input, handle).await;
+    assert!(
+        !rows.iter().any(|row| row.contains("late fired")),
+        "a reload cancels it: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("first fired")),
+        "{rows:?}"
+    );
+
+    // Shutdown retires the host, so a callback still pending never runs.
+    let host = headless.ui_host().unwrap();
+    let registration = host
+        .action_registrations()
+        .into_iter()
+        .find(|reg| reg.action_name == "late")
+        .unwrap();
+    within(host.invoke_action(&registration.owner, "late", Vec::new(), None))
+        .await
+        .unwrap();
+    let pending = host.take_after_requests();
+    assert_eq!(pending.len(), 1);
+    within(headless.shutdown()).await;
+    assert_eq!(
+        within(host.run_after(&pending[0])).await,
+        Err(Fault::Cancelled)
+    );
+    assert!(host.take_notices().is_empty());
+}

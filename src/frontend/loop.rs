@@ -35,8 +35,8 @@ use crate::terminal::frontend::clock::{
 };
 use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
-    Effect, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary, TranscriptReplay,
-    is_provider_global_shortcut,
+    Effect, NoticeLevel, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary,
+    TranscriptReplay, is_provider_global_shortcut,
 };
 use crate::terminal::frontend::external_editor::ExternalEditor;
 use crate::terminal::frontend::input::{InputEvent, InputSource};
@@ -440,7 +440,6 @@ async fn resolve_live_frame<S: OutputSink>(
     core: &mut TerminalCore,
     sink: &mut S,
     pointer_capture: &mut bool,
-    lines: &[String],
 ) -> Result<Vec<StyledLine>, Fault> {
     if bridge.has_host() {
         // Refresh only when dirty (or, inside `refresh`, when a turn
@@ -468,10 +467,35 @@ async fn resolve_live_frame<S: OutputSink>(
                 .map_err(|error| Fault::Read(error.to_string()))?;
             *pointer_capture = false;
         }
-        Ok(core
-            .take_styled_live()
-            .unwrap_or_else(|| crate::terminal::frontend::styled::from_plain_lines(lines)))
+        let _ = core.take_styled_live();
+        Ok(core.live_frame_styled())
     }
+}
+
+/// Draw a fresh live frame, writing `commits` above it in the same write.
+/// Every live frame and every commit goes through here, so the composer
+/// hold sees exactly what moved (see [`TerminalCore::hold_composer`]).
+async fn draw_live<S: OutputSink>(
+    bridge: &mut UiBridge,
+    core: &mut TerminalCore,
+    sink: &mut S,
+    pointer_capture: &mut bool,
+    commits: &mut Vec<Vec<StyledLine>>,
+) -> Result<(), Fault> {
+    let mut frame = resolve_live_frame(bridge, core, sink, pointer_capture).await?;
+    let committed = commits.iter().map(Vec::len).sum();
+    core.hold_composer(committed, bridge.footer_rows().len(), &mut frame);
+    if commits.is_empty() {
+        sink.live_styled(&frame)
+    } else {
+        sink.commit_styled_with_live(commits, &frame)
+    }
+    .map_err(|error| Fault::Read(error.to_string()))?;
+    commits.clear();
+    // Record the geometry the sink actually drew (its area, clipping start,
+    // drawn rows) for pointer routing — never guessed from frame lengths.
+    bridge.note_drawn(sink.last_live_area());
+    Ok(())
 }
 
 /// Run the terminal until input ends, the session closes, or the
@@ -702,8 +726,10 @@ where
             }
             bridge.mark_dirty();
             if !diagnostics.is_empty() {
-                pending_effects
-                    .extend(core.set_status(format!("theme: {}", diagnostics.join("; "))));
+                pending_effects.extend(core.notify_text(
+                    NoticeLevel::Warning,
+                    format!("theme: {}", diagnostics.join("; ")),
+                ));
             }
         }
         let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
@@ -771,21 +797,47 @@ where
                 pending_effects.push(core.render_live());
             }
             if !warnings.is_empty() {
-                pending_effects.extend(core.set_status(format!("ui: {}", warnings.join("; "))));
+                pending_effects.extend(
+                    core.notify_text(NoticeLevel::Warning, format!("ui: {}", warnings.join("; "))),
+                );
             }
         }
         drop(current_host);
+        // Notices posted by handlers that return no effects of their own.
+        pending_effects.splice(0..0, core.take_notice_effects());
         if !pending_effects.is_empty() || !pending_closing_commits.is_empty() {
-            let effects = std::mem::take(&mut pending_effects);
+            let mut effects = std::mem::take(&mut pending_effects);
+            // Persisted notices are saved with the session before the frame
+            // draws. A failed save keeps the notice for this run.
+            for order in core.take_persist_queue() {
+                let Some(payload) = core.saved_notice_payload(order) else {
+                    continue;
+                };
+                match port.save_notice(payload).await {
+                    Ok(_) => core.notice_saved(order),
+                    Err(fault) => core.notice_not_saved(
+                        order,
+                        &crate::terminal::frontend::render::fault_label(&fault),
+                    ),
+                }
+            }
+            effects.splice(0..0, core.take_notice_effects());
             let mut commit_batches = std::mem::take(&mut pending_closing_commits);
-            for effect in effects {
-                if !matches!(&effect, Effect::Commit(_) | Effect::Live(_))
-                    && !commit_batches.is_empty()
+            let mut effects = std::collections::VecDeque::from(effects);
+            while let Some(effect) = effects.pop_front() {
+                if !matches!(
+                    &effect,
+                    Effect::Commit(_) | Effect::Live(_) | Effect::Notice(_)
+                ) && !commit_batches.is_empty()
                 {
-                    for commit in commit_batches.drain(..) {
-                        sink.commit_styled(&commit)
-                            .map_err(|error| Fault::Read(error.to_string()))?;
-                    }
+                    draw_live(
+                        &mut bridge,
+                        &mut core,
+                        &mut sink,
+                        &mut pointer_capture,
+                        &mut commit_batches,
+                    )
+                    .await?;
                 }
                 match effect {
                     Effect::Attach => {
@@ -896,12 +948,10 @@ where
                                 if !startup_theme_diagnostics.is_empty() {
                                     let diagnostics =
                                         std::mem::take(&mut startup_theme_diagnostics);
-                                    pending_effects.extend(
-                                        core.set_status(format!(
-                                            "theme: {}",
-                                            diagnostics.join("; ")
-                                        )),
-                                    );
+                                    pending_effects.extend(core.notify_text(
+                                        NoticeLevel::Warning,
+                                        format!("theme: {}", diagnostics.join("; ")),
+                                    ));
                                 }
                             }
                             Err(fault) => {
@@ -972,7 +1022,8 @@ where
                                 .unwrap_or_default();
                             let report =
                                 help_report(core.definitions(), &actions, HelpFocus::composer());
-                            effects.insert(0, core.commit_help_report(&report.lines()));
+                            let help = core.commit_help_report(&report.lines());
+                            effects.splice(0..0, help);
                         }
                         pending_effects.extend(effects);
                     }
@@ -1002,7 +1053,10 @@ where
                             bridge.set_theme(theme.active());
                             let diagnostics = theme.take_diagnostics();
                             if !diagnostics.is_empty() {
-                                core.set_status(format!("theme: {}", diagnostics.join("; ")));
+                                core.post_notice(
+                                    format!("theme: {}", diagnostics.join("; ")),
+                                    NoticeLevel::Warning,
+                                );
                             }
                             bridge.mark_dirty();
                             pending_effects.push(core.render_live());
@@ -1014,7 +1068,7 @@ where
                             } else {
                                 format!("{error}; {}", diagnostics.join("; "))
                             };
-                            core.set_status(format!("theme: {message}"));
+                            core.post_notice(format!("theme: {message}"), NoticeLevel::Error);
                             pending_effects.push(core.render_live());
                         }
                     },
@@ -1023,7 +1077,7 @@ where
                             .take()
                             .unwrap_or_else(|| theme.active().to_string());
                         if let Err(error) = theme.restore(&previous) {
-                            core.set_status(format!("theme: {error}"));
+                            core.post_notice(format!("theme: {error}"), NoticeLevel::Error);
                         }
                         apply_theme_palette(&mut sink, &theme, host_has_themes);
                         bridge.set_theme(theme.active());
@@ -1041,7 +1095,10 @@ where
                                     Some(root) => match save_preference(root, theme.active()) {
                                         Ok(()) => true,
                                         Err(error) => {
-                                            core.set_status(format!("theme: {error}"));
+                                            core.post_notice(
+                                                format!("theme: {error}"),
+                                                NoticeLevel::Error,
+                                            );
                                             false
                                         }
                                     },
@@ -1061,14 +1118,15 @@ where
                                     bridge.set_theme(theme.active());
                                     bridge.mark_dirty();
                                     if let Some(error) = restore_error {
-                                        core.set_status(format!(
-                                            "theme: save failed; restore failed: {error}"
-                                        ));
+                                        core.post_notice(
+                                            format!("theme: save failed; restore failed: {error}"),
+                                            NoticeLevel::Error,
+                                        );
                                     }
                                 }
                             }
                             Err(error) => {
-                                core.set_status(format!("theme: {error}"));
+                                core.post_notice(format!("theme: {error}"), NoticeLevel::Error);
                             }
                         }
                         pending_effects.push(core.render_live());
@@ -1146,28 +1204,41 @@ where
                         });
                         commit_batches.push(styled);
                     }
-                    Effect::Live(lines) => {
-                        let frame = resolve_live_frame(
+                    Effect::Notice(order) => {
+                        // Draw through the notice hook, then commit. The hook's
+                        // own diagnostics and nested notices are native.
+                        let width = core.width() as usize;
+                        let render = match (bridge.host().is_some(), core.recorded_notice(order)) {
+                            (true, Some(record)) => {
+                                Some(bridge.render_notice(&record, width, false).await)
+                            }
+                            _ => None,
+                        };
+                        let (rows, diagnostics) = match render {
+                            Some(render) => (render.rows, render.diagnostics),
+                            None => (None, Vec::new()),
+                        };
+                        // Commit in this batch, so the frame that drops
+                        // the rows the notice replaces also draws it.
+                        for effect in core.commit_notice(order, rows).into_iter().rev() {
+                            effects.push_front(effect);
+                        }
+                        for diagnostic in diagnostics {
+                            pending_effects.extend(core.notice_native(diagnostic));
+                        }
+                    }
+                    Effect::Live(_) => {
+                        draw_live(
                             &mut bridge,
                             &mut core,
                             &mut sink,
                             &mut pointer_capture,
-                            &lines,
+                            &mut commit_batches,
                         )
                         .await?;
-                        if commit_batches.is_empty() {
-                            sink.live_styled(&frame)
-                                .map_err(|error| Fault::Read(error.to_string()))?;
-                        } else {
-                            sink.commit_styled_with_live(&commit_batches, &frame)
-                                .map_err(|error| Fault::Read(error.to_string()))?;
-                            commit_batches.clear();
-                        }
-                        // Record the geometry the sink actually
-                        // drew (its area, clipping start, drawn
-                        // rows) for pointer routing — never
-                        // guessed from frame lengths.
-                        bridge.note_drawn(sink.last_live_area());
+                        // The frame's refresh may have drained host notices
+                        // into the core; draw them in the next batch.
+                        pending_effects.extend(core.take_notice_effects());
                     }
                     Effect::ReplayView => {
                         // A replay in flight holds the old view: drop it and
@@ -1194,9 +1265,11 @@ where
                             }
                         }
                     }
-                    Effect::Resize { width, height } => sink
-                        .resize(width, height)
-                        .map_err(|error| Fault::Read(error.to_string()))?,
+                    Effect::Resize { width, height } => {
+                        core.release_composer_hold();
+                        sink.resize(width, height)
+                            .map_err(|error| Fault::Read(error.to_string()))?;
+                    }
                     Effect::Quit => {
                         if pointer_capture {
                             let _ = sink.set_pointer_capture(false);
@@ -1219,10 +1292,15 @@ where
                 }
             }
             if !commit_batches.is_empty() {
-                for commit in commit_batches.drain(..) {
-                    sink.commit_styled(&commit)
-                        .map_err(|error| Fault::Read(error.to_string()))?;
-                }
+                draw_live(
+                    &mut bridge,
+                    &mut core,
+                    &mut sink,
+                    &mut pointer_capture,
+                    &mut commit_batches,
+                )
+                .await?;
+                pending_effects.extend(core.take_notice_effects());
             }
             continue;
         }
@@ -1314,6 +1392,9 @@ where
             if let Some(kind) = start_kind {
                 let boundary = core.transcript_boundary();
                 let current_host = port.ui_host();
+                // Appended rows follow notices already committed, so only a
+                // full replacement replays them.
+                let replaces = !matches!(kind, ReplayKind::Initial) || initial_resume_replace;
                 let capture = ReplayCapture {
                     kind,
                     boundary,
@@ -1323,7 +1404,13 @@ where
                     replace_existing: initial_resume_replace,
                     view: core.replay_view(),
                 };
-                let future = core.prepare_replay(Arc::clone(&port), current_host);
+                let future = core.prepare_replay_with_theme(
+                    Arc::clone(&port),
+                    current_host,
+                    theme.active().to_string(),
+                    replaces,
+                    bridge.now_ms(),
+                );
                 replay_capture = Some(capture);
                 replay_future = Some(Box::pin(future));
             }
@@ -1354,7 +1441,7 @@ where
         };
         tokio::pin!(replay_timer);
 
-        let want_tick = core.wants_tick();
+        let want_tick = core.wants_tick() || bridge.has_refresh_timers();
         let interval = config.tick_interval;
 
         let input_future = input.next();
@@ -1656,14 +1743,21 @@ where
                 // the exit check above runs again.
                 eof_drain = true;
             }
+            // Effects deferred by the last batch (host notices drained during
+            // a frame) run now, instead of waiting for the next input.
+            _ = std::future::ready(()), if !pending_effects.is_empty() => {}
             _ = &mut tick_sleep, if want_tick => {
                 tick_sleep
                     .as_mut()
                     .reset(tokio::time::Instant::now() + interval);
                 let effects = core.on_input(InputEvent::Tick);
-                if !effects.is_empty() {
+                // A pending delayed refresh (`mote.ui.request_refresh` with a
+                // delay) is checked on the bridge clock, so each tick redraws
+                // until it has fired.
+                if !effects.is_empty() || bridge.has_refresh_timers() {
                     bridge.mark_dirty();
                     pending_effects.extend(effects);
+                    pending_effects.push(core.render_live());
                 }
             }
         }
@@ -1693,6 +1787,7 @@ where
                             }
                             .map_err(|error| Fault::Read(error.to_string()))?;
                             core.set_last_block(replay.last_block);
+                            core.release_composer_hold();
                             let effects = core.adopt_replayed_transcript(&replay.boundary);
                             pending_effects.extend(effects);
                             let open_calls = core.open_calls();
@@ -1708,15 +1803,19 @@ where
                             reflow.clear_pending_reflow();
                         }
                         (ReplayKind::Initial, Err(fault)) => {
-                            pending_effects.extend(core.set_status(format!(
-                                "history replay failed: {fault:?}; resize or /reload to retry"
-                            )));
+                            pending_effects.extend(core.notify_text(
+                                NoticeLevel::Error,
+                                format!(
+                                    "history replay failed: {fault:?}; resize or /reload to retry"
+                                ),
+                            ));
                             initial_resume_error = true;
                             initial_reflow_until = None;
                         }
                         (ReplayKind::Replace, Ok(replay)) => {
                             sink.replace_styled(&replay.rows)
                                 .map_err(|error| Fault::Read(error.to_string()))?;
+                            core.release_composer_hold();
                             theme_rebuild_pending = false;
                             replace_retry_immediate = false;
                             reflow.clear_pending_reflow();
@@ -1733,7 +1832,7 @@ where
                             pending_effects.push(core.render_live());
                         }
                         (ReplayKind::Replace, Err(fault)) => {
-                            pending_effects.extend(core.set_status(format!(
+                            pending_effects.extend(core.notify_text(NoticeLevel::Error, format!(
                                 "transcript replay failed: {fault:?}; resize or /reload to retry"
                             )));
                         }
@@ -2429,16 +2528,9 @@ mod tests {
         let trace = trace.lock().unwrap().clone();
         let is_live =
             |entry: &crate::terminal::frontend::writer::TraceEntry| entry.kind == WriteKind::Live;
-        let stopping = trace
-            .iter()
-            .position(|entry| {
-                is_live(entry)
-                    && entry
-                        .lines
-                        .iter()
-                        .any(|line| line.contains("stopping turn"))
-            })
-            .expect("the global interrupt action stopped the turn");
+        // The stop draws no status row now, so the checks below look at the
+        // last live frame, which is the one after the interrupt.
+        let stopping = trace.len();
         assert!(
             trace[..stopping]
                 .iter()
@@ -2446,11 +2538,12 @@ mod tests {
                 .any(|entry| entry.lines.iter().any(|line| line.contains("alpha"))),
             "typing 'a' opened the contributor menu before Escape"
         );
+        // The last frame that still held the draft: the one Escape left behind.
         let before_stop = trace[..stopping]
             .iter()
             .rev()
-            .find(|entry| is_live(entry))
-            .expect("a live frame precedes the interrupt");
+            .find(|entry| is_live(entry) && entry.lines.iter().any(|line| line.contains("a▏")))
+            .expect("a live frame keeps the draft after Escape");
         assert!(
             before_stop.lines.iter().any(|line| line == "a▏"),
             "Escape kept the draft: {:?}",

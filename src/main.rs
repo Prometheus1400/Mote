@@ -1669,6 +1669,15 @@ mod tests {
             })
         }
 
+        /// A notice is committed to the transcript (or drawn by its hook),
+        /// so it no longer shows as a live status row.
+        fn has_notice(trace: &Trace, text: &str) -> bool {
+            trace.lock().unwrap().iter().any(|entry| {
+                entry.kind == WriteKind::Committed
+                    && entry.lines.iter().any(|line| line.contains(text))
+            })
+        }
+
         fn is_idle_live_frame(lines: &[String]) -> bool {
             const SPINNER_GLYPHS: [char; 10] = [
                 '\u{280b}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}',
@@ -1853,7 +1862,7 @@ mod tests {
                 "failure keeps the sanitized message: {error:?}"
             );
             wait_trace(&running.trace, |trace| {
-                has_idle_status(trace, "model: credential denied (discovery_denied)")
+                has_notice(trace, "model: credential denied (discovery_denied)")
             })
             .await;
             assert_eq!(
@@ -1905,7 +1914,7 @@ mod tests {
                 "the launcher's background validation is independent of one turn"
             );
             wait_trace(&running.trace, |trace| {
-                has_idle_status(trace, "interrupted")
+                has_notice(trace, "interrupted") || has_idle_status(trace, "interrupted")
             })
             .await;
 

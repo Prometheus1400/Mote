@@ -16,7 +16,7 @@
 //! unresolved live calls in an active turn, and appends Mote-only lifecycle
 //! notices.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
@@ -55,6 +55,13 @@ fn older_history_notice(record_capped: bool) -> String {
 #[derive(Clone)]
 pub(super) struct ReplaySnapshot {
     pub boundary: TranscriptBoundary,
+    /// Theme name passed to a notifier on replay.
+    pub theme: String,
+    /// Block kind before the first replayed block: the last committed
+    /// block when rows are appended, so the gap rule carries across.
+    pub previous: Option<BlockKind>,
+    /// Bridge time for notifier contexts (`now_ms`).
+    pub now_ms: u64,
     pub width: usize,
     pub active_turn: bool,
     pub open_call_ids: HashSet<String>,
@@ -99,6 +106,10 @@ async fn replay_inner<P: SessionPort + 'static>(
     let boundary = &snapshot.boundary;
     let budget = snapshot.view.budget();
     let page_budget = budget.rows.div_ceil(MAX_PAGE_ENTRIES) + 1;
+    let notice_rows = match host.as_deref() {
+        Some(loaded) => notice_overrides(loaded, snapshot).await,
+        None => HashMap::new(),
+    };
 
     // The committed preview is the newest source; keep its tail within the
     // same byte budget before spending the rest on accepted records. Core
@@ -250,6 +261,7 @@ async fn replay_inner<P: SessionPort + 'static>(
                 &selected_streams,
                 &committed_source,
                 host.as_deref(),
+                &notice_rows,
                 tool_summary.as_mut(),
             )
             .await;
@@ -312,6 +324,9 @@ async fn replay_inner<P: SessionPort + 'static>(
                     record_capped && snapshot.view.history == HistoryDepth::All,
                 ),
                 tone: ReplayNoticeTone::Muted,
+                owner: None,
+                persist: false,
+                saved: false,
             },
             width,
         );
@@ -482,6 +497,7 @@ async fn render_replay_rows(
     selected_streams: &[(ReplayStream, String)],
     committed_source: &str,
     host: Option<&Loaded>,
+    notice_rows: &HashMap<u64, Option<Vec<StyledLine>>>,
     summary: Option<&mut ToolHistorySummaryState>,
 ) -> (Vec<StyledLine>, Option<BlockKind>) {
     let width = snapshot.width.max(1);
@@ -608,13 +624,37 @@ async fn render_replay_rows(
                 _ => continue,
             }
         }
-        events.push((
-            notice.after,
-            1,
-            notice.order,
-            BlockKind::Notice,
-            replay_notice_rows(notice, width),
-        ));
+        // A notifier's rows replace the native rows; `None` (hidden) drops it.
+        let rows = match notice_rows.get(&notice.order) {
+            Some(None) => continue,
+            Some(Some(rows)) => rows.clone(),
+            None => replay_notice_rows(notice, width),
+        };
+        events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
+    }
+    // Saved notices come from the session's own records, so a resumed or
+    // forked session shows them where they were posted.
+    for notice in persisted_notices(records, snapshot.boundary.session.clone()) {
+        let render = match host {
+            Some(loaded) => {
+                crate::terminal::frontend::ui::render_notice(
+                    loaded,
+                    &snapshot.theme,
+                    &notice,
+                    width,
+                    true,
+                    snapshot.now_ms,
+                )
+                .await
+                .rows
+            }
+            None => None,
+        };
+        let rows = render.unwrap_or_else(|| replay_notice_rows(&notice, width));
+        if rows.is_empty() {
+            continue;
+        }
+        events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
     }
     if !tail_rows.is_empty() {
         events.push((last_pos, 2, 0, BlockKind::ToolGroup, tail_rows));
@@ -630,7 +670,7 @@ async fn render_replay_rows(
     // Same placement rule as live commits: gap from the previous block,
     // trimmed edges and gutter.
     let prose_drawn_here = snapshot.prefixes.assistant.is_empty();
-    let mut previous = None;
+    let mut previous = snapshot.previous;
     let mut rebuilt: Vec<StyledLine> = Vec::new();
     for (_, tag, _, kind, rows) in events {
         let rust_drawn = kind != BlockKind::Prose || prose_drawn_here;
@@ -648,14 +688,87 @@ async fn render_replay_rows(
     (rebuilt, previous)
 }
 
-fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
+/// Rows of every session notice as its notifier draws them on replay.
+/// `None` means the native look. Diagnostics from a failing notifier are
+/// not repeated on replay.
+async fn notice_overrides(
+    loaded: &Loaded,
+    snapshot: &ReplaySnapshot,
+) -> HashMap<u64, Option<Vec<StyledLine>>> {
+    let mut overrides = HashMap::new();
+    for notice in &snapshot.notices {
+        if notice.session != snapshot.boundary.session {
+            continue;
+        }
+        let render = crate::terminal::frontend::ui::render_notice(
+            loaded,
+            &snapshot.theme,
+            notice,
+            snapshot.width,
+            true,
+            snapshot.now_ms,
+        )
+        .await;
+        overrides.insert(notice.order, render.rows);
+    }
+    overrides
+}
+
+/// Notices saved with the session (`mote.notice` records), in the form replay
+/// draws. A record's order and anchor are its own position, so the notice
+/// sits where it was posted.
+pub(super) fn persisted_notices(
+    records: &[Record],
+    session: Option<crate::contracts::SessionId>,
+) -> Vec<ReplayNotice> {
+    records
+        .iter()
+        .filter_map(|record| {
+            let Entry::Extension(ext) = &record.entry else {
+                return None;
+            };
+            if ext.owner != crate::contracts::NOTICE_OWNER
+                || ext.kind != crate::contracts::NOTICE_KIND
+            {
+                return None;
+            }
+            let text = ext.payload.get("text")?.as_str()?.to_string();
+            let tone = match ext.payload.get("level").and_then(|level| level.as_str()) {
+                Some("warning") => ReplayNoticeTone::Warning,
+                Some("error") => ReplayNoticeTone::Error,
+                _ => ReplayNoticeTone::Plain,
+            };
+            let owner = ext
+                .payload
+                .get("owner")
+                .and_then(|owner| owner.as_str())
+                .map(str::to_string);
+            Some(ReplayNotice {
+                session: session.clone(),
+                after: record.pos,
+                order: record.pos,
+                text,
+                tone,
+                owner,
+                persist: true,
+                saved: true,
+            })
+        })
+        .collect()
+}
+
+/// Native rows of one notice: each line wrapped, coloured by its tone.
+pub(super) fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
     let token = match notice.tone {
         ReplayNoticeTone::Plain => tokens::TEXT_PRIMARY,
         ReplayNoticeTone::Muted => tokens::TEXT_MUTED,
         ReplayNoticeTone::Warning => tokens::WARNING,
+        ReplayNoticeTone::Error => tokens::ERROR,
     };
-    wrap_line(&notice.text, width.max(1))
-        .into_iter()
+    notice
+        .text
+        .split('\n')
+        .flat_map(|line| wrap_line(line, width.max(1)))
         .map(|text| StyledLine::new(vec![Span::new(text, Token::new(token))]))
         .collect()
 }

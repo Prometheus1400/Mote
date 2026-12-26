@@ -46,7 +46,7 @@ use serde_json::json;
 
 use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
-use super::core::{Effect, TerminalCore};
+use super::core::{Effect, Notice, NoticeLevel, ReplayNotice, TerminalCore};
 use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PointerInput, PointerKind, TOGGLE_EXPANDED_KEYS,
 };
@@ -55,8 +55,9 @@ use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
-use crate::contracts::{CallActivity, Record, ViewActionRegistration};
-use crate::extensions::host::{Loaded, UiComponent};
+use crate::contracts::{CallActivity, Fault, Record, ViewActionRegistration};
+use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
+use serde_json::Value as JsonValue;
 
 /// Semantic tokens registered by the Phase 8A/8B contract. Style callbacks
 /// choose presentation tokens by these names; renderers resolve them through
@@ -112,8 +113,6 @@ pub fn valid_semantic_token(token: &str) -> bool {
 /// so take over the core's own working and queue rows (decision 0025).
 const SPINNER_VIEW: &str = "spinner";
 const QUEUE_VIEW: &str = "queue";
-/// Owner of the bundled Shift+Tab effort action (`plugins/effort/init.lua`).
-const BUNDLED_EFFORT_OWNER: &str = "mote.keys.effort";
 
 /// A global action with this name opens the external editor after its Lua
 /// callback, as `interrupt` cancels the turn (decisions 0051 and 0087).
@@ -269,25 +268,6 @@ impl Default for StatusPresentation {
                 StatusItem::new(StatusField::Context),
                 StatusItem::new(StatusField::Elapsed),
                 StatusItem::new(StatusField::Queued),
-            ],
-        }
-    }
-}
-
-impl StatusPresentation {
-    /// The native footer, drawn when no `status` hook is loaded: directory and
-    /// branch on the left, model, effort and context use on the right.
-    pub fn native() -> StatusPresentation {
-        StatusPresentation {
-            separator: " · ".to_string(),
-            left: vec![
-                StatusItem::new(StatusField::Cwd),
-                StatusItem::new(StatusField::Branch),
-            ],
-            right: vec![
-                StatusItem::new(StatusField::Model),
-                StatusItem::new(StatusField::Effort),
-                StatusItem::new(StatusField::Context),
             ],
         }
     }
@@ -687,7 +667,115 @@ enum CachedStatusOutput {
     Lines(Vec<StyledLine>),
 }
 
+/// What the `notice` hook made of one notice. `rows` is `None` for the
+/// native look, `Some(vec![])` to keep the notice out of the transcript.
+/// `diagnostics` are native notices to commit alongside it: a failing
+/// hook's owner diagnostic, or notices the hook posted while it ran.
+#[derive(Debug, Default)]
+pub struct NoticeRender {
+    pub rows: Option<Vec<StyledLine>>,
+    pub diagnostics: Vec<Notice>,
+}
+
+impl NoticeRender {
+    fn native() -> NoticeRender {
+        NoticeRender {
+            rows: None,
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+/// Level of a notice from `mote.ui.notify`. The host has validated it.
+fn notice_level(level: &str) -> NoticeLevel {
+    match level {
+        "warning" => NoticeLevel::Warning,
+        "error" => NoticeLevel::Error,
+        _ => NoticeLevel::Info,
+    }
+}
+
+/// Run the `notice` hook for one recorded notice. Its argument is the
+/// original notice (text, level, owner, persist) and a context table
+/// (width, theme, replay). A failure or an invalid value gives the native
+/// look plus the owner's diagnostic. Notices the hook posted during the call
+/// are returned as native diagnostics, so the hook cannot recurse.
+pub(super) async fn render_notice(
+    loaded: &Loaded,
+    theme: &str,
+    record: &ReplayNotice,
+    width: usize,
+    replay: bool,
+    now_ms: u64,
+) -> NoticeRender {
+    let Some(component) = loaded.ui_component("notice") else {
+        return NoticeRender::native();
+    };
+    let level = match record.level() {
+        NoticeLevel::Info => "info",
+        NoticeLevel::Warning => "warning",
+        NoticeLevel::Error => "error",
+    };
+    // Mote's own notices carry no `owner` key, so Lua reads nil (a JSON
+    // null would arrive as the `mote.json.null` value).
+    let mut notice = json!({
+        "text": record.text,
+        "level": level,
+        "persist": record.persist,
+    });
+    if let Some(owner) = &record.owner {
+        notice["owner"] = json!(owner);
+    }
+    let ctx = json!({ "width": width, "theme": theme, "replay": replay, "now_ms": now_ms });
+    let outcome = loaded
+        .invoke_ui_component(&component, vec![notice, ctx], None)
+        .await;
+    let mut render = NoticeRender::default();
+    for queued in loaded.take_notices() {
+        render.diagnostics.push(Notice {
+            text: queued.text,
+            level: notice_level(&queued.level),
+            owner: queued.owner,
+            persist: queued.persist,
+        });
+    }
+    let owner = component.owner().unwrap_or("notice").to_string();
+    match outcome {
+        Ok(JsonValue::Null) => {}
+        Ok(JsonValue::Bool(false)) => render.rows = Some(Vec::new()),
+        Ok(value) => match super::views::parse_ui_lines(&value) {
+            Ok(rows) => render.rows = Some(rows),
+            Err(error) => render.diagnostics.push(diagnostic(&owner, &error)),
+        },
+        Err(fault) => render.diagnostics.push(diagnostic(
+            &owner,
+            &format!("notice callback failed: {fault:?}"),
+        )),
+    }
+    render
+}
+
+/// Distinct render warnings posted per host before the rest are only logged.
+const POSTED_WARNING_LIMIT: usize = 64;
+
+/// Owner diagnostic for a failing notifier. Mote posts it, so it has no owner.
+fn diagnostic(owner: &str, message: &str) -> Notice {
+    Notice::mote(
+        format!(
+            "{owner}: notice hook returned no usable rows, so the native look is used: {message}"
+        ),
+        NoticeLevel::Warning,
+    )
+}
+
 pub struct UiBridge {
+    /// Delayed `mote.ui.request_refresh` calls: (due, owner, view ID).
+    refresh_timers: Vec<(std::time::Instant, String, String)>,
+    /// Pending `mote.ui.after` callbacks and when they are due. A later call
+    /// with the same owner and key takes the earlier one's place.
+    after_timers: Vec<(std::time::Instant, AfterRequest)>,
+    /// Set when `<status>` was requested: the footer is recomputed next.
+    status_forced: bool,
     views: ViewManager,
     /// The transcript's expanded mode, kept across view resets.
     expanded: bool,
@@ -707,11 +795,15 @@ pub struct UiBridge {
     startup_rows: Vec<StyledLine>,
     startup_was_active: bool,
     last_ui_diagnostic: Option<String>,
+    /// Render warnings already posted for this host.
+    posted_warnings: std::collections::BTreeSet<String>,
     appearance: SessionAppearance,
     /// Monotonic clock shared with the terminal loop's scheduler. Work
     /// elapsed time is measured from the turn becoming active, not derived
     /// from an assumed spinner tick interval.
     clock: Arc<dyn Clock>,
+    /// Clock reading that `now_ms` counts from (set when the clock is set).
+    clock_origin: Instant,
     work_started: Option<Instant>,
     last_work_active: bool,
     /// Set whenever something that can change a view's inputs
@@ -730,6 +822,9 @@ pub struct UiBridge {
 impl UiBridge {
     pub fn new() -> UiBridge {
         UiBridge {
+            refresh_timers: Vec::new(),
+            after_timers: Vec::new(),
+            status_forced: false,
             views: ViewManager::new(),
             expanded: false,
             host: None,
@@ -742,8 +837,10 @@ impl UiBridge {
             startup_rows: Vec::new(),
             startup_was_active: false,
             last_ui_diagnostic: None,
+            posted_warnings: Default::default(),
             appearance: SessionAppearance::default(),
             clock: Arc::new(SystemClock),
+            clock_origin: Instant::now(),
             work_started: None,
             last_work_active: false,
             dirty: false,
@@ -766,9 +863,19 @@ impl UiBridge {
         &self.theme
     }
 
+    /// Milliseconds on the bridge clock since it was set. Monotonic, and
+    /// the same time a notice or status callback sees as `now_ms`.
+    pub fn now_ms(&self) -> u64 {
+        self.clock
+            .now()
+            .saturating_duration_since(self.clock_origin)
+            .as_millis() as u64
+    }
+
     /// Use the same clock as the terminal loop. Tests inject a manual clock;
     /// elapsed work is always measured from the real active-turn timestamp.
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.clock_origin = clock.now();
         self.clock = clock.clone();
         self.views.set_clock(clock);
         self.work_started = None;
@@ -855,11 +962,16 @@ impl UiBridge {
         self.ui_status = None;
         self.style_rows.clear();
         self.ui_status_key = None;
+        // A reload or a host change cancels pending delayed refreshes.
+        self.refresh_timers.clear();
+        self.after_timers.clear();
+        self.status_forced = false;
         self.status_output = None;
         self.ui_startup_key = None;
         self.startup_rows.clear();
         self.startup_was_active = false;
         self.last_ui_diagnostic = None;
+        self.posted_warnings.clear();
         core.set_footer_height(0);
         self.work_started = None;
         self.last_work_active = false;
@@ -900,10 +1012,94 @@ impl UiBridge {
     /// Returns false when there is no host or nothing is dirty
     /// and no turn is active (an active turn advances the bundled
     /// spinner, so each tick legitimately re-renders it alone).
+    /// Whether a delayed refresh is waiting, so the loop keeps ticking.
+    pub fn has_refresh_timers(&self) -> bool {
+        !self.refresh_timers.is_empty() || !self.after_timers.is_empty()
+    }
+
+    /// Notices and delayed refreshes queued by Lua since the last frame.
+    /// Delays become timers on the bridge clock; due timers request a refresh.
+    fn take_host_requests(&mut self, loaded: &Loaded, core: &mut TerminalCore) {
+        for timer in loaded.take_refresh_timers() {
+            let due = self.clock.now() + std::time::Duration::from_millis(timer.delay_ms);
+            match self
+                .refresh_timers
+                .iter_mut()
+                .find(|(_, owner, view)| *owner == timer.owner && *view == timer.view_id)
+            {
+                Some(existing) => existing.0 = existing.0.min(due),
+                None => self.refresh_timers.push((due, timer.owner, timer.view_id)),
+            }
+        }
+        let now = self.clock.now();
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.refresh_timers)
+            .into_iter()
+            .partition(|(at, _, _)| *at <= now);
+        self.refresh_timers = waiting;
+        for (_, owner, view_id) in due {
+            loaded.request_refresh_now(&owner, &view_id);
+            // A fired refresh redraws even when the frame is otherwise clean.
+            self.dirty = true;
+        }
+        for request in loaded.take_after_requests() {
+            let due = self.clock.now() + std::time::Duration::from_millis(request.delay_ms);
+            self.after_timers.retain(|(_, pending)| {
+                pending.owner != request.owner || pending.key != request.key
+            });
+            self.after_timers.push((due, request));
+        }
+        for notice in loaded.take_notices() {
+            core.queue_notice(Notice {
+                text: notice.text,
+                level: notice_level(&notice.level),
+                owner: notice.owner,
+                persist: notice.persist,
+            });
+        }
+    }
+
+    /// Draw one recorded notice through the `notice` hook. The result is
+    /// the rows to draw, or `None` for the native look. Diagnostics are
+    /// native notices for the caller to commit.
+    pub(super) async fn render_notice(
+        &self,
+        record: &ReplayNotice,
+        width: usize,
+        replay: bool,
+    ) -> NoticeRender {
+        match self.host.as_deref() {
+            Some(loaded) => {
+                render_notice(loaded, &self.theme, record, width, replay, self.now_ms()).await
+            }
+            None => NoticeRender::native(),
+        }
+    }
+
     pub async fn refresh(&mut self, core: &mut TerminalCore) -> bool {
         let Some(loaded) = self.host.clone() else {
             return false;
         };
+        self.take_host_requests(&loaded, core);
+        // Due `mote.ui.after` callbacks run now. Their notices are queued
+        // by the request drain below.
+        let now = self.clock.now();
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.after_timers)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.after_timers = waiting;
+        for (_, request) in due {
+            match loaded.run_after(&request).await {
+                Ok(()) | Err(Fault::Cancelled) => {}
+                Err(fault) => {
+                    let AfterRequest { owner, key, .. } = &request;
+                    let message = format!("callback for '{key}' failed: {fault:?}");
+                    loaded.report_diagnostic(Some(owner), message.clone());
+                    core.post_notice(format!("{owner}: {message}"), NoticeLevel::Error);
+                }
+            }
+        }
+        self.take_host_requests(&loaded, core);
+        core.set_notifier_active(loaded.ui_component("notice").is_some());
         let ui_input_changed = match &self.ui_status {
             Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
@@ -960,6 +1156,7 @@ impl UiBridge {
             .iter()
             .any(|registration| registration.view_id == SPINNER_VIEW);
         let frame = self.views.update(&loaded, &input).await;
+        self.status_forced |= self.views.take_status_refresh();
         let snapshot = StyleStatusSnapshot {
             width: core.width(),
             height: core.height(),
@@ -989,14 +1186,21 @@ impl UiBridge {
         if let Some(warning) = style_warning {
             warnings.push(warning);
         }
-        if !warnings.is_empty() {
-            let warnings = warnings.join("; ");
-            // Surface render failures without hiding a turn in
-            // progress behind them more than once per frame.
-            let _ = core.set_status(warnings);
-        }
+        self.post_warnings(core, warnings);
         self.dirty = false;
         true
+    }
+
+    /// Post render warnings as notices, each distinct text once per host: a
+    /// view that keeps failing must not fill the transcript.
+    fn post_warnings(&mut self, core: &mut TerminalCore, warnings: Vec<String>) {
+        for warning in warnings {
+            if self.posted_warnings.len() < POSTED_WARNING_LIMIT
+                && self.posted_warnings.insert(warning.clone())
+            {
+                core.post_notice(warning, NoticeLevel::Warning);
+            }
+        }
     }
 
     fn note_ui_error(
@@ -1086,9 +1290,7 @@ impl UiBridge {
 
     /// Invoke the independent `status` UI hook with structured read-only
     /// context and keep the typed styled lines as the live footer. Widgets and
-    /// editor state are untouched. With no `status` hook the native footer
-    /// draws; a UI preset that owns the tool groups and has no status hook
-    /// leaves the footer empty.
+    /// editor state are untouched. With no `status` hook there is no footer.
     async fn refresh_ui_status(
         &mut self,
         loaded: &Loaded,
@@ -1096,6 +1298,9 @@ impl UiBridge {
         status_owned: bool,
     ) -> Option<String> {
         let revision = loaded.ui_revision();
+        if std::mem::take(&mut self.status_forced) {
+            self.ui_status_key = None;
+        }
         if self.ui_status.as_ref().map(|(cached, _)| *cached) != Some(revision) {
             self.ui_status = Some((revision, loaded.ui_component("status")));
             self.status_output = None;
@@ -1105,19 +1310,11 @@ impl UiBridge {
             .as_ref()
             .and_then(|(_, component)| component.clone());
         let Some(component) = component else {
-            // Without a status hook, the native footer draws from the same
-            // display data, unless a UI preset owns the look (and then the
-            // footer stays empty, as the preset chose).
-            let native = loaded.ui_component("tool_group").is_none();
+            // Without a status hook there is no footer: the native look draws
+            // none, and no row is reserved below the composer.
             self.ui_status_key = None;
-            self.status_output =
-                native.then(|| CachedStatusOutput::Structured(StatusPresentation::native()));
-            self.style_rows = match self.status_output.as_ref() {
-                Some(CachedStatusOutput::Structured(presentation)) => {
-                    render_status_frame(presentation, &snapshot.display(), snapshot.width)
-                }
-                _ => Vec::new(),
-            };
+            self.status_output = None;
+            self.style_rows = Vec::new();
             return None;
         };
         let key = UiStatusKey {
@@ -1143,6 +1340,7 @@ impl UiBridge {
                 "width": snapshot.width,
                 "height": snapshot.height,
                 "theme": self.theme,
+                "now_ms": self.now_ms(),
                 "active": key.active,
                 "phase": key.phase,
                 "step": key.step,
@@ -1212,9 +1410,21 @@ impl UiBridge {
     /// refreshes.
     fn sync_above_rows(&mut self, core: &mut TerminalCore) {
         let mut rows = self.startup_rows.clone();
-        rows.extend(self.views.tool_live_rows_styled());
+        let tool_rows = self.views.tool_live_rows_styled();
+        core.set_above_composer_tool_rows(tool_rows.len());
+        rows.extend(tool_rows);
         for view in &self.frame.views {
             rows.extend(view.styled_rows.iter().cloned());
+        }
+        // A blank row from a widget is an unpainted blank, the same row the
+        // core draws for a gap, so it counts as one.
+        for row in &mut rows {
+            if row.spans.iter().all(|span| span.text.is_empty())
+                && row.background.is_none()
+                && row.padding == Default::default()
+            {
+                *row = StyledLine::default();
+            }
         }
         core.set_external_tools(true);
         core.set_above_composer_styled_rows(rows);
@@ -1267,24 +1477,23 @@ impl UiBridge {
                     .invoke_named_action(&loaded, &registration.owner, &registration.action_name)
                     .await
                 {
-                    ActionOutcome::Invoked { action, result } => {
-                        Some(self.after_action_with_result(core, &action, &result))
-                    }
+                    ActionOutcome::Invoked { action, .. } => Some(self.after_action(core, &action)),
                     // The registration vanished between routing and
                     // invocation: fall back to the default behavior
                     // for the key rather than swallowing it.
                     ActionOutcome::Unhandled => None,
-                    ActionOutcome::Failed { action, fault } => Some(
-                        core.set_status(format!("action {} failed: {fault:?}", action.action_name)),
+                    ActionOutcome::Failed { action, fault } => Some(core.notify_text(
+                        NoticeLevel::Error,
+                        format!("action {} failed: {fault:?}", action.action_name),
+                    )),
+                    ActionOutcome::Tie { actions, .. } => Some(
+                        core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions)),
                     ),
-                    ActionOutcome::Tie { actions, .. } => {
-                        Some(core.set_status(tie_warning(&stroke.key, &actions)))
-                    }
                     ActionOutcome::TargetGone { .. } => Some(vec![core.render_live()]),
                 }
             }
             RouteOutcome::ShortcutTie { resolution, .. } => {
-                Some(core.set_status(tie_text(&resolution, &stroke.key)))
+                Some(core.notify_text(NoticeLevel::Warning, tie_text(&resolution, &stroke.key)))
             }
             // A composer context never yields focused-view input.
             RouteOutcome::FocusedViewInput => Some(vec![core.render_live()]),
@@ -1333,13 +1542,16 @@ impl UiBridge {
         match self.views.invoke_for_key(loaded, &stroke.key).await {
             ActionOutcome::Invoked { action, .. } => return self.after_action(core, &action),
             ActionOutcome::Tie { actions, .. } => {
-                return core.set_status(tie_warning(&stroke.key, &actions));
+                return core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions));
             }
             // A failed or vanished local action stops dispatch:
             // the key matched a binding, so it must not fall
             // through to a global binding with the same key.
             ActionOutcome::Failed { action, fault } => {
-                return core.set_status(format!("action {} failed: {fault:?}", action.action_name));
+                return core.notify_text(
+                    NoticeLevel::Error,
+                    format!("action {} failed: {fault:?}", action.action_name),
+                );
             }
             ActionOutcome::TargetGone { .. } => return vec![core.render_live()],
             ActionOutcome::Unhandled => {}
@@ -1347,11 +1559,12 @@ impl UiBridge {
         match self.views.invoke_global_for_key(loaded, &stroke.key).await {
             ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
             ActionOutcome::Tie { actions, .. } => {
-                core.set_status(tie_warning(&stroke.key, &actions))
+                core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions))
             }
-            ActionOutcome::Failed { action, fault } => {
-                core.set_status(format!("action {} failed: {fault:?}", action.action_name))
-            }
+            ActionOutcome::Failed { action, fault } => core.notify_text(
+                NoticeLevel::Error,
+                format!("action {} failed: {fault:?}", action.action_name),
+            ),
             _ => {
                 // Keyboard escape hatch: an unbound Escape under a
                 // focused view returns focus to the composer, so
@@ -1371,24 +1584,6 @@ impl UiBridge {
     /// (decision 0051 — the session accepts cancellation, Rust
     /// carries it out). A local plugin action that merely shares
     /// the name never cancels anything as a side effect.
-    /// Like [`Self::after_action`], but the bundled effort action's text
-    /// result (its new level, or why the route cannot change) becomes the
-    /// status line. Other actions keep their results out of the status.
-    fn after_action_with_result(
-        &mut self,
-        core: &mut TerminalCore,
-        action: &ViewActionRegistration,
-        result: &serde_json::Value,
-    ) -> Vec<Effect> {
-        if action.owner == BUNDLED_EFFORT_OWNER
-            && let Some(text) = result.as_str().filter(|text| !text.is_empty())
-        {
-            self.dirty = true;
-            return core.set_status(text.to_string());
-        }
-        self.after_action(core, action)
-    }
-
     fn after_action(
         &mut self,
         core: &mut TerminalCore,
@@ -1406,6 +1601,8 @@ impl UiBridge {
         if is_toggle_expanded_action(action) {
             return core.toggle_expanded();
         }
+        // The user's action may have closed rows above the composer.
+        core.release_composer_hold();
         vec![core.render_live()]
     }
 
@@ -1415,12 +1612,7 @@ impl UiBridge {
             .composer_mut()
             .refresh_suggestions_for(loaded, Some(&definitions))
             .await;
-        if !outcome.warnings.is_empty() {
-            let warnings = outcome.warnings.join("; ");
-            // Recorded on the status line; the caller renders the
-            // next live frame with it in place.
-            let _ = core.set_status(warnings);
-        }
+        self.post_warnings(core, outcome.warnings);
         self.dirty = true;
     }
 
@@ -1488,9 +1680,10 @@ impl UiBridge {
             };
             return match self.views.invoke_pointer_target(loaded, &target).await {
                 ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
-                ActionOutcome::Failed { action, fault } => {
-                    core.set_status(format!("action {} failed: {fault:?}", action.action_name))
-                }
+                ActionOutcome::Failed { action, fault } => core.notify_text(
+                    NoticeLevel::Error,
+                    format!("action {} failed: {fault:?}", action.action_name),
+                ),
                 _ => vec![core.render_live()],
             };
         }
@@ -1662,9 +1855,16 @@ mod tests {
     }
 
     #[test]
-    fn default_footer_is_native_with_gutter_and_cuts_the_left_side_first() {
+    fn footer_of_mote_ui_status_cuts_the_left_side_first_with_a_gutter() {
         use super::super::session_port::EffortDisplay;
         use super::{StatusDisplay, StatusPresentation, render_status_frame};
+        // The footer `mote.ui.status` registers: directory and branch on the
+        // left, model, effort and context on the right.
+        let footer = StatusPresentation::from_json(&serde_json::json!({
+            "left": ["cwd", "branch"],
+            "right": ["model", "effort", "context"],
+        }))
+        .unwrap();
         let display = StatusDisplay {
             cwd: Some("/work/mote".to_string()),
             branch: Some("main".to_string()),
@@ -1679,8 +1879,8 @@ mod tests {
             },
             ..StatusDisplay::default()
         };
-        let wide = render_status_frame(&StatusPresentation::native(), &display, 80);
-        assert_eq!(wide.len(), 1, "one native footer row");
+        let wide = render_status_frame(&footer.clone(), &display, 80);
+        assert_eq!(wide.len(), 1, "one footer row");
         let text = wide[0].plain_text();
         assert!(
             text.starts_with(" /work/mote"),
@@ -1695,7 +1895,7 @@ mod tests {
             "{text:?}"
         );
 
-        let narrow = render_status_frame(&StatusPresentation::native(), &display, 30);
+        let narrow = render_status_frame(&footer.clone(), &display, 30);
         assert_eq!(narrow.len(), 1, "narrow footer stays one row");
         let narrow_text = narrow[0].plain_text();
         assert!(
@@ -1707,8 +1907,7 @@ mod tests {
             "right side survives: {narrow_text:?}"
         );
 
-        let blank =
-            render_status_frame(&StatusPresentation::native(), &StatusDisplay::default(), 80);
+        let blank = render_status_frame(&footer.clone(), &StatusDisplay::default(), 80);
         assert!(blank.is_empty(), "nothing known, nothing drawn");
     }
 

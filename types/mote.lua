@@ -908,6 +908,7 @@
 
 ---@class MoteStatusContext
 ---@field surface "status"
+---@field now_ms integer  monotonic milliseconds from the frontend clock; compare with a value stored earlier, never with wall time
 ---@field width number
 ---@field height number
 ---@field theme string
@@ -1528,9 +1529,60 @@ function mote.register_autocomplete_filter(callback) end
 ---@return nil
 function mote.register_autocomplete_ranker(callback) end
 
+--- Ask the frontend to redraw a view. `"<status>"` redraws the footer.
+--- With `delay_ms`, the redraw happens after that many milliseconds on the
+--- frontend clock. A reload cancels pending delayed requests.
 ---@param view_id string
+---@param delay_ms? integer  from 0 to 86400000 (one day)
 ---@return nil
-function mote.ui.request_refresh(view_id) end
+function mote.ui.request_refresh(view_id, delay_ms) end
+
+--- Run `callback` once after `delay_ms` on the frontend clock. A later call
+--- with the same `key` replaces the pending one, which makes it a debounce.
+--- Keys belong to your extension, and it may have 32 callbacks pending; one
+--- more raises an error. A reload or shutdown cancels pending callbacks. A
+--- failing callback records a diagnostic for your extension and posts an
+--- error notice. It needs the terminal frontend: nothing runs headless.
+--- The callback has the services an action has, such as `mote.effort`.
+---@param key string
+---@param delay_ms integer  from 0 to 86400000 (one day)
+---@param callback fun()
+---@return nil
+function mote.ui.after(key, delay_ms, callback) end
+
+---@class MoteNoticeOptions
+---@field level? "info"|"warning"|"error"  default "info"
+---@field persist? boolean  saved with the session and redrawn on resume and fork; never sent to the model. Without an open session it is shown for this run only and the owner gets a diagnostic.
+
+--- Post a notice to the transcript, or to the footer when a notifier is
+--- registered with `mote.register_ui_notice`. It is rate limited per
+--- extension to 8 notices in 5 seconds; further notices in that window are
+--- dropped.
+---@param text string
+---@param opts? MoteNoticeOptions
+---@return nil
+function mote.ui.notify(text, opts) end
+
+---@class MoteNotice
+---@field text string
+---@field level "info"|"warning"|"error"
+---@field owner string|nil  nil for Mote's own notices
+---@field persist boolean
+
+---@class MoteNoticeContext
+---@field width integer
+---@field theme string
+---@field replay boolean  true when the notice is redrawn during a replay
+---@field now_ms integer  monotonic milliseconds from the frontend clock; compare with a value stored earlier, never with wall time
+
+--- Draw notices. Return rows (`{ lines = {...} }`) to draw them, `nil` for
+--- the native look, or `false` to hide the notice. Errors fall back to the
+--- native look and post a diagnostic.
+---@alias MoteNoticeHook fun(notice: MoteNotice, ctx: MoteNoticeContext): MoteUiReturn|nil|false
+
+---@param callback MoteNoticeHook
+---@return nil
+function mote.register_ui_notice(callback) end
 
 ---@param role string
 ---@param owner string

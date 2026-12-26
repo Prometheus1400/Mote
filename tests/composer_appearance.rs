@@ -547,17 +547,17 @@ fn picker_scrolls_bounded_rows_and_masked_input_hides_secret_with_visible_cursor
     assert_eq!(frame.lines.len(), 2);
     assert_widths(&frame.lines, 12);
     let text = frame.lines[0].plain_text();
-    assert!(text.ends_with('▌'), "{text:?}");
+    assert!(text.ends_with('▏'), "{text:?}");
     assert!(!text.contains("super-secret"), "{text:?}");
     assert!(text.contains('•'), "{text:?}");
     let column = frame.cursor.expect("masked cursor").1;
     assert_eq!(column, 11);
-    assert_eq!(display_width(&text[..text.len() - '▌'.len_utf8()]), column);
+    assert_eq!(display_width(&text[..text.len() - '▏'.len_utf8()]), column);
 
     let narrow = masked_prompt_frame(&masked, 6, 1);
     let narrow_text = narrow.lines[0].plain_text();
     assert_eq!(display_width(&narrow_text), 6);
-    assert!(narrow_text.ends_with('▌'), "{narrow_text:?}");
+    assert!(narrow_text.ends_with('▏'), "{narrow_text:?}");
     assert!(!format!("{masked:?}").contains("super-secret"));
 }
 
@@ -773,23 +773,21 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     assert!(!updated.contains("on main"), "{updated}");
     assert!(!updated.contains('%'), "{updated}");
 
-    // Interrupted state keeps the core interruption message and updates the
-    // footer without elapsed work time while pending input is still known.
+    // Interrupted state is a committed notice now, not a live row. The footer
+    // updates without elapsed work time while pending input is still known.
     let _ = core.on_interrupted(1, 0);
     bridge.mark_dirty();
     assert!(bridge.refresh(&mut core).await);
     let interrupted = composed_text(&bridge, &core);
-    assert!(interrupted.contains("interrupted"), "{interrupted}");
     assert!(interrupted.contains("/work/mote"), "{interrupted}");
     assert!(interrupted.contains("1 queued"), "{interrupted}");
     assert!(!interrupted.contains("2.0s"), "{interrupted}");
 }
 
-/// With no UI plugin loaded the native footer still draws: directory and
-/// branch on the left, model, effort and context on the right, from the
-/// same appearance data the plugin footer uses.
+/// With no UI plugin loaded the native look draws no footer, even with
+/// appearance data present. `mote.ui.status` supplies one.
 #[tokio::test]
-async fn native_footer_draws_without_a_ui_plugin() {
+async fn native_look_draws_no_footer_without_a_ui_plugin() {
     let specs = BundledSources::embedded_only().specs_for(&[] as &[&str]);
     let loaded = Arc::new(
         host::load_with_home(None, specs, None)
@@ -810,14 +808,10 @@ async fn native_footer_draws_without_a_ui_plugin() {
     });
     bridge.sync_host(Some(loaded), &mut core);
     assert!(bridge.refresh(&mut core).await);
-    let rows = bridge.footer_rows();
-    assert_eq!(rows.len(), 1, "one native footer row");
-    let text = rows[0].plain_text();
-    assert!(text.starts_with(" /work/mote"), "{text:?}");
-    assert!(text.contains("on main"), "{text:?}");
-    assert!(text.ends_with("gpt-5 · 25% context"), "{text:?}");
-    assert!(!text.contains("openai"), "{text:?}");
-    assert!(!text.to_lowercase().contains("unknown"), "{text:?}");
+    assert!(
+        bridge.footer_rows().is_empty(),
+        "no footer without a status hook"
+    );
 }
 
 #[tokio::test]
@@ -915,14 +909,9 @@ async fn masked_login_secret_never_reaches_draft_or_frame_and_survives_resize() 
 }
 
 #[test]
-fn active_turn_without_phase_label_shows_working_and_interrupt_clears_it() {
+fn active_turn_native_look_draws_no_activity_row() {
     let mut core = TerminalCore::new(40, 8);
-    assert!(
-        !core
-            .live_frame()
-            .iter()
-            .any(|line| line.contains("working"))
-    );
+    let idle = core.live_frame();
     let _ = core.on_live(mote::contracts::LiveEvent::Preview {
         turn: 7,
         step: 1,
@@ -930,15 +919,18 @@ fn active_turn_without_phase_label_shows_working_and_interrupt_clears_it() {
         preview: mote::contracts::Preview::Text("partial".to_string()),
     });
     let active = core.live_frame().join("\n");
-    assert!(active.contains("working"), "{active}");
-    assert!(!active.contains("idle"), "{active}");
+    assert!(!active.contains("working"), "{active}");
+    assert!(!active.contains("esc to interrupt"), "{active}");
     let _ = core.on_live(mote::contracts::LiveEvent::Interrupted {
         turn: 7,
         through: 0,
     });
-    let interrupted = core.live_frame().join("\n");
-    assert!(interrupted.contains("interrupted"), "{interrupted}");
-    assert!(!interrupted.contains("working"), "{interrupted}");
+    let interrupted = core.live_frame();
+    assert!(
+        !interrupted.join("\n").contains("working"),
+        "{interrupted:?}"
+    );
+    assert!(idle.iter().all(|line| !line.contains("working")));
 }
 
 #[tokio::test]

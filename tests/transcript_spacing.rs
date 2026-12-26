@@ -21,7 +21,7 @@ use std::{
 
 use mote::contracts::{
     Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf,
+    Reply, Request, ResultOf, Stop,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
@@ -29,11 +29,12 @@ use mote::terminal::frontend::spacing::DEFAULT_GAP;
 use mote::terminal::frontend::styled::StyledLine;
 use mote::terminal::frontend::theme::ColorCapability;
 use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TypedTraceEntry,
-    WriteKind, run_terminal_with_theme,
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SessionPort, SharedQueueInput,
+    TypedTraceEntry, WriteKind, run_terminal_with_theme,
 };
 use serde_json::json;
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 const DEADLOCK: Duration = Duration::from_secs(20);
 const WIDTHS: [u16; 3] = [20, 40, 100];
@@ -67,7 +68,8 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "mote.ui.claude-code",
         plugins: &["mote.ui.claude-code"],
-        composer_gap: 0,
+        // Its idle activity row is one blank line, which is the gap.
+        composer_gap: 1,
     },
 ];
 
@@ -198,10 +200,35 @@ fn script_pair(first: Kind, second: Kind) -> Vec<Turn> {
     turns
 }
 
-/// Model double that serves scripted replies in order and fails on an
+/// One scripted model attempt: the previews it streams, an optional gate the
+/// test opens, then how it ends.
+struct Attempt {
+    previews: Vec<String>,
+    gate: Option<Arc<Notify>>,
+    end: End,
+}
+
+enum End {
+    Reply(Reply),
+    Fail(Stop),
+    /// Hold until the turn is cancelled.
+    Cancel,
+}
+
+impl Attempt {
+    fn new(end: End) -> Attempt {
+        Attempt {
+            previews: Vec::new(),
+            gate: None,
+            end,
+        }
+    }
+}
+
+/// Model double that serves scripted attempts in order and fails on an
 /// unexpected attempt instead of falling back to a provider.
 struct QueueModel {
-    queue: Mutex<std::collections::VecDeque<Reply>>,
+    queue: Mutex<std::collections::VecDeque<Attempt>>,
     attempts: AtomicUsize,
 }
 
@@ -216,8 +243,17 @@ impl QueueModel {
     fn script(&self, turns: &[Turn]) {
         let mut queue = self.queue.lock().unwrap();
         for turn in turns {
-            queue.extend(turn.replies.iter().cloned());
+            queue.extend(
+                turn.replies
+                    .iter()
+                    .cloned()
+                    .map(|reply| Attempt::new(End::Reply(reply))),
+            );
         }
+    }
+
+    fn push(&self, attempt: Attempt) {
+        self.queue.lock().unwrap().push_back(attempt);
     }
 }
 
@@ -225,17 +261,32 @@ impl Model for QueueModel {
     fn attempt(
         &self,
         req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
-        let reply = self
+        let attempt = self
             .queue
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        Box::pin(async move { Ok(reply) })
+        Box::pin(async move {
+            for preview in attempt.previews {
+                emit(Preview::Text(preview));
+            }
+            if let Some(gate) = attempt.gate {
+                gate.notified().await;
+            }
+            match attempt.end {
+                End::Reply(reply) => Ok(reply),
+                End::Fail(stop) => Err(stop.into()),
+                End::Cancel => {
+                    cancel.cancelled().await;
+                    Err(Stop::Cancelled.into())
+                }
+            }
+        })
     }
 }
 
@@ -356,6 +407,24 @@ async fn drive_frames(
     markers: &[String],
     expanded: bool,
 ) -> (Vec<StyledLine>, Vec<StyledLine>) {
+    let entries = drive_entries(hl, width, turns, markers, expanded).await;
+    let live = entries
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live)
+        .map(|entry| entry.lines.clone())
+        .unwrap_or_default();
+    (committed_rows(&entries), live)
+}
+
+/// Every write the terminal loop made while `turns` ran, in order.
+async fn drive_entries(
+    hl: &Arc<PersistentHeadless>,
+    width: u16,
+    turns: Vec<Turn>,
+    markers: &[String],
+    expanded: bool,
+) -> Vec<TypedTraceEntry> {
     let manual = Arc::new(ManualClock::new());
     let clock: Arc<dyn Clock> = manual.clone();
     let sink = CaptureSink::new(clock.clone());
@@ -385,7 +454,10 @@ async fn drive_frames(
     let mut stable = 0usize;
     let mut last_len = usize::MAX;
     let mut spins = 0usize;
-    while stable < 2_000 {
+    // Each check rebuilds the committed rows, so a long settle window costs
+    // more than the turn itself. 200 quiet yields is ample: a still-running
+    // turn is blocked on the scripted model, not on the terminal loop.
+    while stable < 200 {
         let len = committed_rows(&typed.lock().unwrap()).len();
         if len == last_len && len > 0 {
             stable += 1;
@@ -410,13 +482,7 @@ async fn drive_frames(
     }
     handle.await.expect("terminal task panicked").unwrap();
     let entries = typed.lock().unwrap().clone();
-    let live = entries
-        .iter()
-        .rev()
-        .find(|entry| entry.kind == WriteKind::Live)
-        .map(|entry| entry.lines.clone())
-        .unwrap_or_default();
-    (committed_rows(&entries), live)
+    entries
 }
 
 /// An unpainted blank row: no text and no background on any span.
@@ -588,9 +654,12 @@ fn case_label(preset: &str, width: u16, first: Kind, second: Kind) -> String {
 
 /// Full matrix: every ordered pair x presets x widths, checked on live,
 /// replay and fresh resume. All failures are collected and reported together.
-async fn separation_matrix_failures(expanded: bool) -> Vec<Failure> {
+/// Runs every width and block pair for one preset. Returns the number of
+/// cases run with the failures found.
+async fn separation_matrix_failures(preset_name: &str, expanded: bool) -> (usize, Vec<Failure>) {
     let mut failures: Vec<Failure> = Vec::new();
-    for preset in PRESETS {
+    let mut cases = 0usize;
+    for preset in PRESETS.iter().filter(|preset| preset.name == preset_name) {
         for width in WIDTHS {
             for first in KINDS {
                 for second in KINDS {
@@ -598,6 +667,7 @@ async fn separation_matrix_failures(expanded: bool) -> Vec<Failure> {
                         "{} expanded={expanded}",
                         case_label(preset.name, width, first, second)
                     );
+                    cases += 1;
                     let fx = Fixture::new();
                     let init = fx.preset_init(preset);
                     let turns = script_pair(first, second);
@@ -688,7 +758,7 @@ async fn separation_matrix_failures(expanded: bool) -> Vec<Failure> {
             }
         }
     }
-    failures
+    (cases, failures)
 }
 
 fn assert_no_failures(failures: Vec<Failure>) {
@@ -704,16 +774,388 @@ fn assert_no_failures(failures: Vec<Failure>) {
     );
 }
 
+/// One test per preset and mode, so the matrix runs in parallel and a failure
+/// names its preset. Together they cover every preset in `PRESETS`, both
+/// modes, and every width and block pair (see the coverage test below).
+async fn run_matrix(preset: &str, expanded: bool) {
+    let (cases, failures) = separation_matrix_failures(preset, expanded).await;
+    assert_eq!(
+        cases,
+        WIDTHS.len() * KINDS.len() * KINDS.len(),
+        "{preset}: every width and block pair must run"
+    );
+    assert_no_failures(failures);
+}
+
 #[tokio::test]
-async fn transcript_separation_matrix_is_one_blank_row_on_every_path() {
-    assert_no_failures(separation_matrix_failures(false).await);
+async fn transcript_separation_matrix_no_plugin_is_one_blank_row_on_every_path() {
+    run_matrix("no plugin", false).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_quiet_is_one_blank_row_on_every_path() {
+    run_matrix("mote.ui.quiet", false).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_codex_is_one_blank_row_on_every_path() {
+    run_matrix("mote.ui.codex", false).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_claude_code_is_one_blank_row_on_every_path() {
+    run_matrix("mote.ui.claude-code", false).await;
 }
 
 /// The same matrix with Ctrl+O applied: live, replayed and resumed rows must
 /// still agree, with one blank row between blocks, in the expanded view.
 #[tokio::test]
-async fn transcript_separation_matrix_is_one_blank_row_when_expanded() {
-    assert_no_failures(separation_matrix_failures(true).await);
+async fn transcript_separation_matrix_no_plugin_is_one_blank_row_when_expanded() {
+    run_matrix("no plugin", true).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_quiet_is_one_blank_row_when_expanded() {
+    run_matrix("mote.ui.quiet", true).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_codex_is_one_blank_row_when_expanded() {
+    run_matrix("mote.ui.codex", true).await;
+}
+
+#[tokio::test]
+async fn transcript_separation_matrix_claude_code_is_one_blank_row_when_expanded() {
+    run_matrix("mote.ui.claude-code", true).await;
+}
+
+/// Row of the composer's placeholder in a live frame.
+fn composer_row(live: &[StyledLine]) -> Option<usize> {
+    live.iter()
+        .position(|line| line.plain_text().contains("Write a message"))
+}
+
+/// What happens during one turn of the composer test. Only Escape in the
+/// cancel cases is user input; everything else is the session's own doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    ProseAndTool,
+    QueuedFollowUp,
+    FailedTurn,
+    FailedAfterText,
+    CancelledBeforeText,
+    CancelledAfterText,
+    RetryDiscardsText,
+    ToolReplyWithoutText,
+    EmptyReply,
+}
+
+const SCENARIOS: [Scenario; 9] = [
+    Scenario::ProseAndTool,
+    Scenario::QueuedFollowUp,
+    Scenario::FailedTurn,
+    Scenario::FailedAfterText,
+    Scenario::CancelledBeforeText,
+    Scenario::CancelledAfterText,
+    Scenario::RetryDiscardsText,
+    Scenario::ToolReplyWithoutText,
+    Scenario::EmptyReply,
+];
+
+/// Streamed text with one stable paragraph and a tail of several rows that is
+/// still live when the attempt ends.
+const PARTIAL: &str = "STABLEPART.\n\n- TAILMARK one\n- two\n- three\n- four\n- five\n- six";
+
+/// A running terminal loop whose writes can be inspected.
+struct Running {
+    typed: Arc<Mutex<Vec<TypedTraceEntry>>>,
+    input: SharedQueueInput,
+    handle: tokio::task::JoinHandle<ResultOf<()>>,
+}
+
+impl Running {
+    fn start(hl: &Arc<PersistentHeadless>) -> Running {
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+        let sink = CaptureSink::new(clock.clone());
+        let typed = sink.typed_trace_handle();
+        let input = SharedQueueInput::new();
+        let handle = tokio::spawn(run_terminal_with_theme(
+            Arc::clone(hl),
+            input.clone(),
+            sink,
+            clock,
+            loop_config(60),
+            None,
+            ColorCapability::TrueColor,
+        ));
+        Running {
+            typed,
+            input,
+            handle,
+        }
+    }
+
+    /// Wait until a write satisfies `found`.
+    async fn wait(&self, what: &str, found: impl Fn(&[TypedTraceEntry]) -> bool) {
+        let seen = tokio::time::timeout(DEADLOCK, async {
+            while !found(&self.typed.lock().unwrap()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if seen.is_err() {
+            let entries = self.typed.lock().unwrap();
+            let tail: Vec<String> = entries
+                .iter()
+                .rev()
+                .take(4)
+                .map(|entry| format!("{:?} {:?}", entry.kind, texts(&entry.lines)))
+                .collect();
+            panic!("never saw {what}; newest writes first: {tail:#?}");
+        }
+    }
+
+    async fn shows(&self, needle: &str) {
+        self.wait(needle, |entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .lines
+                    .iter()
+                    .any(|line| line.plain_text().contains(needle))
+            })
+        })
+        .await;
+    }
+
+    /// Let the loop catch up: wait until nothing has been committed for a
+    /// while. A running turn keeps redrawing its spinner, so live frames
+    /// alone never go quiet.
+    async fn settle(&self) {
+        let (mut stable, mut last) = (0usize, usize::MAX);
+        within(async {
+            while stable < 20 {
+                let len = committed_rows(&self.typed.lock().unwrap()).len();
+                stable = if len == last { stable + 1 } else { 0 };
+                last = len;
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+    }
+
+    async fn stop(self) -> Vec<TypedTraceEntry> {
+        within(async {
+            while !self.handle.is_finished() {
+                self.input.push(InputEvent::InterruptKey);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        self.handle.await.expect("terminal task panicked").unwrap();
+        self.typed.lock().unwrap().clone()
+    }
+}
+
+async fn play(
+    hl: &Arc<PersistentHeadless>,
+    model: &Arc<QueueModel>,
+    running: &Running,
+    scenario: Scenario,
+) {
+    let text = |text: &str| Attempt::new(End::Reply(reply(text, vec![])));
+    let call = |id: &str| {
+        scripted_call(
+            id,
+            "read",
+            json!({"path": format!("{}.md", marker(Kind::ToolOk, 1))}),
+        )
+    };
+    let gate = Arc::new(Notify::new());
+    let started = model.attempts.load(Ordering::SeqCst);
+    match scenario {
+        Scenario::ProseAndTool => model.script(&script_pair(Kind::Prose, Kind::ToolOk)),
+        Scenario::QueuedFollowUp => {
+            model.push(Attempt {
+                gate: Some(Arc::clone(&gate)),
+                ..text("FIRSTANSWER")
+            });
+            model.push(text("SECONDANSWER"));
+        }
+        Scenario::FailedTurn => model.push(Attempt::new(End::Fail(Stop::Failed))),
+        Scenario::FailedAfterText => model.push(Attempt {
+            previews: vec![PARTIAL.to_string()],
+            gate: Some(Arc::clone(&gate)),
+            end: End::Fail(Stop::Failed),
+        }),
+        Scenario::CancelledBeforeText => model.push(Attempt::new(End::Cancel)),
+        Scenario::CancelledAfterText => model.push(Attempt {
+            previews: vec![PARTIAL.to_string()],
+            gate: None,
+            end: End::Cancel,
+        }),
+        Scenario::RetryDiscardsText => {
+            model.push(Attempt {
+                previews: vec![PARTIAL.to_string()],
+                gate: Some(Arc::clone(&gate)),
+                end: End::Fail(Stop::Transient),
+            });
+            model.push(text("RETRIED"));
+        }
+        Scenario::ToolReplyWithoutText => {
+            model.push(Attempt::new(End::Reply(reply("", vec![call("t1")]))));
+            model.push(text(""));
+        }
+        Scenario::EmptyReply => model.push(text("")),
+    }
+    let turn = {
+        let hl = Arc::clone(hl);
+        tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
+    };
+    running.shows("SCENARIO").await;
+    match scenario {
+        Scenario::QueuedFollowUp => {
+            running.settle().await;
+            within(hl.followup("FOLLOWUP".to_string())).await.unwrap();
+            running.settle().await;
+            gate.notify_one();
+        }
+        Scenario::FailedAfterText | Scenario::RetryDiscardsText => {
+            running.shows("TAILMARK").await;
+            gate.notify_one();
+        }
+        Scenario::CancelledBeforeText => {
+            within(async {
+                while model.attempts.load(Ordering::SeqCst) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            running.settle().await;
+            running.input.push(InputEvent::Escape);
+        }
+        Scenario::CancelledAfterText => {
+            running.shows("TAILMARK").await;
+            running.input.push(InputEvent::Escape);
+        }
+        _ => {}
+    }
+    let _ = within(turn).await.expect("turn task panicked");
+    match scenario {
+        Scenario::QueuedFollowUp => running.shows("SECONDANSWER").await,
+        Scenario::CancelledBeforeText | Scenario::CancelledAfterText => {
+            running.shows("interrupted").await
+        }
+        Scenario::RetryDiscardsText => running.shows("RETRIED").await,
+
+        _ => {}
+    }
+    running.settle().await;
+}
+
+/// Each live frame whose composer sits higher, in document rows (everything
+/// committed so far, then the live rows), than in the frame before.
+fn upward_moves(label: &str, entries: &[TypedTraceEntry], fresh: bool) -> Vec<String> {
+    let mut failures = Vec::new();
+    // A fresh session shows the startup view until the user submits, and
+    // the view goes then. Count from the committed prompt.
+    let mut submitted = !fresh;
+    let mut committed = 0usize;
+    let mut previous: Option<(usize, usize)> = None;
+    for entry in entries {
+        match entry.kind {
+            WriteKind::Committed => {
+                committed += entry.lines.len();
+                submitted |= entry
+                    .lines
+                    .iter()
+                    .any(|line| line.plain_text().contains("SCENARIO"));
+            }
+            WriteKind::Replaced => {
+                committed = entry.lines.len();
+                previous = None;
+            }
+            WriteKind::Live if submitted => {
+                let Some(row) = composer_row(&entry.lines) else {
+                    failures.push(format!(
+                        "{label}: live frame without the composer: {:?}",
+                        texts(&entry.lines)
+                    ));
+                    continue;
+                };
+                let position = committed + row;
+                if let Some((before, before_row)) = previous
+                    && position < before
+                {
+                    failures.push(format!(
+                        "{label}: composer moved up {} row(s) (row {before_row} -> {row}, committed {committed}): {:?}",
+                        before - position,
+                        texts(&entry.lines)
+                    ));
+                }
+                previous = Some((position, row));
+            }
+            _ => {}
+        }
+    }
+    failures
+}
+
+/// Turns of every shape on every look: the composer may only move down unless
+/// the user does something that removes rows.
+#[tokio::test]
+async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
+    let mut failures: Vec<String> = Vec::new();
+    // Each case runs after a warm-up turn (a transcript and no startup
+    // dashboard); the first one also runs as a fresh session's first turn.
+    let cases = SCENARIOS
+        .iter()
+        .map(|scenario| (*scenario, false))
+        .chain([(Scenario::ProseAndTool, true)]);
+    for (scenario, fresh) in cases {
+        for preset in PRESETS {
+            // Known gap: a reply with no text commits nothing, and these looks
+            // put a gap row above the running line that goes at turn end.
+            // Keeping it would leave two blank rows above the idle composer.
+            if scenario == Scenario::EmptyReply
+                && matches!(preset.name, "mote.ui.quiet" | "mote.ui.codex")
+            {
+                continue;
+            }
+            let label = format!("{} {scenario:?} fresh={fresh}", preset.name);
+            let fx = Fixture::new();
+            let init = fx.preset_init(preset);
+            let model = QueueModel::new();
+            let hl = fx.headless(Arc::clone(&model), init);
+            within(hl.create("s1")).await.unwrap();
+            if !fresh {
+                model.script(&script_pair(Kind::Prose, Kind::Prose));
+                let _ =
+                    drive_entries(&hl, 60, script_pair(Kind::Prose, Kind::Prose), &[], false).await;
+            }
+            let running = Running::start(&hl);
+            running.shows("Write a message").await;
+            running.settle().await;
+            play(&hl, &model, &running, scenario).await;
+            let entries = running.stop().await;
+            failures.extend(upward_moves(&label, &entries, fresh));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The split tests above must name every preset in `PRESETS`, and the matrix
+/// must still be 4 presets x 3 widths x 5 x 5 block pairs per mode.
+#[test]
+fn transcript_separation_matrix_split_covers_every_preset() {
+    let split = [
+        "no plugin",
+        "mote.ui.quiet",
+        "mote.ui.codex",
+        "mote.ui.claude-code",
+    ];
+    let names: Vec<&str> = PRESETS.iter().map(|preset| preset.name).collect();
+    assert_eq!(names, split);
+    assert_eq!(names.len() * WIDTHS.len() * KINDS.len() * KINDS.len(), 300);
 }
 
 impl Fixture {

@@ -353,6 +353,16 @@ fn latest_live_lines(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether any committed or live row says `needle`. Notices are committed to
+/// the transcript, so they are not in the live frame any more.
+fn trace_contains_text(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.lines.iter().any(|line| line.contains(needle)))
+}
+
 fn latest_live_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
     latest_live_lines(trace)
         .iter()
@@ -582,7 +592,7 @@ async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() 
     assert!(actions.persisted().is_empty());
     input.push(InputEvent::Enter);
     wait_for(|| actions.persisted().len() == 1).await;
-    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
+    wait_for(|| trace_contains_text(&trace, "selected and saved as default")).await;
     assert_eq!(
         actions.persisted(),
         vec![("s1".to_string(), shared_b.clone())]
@@ -679,7 +689,7 @@ async fn real_terminal_default_selection_and_unavailable_row() {
     .await;
     input.push(InputEvent::Enter);
     wait_for(|| actions.persisted().len() == 1).await;
-    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
+    wait_for(|| trace_contains_text(&trace, "selected and saved as default")).await;
     assert_eq!(actions.persisted()[0].1, key_b);
     assert_eq!(actions.saved_defaults(), vec![Some(key_b.clone())]);
     assert_eq!(actions.default_model(), Some(key_b.clone()));
@@ -695,7 +705,8 @@ async fn real_terminal_default_selection_and_unavailable_row() {
     wait_for(|| latest_live_contains(&trace, "▌ gpt-shared")).await;
     input.push(InputEvent::Key(KeyStroke::new("ctrl+s")));
     wait_for(|| actions.default_model() == Some(key_b.clone())).await;
-    wait_for(|| latest_live_contains(&trace, "saved as default")).await;
+    wait_for(|| actions.persisted().len() == 2).await;
+    wait_for(|| trace_contains_text(&trace, "saved as default")).await;
     assert_eq!(actions.persisted().len(), 2);
     assert_eq!(
         actions.saved_defaults(),
@@ -714,7 +725,7 @@ async fn real_terminal_default_selection_and_unavailable_row() {
     }
     wait_for(|| latest_live_contains(&trace, "gpt-off")).await;
     input.push(InputEvent::Enter);
-    wait_for(|| latest_live_contains(&trace, "unavailable — use /login or /models")).await;
+    wait_for(|| trace_contains_text(&trace, "unavailable — use /login or /models")).await;
     assert_eq!(
         actions.persisted().len(),
         2,
@@ -769,7 +780,7 @@ async fn real_terminal_direct_and_cycle_selections_save_default() {
         input.push(event);
     }
     wait_for(|| actions.persisted().len() == 1).await;
-    wait_for(|| latest_live_contains(&trace, "selected and saved as default")).await;
+    wait_for(|| trace_contains_text(&trace, "selected and saved as default")).await;
     assert_eq!(actions.persisted()[0], ("s1".to_string(), key_a.clone()));
     assert_eq!(actions.default_model(), Some(key_a.clone()));
     assert_eq!(actions.saved_defaults(), vec![Some(key_a.clone())]);
@@ -789,7 +800,7 @@ async fn real_terminal_direct_and_cycle_selections_save_default() {
     wait_for(|| actions.persisted().len() == 2).await;
     wait_for(|| {
         !latest_live_contains(&trace, "models>")
-            && latest_live_contains(&trace, "selected and saved as default")
+            && trace_contains_text(&trace, "selected and saved as default")
     })
     .await;
     assert_eq!(actions.default_model(), Some(key_b.clone()));
@@ -987,7 +998,7 @@ async fn async_provider_login_keeps_input_responsive_and_preserves_later_draft_o
     }
     wait_for(|| latest_live_contains(&trace, "later draft")).await;
     gate_tx.send(true).unwrap();
-    wait_for(|| latest_live_contains(&trace, "login failed")).await;
+    wait_for(|| trace_contains_text(&trace, "login failed")).await;
     assert!(
         latest_live_contains(&trace, "later draft"),
         "async failure did not erase later draft: {:?}",
@@ -1021,7 +1032,7 @@ async fn masked_secret_entry_stays_out_of_draft_and_trace() {
     assert!(!trace_contains(&trace, "sk-visible-secret"));
     input.push(InputEvent::Enter);
     wait_for(|| actions.secret_received().as_deref() == Some("sk-visible-secret")).await;
-    wait_for(|| latest_live_contains(&trace, "signed in")).await;
+    wait_for(|| trace_contains_text(&trace, "signed in")).await;
     assert!(!trace_contains(&trace, "sk-visible-secret"));
     within(finish_terminal(input, handle)).await.unwrap();
     within(hl.shutdown()).await;

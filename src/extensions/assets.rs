@@ -126,6 +126,12 @@ pub const ASSET_UI_CLAUDE_CODE: BundledAsset = asset!(
     "plugins/ui/claude-code/init.lua",
     OptIn
 );
+/// Example: notices shown in the footer for a few seconds. Not a preset.
+pub const ASSET_EXAMPLE_NOTICE_FOOTER: BundledAsset = asset!(
+    "mote.examples.notice-footer",
+    "plugins/examples/notice-footer/init.lua",
+    OptIn
+);
 
 /// Modules reachable through `require` from any extension. They are never
 /// extension owners and never run a `setup` of their own.
@@ -195,6 +201,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_UI_QUIET,
     ASSET_UI_CODEX,
     ASSET_UI_CLAUDE_CODE,
+    ASSET_EXAMPLE_NOTICE_FOOTER,
 ];
 
 /// Whether `owner` names an embedded extension or module.

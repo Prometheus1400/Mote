@@ -1539,6 +1539,9 @@ struct CacheEntry {
 /// frame contract the (later) loop wiring drives.
 #[derive(Default)]
 pub struct ViewManager {
+    /// Set by `mote.ui.request_refresh("<status>")` until the frontend
+    /// reads it with [`ViewManager::take_status_refresh`].
+    status_refresh: bool,
     registrations: BTreeMap<ViewKey, ViewRegistration>,
     order: Vec<ViewKey>,
     cache: BTreeMap<ViewKey, CacheEntry>,
@@ -1548,6 +1551,11 @@ pub struct ViewManager {
 }
 
 impl ViewManager {
+    /// Whether the footer was asked to refresh since the last call.
+    pub fn take_status_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.status_refresh)
+    }
+
     pub fn new() -> ViewManager {
         ViewManager {
             tools: ToolGroupTracker::new(80),
@@ -1784,8 +1792,14 @@ impl ViewManager {
         self.tools.set_gap(input.gap);
         self.tools.refresh_style(loaded).await;
         self.sync_registrations(&loaded.view_registrations());
-        let forced: BTreeSet<ViewKey> = loaded
-            .drain_refresh_requests()
+        let requests = loaded.drain_refresh_requests();
+        if requests
+            .iter()
+            .any(|req| req.view_id == crate::extensions::host::STATUS_REFRESH_TARGET)
+        {
+            self.status_refresh = true;
+        }
+        let forced: BTreeSet<ViewKey> = requests
             .iter()
             .map(|req| ViewKey::new(req.owner.clone(), req.view_id.clone()))
             .collect();
@@ -2760,7 +2774,7 @@ mod tests {
         let manager = ViewManager::new();
         match manager.invoke_global_for_key(&loaded, "shift+tab").await {
             ActionOutcome::Invoked { result, .. } => {
-                assert_eq!(result, json!("effort high"));
+                assert_eq!(result, json!(null), "the plugin returns nothing");
             }
             other => panic!("expected the bundled action to run, got {other:?}"),
         }
@@ -2769,6 +2783,19 @@ mod tests {
             *fake.selected.lock().unwrap(),
             crate::effort::EffortLevel::High
         );
+        // The notice waits for the settle timer, then posts once.
+        let timers = loaded.take_after_requests();
+        assert_eq!(timers.len(), 1, "one settle timer per press");
+        assert_eq!(timers[0].key, "effort");
+        assert_eq!(timers[0].delay_ms, 400);
+        assert!(
+            loaded.take_notices().is_empty(),
+            "nothing before the settle"
+        );
+        loaded.run_after(&timers[0]).await.unwrap();
+        let notices = loaded.take_notices();
+        assert_eq!(notices.len(), 1, "one settled notice");
+        assert_eq!(notices[0].text, "effort high");
     }
 
     #[tokio::test]
@@ -2826,11 +2853,17 @@ mod tests {
         let manager = ViewManager::new();
         match manager.invoke_global_for_key(&loaded, "shift+tab").await {
             ActionOutcome::Invoked { result, .. } => {
-                let text = result.as_str().expect("explanation text").to_string();
-                assert!(text.contains("available: high"), "{text}");
+                assert!(
+                    result.is_null(),
+                    "the explanation is a notice, not a result"
+                );
             }
             other => panic!("expected an explanation, got {other:?}"),
         }
+        let notices = loaded.take_notices();
+        assert_eq!(notices.len(), 1, "one explanation: {notices:?}");
+        assert_eq!(notices[0].level, "warning");
+        assert!(notices[0].text.contains("available: high"), "{notices:?}");
     }
 
     fn call(id: &str, name: &str, state: CallState) -> CallActivity {
@@ -2974,7 +3007,9 @@ mod tests {
             .with_data(spinner.clone(), json!({"active": false}))
             .with_data(queue.clone(), json!({"pending_input": []}));
         let out = manager.update(&loaded, &idle).await;
-        assert!(out.rows.is_empty(), "{:?}", out.rows);
+        // An idle spinner keeps its row as a blank line, so the composer
+        // does not move when a turn ends. An empty queue draws nothing.
+        assert_eq!(out.rows, vec![String::new()], "{:?}", out.rows);
     }
 
     #[tokio::test]

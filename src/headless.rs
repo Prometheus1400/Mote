@@ -2868,6 +2868,23 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         Box::pin(async move { core.port_resume_follow_ups().await })
     }
 
+    fn save_notice(
+        &self,
+        payload: serde_json::Value,
+    ) -> Pending<'_, ResultOf<crate::contracts::Pos>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            let session = core.open_session_arc()?;
+            session
+                .append_extension(
+                    crate::contracts::NOTICE_OWNER.to_string(),
+                    crate::contracts::NOTICE_KIND.to_string(),
+                    payload,
+                )
+                .await
+        })
+    }
+
     fn remove_followup(&self, index: usize) -> Pending<'_, ResultOf<String>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move {

@@ -1153,4 +1153,175 @@ end }"#;
         assert_eq!(script.efforts().last(), Some(&high()));
         hl.shutdown().await;
     }
+
+    /// Shift+Tab pressed in a burst through the real loop. Each press restarts
+    /// the 400 ms settle timer on the injected clock, so the burst posts one
+    /// notice, with the level it settled on, and no rate-limit warning.
+    #[tokio::test]
+    async fn shift_tab_burst_posts_one_settled_notice() {
+        use mote::terminal::{
+            CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
+            frontend::composer::KeyStroke, frontend::theme::ColorCapability,
+            run_terminal_with_theme,
+        };
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(Vec::new());
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+        let hl = Arc::new(open(&env, &actions, &api, script.clone()));
+        hl.create("s1").await.unwrap();
+        assert_eq!(settle(&hl).await.selected, medium());
+
+        let clock = Arc::new(ManualClock::new());
+        let clock_dyn: Arc<dyn Clock> = clock.clone();
+        let sink = CaptureSink::new(clock_dyn.clone());
+        let trace = sink.trace_handle();
+        let input = SharedQueueInput::new();
+        let handle = tokio::spawn(run_terminal_with_theme(
+            hl.clone(),
+            input.clone(),
+            sink,
+            clock_dyn,
+            LoopConfig {
+                width: 80,
+                height: 24,
+                tick_interval: Duration::from_millis(1),
+            },
+            None,
+            ColorCapability::TrueColor,
+        ));
+        for _ in 0..3 {
+            input.push(InputEvent::Key(KeyStroke::new("shift+tab")));
+        }
+        // Three steps from medium: high, xhigh, off.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while settle(&hl).await.selected != level(EffortLevel::Off) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("burst applied");
+        // The burst is still settling: nothing is posted before the timer.
+        clock.advance(Duration::from_millis(100));
+        tokio::task::yield_now().await;
+        clock.advance(Duration::from_millis(400));
+        let posted = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let seen = trace.lock().unwrap().iter().any(|entry| {
+                    entry.kind == WriteKind::Committed
+                        && entry.lines.iter().any(|line| line.contains("effort"))
+                });
+                if seen {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(posted.is_ok(), "the settled notice is posted");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !handle.is_finished() {
+                input.push(InputEvent::InterruptKey);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("loop stopped");
+        handle.await.unwrap().unwrap();
+        let rows: Vec<String> = trace
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.kind == WriteKind::Committed)
+            .flat_map(|entry| entry.lines.clone())
+            .collect();
+        let notices: Vec<&String> = rows.iter().filter(|row| row.contains("effort")).collect();
+        assert_eq!(notices.len(), 1, "one settled notice: {rows:?}");
+        assert!(
+            notices[0].contains("off"),
+            "settles on the final level: {notices:?}"
+        );
+        assert!(
+            !rows.iter().any(|row| row.contains("rate")),
+            "no rate-limit warning: {rows:?}"
+        );
+        hl.shutdown().await;
+    }
+
+    /// `/effort <level>` in the real loop posts one notice and no second one
+    /// from the Shift+Tab settle timer.
+    #[tokio::test]
+    async fn effort_command_posts_exactly_one_notice() {
+        use mote::terminal::{
+            CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
+            frontend::theme::ColorCapability, run_terminal_with_theme,
+        };
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(Vec::new());
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+        let hl = Arc::new(open(&env, &actions, &api, script.clone()));
+        hl.create("s1").await.unwrap();
+        assert_eq!(settle(&hl).await.selected, medium());
+
+        let clock = Arc::new(ManualClock::new());
+        let clock_dyn: Arc<dyn Clock> = clock.clone();
+        let sink = CaptureSink::new(clock_dyn.clone());
+        let trace = sink.trace_handle();
+        let input = SharedQueueInput::new();
+        let handle = tokio::spawn(run_terminal_with_theme(
+            hl.clone(),
+            input.clone(),
+            sink,
+            clock_dyn,
+            LoopConfig {
+                width: 80,
+                height: 24,
+                tick_interval: Duration::from_millis(1),
+            },
+            None,
+            ColorCapability::TrueColor,
+        ));
+        for c in "/effort high".chars() {
+            input.push(InputEvent::Char(c));
+        }
+        input.push(InputEvent::Enter);
+        let committed = || -> Vec<String> {
+            trace
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.kind == WriteKind::Committed)
+                .flat_map(|entry| entry.lines.clone())
+                .collect()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !committed().iter().any(|row| row.contains("effort")) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the notice is posted");
+        assert_eq!(settle(&hl).await.selected, high());
+        // Past any settle delay, a second notice would have been posted.
+        for _ in 0..20 {
+            clock.advance(Duration::from_millis(100));
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !handle.is_finished() {
+                input.push(InputEvent::InterruptKey);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("loop stopped");
+        handle.await.unwrap().unwrap();
+        let rows = committed();
+        let notices: Vec<&String> = rows.iter().filter(|row| row.contains("effort")).collect();
+        assert_eq!(notices.len(), 1, "exactly one notice: {rows:?}");
+        assert!(notices[0].contains("high"), "{notices:?}");
+        hl.shutdown().await;
+    }
 }

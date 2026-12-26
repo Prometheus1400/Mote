@@ -9,9 +9,10 @@ These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.
 | Path | Owner | Load | What it does |
 | --- | --- | --- | --- |
 | `ui/quiet/` | `mote.ui.quiet` | OptIn | Compact preset: routine tool calls collapse to one summary row |
-| `ui/codex/` | `mote.ui.codex` | OptIn | Preset in the Codex CLI style |
-| `ui/claude-code/` | `mote.ui.claude-code` | OptIn | Preset in the Claude Code style |
-| `ui/status/` | `mote.ui.status` | OptIn | Working indicator and queue preview above the composer |
+| `ui/codex/` | `mote.ui.codex` | OptIn | Preset in the Codex CLI style, with its own notices (`•`, `■`) |
+| `ui/claude-code/` | `mote.ui.claude-code` | OptIn | Preset in the Claude Code style, with notices under `⎿` |
+| `ui/status/` | `mote.ui.status` | OptIn | Working indicator and queue preview above the composer, and the footer below it |
+| `examples/notice-footer/` | `mote.examples.notice-footer` | OptIn | Example, not a preset: shows each notice in the footer for four seconds instead of the transcript. Uses only the public API, so copy it as a starting point |
 | `ui/kit.lua` | `mote.ui.kit` | module | Text and layout helpers for presets. Requirable from any plugin |
 | `themes/` | `mote.theme.*` | Default | 14 colour themes in six files |
 | `effort/` | `mote.keys.effort` | Default | Shift+Tab cycles reasoning effort |

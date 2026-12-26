@@ -123,6 +123,20 @@ pub trait SessionPort: Send + Sync {
     fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>>;
     /// Queue a prompt to start its own turn after the current one.
     fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    /// Save a `persist = true` notice with the open session. The payload is
+    /// `{text, level, owner}` of kind [`crate::contracts::NOTICE_KIND`]. The
+    /// default has no session store, so it fails and the notice is shown for
+    /// this run only.
+    fn save_notice(
+        &self,
+        _payload: serde_json::Value,
+    ) -> Pending<'_, ResultOf<crate::contracts::Pos>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "no session store to save the notice in".to_string(),
+            ))
+        })
+    }
     /// Ask the active turn to stop before final saving.
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>>;
     /// Resume queued follow-ups after a pause.

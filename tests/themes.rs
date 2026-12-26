@@ -1805,9 +1805,14 @@ async fn slash_theme_previews_cancels_confirms_persists_and_keeps_committed_hist
             .any(|line| line.contains("committed history")),
         "{committed_text:?}"
     );
+    // Notices such as "theme saved" commit too; only the history entry counts.
     assert_eq!(
         committed
             .iter()
+            .filter(|entry| entry
+                .lines
+                .iter()
+                .any(|line| line.contains("committed history")))
             .map(|entry| entry.lines.len())
             .sum::<usize>(),
         3,

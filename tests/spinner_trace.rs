@@ -164,11 +164,10 @@ fn latest_live_frame(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Option<Vec<String>>
         .map(|e| e.lines.clone())
 }
 
-/// Braille spinner sequence shared by the core (`SPINNER` in
-/// `src/frontend/core.rs`) and the bundled status widget; a tick
-/// advances it by one frame.
-// Native activity mote frames (docs/design/visual-language.md).
-const SPINNER_GLYPHS: [char; 3] = ['·', '•', '∙'];
+/// Braille frames of the `mote.ui.status` activity row. The native look
+/// draws no activity row, so the test loads that plugin; a tick advances
+/// the glyph by one frame.
+const SPINNER_GLYPHS: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 fn spinner_glyph_in_frame(frame: &[String]) -> Option<char> {
     frame
@@ -219,7 +218,11 @@ impl Fixture {
         }
         std::fs::write(plugins.join("probe_widget.lua"), WIDGET_LUA).unwrap();
         let init = plugins.join("init.lua");
-        std::fs::write(&init, "return { \"./probe_widget.lua\" }\n").unwrap();
+        std::fs::write(
+            &init,
+            "return { \"./probe_widget.lua\", \"mote.ui.status\" }\n",
+        )
+        .unwrap();
         seed_store(&store_root, &work, entries);
         Fixture {
             _root: root,

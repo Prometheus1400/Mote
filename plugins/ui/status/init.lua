@@ -22,6 +22,14 @@
 --
 -- Rust wraps/clips the returned lines to the supplied width, so
 -- long labels and queue entries need no truncation here.
+--
+-- Stability: an idle spinner returns one blank row, not no rows, so
+-- the composer does not move when a turn starts or ends.
+--
+-- Footer: `setup` also registers a simple footer through
+-- mote.register_ui_status: directory and branch on the left, model,
+-- effort and context use on the right. Presets that have their own
+-- footer call `activity` instead, so there is never a second footer.
 
 ---@class BundledStatusData
 ---@field active boolean?
@@ -53,7 +61,7 @@ end
 local function render_spinner(arg)
 	local data = data_of(arg)
 	if not data.active then
-		return { lines = {} }
+		return { lines = { "" } }
 	end
 	local frame = tonumber(data.frame) or 0
 	local glyph = FRAMES[(frame % #FRAMES) + 1]
@@ -66,6 +74,11 @@ local function render_spinner(arg)
 		line = line .. " · attempt " .. tostring(data.attempt)
 	end
 	return { lines = { line } }
+end
+
+---@return table
+local function footer()
+	return { left = { "cwd", "branch" }, right = { "model", "effort", "context" } }
 end
 
 ---@param arg BundledStatusViewArg?
@@ -84,16 +97,25 @@ local function render_queue(arg)
 	return { lines = lines }
 end
 
+---@param host table?
+local function activity(host)
+	local mote = host or mote
+	---@type MoteViewSpec
+	local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
+	---@type MoteViewSpec
+	local queue = { id = "queue", area = "above-composer", focusable = false, render = render_queue }
+	mote.register_view(spinner)
+	mote.register_view(queue)
+end
+
 return {
 	-- Runs as a plugin of its own or from a preset, which passes its own
 	-- `mote` so the widgets belong to that preset.
 	setup = function(_, host)
+		activity(host)
 		local mote = host or mote
-		---@type MoteViewSpec
-		local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
-		---@type MoteViewSpec
-		local queue = { id = "queue", area = "above-composer", focusable = false, render = render_queue }
-		mote.register_view(spinner)
-		mote.register_view(queue)
+		mote.register_ui_status(footer)
 	end,
+	-- The activity widgets only, for a preset that has its own footer.
+	activity = activity,
 }

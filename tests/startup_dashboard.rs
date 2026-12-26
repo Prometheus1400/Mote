@@ -630,7 +630,12 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
         );
     }
     let (start, band) = band_metrics(&initial);
-    assert_eq!(start, 0, "no startup and no leading blank: {rows:?}");
+    // No startup dashboard. The one blank row above the band is the quiet
+    // preset's idle activity row, which keeps the composer where a turn puts it.
+    assert_eq!(
+        start, 1,
+        "no startup, only the idle activity row above: {rows:?}"
+    );
     assert_eq!(
         band, 3,
         "normal empty composer keeps its painted padding: {rows:?}"

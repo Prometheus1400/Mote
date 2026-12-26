@@ -13,7 +13,7 @@
 //!   buffered and matched by position, so an accepted record prints
 //!   exactly once across snapshot, pages, and subscription;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,9 @@ pub enum Effect {
         preceding: Vec<String>,
     },
     Commit(Vec<String>),
+    /// Draw the recorded notice with this order through the notifier, then
+    /// commit it with [`TerminalCore::commit_notice`].
+    Notice(u64),
     Live(Vec<String>),
     /// Fetch and open the model picker (`query` starts its filter).
     /// `query: None` refreshes an already-open picker in place.
@@ -339,6 +342,67 @@ pub(super) enum ReplayNoticeTone {
     Plain,
     Muted,
     Warning,
+    Error,
+}
+
+/// Severity of a notice. Colour follows it; the text is the whole message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// One notice on the single notice path. `owner` is `None` for notices
+/// Mote itself posts. `persist` asks for the notice to be saved with the
+/// session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub level: NoticeLevel,
+    pub owner: Option<String>,
+    pub persist: bool,
+}
+
+impl Notice {
+    /// A notice Mote posts itself: no owner, not saved.
+    pub fn mote(text: impl Into<String>, level: NoticeLevel) -> Notice {
+        Notice {
+            text: text.into(),
+            level,
+            owner: None,
+            persist: false,
+        }
+    }
+}
+
+/// Longest notice text kept, in characters. Longer text is cut with an ellipsis.
+pub const NOTICE_MAX_CHARS: usize = 4_000;
+
+/// Sanitised, bounded text of a notice. Escape sequences and control
+/// characters are removed, and line breaks are kept (a `/help` report is
+/// several lines).
+pub fn clean_notice_text(text: &str) -> String {
+    let flat = text
+        .lines()
+        .map(|line| {
+            styled::sanitize_text(line)
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trimmed = flat.trim();
+    if trimmed.chars().count() > NOTICE_MAX_CHARS {
+        let mut cut: String = trimmed.chars().take(NOTICE_MAX_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Display-only facts that accepted history cannot reconstruct. They are
@@ -350,6 +414,22 @@ pub(super) struct ReplayNotice {
     pub order: u64,
     pub text: String,
     pub tone: ReplayNoticeTone,
+    pub owner: Option<String>,
+    pub persist: bool,
+    /// A persisted notice whose save has succeeded. It is drawn once more,
+    /// then left out of the in-memory list: replay reads it from the session.
+    pub saved: bool,
+}
+
+impl ReplayNotice {
+    /// The public level of this notice, for the notifier.
+    pub fn level(&self) -> NoticeLevel {
+        match self.tone {
+            ReplayNoticeTone::Plain | ReplayNoticeTone::Muted => NoticeLevel::Info,
+            ReplayNoticeTone::Warning => NoticeLevel::Warning,
+            ReplayNoticeTone::Error => NoticeLevel::Error,
+        }
+    }
 }
 
 /// Stable streamed source printed for an attempt that was later discarded
@@ -425,10 +505,11 @@ pub struct TerminalCore {
     phase_label: String,
     step: u64,
     attempt: u64,
-    status: String,
     pending_input: Vec<String>,
     /// Selected command definitions from the last discovery reply.
     definitions: Vec<CommandDefinition>,
+    /// The last definitions fetch failed and its notice was posted.
+    definitions_failed: bool,
     completion: Option<Completion>,
     pending_completion: Option<PendingCompletion>,
     /// Cumulative preview text of the current attempt.
@@ -464,6 +545,8 @@ pub struct TerminalCore {
     /// registered view rows) drawn immediately above the prompt.
     above_composer: Vec<String>,
     above_composer_styled: Vec<StyledLine>,
+    /// How many of those rows belong to open tool groups.
+    above_composer_tool_rows: usize,
     /// Structured lines emitted alongside the compatibility `Effect`
     /// rows. The loop drains them when the matching effect runs.
     styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
@@ -507,14 +590,38 @@ pub struct TerminalCore {
     spinner_frame: usize,
     clock: Arc<dyn Clock>,
     cursor_blink_origin: std::cell::Cell<Instant>,
-    /// When the active turn was first drawn, for the activity row's elapsed time.
-    turn_started: std::cell::Cell<Option<Instant>>,
     last_cursor_blink_visible: std::cell::Cell<Option<bool>>,
     /// Monotonic revision of retained transcript source. Width-only
     /// changes do not alter source; commits, preview corrections and
     /// source invalidations do.
     transcript_revision: std::cell::Cell<u64>,
     pub(super) replay_notices: Vec<ReplayNotice>,
+    /// Notices posted from paths that cannot return effects. Drained by
+    /// [`TerminalCore::take_notice_effects`] on the live step.
+    pending_notices: Vec<Notice>,
+    /// True while a `register_ui_notice` notifier is active: the loop then
+    /// renders each notice through it before committing.
+    notifier_active: bool,
+    /// Orders of `persist = true` notices waiting to be saved with the
+    /// session. The loop drains them through `SessionPort::save_notice`.
+    persist_queue: Vec<u64>,
+    /// Orders of recorded notices not yet drawn (a notifier is active).
+    /// Together with `persist_queue` they are never trimmed.
+    undrawn_notices: BTreeSet<u64>,
+    /// Live rows of the last drawn frame above the composer, and how many
+    /// of its natural rows were content rather than gap.
+    composer_hold: usize,
+    composer_hold_content: usize,
+    composer_hold_gap: usize,
+    /// The next drawn frame may move the composer up.
+    composer_hold_released: bool,
+    /// The last drawn frame showed the startup view.
+    composer_hold_startup: bool,
+    /// Rows of the last computed frame from the composer down, without
+    /// the gap above it.
+    last_composer_rows: std::cell::Cell<usize>,
+    /// Gap rows of the last computed frame above the composer.
+    last_gap_rows: std::cell::Cell<usize>,
     pub(super) replay_streams: Vec<ReplayStream>,
     replay_notice_order: u64,
     replay_notice_bytes: usize,
@@ -549,9 +656,9 @@ impl TerminalCore {
             phase_label: "idle".to_string(),
             step: 0,
             attempt: 0,
-            status: String::new(),
             pending_input: Vec::new(),
             definitions: Vec::new(),
+            definitions_failed: false,
             completion: None,
             pending_completion: None,
             partial: String::new(),
@@ -571,6 +678,7 @@ impl TerminalCore {
             composer: Composer::new(),
             above_composer: Vec::new(),
             above_composer_styled: Vec::new(),
+            above_composer_tool_rows: 0,
             styled_commits: std::cell::RefCell::new(Vec::new()),
             styled_live: std::cell::RefCell::new(None),
             external_widgets: false,
@@ -588,10 +696,20 @@ impl TerminalCore {
             spinner_frame: 0,
             clock,
             cursor_blink_origin: std::cell::Cell::new(cursor_blink_origin),
-            turn_started: std::cell::Cell::new(None),
             last_cursor_blink_visible: std::cell::Cell::new(Some(true)),
             transcript_revision: std::cell::Cell::new(0),
             replay_notices: Vec::new(),
+            pending_notices: Vec::new(),
+            notifier_active: false,
+            persist_queue: Vec::new(),
+            undrawn_notices: BTreeSet::new(),
+            composer_hold: 0,
+            composer_hold_content: 0,
+            composer_hold_gap: 0,
+            last_gap_rows: std::cell::Cell::new(0),
+            composer_hold_released: false,
+            composer_hold_startup: false,
+            last_composer_rows: std::cell::Cell::new(0),
             replay_streams: Vec::new(),
             replay_notice_order: 0,
             replay_notice_bytes: 0,
@@ -632,6 +750,50 @@ impl TerminalCore {
 
     fn dismiss_startup(&mut self) {
         self.startup_dismissed = true;
+    }
+
+    /// Keep the composer from moving up by itself. Call it on every live
+    /// frame just before it is drawn: `committed` is the number of rows
+    /// written above it in the same write, and `below` the rows the frame
+    /// has under the composer's own (a footer). When live content goes
+    /// away (a discarded preview, a queue row) and less was committed, blank
+    /// rows make up the difference until later commits absorb them. A change
+    /// of gap alone, with nothing committed and no content lost, is let
+    /// through: it is how a turn that printed nothing ends. The startup view
+    /// going away releases the hold.
+    pub fn hold_composer(&mut self, committed: usize, below: usize, frame: &mut Vec<StyledLine>) {
+        let startup = self.startup_active();
+        let mut released = std::mem::take(&mut self.composer_hold_released);
+        released |= std::mem::replace(&mut self.composer_hold_startup, startup) && !startup;
+        let above = frame
+            .len()
+            .saturating_sub(self.last_composer_rows.get() + below);
+        let gap = self.last_gap_rows.get().min(above);
+        let content = above - gap;
+        let mut floor = if released {
+            0
+        } else {
+            self.composer_hold.saturating_sub(committed)
+        };
+        if committed == 0 && content >= self.composer_hold_content {
+            floor = floor.saturating_sub(self.composer_hold_gap.saturating_sub(gap));
+        }
+        let room = (self.height as usize).saturating_sub(frame.len());
+        let pad = floor.saturating_sub(above).min(room);
+        if pad > 0 {
+            frame.splice(0..0, std::iter::repeat_n(StyledLine::default(), pad));
+            self.last_above_start
+                .set(self.last_above_start.get().map(|start| start + pad));
+        }
+        self.composer_hold = above + pad;
+        self.composer_hold_content = content;
+        self.composer_hold_gap = gap;
+    }
+
+    /// Let the next frame move the composer up: the transcript was redrawn,
+    /// the terminal resized or the user ran an action that removes rows.
+    pub fn release_composer_hold(&mut self) {
+        self.composer_hold_released = true;
     }
 
     fn reset_cursor_blink(&mut self) {
@@ -701,13 +863,18 @@ impl TerminalCore {
             .set(self.transcript_revision.get().saturating_add(1));
     }
 
-    pub(super) fn push_replay_notice(
+    /// Append a notice record and return its order. The caller trims with
+    /// [`TerminalCore::trim_replay_notices`] once it has marked what the
+    /// record still waits for.
+    fn push_replay_notice(
         &mut self,
         session: Option<SessionId>,
         after: Pos,
         mut text: String,
         tone: ReplayNoticeTone,
-    ) {
+        owner: Option<String>,
+        persist: bool,
+    ) -> u64 {
         if text.len() > REPLAY_NOTICE_BYTE_BUDGET {
             text = bounded_suffix(&text, REPLAY_NOTICE_BYTE_BUDGET);
             self.replay_truncated = true;
@@ -721,19 +888,38 @@ impl TerminalCore {
             order,
             text,
             tone,
+            owner,
+            persist,
+            saved: false,
         });
         self.bump_transcript_revision();
-        // Lifecycle markers are small; bound pathological retry loops by
-        // both count and UTF-8 bytes, keeping the newest.
-        while self.replay_notices.len() > REPLAY_NOTICE_LIMIT
-            || self.replay_notice_bytes > REPLAY_NOTICE_BYTE_BUDGET
+        order
+    }
+
+    /// Lifecycle markers are small; bound pathological retry loops by both
+    /// count and UTF-8 bytes, keeping the newest. A notice still waiting to
+    /// be drawn or saved is skipped, so a burst larger than the bound loses
+    /// none; it is trimmed by a later call. A saved notice comes back from
+    /// the session, so dropping it hides nothing.
+    fn trim_replay_notices(&mut self) {
+        let mut waiting: Option<BTreeSet<u64>> = None;
+        let mut index = 0;
+        while index < self.replay_notices.len()
+            && (self.replay_notices.len() > REPLAY_NOTICE_LIMIT
+                || self.replay_notice_bytes > REPLAY_NOTICE_BYTE_BUDGET)
         {
-            if self.replay_notices.is_empty() {
-                self.replay_notice_bytes = 0;
-                break;
+            let order = self.replay_notices[index].order;
+            let waiting = waiting.get_or_insert_with(|| {
+                let mut waiting = self.undrawn_notices.clone();
+                waiting.extend(self.persist_queue.iter().copied());
+                waiting
+            });
+            if waiting.contains(&order) {
+                index += 1;
+                continue;
             }
-            let removed = self.replay_notices.remove(0);
-            self.replay_truncated = true;
+            let removed = self.replay_notices.remove(index);
+            self.replay_truncated |= !removed.saved;
             self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(removed.text.len());
         }
     }
@@ -908,12 +1094,174 @@ impl TerminalCore {
         self.live()
     }
 
-    /// Set the status line (shortcut ties, refresh failures) and
-    /// redraw. Editor/plugin warnings surface here because the
-    /// composer itself only records them.
-    pub fn set_status(&mut self, status: String) -> Vec<Effect> {
-        self.status = status;
-        vec![self.live()]
+    /// Post a notice built by a caller with no notice of its own, at the
+    /// level the caller passes. Shortcut ties, refresh failures and editor
+    /// or plugin warnings come through here.
+    #[must_use = "the effects draw the notice; use post_notice where they cannot be returned"]
+    pub fn notify_text(&mut self, level: NoticeLevel, text: impl Into<String>) -> Vec<Effect> {
+        self.notice(Notice::mote(text.into(), level))
+    }
+
+    /// Queue a notice from a path that cannot return effects. The loop
+    /// drains the queue on the live step.
+    pub fn post_notice(&mut self, text: impl Into<String>, level: NoticeLevel) {
+        self.pending_notices.push(Notice::mote(text.into(), level));
+    }
+
+    /// Route every queued notice through [`TerminalCore::notice`].
+    pub fn take_notice_effects(&mut self) -> Vec<Effect> {
+        let pending = std::mem::take(&mut self.pending_notices);
+        let mut effects = Vec::new();
+        for notice in pending {
+            effects.extend(self.notice(notice));
+        }
+        effects
+    }
+
+    /// Tell the core whether a notifier renders notices. Set by the UI bridge.
+    pub fn set_notifier_active(&mut self, active: bool) {
+        self.notifier_active = active;
+    }
+
+    /// The one notice path. Every notice Mote shows, its own or an
+    /// extension's, is sanitised and bounded here, recorded for redraws
+    /// (resize, expansion, resume), and drawn: natively now, or by the
+    /// notifier when one is active (the loop then calls
+    /// [`TerminalCore::commit_notice`]).
+    #[must_use = "the effects draw the notice; use queue_notice where they cannot be returned"]
+    pub fn notice(&mut self, notice: Notice) -> Vec<Effect> {
+        let Some(order) = self.record_notice(notice) else {
+            return Vec::new();
+        };
+        if self.notifier_active {
+            return vec![Effect::Notice(order)];
+        }
+        self.commit_notice(order, None)
+    }
+
+    /// A notice drawn with the native look even when a notifier is active.
+    /// Used for diagnostics and for notices a notifier posted while it ran,
+    /// so a notifier cannot recurse into itself.
+    #[must_use = "the effects draw the notice"]
+    pub fn notice_native(&mut self, notice: Notice) -> Vec<Effect> {
+        match self.record_notice(notice) {
+            Some(order) => self.commit_notice(order, None),
+            None => Vec::new(),
+        }
+    }
+
+    /// Queue an already built notice (for example one from `mote.ui.notify`).
+    pub fn queue_notice(&mut self, notice: Notice) {
+        self.pending_notices.push(notice);
+    }
+
+    /// Sanitise, bound and record a notice for redraws. Returns its order,
+    /// or `None` for empty text.
+    fn record_notice(&mut self, notice: Notice) -> Option<u64> {
+        let text = clean_notice_text(&notice.text);
+        if text.is_empty() {
+            return None;
+        }
+        let tone = match notice.level {
+            NoticeLevel::Info => ReplayNoticeTone::Plain,
+            NoticeLevel::Warning => ReplayNoticeTone::Warning,
+            NoticeLevel::Error => ReplayNoticeTone::Error,
+        };
+        let after = self.printed_here();
+        let session = self.session.clone();
+        let persist = notice.persist;
+        let order = self.push_replay_notice(session, after, text, tone, notice.owner, persist);
+        if persist {
+            self.persist_queue.push(order);
+        }
+        if self.notifier_active {
+            self.undrawn_notices.insert(order);
+        }
+        self.trim_replay_notices();
+        Some(order)
+    }
+
+    /// Orders of persisted notices to save now.
+    pub fn take_persist_queue(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.persist_queue)
+    }
+
+    /// The payload that saves the notice with this order, if it is still
+    /// recorded.
+    pub fn saved_notice_payload(&self, order: u64) -> Option<serde_json::Value> {
+        let record = self
+            .replay_notices
+            .iter()
+            .find(|record| record.order == order)?;
+        let level = match record.level() {
+            NoticeLevel::Info => "info",
+            NoticeLevel::Warning => "warning",
+            NoticeLevel::Error => "error",
+        };
+        Some(serde_json::json!({
+            "text": record.text,
+            "level": level,
+            "owner": record.owner,
+        }))
+    }
+
+    /// The save succeeded: replay reads the notice from the session now, so
+    /// the in-memory copy goes.
+    pub fn notice_saved(&mut self, order: u64) {
+        if let Some(record) = self
+            .replay_notices
+            .iter_mut()
+            .find(|record| record.order == order)
+        {
+            record.saved = true;
+        }
+    }
+
+    /// The save failed. The notice stays for this run only, and its owner
+    /// gets a diagnostic saying so.
+    pub fn notice_not_saved(&mut self, order: u64, reason: &str) {
+        let owner = self
+            .replay_notices
+            .iter()
+            .find(|record| record.order == order)
+            .and_then(|record| record.owner.clone());
+        let text = match owner {
+            Some(owner) => format!("{owner}: notice not saved, shown for this run only: {reason}"),
+            None => format!("notice not saved, shown for this run only: {reason}"),
+        };
+        self.post_notice(text, NoticeLevel::Warning);
+    }
+
+    /// Commit a recorded notice. `rows` are the notifier's rows; `None`
+    /// draws the native look.
+    pub fn commit_notice(&mut self, order: u64, rows: Option<Vec<StyledLine>>) -> Vec<Effect> {
+        let Some(record) = self
+            .replay_notices
+            .iter()
+            .find(|record| record.order == order)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let rows = rows.unwrap_or_else(|| reflow::replay_notice_rows(&record, self.width()));
+        self.undrawn_notices.remove(&order);
+        if record.saved {
+            self.replay_notices.retain(|kept| kept.order != order);
+            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(record.text.len());
+        }
+        self.trim_replay_notices();
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        vec![self.emit_block(BlockKind::Notice, rows)]
+    }
+
+    /// The recorded notice with this order, for a notifier to render.
+    pub(super) fn recorded_notice(&self, order: u64) -> Option<ReplayNotice> {
+        self.replay_notices
+            .iter()
+            .find(|record| record.order == order)
+            .cloned()
     }
 
     pub fn set_markdown_style(&mut self, style: MarkdownStyle) -> bool {
@@ -1057,7 +1405,6 @@ impl TerminalCore {
     pub fn interrupt_active(&mut self) -> Vec<Effect> {
         match self.active_turn {
             Some(turn) => {
-                self.status = format!("stopping turn {turn}…");
                 vec![Effect::Interrupt(turn), self.live()]
             }
             None => vec![self.live()],
@@ -1072,7 +1419,6 @@ impl TerminalCore {
         }
         self.completion = None;
         self.pending_completion = None;
-        self.status.clear();
         vec![Effect::OpenExternalEditor]
     }
 
@@ -1098,19 +1444,21 @@ impl TerminalCore {
             Some("all") if args.len() == 1 => HistoryDepth::All,
             Some(value) => match value.parse::<usize>() {
                 Ok(0) | Err(_) => {
-                    return self.set_status(
+                    return self.notify_text(
+                        NoticeLevel::Warning,
                         "usage: /history <n|all> with a positive number of records".to_string(),
                     );
                 }
                 Ok(n) if n > HISTORY_ALL_RECORD_CAP => {
-                    return self.set_status(format!(
+                    return self.notify_text(NoticeLevel::Info, format!(
                         "/history is capped at {HISTORY_ALL_RECORD_CAP} records; use /history all"
                     ));
                 }
                 Ok(n) => HistoryDepth::Records(n),
             },
             None => {
-                return self.set_status("usage: /history <n|all>".to_string());
+                return self
+                    .notify_text(NoticeLevel::Warning, "usage: /history <n|all>".to_string());
             }
         };
         self.set_history_depth(depth)
@@ -1135,7 +1483,9 @@ impl TerminalCore {
             Ok(text) => {
                 self.composer.replace_draft(&text);
             }
-            Err(error) => self.status = format!("editor: {error}; draft kept"),
+            Err(error) => {
+                self.post_notice(format!("editor: {error}; draft kept"), NoticeLevel::Error)
+            }
         }
         vec![self.live()]
     }
@@ -1157,6 +1507,7 @@ impl TerminalCore {
         self.composer.take_warnings();
         self.above_composer.clear();
         self.above_composer_styled.clear();
+        self.above_composer_tool_rows = 0;
         self.external_widgets = false;
         self.external_tools = false;
         self.tracker_active = false;
@@ -1174,6 +1525,11 @@ impl TerminalCore {
     pub fn set_above_composer_styled_rows(&mut self, rows: Vec<StyledLine>) {
         self.above_composer = to_plain_lines(&rows);
         self.above_composer_styled = rows;
+    }
+
+    /// Say how many of the above-composer rows belong to open tool groups.
+    pub fn set_above_composer_tool_rows(&mut self, rows: usize) {
+        self.above_composer_tool_rows = rows;
     }
 
     /// Toggle status-widget row ownership: with mote.ui.status
@@ -1248,19 +1604,9 @@ impl TerminalCore {
     }
 
     /// Wrap and commit generated `/help` report lines as typed spans.
-    pub fn commit_help_report(&mut self, lines: &[String]) -> Effect {
-        let width = self.width();
-        let styled = lines
-            .iter()
-            .flat_map(|line| {
-                let row = StyledLine::new(vec![Span::new(
-                    line.clone(),
-                    Token::new(tokens::TEXT_PRIMARY),
-                )]);
-                styled::wrap_styled_line(&row, width)
-            })
-            .collect();
-        self.emit_block(BlockKind::Notice, styled)
+    /// The report is one notice, so it is kept for redraws like any other.
+    pub fn commit_help_report(&mut self, lines: &[String]) -> Vec<Effect> {
+        self.notice(Notice::mote(lines.join("\n"), NoticeLevel::Info))
     }
 
     /// Take the structured live frame computed for the most recent live effect.
@@ -1291,16 +1637,7 @@ impl TerminalCore {
         }
         self.startup_empty =
             snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
-        let switched_banner = switched.then(|| {
-            let id = snapshot
-                .session
-                .clone()
-                .unwrap_or_else(|| "(in-memory)".to_string());
-            format!("── session {id} ──")
-        });
-        if let Some(banner) = switched_banner {
-            let lines = wrap_line(&banner, self.width());
-            effects.push(self.emit_block(BlockKind::Notice, styled::from_plain_lines(&lines)));
+        if switched {
             self.partial.clear();
             self.provisional_tool = None;
             self.calls.clear();
@@ -1309,7 +1646,6 @@ impl TerminalCore {
             self.reset_markdown_attempt();
             self.retained_printed = None;
             self.active_turn = None;
-            self.status.clear();
         }
         self.started = true;
         self.session = snapshot.session.clone();
@@ -1328,16 +1664,16 @@ impl TerminalCore {
             // `/history` depth lasts until the session changes; the
             // expanded mode is the user's display choice and stays.
             self.replay_view.history = HistoryDepth::Newest;
-            let banner = snapshot
+            // The banner is posted once the new session is current, so its
+            // replay record belongs to that session and sits at its start.
+            let id = snapshot
                 .session
                 .clone()
                 .unwrap_or_else(|| "(in-memory)".to_string());
-            self.push_replay_notice(
-                self.session.clone(),
-                0,
-                format!("── session {banner} ──"),
-                ReplayNoticeTone::Plain,
-            );
+            effects.extend(self.notice(Notice::mote(
+                format!("── session {id} ──"),
+                NoticeLevel::Info,
+            )));
         }
         self.bound = snapshot.through;
         self.paging_done = false;
@@ -1405,7 +1741,6 @@ impl TerminalCore {
             // An idle snapshot supersedes any pre-overflow status
             // (retrying/started/…): it must not linger on the
             // reattached live frame.
-            self.status.clear();
         }
         if !matches!(snapshot.phase, Phase::Idle) && snapshot.turn.is_none() {
             // Phase without a turn id: treat as running for display.
@@ -1493,7 +1828,26 @@ impl TerminalCore {
         port: Arc<P>,
         host: Option<Arc<crate::extensions::host::Loaded>>,
     ) -> impl std::future::Future<Output = ResultOf<TranscriptReplay>> + Send + 'static {
+        self.prepare_replay_with_theme(port, host, String::new(), true, 0)
+    }
+
+    /// [`TerminalCore::prepare_replay`] for a loop that knows the active
+    /// theme, which a notifier receives in its context on replay.
+    ///
+    /// `replaces` is false when the rows are appended after the notices
+    /// already committed; those notices are then left out of the replay.
+    pub fn prepare_replay_with_theme<P: SessionPort + 'static>(
+        &self,
+        port: Arc<P>,
+        host: Option<Arc<crate::extensions::host::Loaded>>,
+        theme: String,
+        replaces: bool,
+        now_ms: u64,
+    ) -> impl std::future::Future<Output = ResultOf<TranscriptReplay>> + Send + 'static {
         let snapshot = reflow::ReplaySnapshot {
+            theme,
+            now_ms,
+            previous: if replaces { None } else { self.last_block },
             boundary: self.transcript_boundary(),
             width: self.width(),
             active_turn: self.active_turn.is_some(),
@@ -1503,7 +1857,16 @@ impl TerminalCore {
             prefixes: self.message_prefixes.clone(),
             transcript: self.transcript_style,
             committed_preview_source: self.committed_preview_source(),
-            notices: self.replay_notices.clone(),
+            notices: if replaces {
+                // Saved notices come back from the session, not from here.
+                self.replay_notices
+                    .iter()
+                    .filter(|record| !record.saved)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            },
             streams: self.replay_streams.clone(),
             view: self.replay_view,
         };
@@ -1574,7 +1937,10 @@ impl TerminalCore {
         let page = match result {
             Ok(page) => page,
             Err(fault) => {
-                self.status = format!("history read failed: {}", fault_label(&fault));
+                self.post_notice(
+                    format!("history read failed: {}", fault_label(&fault)),
+                    NoticeLevel::Error,
+                );
                 self.paging_done = true;
                 self.catchup_through = None;
                 // Catch-up is abandoned; a retained printed prefix
@@ -2034,22 +2400,8 @@ impl TerminalCore {
         self.preview_key = Some((turn, step, attempt));
         let mut effects = Vec::new();
         if printed_any {
-            let line = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
-            let lines: Vec<StyledLine> = wrap_line(&line, self.width())
-                .into_iter()
-                .map(|text| StyledLine::new(vec![Span::new(text, Token::new(tokens::WARNING))]))
-                .collect();
-            effects.push(self.emit_block(BlockKind::Notice, lines));
             let marker = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
-            self.push_replay_notice(
-                self.session.clone(),
-                self.printed_here(),
-                marker,
-                ReplayNoticeTone::Warning,
-            );
-            self.status = format!("retrying (attempt {attempt})");
-        } else {
-            self.status = format!("⟳ retrying (attempt {attempt})");
+            effects.extend(self.notice(Notice::mote(marker, NoticeLevel::Warning)));
         }
         self.retained_printed = None;
         effects.push(self.live());
@@ -2072,7 +2424,6 @@ impl TerminalCore {
         self.preview_key = None;
         self.active_turn = None;
         self.phase_label = "idle".to_string();
-        self.status.clear();
         effects.push(self.live());
         effects
     }
@@ -2082,20 +2433,7 @@ impl TerminalCore {
         if discard_preview {
             if self.printed_source > 0 {
                 self.store_replay_stream();
-                let line = format!("[{label}]");
-                let lines: Vec<StyledLine> = wrap_line(&line, self.width())
-                    .into_iter()
-                    .map(|text| {
-                        StyledLine::new(vec![Span::new(text, Token::new(tokens::TEXT_MUTED))])
-                    })
-                    .collect();
-                effects.push(self.emit_block(BlockKind::Notice, lines));
-                self.push_replay_notice(
-                    self.session.clone(),
-                    self.printed_here(),
-                    format!("[{label}]"),
-                    ReplayNoticeTone::Muted,
-                );
+                effects.extend(self.notice(Notice::mote(format!("[{label}]"), NoticeLevel::Info)));
             }
             self.partial.clear();
             self.provisional_tool = None;
@@ -2107,7 +2445,7 @@ impl TerminalCore {
         self.calls.clear();
         self.active_turn = None;
         self.phase_label = "idle".to_string();
-        self.status = label.to_string();
+        effects.extend(self.notice(Notice::mote(label, NoticeLevel::Info)));
         effects.push(self.live());
         effects
     }
@@ -2182,23 +2520,26 @@ impl TerminalCore {
                 Vec::new()
             }
             InputEvent::Escape => {
-                if self.collecting.take().is_some() || !self.composer.draft().is_empty() {
+                // Escape closes a collecting prompt first, then stops an
+                // active turn and keeps the draft. When idle it clears the
+                // draft. It never quits.
+                if self.collecting.take().is_some() {
                     self.clear_draft();
-                    self.status = String::new();
+                    vec![self.live()]
+                } else if let Some(turn) = self.active_turn {
+                    vec![Effect::Interrupt(turn), self.live()]
+                } else if !self.composer.draft().is_empty() {
+                    self.clear_draft();
                     vec![self.live()]
                 } else {
-                    // Escape alone never interrupts a turn; only the
-                    // explicit interrupt action does.
                     Vec::new()
                 }
             }
             InputEvent::InterruptKey => {
                 if let Some(turn) = self.active_turn {
-                    self.status = format!("stopping turn {turn}…");
                     vec![Effect::Interrupt(turn), self.live()]
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
-                    self.status = String::new();
                     vec![self.live()]
                 } else {
                     self.quit = true;
@@ -2238,7 +2579,6 @@ impl TerminalCore {
                 }
             }
             InputEvent::Key(stroke) if stroke.key == "ctrl+p" => {
-                self.status = "cycling preferred model…".to_string();
                 vec![Effect::ProviderCycle, self.live()]
             }
             // The loop's UI bridge offers rich keys to editors and
@@ -2271,7 +2611,6 @@ impl TerminalCore {
                 // like any submitted command and never restored from here.
                 self.take_draft();
                 self.submitted_text = None;
-                self.status = "effort…".to_string();
                 vec![Effect::Effort { arguments: args }, self.live()]
             }
             "models" => {
@@ -2279,14 +2618,12 @@ impl TerminalCore {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 self.picker = None;
-                self.status = "loading models…".to_string();
                 vec![Effect::ProviderOverview { query: Some(query) }, self.live()]
             }
             "model" if args.is_empty() => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 self.picker = None;
-                self.status = "loading models…".to_string();
                 vec![
                     Effect::ProviderOverview {
                         query: Some(String::new()),
@@ -2297,19 +2634,16 @@ impl TerminalCore {
             "model" => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
-                self.status = "switching model…".to_string();
                 vec![Effect::ProviderModel { arguments: args }, self.live()]
             }
             "login" => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
-                self.status = "connecting provider…".to_string();
                 vec![Effect::ProviderLogin { arguments: args }, self.live()]
             }
             "logout" => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
-                self.status = "signing out…".to_string();
                 vec![Effect::ProviderLogout { arguments: args }, self.live()]
             }
             _ => vec![self.live()],
@@ -2389,18 +2723,17 @@ impl TerminalCore {
                     .as_ref()
                     .and_then(|picker| picker.selected_name().map(str::to_string))
                 else {
-                    self.status = "no matching themes".to_string();
+                    self.post_notice("no matching themes", NoticeLevel::Warning);
                     return vec![self.live()];
                 };
                 self.theme_picker = None;
                 self.theme_previewed = None;
-                self.status = format!("theme saved: {name}");
+                self.post_notice(format!("theme saved: {name}"), NoticeLevel::Info);
                 return vec![Effect::ThemeConfirm { name }, self.live()];
             }
             InputEvent::Escape | InputEvent::InterruptKey => {
                 self.theme_picker = None;
                 self.theme_previewed = None;
-                self.status.clear();
                 return vec![Effect::ThemeCancel, self.live()];
             }
             _ => return Vec::new(),
@@ -2493,13 +2826,11 @@ impl TerminalCore {
             InputEvent::Key(stroke) if stroke.key == "ctrl+p" => {
                 self.picker = None;
                 self.submitted_text = None;
-                self.status = "cycling preferred model…".to_string();
                 return vec![Effect::ProviderCycle, self.live()];
             }
             InputEvent::Escape | InputEvent::InterruptKey => {
                 self.picker = None;
                 self.submitted_text = None;
-                self.status.clear();
                 return vec![self.live()];
             }
             _ => return Vec::new(),
@@ -2512,19 +2843,21 @@ impl TerminalCore {
             return vec![self.live()];
         };
         let Some(entry) = picker.selected_entry().cloned() else {
-            self.status = "no model selected".to_string();
+            self.post_notice("no model selected".to_string(), NoticeLevel::Warning);
             return vec![self.live()];
         };
         if !entry.available {
-            self.status = format!(
-                "{} is unavailable — use /login or /models",
-                model_label(&entry.key)
+            self.post_notice(
+                format!(
+                    "{} is unavailable — use /login or /models",
+                    model_label(&entry.key)
+                ),
+                NoticeLevel::Error,
             );
             return vec![self.live()];
         }
         let key = entry.key;
         self.picker = None;
-        self.status = format!("saving {} as default…", model_label(&key));
         vec![
             Effect::ProviderSelect {
                 key,
@@ -2571,17 +2904,19 @@ impl TerminalCore {
                     return Vec::new();
                 };
                 if masked.value().is_empty() {
-                    self.status = "credentials cannot be empty".to_string();
+                    self.post_notice(
+                        "credentials cannot be empty".to_string(),
+                        NoticeLevel::Error,
+                    );
                     return vec![self.live()];
                 }
                 let secret = SecretInput::new(masked.take_value());
                 self.masked = None;
-                self.status = "submitting credentials…".to_string();
                 return vec![Effect::ProviderSecret { secret }, self.live()];
             }
             InputEvent::Escape | InputEvent::InterruptKey => {
                 self.masked = None;
-                self.status = "login cancelled".to_string();
+                self.post_notice("login cancelled".to_string(), NoticeLevel::Warning);
                 return vec![Effect::ProviderCancelSecret, self.live()];
             }
             _ => return Vec::new(),
@@ -2600,7 +2935,6 @@ impl TerminalCore {
             Ok(overview) => {
                 if let Some(query) = query {
                     self.picker = Some(ModelPicker::new(overview, query));
-                    self.status.clear();
                 } else if let Some(picker) = &mut self.picker {
                     picker.update(overview);
                 }
@@ -2608,9 +2942,12 @@ impl TerminalCore {
             Err(fault) => {
                 if query.is_some() {
                     self.restore_submitted_draft();
-                    self.status = fault_label(&fault);
+                    self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 } else if self.picker.is_some() {
-                    self.status = format!("model refresh failed: {}", fault_label(&fault));
+                    self.post_notice(
+                        format!("model refresh failed: {}", fault_label(&fault)),
+                        NoticeLevel::Error,
+                    );
                 }
             }
         }
@@ -2624,11 +2961,11 @@ impl TerminalCore {
         match reply {
             Ok(message) => {
                 self.submitted_text = None;
-                self.status = message;
+                self.post_notice(message, NoticeLevel::Info);
             }
             Err(fault) => {
                 self.restore_submitted_draft();
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
         }
         // A model switch can change the route's effort capability.
@@ -2638,10 +2975,10 @@ impl TerminalCore {
     /// Reply to `/effort`: the text is the status line; errors stay out
     /// of the draft.
     pub fn on_effort_command(&mut self, reply: ResultOf<String>) -> Vec<Effect> {
-        self.status = match reply {
-            Ok(text) => text,
-            Err(fault) => fault_label(&fault),
-        };
+        match reply {
+            Ok(text) => self.post_notice(text, NoticeLevel::Info),
+            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+        }
         vec![Effect::EffortRefresh, self.live()]
     }
 
@@ -2697,18 +3034,21 @@ impl TerminalCore {
             Ok(ProviderActionReply::Message(message)) => {
                 self.submitted_text = None;
                 self.masked = None;
-                self.status = message;
+                self.post_notice(message, NoticeLevel::Info);
             }
             Ok(ProviderActionReply::Secret { prompt }) => {
                 self.submitted_text = None;
                 self.masked = Some(MaskedPrompt::new(prompt));
-                self.status = "enter credentials (input is hidden)".to_string();
+                self.post_notice(
+                    "enter credentials (input is hidden)".to_string(),
+                    NoticeLevel::Info,
+                );
             }
             Err(fault) => {
                 if restore_submitted {
                     self.restore_submitted_draft();
                 }
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -2724,7 +3064,7 @@ impl TerminalCore {
 
     pub fn on_provider_cancel_secret(&mut self, reply: ResultOf<()>) -> Vec<Effect> {
         if let Err(fault) = reply {
-            self.status = fault_label(&fault);
+            self.post_notice(fault_label(&fault), NoticeLevel::Error);
         }
         vec![self.live()]
     }
@@ -2733,11 +3073,11 @@ impl TerminalCore {
         match reply {
             Ok(message) => {
                 self.submitted_text = None;
-                self.status = message;
+                self.post_notice(message, NoticeLevel::Info);
             }
             Err(fault) => {
                 self.restore_submitted_draft();
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -2775,7 +3115,7 @@ impl TerminalCore {
             let name = collecting.name.clone();
             let text = self.take_draft();
             if text.is_empty() {
-                self.status = format!("/{name} needs arguments:");
+                self.post_notice(format!("/{name} needs arguments:"), NoticeLevel::Warning);
                 self.collecting = Some(collecting);
                 return vec![self.live()];
             }
@@ -2785,7 +3125,7 @@ impl TerminalCore {
             if let Some(definition) = self.definition(&name).cloned()
                 && args.len() < definition.required_args
             {
-                self.status = format!("/{name} needs arguments:");
+                self.post_notice(format!("/{name} needs arguments:"), NoticeLevel::Warning);
                 self.collecting = Some(Collecting { name, args });
                 return vec![self.live()];
             }
@@ -2819,7 +3159,6 @@ impl TerminalCore {
         let text = self.take_draft();
         self.submitted_text = Some(text.clone());
         if followup {
-            self.status = "queueing follow-up…".to_string();
             return vec![Effect::FollowUp(text), self.live()];
         }
         match self.active_turn {
@@ -2827,11 +3166,9 @@ impl TerminalCore {
             // frontend contract requires); `/followup` and
             // Alt+Enter queue for later instead.
             Some(turn) => {
-                self.status = format!("steering turn {turn}…");
                 vec![Effect::Steer(turn, text), self.live()]
             }
             None => {
-                self.status.clear();
                 vec![Effect::Prompt(text), self.live()]
             }
         }
@@ -2850,7 +3187,6 @@ impl TerminalCore {
         if name == "theme" && builtin_theme {
             self.take_draft();
             self.submitted_text = None;
-            self.status.clear();
             return vec![Effect::ThemeOpen, self.live()];
         }
         // A selected registration wins over every local shortcut of
@@ -2863,7 +3199,7 @@ impl TerminalCore {
                     name: name.clone(),
                     args,
                 });
-                self.status = format!("/{name} needs arguments:");
+                self.post_notice(format!("/{name} needs arguments:"), NoticeLevel::Warning);
                 return vec![self.live()];
             }
             if definition.builtin && is_provider_command(&name) {
@@ -2911,15 +3247,15 @@ impl TerminalCore {
                     Some(turn) if !rest.is_empty() => {
                         self.take_draft();
                         self.submitted_text = Some(rest.clone());
-                        self.status = format!("steering turn {turn}…");
                         vec![Effect::Steer(turn, rest), self.live()]
                     }
                     _ => {
-                        self.status = if rest.is_empty() {
-                            "/steer needs text".to_string()
+                        let usage = if rest.is_empty() {
+                            "/steer needs text"
                         } else {
-                            "/steer needs an active turn".to_string()
+                            "/steer needs an active turn"
                         };
+                        self.post_notice(usage, NoticeLevel::Warning);
                         vec![self.live()]
                     }
                 }
@@ -2927,28 +3263,28 @@ impl TerminalCore {
             "followup" | "follow-up" => {
                 let rest = args.join(" ");
                 if rest.is_empty() {
-                    self.status = "/followup needs text".to_string();
+                    self.post_notice("/followup needs text".to_string(), NoticeLevel::Warning);
                     return vec![self.live()];
                 }
                 self.take_draft();
                 self.submitted_text = Some(rest.clone());
-                self.status = "queueing follow-up…".to_string();
                 vec![Effect::FollowUp(rest), self.live()]
             }
             "interrupt" => match self.active_turn {
                 Some(turn) => {
-                    self.status = format!("stopping turn {turn}…");
                     vec![Effect::Interrupt(turn), self.live()]
                 }
                 None => {
-                    self.status = "no active turn to interrupt".to_string();
+                    self.post_notice(
+                        "no active turn to interrupt".to_string(),
+                        NoticeLevel::Warning,
+                    );
                     vec![self.live()]
                 }
             },
             "commands" | "help" => {
                 self.take_draft();
                 if self.definitions.is_empty() {
-                    self.status = "loading commands…".to_string();
                     return vec![Effect::FetchDefinitions, self.live()];
                 }
                 let wrap_token = |text: &str, token: &str| -> Vec<StyledLine> {
@@ -2975,7 +3311,16 @@ impl TerminalCore {
                     "terminal: /editor /steer /followup /interrupt /resume-followups /remove-followup",
                     tokens::TEXT_MUTED,
                 ));
-                vec![self.emit_block(BlockKind::Notice, lines), self.live()]
+                let mut out = self.notice(Notice::mote(
+                    lines
+                        .iter()
+                        .map(StyledLine::plain_text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    NoticeLevel::Info,
+                ));
+                out.push(self.live());
+                out
             }
             "resume-followups" => {
                 self.take_draft();
@@ -2987,7 +3332,10 @@ impl TerminalCore {
                     vec![Effect::RemoveFollowUp(one_based - 1), self.live()]
                 }
                 _ => {
-                    self.status = "/remove-followup needs a 1-based number".to_string();
+                    self.post_notice(
+                        "/remove-followup needs a 1-based number".to_string(),
+                        NoticeLevel::Warning,
+                    );
                     vec![self.live()]
                 }
             },
@@ -3014,31 +3362,23 @@ impl TerminalCore {
                 // consumed, and the named turn becomes active so
                 // Enter steers it and Ctrl-C interrupts it.
                 self.clear_draft();
-                self.status = match reply {
-                    ControlReply::Started(turn) => {
+                // Progress only: the queue rows and the activity line show it.
+                match reply {
+                    ControlReply::Started(turn)
+                    | ControlReply::Queued(turn)
+                    | ControlReply::Stopping(turn) => {
                         self.active_turn = Some(turn);
                         self.dismiss_startup();
-                        String::new()
                     }
-                    ControlReply::Queued(turn) => {
-                        self.active_turn = Some(turn);
-                        self.dismiss_startup();
-                        format!("queued for turn {turn}")
-                    }
-                    ControlReply::QueuedForLater => "queued as follow-up".to_string(),
-                    ControlReply::Stopping(turn) => {
-                        self.active_turn = Some(turn);
-                        self.dismiss_startup();
-                        format!("stopping turn {turn}…")
-                    }
-                };
+                    ControlReply::QueuedForLater => {}
+                }
                 vec![self.live()]
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
                     self.set_draft(&text);
                 }
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
             }
         }
@@ -3046,10 +3386,10 @@ impl TerminalCore {
 
     /// Reply to a follow-up queue management action.
     pub fn on_followup_reply(&mut self, reply: ResultOf<()>, action: &str) -> Vec<Effect> {
-        self.status = match reply {
-            Ok(()) => format!("follow-ups {action}"),
-            Err(fault) => fault_label(&fault),
-        };
+        match reply {
+            Ok(()) => self.post_notice(format!("follow-ups {action}"), NoticeLevel::Info),
+            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+        }
         vec![self.live()]
     }
 
@@ -3062,7 +3402,7 @@ impl TerminalCore {
             Ok(InvokeOutcome::Handled) => {
                 self.invoking = None;
                 self.submitted_text = None;
-                self.status = format!("/{name} done");
+                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
                 reattach = matches!(name, "reload" | "fork");
             }
             Ok(InvokeOutcome::MissingArgs) => {
@@ -3077,21 +3417,21 @@ impl TerminalCore {
                     name: name.to_string(),
                     args,
                 });
-                self.status = format!("/{name} needs arguments:");
+                self.post_notice(format!("/{name} needs arguments:"), NoticeLevel::Warning);
             }
             Ok(InvokeOutcome::Unavailable) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
                     self.set_draft(&text);
                 }
-                self.status = format!("/{name} unavailable");
+                self.post_notice(format!("/{name} unavailable"), NoticeLevel::Error);
             }
             Err(fault) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
                     self.set_draft(&text);
                 }
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
         }
         let mut effects = vec![self.live()];
@@ -3120,8 +3460,18 @@ impl TerminalCore {
     /// registrations for discovery, completion, and routing.
     pub fn on_definitions(&mut self, reply: ResultOf<Vec<CommandDefinition>>) -> Vec<Effect> {
         match reply {
-            Ok(definitions) => self.definitions = definitions,
-            Err(fault) => self.status = fault_label(&fault),
+            Ok(definitions) => {
+                self.definitions = definitions;
+                self.definitions_failed = false;
+            }
+            // Startup and reattach both fetch definitions; a run of failures
+            // says it once.
+            Err(fault) => {
+                if !self.definitions_failed {
+                    self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                }
+                self.definitions_failed = true;
+            }
         }
         vec![self.live()]
     }
@@ -3134,17 +3484,17 @@ impl TerminalCore {
                 self.submitted_text = None;
                 self.collecting = None;
                 self.set_draft(&draft);
-                self.status = format!("/{name} done");
+                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
             }
             Ok(None) => {
                 self.submitted_text = None;
-                self.status = format!("/{name} done");
+                self.post_notice(format!("/{name} done"), NoticeLevel::Info);
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
                     self.set_draft(&text);
                 }
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -3161,11 +3511,11 @@ impl TerminalCore {
                 self.apply_completion(candidates, pending.token_start)
             }
             Ok(_) => {
-                self.status = "no completions".to_string();
+                self.post_notice("no completions".to_string(), NoticeLevel::Warning);
                 vec![self.live()]
             }
             Err(fault) => {
-                self.status = fault_label(&fault);
+                self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
             }
         }
@@ -3253,13 +3603,15 @@ impl TerminalCore {
     /// cycle; an empty list only reports in the status line.
     fn apply_completion(&mut self, candidates: Vec<String>, token_start: usize) -> Vec<Effect> {
         if candidates.is_empty() {
-            self.status = "no completions".to_string();
+            self.post_notice("no completions".to_string(), NoticeLevel::Warning);
             return vec![self.live()];
         }
         if candidates.len() > 1 {
-            self.status = format!("completions: {}", candidates.join(", "));
+            self.post_notice(
+                format!("completions: {}", candidates.join(", ")),
+                NoticeLevel::Warning,
+            );
         } else {
-            self.status = String::new();
         }
         self.completion = Some(Completion {
             candidates: candidates.clone(),
@@ -3309,54 +3661,6 @@ impl TerminalCore {
         let cursor_visible = self.cursor_blink_visible();
         self.last_cursor_blink_visible.set(Some(cursor_visible));
         let mut upper: Vec<StyledLine> = Vec::new();
-        let now = self.clock.now();
-        let turn_started = if self.active_turn.is_some() {
-            match self.turn_started.get() {
-                Some(started) => Some(started),
-                None => {
-                    self.turn_started.set(Some(now));
-                    Some(now)
-                }
-            }
-        } else {
-            self.turn_started.set(None);
-            None
-        };
-        if self.active_turn.is_some() && !self.external_widgets {
-            let mut label = self.phase_label().to_string();
-            if self.step > 0 {
-                label.push_str(&format!(" · step {}", self.step));
-            }
-            if self.attempt > 1 {
-                label.push_str(&format!(" · attempt {}", self.attempt));
-            }
-            let elapsed_ms = turn_started
-                .map(|started| now.saturating_duration_since(started).as_millis() as u64)
-                .unwrap_or(0);
-            upper.push(native::activity_line(
-                &label,
-                self.spinner_frame,
-                elapsed_ms,
-                width,
-                self.transcript_style.gutter,
-            ));
-        }
-        if !self.status.is_empty() {
-            let gutter = self.transcript_style.gutter;
-            upper.extend(
-                self.wrap_role(
-                    &self.status,
-                    tokens::TEXT_SECONDARY,
-                    width.saturating_sub(gutter).max(1),
-                )
-                .into_iter()
-                .map(|mut line| {
-                    line.spans
-                        .insert(0, Span::new(" ".repeat(gutter), Token::default()));
-                    line
-                }),
-            );
-        }
         let streaming = self.markdown_live.clone();
         if let Some(tool) = &self.provisional_tool {
             let tool: String = tool.replace('\n', " ").chars().take(100).collect();
@@ -3426,6 +3730,7 @@ impl TerminalCore {
         };
         let mut leading_before_upper = 0usize;
         let mut leading_before_above = 0usize;
+        let mut composer_gap = 0usize;
         let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
             match &self.picker_style {
                 Some(PickerStyle::Structured(_)) => {
@@ -3441,7 +3746,7 @@ impl TerminalCore {
                 }
             }
         } else if let Some(picker) = &self.theme_picker {
-            let prompt_lines = wrap_line(&format!("theme> {}▌", picker.query()), width);
+            let prompt_lines = wrap_line(&format!("theme> {}▏", picker.query()), width);
             let hint = wrap_line("↑↓ preview · Enter save · Esc cancel", width);
             let menu_budget = input_budget
                 .saturating_sub(prompt_lines.len())
@@ -3466,7 +3771,7 @@ impl TerminalCore {
                     .lines(),
                 Some(PickerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
                 _ => {
-                    let prompt_lines = wrap_line(&format!("models> {}▌", picker.query()), width);
+                    let prompt_lines = wrap_line(&format!("models> {}▏", picker.query()), width);
                     let hint = wrap_line(
                         "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close",
                         width,
@@ -3502,41 +3807,59 @@ impl TerminalCore {
                     .min(input_budget.saturating_sub(1));
                     let has_upper_activity = !upper.is_empty();
                     let has_above_activity = !self.above_composer_styled.is_empty();
-                    let active_activity =
-                        self.active_turn.is_some() && (has_upper_activity || has_above_activity);
+                    let committed_transcript = self.printed_here() > 0
+                        || self.printed_source > 0
+                        || self.retained_printed.is_some()
+                        || self.markdown.committed_offset() > 0;
                     let mut gap = 0usize;
-                    if active_activity {
-                        let committed_transcript = self.printed_here() > 0
-                            || self.printed_source > 0
-                            || self.retained_printed.is_some()
-                            || self.markdown.committed_offset() > 0;
-                        let (target_rows, has_transcript) = if has_upper_activity {
-                            (&upper, committed_transcript)
-                        } else {
-                            (
-                                &self.above_composer_styled,
-                                committed_transcript || !streaming.is_empty(),
-                            )
-                        };
-                        if has_transcript && configured_gap > 0 {
-                            let existing = target_rows
-                                .iter()
-                                .take_while(|line| {
-                                    line.plain_text().is_empty()
-                                        && line.background.is_none()
-                                        && line.spans.iter().all(|span| span.background.is_none())
-                                })
-                                .count();
-                            let additional = configured_gap.saturating_sub(existing);
-                            if has_upper_activity {
-                                leading_before_upper = additional;
-                            } else {
-                                leading_before_above = additional;
-                            }
-                        }
-                    } else if self.has_visible_transcript() {
-                        gap = configured_gap;
+                    let is_blank = |line: &StyledLine| {
+                        line.plain_text().is_empty()
+                            && line.background.is_none()
+                            && line.spans.iter().all(|span| span.background.is_none())
+                    };
+                    // A turn with live calls gets its gap above them.
+                    let upper_turn = self.active_turn.is_some() && has_upper_activity;
+                    if upper_turn && committed_transcript && configured_gap > 0 {
+                        let existing = upper.iter().take_while(|line| is_blank(line)).count();
+                        leading_before_upper = configured_gap.saturating_sub(existing);
                     }
+                    // Activity rows above the composer. An idle activity widget
+                    // draws one blank row, and that row is the gap; a running one
+                    // draws its line, with the gap above it. The composer moves
+                    // only when the transcript grows or a turn starts or ends.
+                    let leading_blank_above = self
+                        .above_composer_styled
+                        .iter()
+                        .take_while(|line| is_blank(line))
+                        .count();
+                    // Once the reply is committed with no live content or open
+                    // tool group under it, the running line takes no gap of its
+                    // own: the turn then ends without removing a row.
+                    let reply_is_newest = self.last_block == Some(BlockKind::Prose)
+                        && upper.is_empty()
+                        && streaming.is_empty()
+                        && self.above_composer_tool_rows == 0;
+                    if has_above_activity {
+                        if self.active_turn.is_some() && !reply_is_newest {
+                            if committed_transcript || !streaming.is_empty() {
+                                leading_before_above =
+                                    configured_gap.saturating_sub(leading_blank_above);
+                            }
+                        } else if self.active_turn.is_none() && self.has_visible_transcript() {
+                            gap = configured_gap.saturating_sub(leading_blank_above);
+                        }
+                    } else if !upper_turn && self.has_visible_transcript() {
+                        // Blank rows the live content already ends with (a
+                        // prose stage's paragraph spacing) count toward the gap.
+                        let trailing = upper
+                            .iter()
+                            .chain(streaming.iter())
+                            .rev()
+                            .take_while(|line| is_blank(line))
+                            .count();
+                        gap = configured_gap.saturating_sub(trailing);
+                    }
+                    composer_gap = gap;
                     let mut lines = vec![StyledLine::default(); gap];
                     lines.extend(
                         self.composer
@@ -3575,6 +3898,9 @@ impl TerminalCore {
         }
         let above_start = lower.len();
         lower.extend(self.above_composer_styled.iter().cloned());
+        self.last_composer_rows
+            .set(input_styled.len().saturating_sub(composer_gap));
+        self.last_gap_rows.set(leading_before_above + composer_gap);
         lower.extend(input_styled);
         let mut dropped = 0;
         if lower.len() > height {
@@ -3756,6 +4082,98 @@ mod tests {
         ComposerStyle::Structured(presentation)
     }
 
+    #[test]
+    fn notify_text_keeps_the_level_the_caller_gives_and_notices_stay_bounded() {
+        let mut core = TerminalCore::new(60, 12);
+        // The wording never changes the level: "no name" is still information.
+        let _ = core.notify_text(NoticeLevel::Info, "theme saved: no name");
+        let _ = core.notify_text(NoticeLevel::Error, "saved as default");
+        let levels: Vec<NoticeLevel> = core
+            .replay_notices
+            .iter()
+            .map(|notice| notice.level())
+            .collect();
+        assert_eq!(levels, vec![NoticeLevel::Info, NoticeLevel::Error]);
+
+        let noisy = format!("bell\u{7}\n{}", "x".repeat(NOTICE_MAX_CHARS + 50));
+        let cleaned = clean_notice_text(&noisy);
+        assert!(
+            !cleaned.contains('\u{7}'),
+            "control characters are replaced"
+        );
+        assert!(cleaned.starts_with("bell\n"), "{cleaned:?}");
+        assert!(cleaned.chars().count() <= NOTICE_MAX_CHARS + 1, "bounded");
+        assert!(cleaned.ends_with('…'), "truncation is visible");
+    }
+
+    /// A burst larger than the in-memory bounds is still saved and drawn:
+    /// trimming waits for both.
+    #[test]
+    fn a_notice_burst_past_the_bounds_is_saved_and_drawn_before_it_is_trimmed() {
+        for (count, chars) in [(REPLAY_NOTICE_LIMIT + 88, 10), (40, NOTICE_MAX_CHARS)] {
+            let mut core = TerminalCore::new(60, 12);
+            core.set_notifier_active(true);
+            let mut drawn = Vec::new();
+            for i in 0..count {
+                for effect in core.notice(Notice {
+                    text: format!("{i:04}{}", "x".repeat(chars - 4)),
+                    level: NoticeLevel::Info,
+                    owner: Some("test.burst".to_string()),
+                    persist: true,
+                }) {
+                    match effect {
+                        Effect::Notice(order) => drawn.push(order),
+                        other => panic!("a notifier is active: {other:?}"),
+                    }
+                }
+            }
+            let saves = core.take_persist_queue();
+            assert_eq!(saves.len(), count);
+            for order in saves {
+                assert!(core.saved_notice_payload(order).is_some(), "{order} lost");
+                core.notice_saved(order);
+            }
+            for order in drawn {
+                assert!(!core.commit_notice(order, None).is_empty(), "{order} lost");
+            }
+            assert!(core.replay_notices.len() <= REPLAY_NOTICE_LIMIT);
+            assert!(!core.replay_truncated, "the session still has all of them");
+        }
+    }
+
+    /// A persisted notice whose save fails stays for this run, and its owner
+    /// gets a diagnostic. A saved one leaves the in-memory replay list.
+    #[test]
+    fn persisted_notice_save_failure_keeps_it_for_this_run_with_a_diagnostic() {
+        let mut core = TerminalCore::new(60, 12);
+        let effects = core.notice(Notice {
+            text: "saved note".to_string(),
+            level: NoticeLevel::Info,
+            owner: Some("test.notes".to_string()),
+            persist: true,
+        });
+        assert_eq!(commits(&effects).len(), 1, "shown at once");
+        let orders = core.take_persist_queue();
+        assert_eq!(orders.len(), 1);
+        let payload = core.saved_notice_payload(orders[0]).expect("payload");
+        assert_eq!(payload["text"], "saved note");
+        assert_eq!(payload["owner"], "test.notes");
+        core.notice_not_saved(orders[0], "no session is open");
+        let diagnostics = commits(&core.take_notice_effects());
+        assert!(
+            diagnostics
+                .iter()
+                .any(|line| line.contains("test.notes: notice not saved, shown for this run only")),
+            "{diagnostics:?}"
+        );
+        core.notice_saved(orders[0]);
+        // Saved: it is marked, so replay does not draw it twice.
+        assert!(
+            core.recorded_notice(orders[0])
+                .is_some_and(|record| record.saved)
+        );
+    }
+
     fn commits(effects: &[Effect]) -> Vec<String> {
         effects
             .iter()
@@ -3887,8 +4305,8 @@ mod tests {
         });
         assert!(commits(&e4).is_empty(), "completion must not double-print");
         assert!(
-            core.status.is_empty(),
-            "routine completion must clear status"
+            commits(&core.take_notice_effects()).is_empty(),
+            "routine completion posts no notice"
         );
         assert!(
             !core.live_frame().iter().any(|line| line.trim() == "done"),
@@ -3907,7 +4325,10 @@ mod tests {
             attempt: 2,
         });
         assert!(commits(&effects).is_empty());
-        assert!(core.live_frame().iter().any(|l| l.contains("retrying")));
+        assert!(
+            !core.live_frame().iter().any(|l| l.contains("retrying")),
+            "the native look shows no retry progress row"
+        );
         // Print a stable block, then retry: marker below it, fresh preview.
         let preview = |text: &str| LiveEvent::Preview {
             turn: 3,
@@ -3942,8 +4363,10 @@ mod tests {
             fault: Fault::Cancelled,
         });
         let committed = commits(&effects);
-        assert_eq!(committed.len(), 2);
+        // The discarded-preview marker, then the turn-end notice.
+        assert_eq!(committed.len(), 3, "{committed:?}");
         assert!(committed[1].contains("interrupted"));
+        assert!(committed[2].contains("interrupted"));
         assert!(!core.live_frame().iter().any(|l| l.contains("unfinished")));
         // The native default composer blinks, so the only idle tick left is
         // its cursor; no working or activity tick remains.
@@ -3961,7 +4384,10 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("interrupted"))
         );
-        assert!(core.live_frame().iter().any(|l| l.contains("interrupted")));
+        assert!(
+            !core.live_frame().iter().any(|l| l.contains("interrupted")),
+            "the interrupt is a committed notice, not a live row"
+        );
     }
 
     #[test]
@@ -4008,7 +4434,7 @@ mod tests {
         let effects = core.on_input(InputEvent::Enter);
         assert!(effects.contains(&Effect::Prompt("hello".to_string())));
         assert!(
-            core.status.is_empty(),
+            commits(&core.take_notice_effects()).is_empty(),
             "submission must not set a sending status"
         );
         assert!(
@@ -4021,7 +4447,7 @@ mod tests {
         let effects = core.on_control_reply(Ok(ControlReply::Started(7)));
         assert_eq!(core.active_turn, Some(7));
         assert!(
-            core.status.is_empty(),
+            commits(&core.take_notice_effects()).is_empty(),
             "turn start must not set a routine status"
         );
         assert!(
@@ -4047,7 +4473,7 @@ mod tests {
             through: 1,
         });
         assert!(
-            core.status.is_empty(),
+            commits(&core.take_notice_effects()).is_empty(),
             "completion must clear routine status"
         );
         assert!(
@@ -4087,6 +4513,68 @@ mod tests {
     }
 
     #[test]
+    fn escape_stops_active_turn_and_keeps_draft() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "fix it".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let _ = core.on_input(InputEvent::Enter);
+        let _ = core.on_control_reply(Ok(ControlReply::Started(7)));
+        for c in "keep me".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(effects.contains(&Effect::Interrupt(7)));
+        assert!(!effects.contains(&Effect::Quit));
+        assert_eq!(core.draft(), "keep me", "a stopped turn keeps the draft");
+        assert!(!core.is_quit());
+    }
+
+    #[test]
+    fn escape_closes_collecting_prompt_before_stopping_the_turn() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_input(InputEvent::Enter);
+        let _ = core.on_control_reply(Ok(ControlReply::Started(8)));
+        core.collecting = Some(Collecting {
+            name: "name".to_string(),
+            args: Vec::new(),
+        });
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(core.collecting.is_none());
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Interrupt(_))),
+            "the first Escape only closes the prompt; the turn keeps running"
+        );
+        core.open_theme_picker(vec!["default".to_string()], "default");
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(core.theme_picker.is_none());
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Interrupt(_))),
+            "closing a picker does not stop the turn"
+        );
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(effects.contains(&Effect::Interrupt(8)));
+    }
+
+    #[test]
+    fn escape_when_idle_clears_the_draft_and_never_quits() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "scrap".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Escape);
+        assert_eq!(core.draft(), "");
+        assert!(!effects.contains(&Effect::Quit));
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Interrupt(_))));
+        let effects = core.on_input(InputEvent::Escape);
+        assert!(effects.is_empty());
+        assert!(!core.is_quit());
+    }
+
+    #[test]
     fn composer_routes_prompt_steer_followup_interrupt_and_quit() {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
@@ -4115,13 +4603,14 @@ mod tests {
         assert!(effects.contains(&Effect::FollowUp("later".to_string())));
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(effects.contains(&Effect::Interrupt(11)));
-        // Idle + empty draft: Ctrl-C quits; Escape never interrupts.
+        // Idle + empty draft: Ctrl-C quits; Escape does nothing and never quits.
         let _ = core.on_live(LiveEvent::Completed {
             turn: 11,
             through: 3,
         });
         let effects = core.on_input(InputEvent::Escape);
         assert!(!effects.contains(&Effect::Quit));
+        assert!(effects.is_empty());
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(effects.contains(&Effect::Quit));
         assert!(core.is_quit());
@@ -5469,7 +5958,8 @@ mod tests {
         assert!(core.on_input(InputEvent::Tick).is_empty());
         clock.advance(Duration::from_millis(600));
         assert!(core.on_input(InputEvent::Tick).is_empty());
-        assert!(!core.live_frame().iter().any(|line| line.contains('▏')));
+        // The picker's own query caret stays; the composer caret row must not show.
+        assert!(!core.live_frame().iter().any(|line| line.starts_with('▏')));
 
         let close_effects = core.on_input(InputEvent::Escape);
         assert!(commits(&close_effects).is_empty());
@@ -5544,6 +6034,17 @@ mod tests {
 #[cfg(test)]
 mod effort_surface_tests {
     use super::*;
+
+    /// Plain text of every committed row in `effects`.
+    fn commit_text(effects: &[Effect]) -> Vec<String> {
+        effects
+            .iter()
+            .flat_map(|effect| match effect {
+                Effect::Commit(lines) => lines.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
     use crate::contracts::{EffortState, EffortStatus, Phase, Snapshot};
     use crate::effort::{EffortChoice, EffortLevel, EffortSupport, ResolvedEffort};
 
@@ -5595,7 +6096,13 @@ mod effort_surface_tests {
             "effort xhigh is not available on this route; available: low, high".to_string(),
         )));
         assert!(core.draft().is_empty(), "errors never restore the draft");
-        assert!(core.status.contains("not available on this route"));
+        assert!(
+            commit_text(&effects)
+                .iter()
+                .chain(commit_text(&core.take_notice_effects()).iter())
+                .any(|t| t.contains("not available on this route")),
+            "{effects:?}"
+        );
         assert!(
             effects
                 .iter()
@@ -5686,7 +6193,12 @@ mod effort_surface_tests {
                 HistoryDepth::All,
                 "bad argument keeps the depth"
             );
-            assert!(core.status.starts_with("usage: /history"));
+            assert!(
+                commit_text(&effects)
+                    .iter()
+                    .any(|t| t.contains("usage: /history")),
+                "{effects:?}"
+            );
         }
         let effects = core.submit_history(&["999999".to_string()]);
         assert!(
@@ -5694,7 +6206,12 @@ mod effort_surface_tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::ReplayView))
         );
-        assert!(core.status.contains("capped at"));
+        assert!(
+            commit_text(&effects)
+                .iter()
+                .any(|t| t.contains("capped at")),
+            "{effects:?}"
+        );
     }
 
     #[test]

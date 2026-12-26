@@ -330,11 +330,15 @@ async fn composer_precedence_covers_escape_interrupt_view_menu_and_ties() {
         .route_input(&mut core, &tie_event)
         .await
         .expect("the bridge handles the tied key");
-    assert!(!effects.is_empty(), "tie warning redraws live");
-    let frame = bridge
-        .compose_live_frame(&core)
+    assert!(!effects.is_empty(), "tie warning is committed as a notice");
+    // The warning is a notice: it commits to the transcript rather than
+    // staying in the live frame.
+    let frame = effects
         .iter()
-        .map(|line| line.plain_text())
+        .flat_map(|effect| match effect {
+            mote::terminal::frontend::core::Effect::Commit(lines) => lines.clone(),
+            _ => Vec::new(),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let flat = frame.split_whitespace().collect::<Vec<_>>().join(" ");

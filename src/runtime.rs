@@ -53,6 +53,9 @@ pub enum CallbackKind {
     AutocompleteFilter,
     AutocompleteRanker,
     Export,
+    /// A `mote.ui.after` callback: the export is its key and the only
+    /// argument the id of the registration.
+    Timer,
 }
 
 /// Services made available to one callback invocation. `history` is the

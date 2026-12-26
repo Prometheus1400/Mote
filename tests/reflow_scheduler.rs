@@ -698,8 +698,8 @@ async fn session_switch_discards_inflight_replacement_and_replaces_with_new_hist
     assert_eq!(state.attach_count.load(Ordering::SeqCst), 2);
     assert_eq!(
         committed_count(&entries),
-        2,
-        "initial history plus the session-switch banner"
+        3,
+        "initial history, the /fork notice and the session-switch banner"
     );
     assert_eq!(replaced_count(&entries), 1, "switch replaces once");
     let requests = state.requests();
@@ -759,7 +759,11 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
         "no attach on failure"
     );
     assert_eq!(replaced_count(&after_failure), 0, "no replay on failure");
-    assert_eq!(committed_count(&after_failure), 1, "history remains intact");
+    assert_eq!(
+        committed_count(&after_failure),
+        2,
+        "history remains intact, plus the failure notice"
+    );
     assert_eq!(state.requests().len(), 1, "no extra read on failure");
     assert!(
         transcript(&trace_handle)
@@ -786,7 +790,11 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
 
     let entries = trace(&trace_handle);
     assert_eq!(state.attach_count.load(Ordering::SeqCst), 2);
-    assert_eq!(committed_count(&entries), 1);
+    assert_eq!(
+        committed_count(&entries),
+        3,
+        "original history, the failed reload notice and the reload notice"
+    );
     assert_eq!(
         replaced_count(&entries),
         1,
@@ -869,7 +877,11 @@ async fn changed_saved_theme_replays_once_while_preview_and_cancel_do_not() {
     assert!(result.is_ok(), "theme loop result: {result:?}");
 
     let entries = trace(&trace_handle);
-    assert_eq!(committed_count(&entries), 1, "initial history commits once");
+    assert_eq!(
+        committed_count(&entries),
+        2,
+        "initial history and the theme-saved notice commit once each"
+    );
     assert_eq!(
         replaced_count(&entries),
         1,
@@ -987,11 +999,17 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     ));
 
     wait_until("initial page failure reported", || {
-        live_contains(&trace_handle, "history replay failed")
+        transcript(&trace_handle)
+            .iter()
+            .any(|line| line.contains("history replay failed"))
     })
     .await;
     assert_eq!(state.requests().len(), 1);
-    assert_eq!(committed_count(&trace(&trace_handle)), 0);
+    assert_eq!(
+        committed_count(&trace(&trace_handle)),
+        1,
+        "only the failure notice is committed"
+    );
 
     sender.push(InputEvent::Char('r'));
     wait_until("draft survives failed initial page", || {
@@ -1027,7 +1045,7 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     clock.advance(Duration::from_millis(1));
     sender.push(InputEvent::Tick);
     wait_until("initial history retry commits once", || {
-        committed_count(&trace(&trace_handle)) == 1
+        committed_count(&trace(&trace_handle)) == 2
     })
     .await;
     assert_eq!(state.requests().len(), 2);
@@ -1054,11 +1072,17 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE);
     sender.push(InputEvent::Tick);
     wait_until("replacement page failure reported", || {
-        live_contains(&trace_handle, "transcript replay failed")
+        transcript(&trace_handle)
+            .iter()
+            .any(|line| line.contains("transcript replay failed"))
     })
     .await;
     assert_eq!(replaced_count(&trace(&trace_handle)), 0);
-    assert_eq!(committed_count(&trace(&trace_handle)), 1);
+    assert_eq!(
+        committed_count(&trace(&trace_handle)),
+        3,
+        "history, the retry notice and the replacement failure notice"
+    );
     assert!(
         transcript(&trace_handle)
             .iter()
@@ -1087,7 +1111,11 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     .await;
 
     let entries = trace(&trace_handle);
-    assert_eq!(committed_count(&entries), 1);
+    assert_eq!(
+        committed_count(&entries),
+        3,
+        "history and the two failure notices"
+    );
     assert_eq!(replaced_count(&entries), 1);
     let rows = transcript(&trace_handle);
     assert_eq!(

@@ -20,25 +20,36 @@
 ---@field badge string?
 ---@field report string
 
+-- Each press restarts a short settle timer. When presses stop, one notice
+-- says where the effort landed, so a burst of presses posts a single line.
+local SETTLE_MS = 400
+
+local function announce()
+	---@type BundledEffortStatus
+	local status = mote.effort.get()
+	local text
+	if type(status.pending) == "string" then
+		text = "effort " .. status.pending .. " (saving)"
+	else
+		local shown = type(status.badge) == "string" and status.badge or status.requested
+		text = "effort " .. shown
+	end
+	mote.ui.notify(text)
+end
+
 return {
 	setup = function()
 		mote.register_action("cycle-effort", function(_ctx)
 			---@type BundledEffortStatus
 			local status = mote.effort.get()
 			if status.support ~= "levels" then
-				return status.report
+				mote.ui.notify(status.report, { level = "warning" })
+				return
 			end
 			-- Returns once the change is accepted; a held save shows as pending
-			-- and this handler never waits for its confirmation. JSON null
-			-- arrives as a sentinel table (truthy), so check for strings.
+			-- and this handler never waits for its confirmation.
 			mote.effort.cycle()
-			---@type BundledEffortStatus
-			local after = mote.effort.get()
-			if type(after.pending) == "string" then
-				return "effort " .. after.pending .. " (saving)"
-			end
-			local shown = type(after.badge) == "string" and after.badge or after.requested
-			return "effort " .. shown
+			mote.ui.after("effort", SETTLE_MS, announce)
 		end, { scope = "global", shortcut = "shift+tab" })
 	end,
 }

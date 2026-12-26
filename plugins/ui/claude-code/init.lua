@@ -187,6 +187,20 @@ return {
             return out
         end
 
+        -- Notices sit under the `⎿` result mark, as tool results do.
+        mote.register_ui_notice(function(notice, ctx)
+            local width = kit.width(ctx and ctx.width)
+            local token = "text.muted"
+            if notice.level == "error" then token = "text.error" elseif notice.level == "warning" then token = "text.warning" end
+            local out = {}
+            local lead = RESULT
+            for text in tostring(notice.text):gmatch("[^\n]*") do
+                out[#out + 1] = kit.line(kit.fit({ kit.span(lead, "text.muted"), kit.span(text, token) }, width))
+                lead = "       "
+            end
+            return { lines = out }
+        end)
+
         mote.register_ui_composer({
             prompt = ">",
             cursor = "▏",
@@ -264,7 +278,7 @@ return {
             ---@param arg MoteViewContext
             render = function(arg)
                 local data = (arg and arg.data) or {}
-                if not data.active then return { lines = {} } end
+                if not data.active then return { lines = { "" } } end
                 local width = kit.width(arg.width)
                 local frame = math.floor(tonumber(data.frame) or 0)
                 local glyph = SPINNER_FRAMES[(frame % #SPINNER_FRAMES) + 1]

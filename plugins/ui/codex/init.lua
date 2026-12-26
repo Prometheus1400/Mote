@@ -225,6 +225,20 @@ return {
             return out
         end
 
+        -- Notices use Codex's event marks: `• ` for information, `■ ` for errors.
+        mote.register_ui_notice(function(notice, ctx)
+            local width = kit.width(ctx and ctx.width)
+            local mark, token = "• ", "text.muted"
+            if notice.level == "error" then mark, token = "■ ", "text.error" end
+            local out = {}
+            for text in tostring(notice.text):gmatch("[^\n]*") do
+                local spans = { kit.span(mark, token), kit.span(text, "text.primary") }
+                out[#out + 1] = kit.line(kit.fit(spans, width))
+                mark = "  "
+            end
+            return { lines = out }
+        end)
+
         mote.register_ui_composer({
             prompt = "›",
             cursor = "▏",
@@ -300,7 +314,7 @@ return {
             ---@param arg MoteViewContext
             render = function(arg)
                 local data = (arg and arg.data) or {}
-                if not data.active then return { lines = {} } end
+                if not data.active then return { lines = { "" } } end
                 local width = kit.width(arg.width)
                 local label = kit.clean(data.label)
                 if label == "" then label = "Working" end

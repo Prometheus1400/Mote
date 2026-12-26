@@ -1808,9 +1808,16 @@ pub const EFFORT_KIND: &str = "selected";
 /// Payload key holding the requested [`EffortChoice`] of a selection record.
 pub const EFFORT_REQUESTED_KEY: &str = "requested";
 
+/// Owner of the records that save a `persist = true` notice. Kind
+/// [`NOTICE_KIND`], payload `{text, level, owner}`.
+pub const NOTICE_OWNER: &str = "mote.notice";
+/// Kind of a saved notice record.
+pub const NOTICE_KIND: &str = "notice";
+
 /// True for host control records that must never reach a model as text.
+/// Effort selections and saved notices are display or session state.
 pub fn is_host_control(entry: &Entry) -> bool {
-    matches!(entry, Entry::Extension(ext) if ext.owner == EFFORT_OWNER)
+    matches!(entry, Entry::Extension(ext) if ext.owner == EFFORT_OWNER || ext.owner == NOTICE_OWNER)
 }
 
 /// Outcome of a session effort mutation. `Unchanged` appends nothing.

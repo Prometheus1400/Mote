@@ -393,15 +393,19 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
     });
     let first = core.take_styled_commit().expect("first block committed");
     assert_eq!(plain(&first), ["", " First"]);
-    let first_live = plain(&core.take_styled_live().expect("open block previewed"));
+    let first_styled = core.take_styled_live().expect("open block previewed");
+    let first_live = plain(&first_styled);
     assert!(
         first_live.contains(&" Second".to_string()),
         "{first_live:?}"
     );
+    // Two unpainted blank rows in a row would repeat the separator. The
+    // composer's tinted padding row is painted, so it does not count.
+    let unpainted = |line: &StyledLine| line.plain_text().is_empty() && line.background.is_none();
     assert!(
-        first_live
+        first_styled
             .windows(2)
-            .all(|pair| !pair.iter().all(String::is_empty)),
+            .all(|pair| !pair.iter().all(unpainted)),
         "streaming does not repeat the leading separator: {first_live:?}"
     );
     assert!(!first_live.iter().any(|line| line.contains("First")));
@@ -414,15 +418,16 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
     });
     let second = core.take_styled_commit().expect("second block committed");
     assert_eq!(plain(&second), ["", " Second more"]);
-    let second_live = plain(&core.take_styled_live().expect("next block previewed"));
+    let second_styled = core.take_styled_live().expect("next block previewed");
+    let second_live = plain(&second_styled);
     assert!(
         second_live.contains(&" Third".to_string()),
         "{second_live:?}"
     );
     assert!(
-        second_live
+        second_styled
             .windows(2)
-            .all(|pair| !pair.iter().all(String::is_empty)),
+            .all(|pair| !pair.iter().all(unpainted)),
         "streaming does not repeat a separator: {second_live:?}"
     );
     assert!(!second_live.iter().any(|line| line.contains("Second more")));
@@ -482,7 +487,7 @@ async fn plugin_only_host_without_ui_hooks_keeps_plain_ui_without_warnings() {
     bridge.sync_host(Some(loaded.clone()), &mut core);
     assert!(bridge.refresh(&mut core).await);
     let text = frame_text(&core);
-    assert!(text.contains("running"), "{text}");
+    assert!(core.active_turn().is_some(), "the turn is running");
     assert!(!text.contains("ui status unavailable"), "{text}");
     assert!(!text.contains("ui: "), "{text}");
     assert!(!text.contains("⚠"), "{text}");
@@ -691,7 +696,7 @@ return {
     bridge.sync_host(Some(loaded.clone()), &mut core);
     assert!(bridge.refresh(&mut core).await);
     let text = composed_frame_text(&bridge, &core);
-    assert!(text.contains("running"), "{text}");
+    assert!(core.active_turn().is_some(), "the turn is running");
     assert!(!text.contains("ui status unavailable"), "{text}");
     assert!(!text.contains("ui: "), "{text}");
 }

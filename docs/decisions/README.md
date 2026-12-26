@@ -92,6 +92,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0086. Keep required components in bundled and move first-party plugins to plugins](0086-required-components-and-plugins.md) | Accepted; partly supersedes [0025](0025-working-and-queue-widgets.md), [0056](0056-bundled-defaults.md) and [0057](0057-embedded-luau-defaults.md) |
 | [0087. Add newline keys, line editing and an external editor](0087-composer-editor-and-newline.md) | Accepted |
 | [0088. Expand tool output in place instead of in an alternate-screen viewer](0088-in-place-expansion.md) | Accepted; viewer removed; supersedes the viewer route in [0019](0019-immutable-scrollback-and-transcript-viewer.md) and [0081](0081-rebuildable-terminal-output.md) |
+| [0089. Draw a minimal native look and route notices through one path](0089-minimal-native-look-and-notices.md) | Accepted; the native look draws no activity row or footer; the status row is replaced by notices |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

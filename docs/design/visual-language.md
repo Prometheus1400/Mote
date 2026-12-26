@@ -134,10 +134,24 @@ selection and search keep working.
 
 ## Activity, queue, status
 
-- Activity is one row above the composer: the mote cycling `·` `•` `∙`, the
-  phase, elapsed seconds and `esc to interrupt`. It appears with a blank row
-  above it and disappears without leaving one behind.
-- Queued messages are muted rows under it: ` ↳ 1. text`.
-- The status row is below the composer: directory and branch on the left,
-  model, effort and context use on the right. The left side is cut first.
-- Notices use ` ! ` for warnings and errors and ` · ` for information.
+*Status: 2026-12-26, changed by [0089](../decisions/0089-minimal-native-look-and-notices.md).*
+
+- **Composer stability.** Mote's own UI never moves the composer up. Idle
+  activity rows keep one blank row, so the gap above the composer stays the
+  same when a turn starts or ends. Only rows above the blank move. Once the
+  reply is committed, the running line sits directly under it. Live content
+  that is discarded leaves blank rows until new output fills them. The one
+  exception is a reply with no text on quiet and codex, which gives back the
+  gap row above the running line.
+- **Native look: no activity row, no footer.** With no plugin loaded, the
+  native look draws neither a working row nor a footer. `mote.ui.status`
+  (OptIn) adds the working indicator, the queue preview and the footer. Quiet
+  and the presets bring their own.
+- Queued messages are muted rows under the activity area: ` ↳ 1. text`.
+- Notices are the one way Mote tells you about an outcome. They sit in the
+  transcript and carry a level: ` ! ` for warnings and errors, ` · ` for
+  information. A notifier (`mote.register_ui_notice`) can draw them; without
+  one they use this native look. Progress text is not shown.
+- **Escape** closes the topmost menu, picker or prompt first. Otherwise it
+  stops an active turn and keeps your draft. When idle it clears the draft and
+  never quits. The `esc to interrupt` hint is true only while a turn runs.
