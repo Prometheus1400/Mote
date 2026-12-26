@@ -99,6 +99,7 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0094. Bound the native file, shell and Code Mode tools](0094-native-tool-limits.md) | Proposed |
 | [0095. Contain MCP server failures](0095-mcp-failures.md) | Proposed |
 | [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Proposed |
+| [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Proposed |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

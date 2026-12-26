@@ -98,6 +98,7 @@ fn tool(pos: Pos, id: &str, status: Status, content: &str) -> Record {
 
 fn snapshot(through: Pos) -> Snapshot {
     Snapshot {
+        ended_undelivered: None,
         session: Some("replay-session".to_string()),
         turn: None,
         phase: Phase::Idle,
@@ -266,7 +267,11 @@ impl SessionPort for ReplayPort {
         panic!("replay must not resume follow-ups")
     }
 
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
+    fn remove_followup(
+        &self,
+        _index: usize,
+        _text: String,
+    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
         panic!("replay must not mutate follow-ups")
     }
 }
@@ -670,6 +675,7 @@ async fn interrupted_preview_source_is_not_double_rendered() {
     let _ = core.on_live(LiveEvent::Interrupted {
         turn: 4,
         through: 1,
+        undelivered: None,
     });
     let replay = core
         .prepare_replay(Arc::clone(&port), None)

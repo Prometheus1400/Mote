@@ -21,7 +21,7 @@ use mote::{
     commands::FrontendInvokeOutcome,
     contracts::{
         Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
-        ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, TurnId,
+        ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -74,6 +74,14 @@ impl QueueModel {
                 calls,
             }),
             gate: None,
+        });
+    }
+
+    /// An attempt that fails permanently (no retry) once the gate opens.
+    fn fail_gated(&self, stop: Stop, gate: tokio::sync::watch::Receiver<bool>) {
+        self.queue.lock().unwrap().push_back(QueueItem {
+            result: Err(ModelError::new(stop)),
+            gate: Some(gate),
         });
     }
 
@@ -736,7 +744,12 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     assert_eq!(records[0]["entry"]["text"], "question one");
 
     // Removing the second paused follow-up returns its text.
-    assert_eq!(within(hl.remove_followup(1)).await.unwrap(), "queued B");
+    assert_eq!(
+        within(hl.remove_followup(1, "queued B".to_string()))
+            .await
+            .unwrap(),
+        "queued B"
+    );
 
     within(hl.resume_followups()).await.unwrap();
     wait_through(&hl, 3).await;
@@ -747,6 +760,142 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     assert_eq!(records[1]["entry"]["text"], "queued A");
     assert_eq!(records[2]["entry"]["reply"]["text"], "second-answer");
     model.check_exhausted();
+}
+
+/// A failed turn holds queued follow-ups as an interrupt does: nothing starts
+/// by itself, a new follow-up joins the held queue, and resuming runs it in
+/// order.
+#[tokio::test]
+async fn port_failed_turn_holds_followups_until_resume() {
+    use mote::terminal::SessionPort as _;
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    model.fail_gated(Stop::Failed, gate_rx);
+    model.reply("second-answer", vec![]);
+    model.reply("third-answer", vec![]);
+    model.reply("fourth-answer", vec![]);
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("s1")).await.unwrap();
+
+    assert!(matches!(
+        within(hl.prompt("question one".to_string())).await.unwrap(),
+        ControlReply::Started(_)
+    ));
+    // The failing attempt is gated, so the follow-up is queued while the
+    // turn is still running.
+    assert_eq!(
+        within(hl.followup("queued A".to_string())).await.unwrap(),
+        ControlReply::QueuedForLater
+    );
+    gate_tx.send(true).unwrap();
+    wait_idle(&hl).await;
+    assert_eq!(model.requests().len(), 1, "only the failed attempt ran");
+
+    // A later turn that completes must not start the held follow-up.
+    assert!(matches!(
+        within(hl.prompt("question two".to_string())).await.unwrap(),
+        ControlReply::Started(_)
+    ));
+    wait_idle(&hl).await;
+    assert_eq!(
+        model.requests().len(),
+        2,
+        "the held follow-up did not start after a later turn"
+    );
+
+    assert_eq!(
+        within(hl.followup("queued B".to_string())).await.unwrap(),
+        ControlReply::QueuedForLater
+    );
+    within(hl.resume_followups()).await.unwrap();
+    within(async {
+        while model.requests().len() < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    wait_idle(&hl).await;
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let users: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r["entry"]["text"].as_str())
+        .filter(|text| !text.ends_with("-answer"))
+        .collect();
+    assert_eq!(
+        users,
+        ["question one", "question two", "queued A", "queued B"],
+        "the held follow-ups run in order only after resume"
+    );
+    model.check_exhausted();
+}
+
+/// Two interrupts that both end turn 1 of session A (A is reopened after a
+/// switch away, so its turn numbering starts again) each return their own
+/// steering. The frontend gets both back, from the snapshot after each one.
+#[tokio::test]
+async fn port_undelivered_steering_returns_for_each_interrupt_across_session_switch() {
+    use mote::terminal::{SessionPort as _, TerminalCore};
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let (_first_gate, first_rx) = tokio::sync::watch::channel(false);
+    model.reply_gated("answer-1", first_rx);
+    let (_second_gate, second_rx) = tokio::sync::watch::channel(false);
+    model.reply_gated("answer-2", second_rx);
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("A")).await.unwrap();
+    let mut core = TerminalCore::new(60, 12);
+
+    let first = match within(hl.prompt("one".to_string())).await.unwrap() {
+        ControlReply::Started(turn) => turn,
+        other => panic!("expected Started, got {other:?}"),
+    };
+    assert_eq!(
+        within(hl.steer(first, "steer-A".to_string()))
+            .await
+            .unwrap(),
+        ControlReply::Queued(first)
+    );
+    assert_eq!(
+        within(hl.interrupt(first)).await.unwrap(),
+        ControlReply::Stopping(first)
+    );
+    wait_idle(&hl).await;
+    let snapshot = within(hl.attach()).await.unwrap().snapshot;
+    core.on_attached(snapshot);
+    assert_eq!(core.draft(), "steer-A");
+
+    within(hl.create("B")).await.unwrap();
+    let snapshot = within(hl.attach()).await.unwrap().snapshot;
+    core.on_attached(snapshot);
+    within(hl.resume("A")).await.unwrap();
+    let snapshot = within(hl.attach()).await.unwrap().snapshot;
+    core.on_attached(snapshot);
+
+    let second = match within(hl.prompt("two".to_string())).await.unwrap() {
+        ControlReply::Started(turn) => turn,
+        other => panic!("expected Started, got {other:?}"),
+    };
+    assert_eq!(second, first, "a reopened session numbers its turns again");
+    assert_eq!(
+        within(hl.steer(second, "steer-A2".to_string()))
+            .await
+            .unwrap(),
+        ControlReply::Queued(second)
+    );
+    assert_eq!(
+        within(hl.interrupt(second)).await.unwrap(),
+        ControlReply::Stopping(second)
+    );
+    wait_idle(&hl).await;
+    let snapshot = within(hl.attach()).await.unwrap().snapshot;
+    core.on_attached(snapshot);
+    assert_eq!(
+        core.draft(),
+        "steer-A2\nsteer-A",
+        "the second interrupt's steering comes back too"
+    );
+    within(hl.shutdown()).await;
 }
 
 #[tokio::test]

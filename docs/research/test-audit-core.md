@@ -28,6 +28,8 @@ Scope: everything outside `src/frontend/` and the terminal tests. Method: read e
 | `read` had no size limit and waited on a named pipe | A huge file filled memory; a pipe could not be cancelled | `src/tools/files.rs` `read_whole`: 10 MiB, regular files only | `src/tools/files.rs::named_pipe_is_refused_promptly_by_every_tool` |
 | The shell had no time limit, and stopping a command missed children in their own group or session | They kept running | `src/tools/shell.rs`: optional `timeout_seconds`; `kill_tree` | `src/tools/shell.rs::cancel_kills_descendant_in_a_new_session` |
 | Code Mode had no memory limit | A script could fill memory | `src/tools/codemode.rs`: 256 MiB per script | `src/tools/codemode.rs::script_that_exhausts_memory_fails_and_the_next_call_works` |
+| Steering waiting when a turn stopped or failed was dropped | Typed text was lost, and the queue still showed it | `src/session.rs` `take_undelivered`: it goes back into the composer | `tests/terminal_controls/acceptance.rs::terminal_escape_returns_undelivered_steering_to_composer` |
+| A failed turn did not hold queued follow-ups | Adding one started an older one | `src/session.rs` `finish_failed` pauses them | `tests/terminal_controls.rs::port_failed_turn_holds_followups_until_resume` |
 
 The first three tests failed before their fixes. The JSONL lock was added later; `src/store.rs::jsonl_two_processes_race_one_saves_and_session_reopens` covers two writers at the same moment. A filesystem without lock support keeps only the length check.
 
@@ -37,8 +39,6 @@ Not fixed: each needs a decision or a larger change.
 
 | Finding | Where | Note |
 | --- | --- | --- |
-| Steering queued when a turn is interrupted or fails is discarded without a `PendingInput` event | `src/session.rs` `clear_finished_turn` | Typed text is lost, and the frontend can keep showing it as pending. [Turn control](turn-control.md) should say which is intended |
-| Follow-ups are not paused after a turn fails for a reason other than saving | `src/session.rs` `finish_failed` | Differs from interruption, which pauses them |
 | A shell call cancelled in flight is recorded as `Cancelled` | `src/tools/shell.rs` | [Decision 0032](../decisions/0032-cancellation-grace-period.md) asks for an unknown outcome when a write may have started. MCP calls are fixed; see the bugs fixed above |
 | `StepBuilder` and its helpers have no callers | `src/prepare.rs` | Left for the owner to delete; [the first-turn contract](../implementation/first-turn-contracts.md) still names it |
 

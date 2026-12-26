@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,26 @@ use tokio::sync::{Notify, mpsc};
 
 pub type Pos = u64;
 pub type TurnId = u64;
+
+/// Steering that one ended turn never delivered, in send order. `id` is
+/// unique in this process, so two batches that end the same turn number
+/// (a reopened session counts turns from 1 again) are told apart by
+/// frontends that restore each one once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undelivered {
+    pub id: u64,
+    pub texts: Vec<String>,
+}
+
+impl Undelivered {
+    pub fn new(texts: Vec<String>) -> Undelivered {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Undelivered {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            texts,
+        }
+    }
+}
 pub type SessionId = String;
 pub type Generation = u64;
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -1415,6 +1435,24 @@ pub enum CallReport {
     },
 }
 
+/// Where a queued message waits. Steering is delivered at the active
+/// turn's next step boundary; a follow-up waits for a later turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind {
+    Steering,
+    FollowUp,
+}
+
+/// One queued message as the frontend shows it. Follow-ups are numbered
+/// from 1 in queue order (`/remove-followup N`); steering is not numbered.
+/// `held` is true for follow-ups paused by an interrupted or failed turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInput {
+    pub kind: PendingKind,
+    pub text: String,
+    pub held: bool,
+}
+
 /// Atomic attach snapshot. `through` is the accepted maximum at capture;
 /// paging is bounded by it even as live events advance past it. Steps are
 /// 1-based within a turn and attempts are 1-based within a step; both are
@@ -1430,7 +1468,11 @@ pub struct Snapshot {
     pub attempt: u64,
     pub through: Pos,
     pub confirmed_through: Pos,
-    pub pending_input: Vec<String>,
+    pub pending_input: Vec<PendingInput>,
+    /// Steering the last ended turn never delivered. It is kept until the next
+    /// turn starts, so a frontend that missed the terminal live event can still
+    /// restore it.
+    pub ended_undelivered: Option<Undelivered>,
     pub partial_reply: String,
     pub provisional_tool: Option<String>,
     pub calls: Vec<CallActivity>,
@@ -1475,22 +1517,28 @@ pub enum LiveEvent {
         turn: TurnId,
         through: Pos,
     },
+    /// The turn failed. `undelivered` is the steering it never delivered,
+    /// in send order; it is not delivered later and the queue no longer
+    /// holds it.
     Failed {
         turn: TurnId,
         fault: Fault,
+        undelivered: Option<Undelivered>,
     },
     /// Queued steering/follow-up input changed. `pending_input` is the
     /// full queue: steering for the active turn first, then follow-ups
     /// waiting for a later turn.
     PendingInput {
-        pending_input: Vec<String>,
+        pending_input: Vec<PendingInput>,
     },
     Effort(EffortState),
     /// The turn was interrupted by cancellation, confirmed through
-    /// `through`.
+    /// `through`. `undelivered` is the steering it never delivered, in
+    /// send order (see `Failed`).
     Interrupted {
         turn: TurnId,
         through: Pos,
+        undelivered: Option<Undelivered>,
     },
     /// The bounded channel overflowed; re-acquire snapshot and receiver.
     Overflow,

@@ -445,6 +445,7 @@ fn all_scenarios() -> Vec<Scenario> {
             LiveEvent::Interrupted {
                 turn: 1,
                 through: 1,
+                undelivered: None,
             },
         ],
         inputs: vec![InputEvent::Tick],
@@ -482,6 +483,7 @@ impl SessionPort for PreviewScriptPort {
     fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
         let through = self.records.len() as Pos;
         let snapshot = Snapshot {
+            ended_undelivered: None,
             session: Some("appearance-preview".to_string()),
             turn: None,
             phase: Phase::Idle,
@@ -608,7 +610,11 @@ impl SessionPort for PreviewScriptPort {
         Box::pin(async move { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
+    fn remove_followup(
+        &self,
+        _index: usize,
+        _text: String,
+    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
         Box::pin(async move { Ok(String::new()) })
     }
 }

@@ -1064,6 +1064,127 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     within(hl.shutdown()).await;
 }
 
+/// Lines of the newest live frame (what the user sees above the terminal's
+/// committed history, including the queue rows and the composer).
+fn latest_live_lines(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
+    trace
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live)
+        .map(|entry| entry.lines.clone())
+        .unwrap_or_default()
+}
+
+/// Wait until the newest live frame shows `needle`. On timeout the panic
+/// names the frame that was on screen instead of only the guard.
+async fn wait_live_shows(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) {
+    let seen = tokio::time::timeout(super::DEADLOCK, async {
+        while !latest_live_contains(trace, needle) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if seen.is_err() {
+        panic!(
+            "never saw {needle:?} in the live frame: {:?}",
+            latest_live_lines(trace)
+        );
+    }
+}
+
+/// Two steering messages (one multi-line) and an unsent draft, then a stop
+/// key. The steering the turn never delivered returns to the composer ahead
+/// of the draft, the queue rows go, and nothing is sent by itself.
+async fn steering_returns_to_composer_when_the_turn_stops(stop: InputEvent) {
+    let fx = Fixture::new();
+    let gate = Gate::new();
+    let model = GatedModel::new();
+    model.gated_reply(gate.clone(), "never shown", vec![]);
+    let hl = gated_headless(&fx, model.clone());
+    within(hl.create("s1")).await.unwrap();
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let sink = CaptureSink::new(clock.clone());
+    let trace = sink.trace_handle();
+    let input = SharedQueueInput::new();
+    let handle = tokio::spawn(run_terminal(
+        Arc::clone(&hl),
+        input.clone(),
+        sink,
+        clock,
+        loop_config(),
+    ));
+    for event in prompt_events("start the work") {
+        input.push(event);
+    }
+    wait_for(|| gate.started.load(Ordering::SeqCst)).await;
+    input.push(InputEvent::Paste("first correction".to_string()));
+    input.push(InputEvent::Enter);
+    wait_live_shows(&trace, "first correction").await;
+    input.push(InputEvent::Paste("second\n  line".to_string()));
+    input.push(InputEvent::Enter);
+    wait_live_shows(&trace, "second").await;
+    for event in typed_events("draft") {
+        input.push(event);
+    }
+    wait_live_shows(&trace, "draft").await;
+
+    input.push(stop);
+    wait_for(|| !hl.is_busy() && trace_contains(&trace, "interrupted")).await;
+    wait_for(|| {
+        let lines = latest_live_lines(&trace);
+        !lines
+            .iter()
+            .any(|line| line.contains("⧗") || line.contains("↳"))
+            && lines.iter().any(|line| line.contains("first correction"))
+    })
+    .await;
+    let frame = latest_live_lines(&trace);
+    eprintln!("[steering-return] live frame after stop: {frame:?}");
+    // The restored messages come first, in send order, and the draft typed
+    // since follows them in the composer.
+    let at = |needle: &str| {
+        frame
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} missing from the composer: {frame:?}"))
+    };
+    let (first, second, draft) = (at("first correction"), at("second"), at("draft"));
+    assert!(
+        first < second && second < draft,
+        "restored text precedes the draft in order: {frame:?}"
+    );
+
+    assert_eq!(
+        model.requests().len(),
+        1,
+        "restored steering is not sent by itself"
+    );
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    assert!(
+        records
+            .iter()
+            .all(|record| !record.to_string().contains("first correction")),
+        "undelivered steering is never recorded: {records:?}"
+    );
+    within(finish_terminal(input, handle))
+        .await
+        .unwrap_or_else(|fault| panic!("terminal run failed: {fault:?}"));
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn terminal_escape_returns_undelivered_steering_to_composer() {
+    steering_returns_to_composer_when_the_turn_stops(InputEvent::Escape).await;
+}
+
+#[tokio::test]
+async fn terminal_ctrl_c_returns_undelivered_steering_to_composer() {
+    steering_returns_to_composer_when_the_turn_stops(InputEvent::InterruptKey).await;
+}
+
 // ---------------------------------------------------------------------------
 // True shutdown + reopen: a saved call group whose outcomes were
 // never saved is recovered exactly once on reopen (mirroring
@@ -1247,6 +1368,7 @@ async fn terminal_reopen_after_true_shutdown_recovers_missing_saved_result_witho
 
 fn snapshot(session: &str, through: u64) -> Snapshot {
     Snapshot {
+        ended_undelivered: None,
         session: Some(session.to_string()),
         turn: None,
         phase: Phase::Idle,

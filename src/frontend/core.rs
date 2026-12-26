@@ -21,8 +21,8 @@ mod reflow;
 
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
-    ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, Phase, Pos,
-    Preview, Record, ResultOf, SessionId, Snapshot, TurnId,
+    ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
+    PendingKind, Phase, Pos, Preview, Record, ResultOf, SessionId, Snapshot, TurnId, Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -72,7 +72,9 @@ pub enum Effect {
     FollowUp(String),
     Interrupt(TurnId),
     ResumeFollowUps,
-    RemoveFollowUp(usize),
+    /// Remove the follow-up at this 0-based index; `text` is the text the
+    /// user saw there (the session refuses if it has changed).
+    RemoveFollowUp(usize, String),
     Invoke {
         name: String,
         args: Vec<String>,
@@ -505,7 +507,7 @@ pub struct TerminalCore {
     phase_label: String,
     step: u64,
     attempt: u64,
-    pending_input: Vec<String>,
+    pending_input: Vec<PendingInput>,
     /// Selected command definitions from the last discovery reply.
     definitions: Vec<CommandDefinition>,
     /// The last definitions fetch failed and its notice was posted.
@@ -608,6 +610,9 @@ pub struct TerminalCore {
     /// Orders of recorded notices not yet drawn (a notifier is active).
     /// Together with `persist_queue` they are never trimmed.
     undrawn_notices: BTreeSet<u64>,
+    /// Ids of the undelivered batches already restored to the composer (see
+    /// `restore_batch`).
+    restored_undelivered: BTreeSet<u64>,
     /// Live rows of the last drawn frame above the composer, and how many
     /// of its natural rows were content rather than gap.
     composer_hold: usize,
@@ -703,6 +708,7 @@ impl TerminalCore {
             notifier_active: false,
             persist_queue: Vec::new(),
             undrawn_notices: BTreeSet::new(),
+            restored_undelivered: BTreeSet::new(),
             composer_hold: 0,
             composer_hold_content: 0,
             composer_hold_gap: 0,
@@ -1065,7 +1071,7 @@ impl TerminalCore {
         self.attempt
     }
 
-    pub fn pending_input(&self) -> &[String] {
+    pub fn pending_input(&self) -> &[PendingInput] {
         &self.pending_input
     }
 
@@ -1649,6 +1655,7 @@ impl TerminalCore {
         }
         self.started = true;
         self.session = snapshot.session.clone();
+        self.restore_batch(&snapshot.ended_undelivered);
         self.effort = snapshot.effort.clone();
         if switched {
             self.replay_notices
@@ -2044,15 +2051,24 @@ impl TerminalCore {
                 vec![self.live()]
             }
             LiveEvent::Completed { turn, through } => self.on_completed(turn, through),
-            LiveEvent::Failed { turn: _, fault } => {
+            LiveEvent::Failed {
+                turn: _,
+                fault,
+                undelivered,
+            } => {
                 if matches!(fault, Fault::Save(_)) {
                     // A persistence failure ends the session: mark
-                    // the turn ended, then exit with the error
-                    // instead of idling against a broken store.
+                    // the turn ended, keep the unsent steering in the
+                    // transcript (the composer is about to go away),
+                    // then exit with the error.
                     let mut effects = self.on_turn_ended(&fault_label(&fault), true);
+                    if let Some(batch) = &undelivered {
+                        effects.push(self.unsent_block(&batch.texts));
+                    }
                     effects.push(Effect::Fatal(fault));
                     effects
                 } else {
+                    self.restore_batch(&undelivered);
                     self.on_turn_ended(&fault_label(&fault), true)
                 }
             }
@@ -2061,14 +2077,21 @@ impl TerminalCore {
                 vec![Effect::Attach]
             }
             LiveEvent::PendingInput { pending_input } => self.on_pending_input(pending_input),
-            LiveEvent::Interrupted { turn, through } => self.on_interrupted(turn, through),
+            LiveEvent::Interrupted {
+                turn,
+                through,
+                undelivered,
+            } => self.on_interrupted(turn, through, undelivered),
         }
     }
 
     /// The session's queued steer/follow-up input changed: adopt
     /// the full queue as the pending-input display.
-    pub fn on_pending_input(&mut self, pending_input: Vec<String>) -> Vec<Effect> {
-        if pending_input.iter().any(|input| !input.trim().is_empty()) {
+    pub fn on_pending_input(&mut self, pending_input: Vec<PendingInput>) -> Vec<Effect> {
+        if pending_input
+            .iter()
+            .any(|input| !input.text.trim().is_empty())
+        {
             self.dismiss_startup();
         }
         self.pending_input = pending_input;
@@ -2077,10 +2100,64 @@ impl TerminalCore {
 
     /// The turn was interrupted: history through `through` is
     /// confirmed and work has stopped. Unprinted preview is
-    /// discarded; printed blocks are marked.
-    pub fn on_interrupted(&mut self, _turn: TurnId, through: Pos) -> Vec<Effect> {
+    /// discarded; printed blocks are marked. Steering it never
+    /// delivered goes back into the composer.
+    pub fn on_interrupted(
+        &mut self,
+        _turn: TurnId,
+        through: Pos,
+        undelivered: Option<Undelivered>,
+    ) -> Vec<Effect> {
         self.bound = self.bound.max(through);
+        self.restore_batch(&undelivered);
         self.on_turn_ended("interrupted", true)
+    }
+
+    /// Put steering the turn never delivered back in front of the
+    /// composer: one message per line group, in send order, joined by
+    /// a newline. Text typed since stays after it, and its cursor keeps
+    /// the same place in that text.
+    /// Put `restored` in front of whatever is in the composer now, with the
+    /// cursor kept in the text the user typed. Used for every text that
+    /// Mote hands back (undelivered steering, a refused submission).
+    fn restore_before_draft(&mut self, restored: &str) {
+        if self.composer.draft().is_empty() {
+            self.set_draft(restored);
+            return;
+        }
+        let cursor = self.composer.cursor() + restored.chars().count() + 1;
+        let text = format!("{restored}\n{}", self.composer.draft());
+        self.composer.load_draft(&text, cursor);
+    }
+
+    /// Restore one undelivered batch, at most once: the live event and a later
+    /// snapshot both carry it, and a batch from a reopened session with the same
+    /// turn number is a different batch.
+    fn restore_batch(&mut self, batch: &Option<Undelivered>) {
+        let Some(batch) = batch else { return };
+        if !self.restored_undelivered.insert(batch.id) {
+            return;
+        }
+        self.restore_before_draft(&batch.texts.join("\n"));
+    }
+
+    /// The transcript block for text that was never sent (a save fault ends
+    /// the session, so it cannot go back into the composer). Line breaks
+    /// are kept and the text is not truncated.
+    fn unsent_block(&mut self, undelivered: &[String]) -> Effect {
+        let mut rows = vec![StyledLine::plain(
+            "Not sent: the session stopped on a save error. Copy this text if you still need it.",
+        )];
+        for text in undelivered {
+            for line in text.split('\n') {
+                let clean: String = styled::sanitize_text(line)
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                rows.push(StyledLine::plain(clean.trim_end()));
+            }
+        }
+        self.emit_block(BlockKind::Notice, rows)
     }
 
     fn on_accepted(&mut self, turn: TurnId, record: Record) -> Vec<Effect> {
@@ -3083,16 +3160,12 @@ impl TerminalCore {
         vec![self.live()]
     }
 
-    /// Put a rejected command back only when the composer is still
-    /// empty. Text typed after the async operation began always wins;
-    /// a stale reply never erases later work.
+    /// Put a rejected command back in front of whatever the user has typed
+    /// since, keeping the cursor in that text. A stale reply never erases
+    /// later work.
     fn restore_submitted_draft(&mut self) {
-        let submitted = self.submitted_text.take();
-        if !self.draft().is_empty() {
-            return;
-        }
-        if let Some(text) = submitted {
-            self.set_draft(&text);
+        if let Some(text) = self.submitted_text.take() {
+            self.restore_before_draft(&text);
         }
     }
 
@@ -3242,7 +3315,7 @@ impl TerminalCore {
                 self.open_external_editor()
             }
             "steer" => {
-                let rest = args.join(" ");
+                let rest = command_rest(original, &name).to_string();
                 match self.active_turn {
                     Some(turn) if !rest.is_empty() => {
                         self.take_draft();
@@ -3261,7 +3334,7 @@ impl TerminalCore {
                 }
             }
             "followup" | "follow-up" => {
-                let rest = args.join(" ");
+                let rest = command_rest(original, &name).to_string();
                 if rest.is_empty() {
                     self.post_notice("/followup needs text".to_string(), NoticeLevel::Warning);
                     return vec![self.live()];
@@ -3327,9 +3400,27 @@ impl TerminalCore {
                 vec![Effect::ResumeFollowUps, self.live()]
             }
             "remove-followup" => match args.first().and_then(|arg| arg.parse::<usize>().ok()) {
-                Some(one_based) if one_based >= 1 => {
-                    self.take_draft();
-                    vec![Effect::RemoveFollowUp(one_based - 1), self.live()]
+                Some(number) if number >= 1 => {
+                    // Numbers count follow-ups only, as the queue shows them.
+                    let shown = self
+                        .pending_input
+                        .iter()
+                        .filter(|item| item.kind == PendingKind::FollowUp)
+                        .nth(number - 1)
+                        .map(|item| item.text.clone());
+                    match shown {
+                        Some(text) => {
+                            self.take_draft();
+                            vec![Effect::RemoveFollowUp(number - 1, text), self.live()]
+                        }
+                        None => {
+                            self.post_notice(
+                                format!("no follow-up {number} to remove"),
+                                NoticeLevel::Warning,
+                            );
+                            vec![self.live()]
+                        }
+                    }
                 }
                 _ => {
                     self.post_notice(
@@ -3357,11 +3448,12 @@ impl TerminalCore {
     pub fn on_control_reply(&mut self, reply: ResultOf<ControlReply>) -> Vec<Effect> {
         match reply {
             Ok(reply) => {
+                // The submission is accepted. Its text already left the
+                // composer when it was sent, so the draft is left as it is:
+                // whatever the user typed while the reply was in flight, and
+                // the draft kept by an interrupt, stay put. The named turn
+                // becomes active so Enter steers it and Ctrl-C interrupts it.
                 self.submitted_text = None;
-                // The submission is accepted: a restored draft is
-                // consumed, and the named turn becomes active so
-                // Enter steers it and Ctrl-C interrupts it.
-                self.clear_draft();
                 // Progress only: the queue rows and the activity line show it.
                 match reply {
                     ControlReply::Started(turn)
@@ -3376,7 +3468,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
-                    self.set_draft(&text);
+                    self.restore_before_draft(&text);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
@@ -3388,6 +3480,23 @@ impl TerminalCore {
     pub fn on_followup_reply(&mut self, reply: ResultOf<()>, action: &str) -> Vec<Effect> {
         match reply {
             Ok(()) => self.post_notice(format!("follow-ups {action}"), NoticeLevel::Info),
+            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+        }
+        vec![self.live()]
+    }
+
+    /// Reply to `/remove-followup`: the notice names the message removed,
+    /// shortened to one line. `index` is the 0-based follow-up index.
+    pub fn on_removed_followup(&mut self, index: usize, reply: ResultOf<String>) -> Vec<Effect> {
+        match reply {
+            Ok(text) => {
+                let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let shown = styled::truncate_text(&one_line, 60, true);
+                self.post_notice(
+                    format!("removed follow-up {}: {shown}", index + 1),
+                    NoticeLevel::Info,
+                );
+            }
             Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
         }
         vec![self.live()]
@@ -3428,14 +3537,14 @@ impl TerminalCore {
             Ok(InvokeOutcome::Unavailable) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
-                    self.set_draft(&text);
+                    self.restore_before_draft(&text);
                 }
                 self.post_notice(format!("/{name} unavailable"), NoticeLevel::Error);
             }
             Err(fault) => {
                 self.invoking = None;
                 if let Some(text) = self.submitted_text.take() {
-                    self.set_draft(&text);
+                    self.restore_before_draft(&text);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
@@ -3496,7 +3605,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 if let Some(text) = self.submitted_text.take() {
-                    self.set_draft(&text);
+                    self.restore_before_draft(&text);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
@@ -3999,6 +4108,18 @@ fn is_provider_command(name: &str) -> bool {
     matches!(name, "models" | "model" | "login" | "logout" | "effort")
 }
 
+/// The free text after the command word, as typed: the separator
+/// whitespace is dropped, while inner spacing and newlines are kept.
+/// `original` is the submitted line with its leading `/`.
+fn command_rest<'a>(original: &'a str, name: &str) -> &'a str {
+    let body = original
+        .trim_start()
+        .strip_prefix('/')
+        .unwrap_or_default()
+        .trim_start();
+    body.get(name.len()..).unwrap_or_default().trim_start()
+}
+
 fn phase_label(phase: &Phase) -> &'static str {
     match phase {
         Phase::Idle => "idle",
@@ -4057,6 +4178,7 @@ mod tests {
 
     fn idle_snapshot(through: Pos) -> Snapshot {
         Snapshot {
+            ended_undelivered: None,
             session: Some("s1".to_string()),
             turn: None,
             phase: Phase::Idle,
@@ -4365,6 +4487,7 @@ mod tests {
         let effects = core.on_live(LiveEvent::Failed {
             turn: 4,
             fault: Fault::Cancelled,
+            undelivered: None,
         });
         let committed = commits(&effects);
         // The discarded-preview marker, then the turn-end notice.
@@ -4382,7 +4505,7 @@ mod tests {
             attempt: 1,
             preview: Preview::Text("more\n\ntail".to_string()),
         });
-        let effects = core.on_interrupted(5, 9);
+        let effects = core.on_interrupted(5, 9, None);
         assert!(
             commits(&effects)
                 .iter()
@@ -4495,7 +4618,11 @@ mod tests {
     fn pending_input_and_calls_render_live_only() {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
-        let effects = core.on_pending_input(vec!["run the tests".to_string()]);
+        let effects = core.on_pending_input(vec![PendingInput {
+            kind: PendingKind::FollowUp,
+            text: "run the tests".to_string(),
+            held: false,
+        }]);
         assert!(commits(&effects).is_empty());
         assert!(
             core.live_frame()
@@ -4578,6 +4705,253 @@ mod tests {
         assert!(!core.is_quit());
     }
 
+    fn queued(kind: PendingKind, text: &str, held: bool) -> PendingInput {
+        PendingInput {
+            kind,
+            text: text.to_string(),
+            held,
+        }
+    }
+
+    /// Steering the turn never delivered goes back into the composer ahead
+    /// of what the user has typed since, and the cursor keeps its place.
+    #[test]
+    fn undelivered_steering_goes_before_the_draft_and_keeps_the_cursor() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_control_reply(Ok(ControlReply::Started(3)));
+        core.composer.load_draft("keep it", 4);
+        let effects = core.on_live(LiveEvent::Interrupted {
+            turn: 3,
+            through: 1,
+            undelivered: Some(Undelivered::new(vec![
+                "first".to_string(),
+                "second\n  line".to_string(),
+            ])),
+        });
+        assert_eq!(core.draft(), "first\nsecond\n  line\nkeep it");
+        assert_eq!(
+            core.composer.cursor(),
+            4 + "first\nsecond\n  line".chars().count() + 1
+        );
+        assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
+    }
+
+    /// A steering message the session refuses goes back in front of the text
+    /// typed while the reply was in flight, and the cursor keeps its place.
+    #[test]
+    fn refused_submission_goes_before_text_typed_since() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_control_reply(Ok(ControlReply::Started(7)));
+        for c in "fix this".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Steer(7, "fix this".to_string())));
+        for c in "next".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let _ = core.on_control_reply(Err(Fault::Invalid("turn is already finishing".to_string())));
+        assert_eq!(core.draft(), "fix this\nnext");
+        assert_eq!(core.composer.cursor(), "fix this\n".chars().count() + 4);
+    }
+
+    /// A save fault ends the session, so the unsent steering goes to the
+    /// transcript (one block, line breaks kept) and not into the composer.
+    #[test]
+    fn save_fault_writes_unsent_steering_to_the_transcript_not_the_composer() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_control_reply(Ok(ControlReply::Started(8)));
+        core.composer.load_draft("typed", 5);
+        let effects = core.on_live(LiveEvent::Failed {
+            turn: 8,
+            fault: Fault::Save("disk full".to_string()),
+            undelivered: Some(Undelivered::new(vec![
+                "first".to_string(),
+                "second\n  line".to_string(),
+            ])),
+        });
+        assert_eq!(core.draft(), "typed");
+        assert!(matches!(
+            effects.last(),
+            Some(Effect::Fatal(Fault::Save(_)))
+        ));
+        let block = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Commit(lines) if lines.iter().any(|l| l.contains("first")) => {
+                    Some(lines.clone())
+                }
+                _ => None,
+            })
+            .expect("the unsent text is committed to the transcript");
+        assert!(block[0].contains("Not sent:"), "{block:?}");
+        // Each row keeps its text exactly: the transcript gutter is the only
+        // addition, and the indentation of the second line survives.
+        let body: Vec<&str> = block[1..]
+            .iter()
+            .map(|l| l.strip_prefix(' ').unwrap_or(l))
+            .collect();
+        assert_eq!(body, ["first", "second", "  line"]);
+    }
+
+    /// An attach snapshot restores the last ended turn's undelivered steering
+    /// once: a reattach, or a late live event for the same turn, adds nothing.
+    /// A different session is restored separately, and returning to the first
+    /// session does not restore it again.
+    #[test]
+    fn attach_restores_undelivered_once_per_session_and_turn() {
+        let mut core = TerminalCore::new(60, 12);
+        let batch = Undelivered::new(vec!["first".to_string(), "second".to_string()]);
+        let mut snapshot = idle_snapshot(0);
+        snapshot.ended_undelivered = Some(batch.clone());
+        let _ = core.on_attached(snapshot.clone());
+        assert_eq!(core.draft(), "first\nsecond");
+        let _ = core.on_attached(snapshot.clone());
+        let _ = core.on_live(LiveEvent::Interrupted {
+            turn: 5,
+            through: 1,
+            undelivered: Some(batch),
+        });
+        assert_eq!(core.draft(), "first\nsecond");
+
+        let mut other = idle_snapshot(0);
+        other.session = Some("s2".to_string());
+        other.ended_undelivered = Some(Undelivered::new(vec!["other".to_string()]));
+        let _ = core.on_attached(other);
+        assert_eq!(core.draft(), "other\nfirst\nsecond");
+        let _ = core.on_attached(snapshot);
+        assert_eq!(core.draft(), "other\nfirst\nsecond");
+    }
+
+    /// Two different batches that end the same turn number of the same session
+    /// (a reopened session counts from 1 again) are both restored. One batch
+    /// seen twice, live and then in a snapshot, is restored once.
+    #[test]
+    fn distinct_batches_with_the_same_turn_are_each_restored_once() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Interrupted {
+            turn: 1,
+            through: 1,
+            undelivered: Some(Undelivered::new(vec!["first".to_string()])),
+        });
+        assert_eq!(core.draft(), "first");
+        let second = Undelivered::new(vec!["second".to_string()]);
+        let _ = core.on_live(LiveEvent::Interrupted {
+            turn: 1,
+            through: 1,
+            undelivered: Some(second.clone()),
+        });
+        assert_eq!(core.draft(), "second\nfirst");
+
+        let mut snapshot = idle_snapshot(0);
+        snapshot.ended_undelivered = Some(second);
+        let _ = core.on_attached(snapshot);
+        assert_eq!(core.draft(), "second\nfirst");
+    }
+
+    /// A failed turn restores its undelivered steering into an empty composer
+    /// and the queue no longer shows it.
+    #[test]
+    fn failed_turn_restores_undelivered_steering_into_an_empty_composer() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_control_reply(Ok(ControlReply::Started(4)));
+        let _ = core.on_live(LiveEvent::PendingInput {
+            pending_input: vec![
+                queued(PendingKind::Steering, "lost", false),
+                queued(PendingKind::FollowUp, "held", true),
+            ],
+        });
+        let _ = core.on_live(LiveEvent::PendingInput {
+            pending_input: vec![queued(PendingKind::FollowUp, "held", true)],
+        });
+        let _ = core.on_live(LiveEvent::Failed {
+            turn: 4,
+            fault: Fault::Invalid("boom".to_string()),
+            undelivered: Some(Undelivered::new(vec!["lost".to_string()])),
+        });
+        assert_eq!(core.draft(), "lost");
+        assert_eq!(
+            core.pending_input(),
+            &[queued(PendingKind::FollowUp, "held", true)]
+        );
+    }
+
+    /// `/remove-followup N` counts follow-ups only, as the queue numbers
+    /// them, and the notice names the message removed.
+    #[test]
+    fn remove_followup_numbers_follow_ups_only_and_names_the_message() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_pending_input(vec![
+            queued(PendingKind::Steering, "next step", false),
+            queued(PendingKind::FollowUp, "first", false),
+            queued(PendingKind::FollowUp, "second\n  with a long tail", false),
+        ]);
+        let rows = core.live_frame();
+        assert!(rows.iter().any(|l| l.contains("↳ next step")), "{rows:?}");
+        assert!(rows.iter().any(|l| l.contains("↳ 1. first")), "{rows:?}");
+        assert!(rows.iter().any(|l| l.contains("↳ 2. second")), "{rows:?}");
+        for c in "/remove-followup 2".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::RemoveFollowUp(
+            1,
+            "second\n  with a long tail".to_string()
+        )));
+        let _ = core.on_removed_followup(1, Ok("second\n  with a long tail".to_string()));
+        let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
+        assert_eq!(
+            posted,
+            vec!["removed follow-up 2: second with a long tail".to_string()]
+        );
+    }
+
+    #[test]
+    fn remove_followup_without_that_follow_up_warns_and_sends_nothing() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_pending_input(vec![queued(PendingKind::Steering, "only steering", false)]);
+        for c in "/remove-followup 1".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RemoveFollowUp(..))),
+            "steering is not a follow-up: {effects:?}"
+        );
+        let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
+        assert_eq!(posted, vec!["no follow-up 1 to remove".to_string()]);
+    }
+
+    /// `/steer` and `/followup` send the text as typed after the command word.
+    #[test]
+    fn steer_and_followup_keep_inner_spacing_and_newlines() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_control_reply(Ok(ControlReply::Started(9)));
+        core.composer.load_draft("/steer alpha  beta\n  gamma  ", 0);
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(
+            effects.contains(&Effect::Steer(9, "alpha  beta\n  gamma".to_string())),
+            "{effects:?}"
+        );
+        core.composer
+            .load_draft("/followup  first  line\n\tsecond ", 0);
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(
+            effects.contains(&Effect::FollowUp("first  line\n\tsecond".to_string())),
+            "{effects:?}"
+        );
+    }
+
     #[test]
     fn composer_routes_prompt_steer_followup_interrupt_and_quit() {
         let mut core = TerminalCore::new(60, 12);
@@ -4592,7 +4966,11 @@ mod tests {
         let effects = core.on_control_reply(Err(Fault::Busy));
         assert_eq!(core.draft(), "fix it");
         assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
-        // Accept it; now Enter steers, Alt+Enter follows up, Ctrl-C stops.
+        // Resubmit the restored text and accept it; now Enter steers,
+        // Alt+Enter follows up, Ctrl-C stops.
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Prompt("fix it".to_string())));
+        assert_eq!(core.draft(), "");
         let _ = core.on_control_reply(Ok(ControlReply::Started(11)));
         for c in "also this".chars() {
             let _ = core.on_input(InputEvent::Char(c));
@@ -4647,11 +5025,28 @@ mod tests {
             Effect::Invoke { name, args } if name == "goal" && args == &vec!["fix tests".to_string()]
         )));
         // Follow-up queue management builtins.
+        let _ = core.on_pending_input(vec![
+            PendingInput {
+                kind: PendingKind::Steering,
+                text: "steer".to_string(),
+                held: false,
+            },
+            PendingInput {
+                kind: PendingKind::FollowUp,
+                text: "first".to_string(),
+                held: false,
+            },
+            PendingInput {
+                kind: PendingKind::FollowUp,
+                text: "second".to_string(),
+                held: false,
+            },
+        ]);
         for c in "/remove-followup 2".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::RemoveFollowUp(1)));
+        assert!(effects.contains(&Effect::RemoveFollowUp(1, "second".to_string())));
     }
 
     #[test]
@@ -4747,7 +5142,11 @@ mod tests {
             },
         });
         let _ = core.on_live(LiveEvent::PendingInput {
-            pending_input: vec!["after this".to_string()],
+            pending_input: vec![PendingInput {
+                kind: PendingKind::FollowUp,
+                text: "after this".to_string(),
+                held: false,
+            }],
         });
         let frame = core.live_frame();
         assert!(
@@ -4937,13 +5336,25 @@ mod tests {
             preview: Preview::Text("kept\n\nopen tail".to_string()),
         });
         let effects = core.on_live(LiveEvent::PendingInput {
-            pending_input: vec!["steer this".to_string(), "later".to_string()],
+            pending_input: vec![
+                PendingInput {
+                    kind: PendingKind::Steering,
+                    text: "steer this".to_string(),
+                    held: false,
+                },
+                PendingInput {
+                    kind: PendingKind::FollowUp,
+                    text: "later".to_string(),
+                    held: true,
+                },
+            ],
         });
         assert!(core.live_frame().iter().any(|l| l.contains("steer this")));
         assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
         let effects = core.on_live(LiveEvent::Interrupted {
             turn: 5,
             through: 1,
+            undelivered: None,
         });
         // Printed stable block is marked; the open tail is discarded.
         assert!(commits(&effects).iter().any(|l| l.contains("interrupted")));
@@ -5110,6 +5521,7 @@ mod tests {
         let effects = core.on_live(LiveEvent::Failed {
             turn: 5,
             fault: Fault::Save("disk full".to_string()),
+            undelivered: None,
         });
         assert!(effects.iter().any(|e| matches!(e, Effect::Live(_))));
         assert!(
@@ -6075,6 +6487,7 @@ mod effort_surface_tests {
 
     fn snapshot(effort: EffortState) -> Snapshot {
         Snapshot {
+            ended_undelivered: None,
             session: Some("s1".to_string()),
             turn: None,
             phase: Phase::Idle,

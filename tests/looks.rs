@@ -123,8 +123,8 @@ return function(mote)
         area = "above-composer",
         render = function(arg)
             local out = {}
-            for _, text in ipairs(arg.data.pending_input or {}) do
-                out[#out + 1] = TAG .. "-QUEUE " .. text
+            for _, item in ipairs(arg.data.pending_input or {}) do
+                out[#out + 1] = TAG .. "-QUEUE " .. item.text
             end
             return { lines = out }
         end,

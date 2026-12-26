@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::contracts::{Call, Outcome};
+use crate::contracts::{Call, Outcome, PendingInput, PendingKind};
 use crate::terminal::frontend::composer::ComposerPresentation;
 use crate::terminal::frontend::spacing::DEFAULT_GAP;
 use crate::terminal::frontend::styled::{
@@ -89,18 +89,31 @@ pub fn render_tool_group_with_gap(
     out
 }
 
-/// Queued messages, one muted row each: ` ↳ 1. text`.
-pub fn queue_lines(pending: &[String], width: usize, gutter: usize) -> Vec<StyledLine> {
+/// Queued messages, one muted row each: steering as ` ↳ text`, follow-ups
+/// as ` ↳ 1. text` (numbered from 1, the numbers `/remove-followup` takes).
+/// A paused queue starts with a row saying how to run it.
+pub fn queue_lines(pending: &[PendingInput], width: usize, gutter: usize) -> Vec<StyledLine> {
     let width = width.max(1);
     let mut out = Vec::new();
-    for (index, text) in pending.iter().enumerate() {
+    let indent = " ".repeat(gutter);
+    if pending.iter().any(|item| item.held) {
         let line = StyledLine::new(vec![Span::new(
-            format!(
-                "{}↳ {}. {}",
-                " ".repeat(gutter),
-                index + 1,
-                clean_line(text)
-            ),
+            format!("{indent}paused · /resume-followups runs the queue"),
+            Token::new(tokens::TEXT_MUTED),
+        )]);
+        out.extend(wrap_styled_line(&line, width));
+    }
+    let mut number = 0;
+    for item in pending {
+        let label = match item.kind {
+            PendingKind::Steering => String::new(),
+            PendingKind::FollowUp => {
+                number += 1;
+                format!("{number}. ")
+            }
+        };
+        let line = StyledLine::new(vec![Span::new(
+            format!("{indent}↳ {label}{}", clean_line(&item.text)),
             Token::new(tokens::TEXT_MUTED),
         )]);
         out.extend(wrap_styled_line(&line, width));
@@ -955,8 +968,36 @@ mod tests {
 
     #[test]
     fn queue_rows() {
-        let queued = queue_lines(&["first".to_string()], 100, 1);
-        assert_eq!(plain(&queued), vec![" ↳ 1. first".to_string()]);
+        let item = |kind, text: &str, held| PendingInput {
+            kind,
+            text: text.to_string(),
+            held,
+        };
+        let queued = queue_lines(
+            &[
+                item(PendingKind::Steering, "next", false),
+                item(PendingKind::FollowUp, "first", false),
+                item(PendingKind::FollowUp, "second", false),
+            ],
+            100,
+            1,
+        );
+        assert_eq!(
+            plain(&queued),
+            vec![
+                " ↳ next".to_string(),
+                " ↳ 1. first".to_string(),
+                " ↳ 2. second".to_string(),
+            ]
+        );
+        let held = queue_lines(&[item(PendingKind::FollowUp, "later", true)], 100, 1);
+        assert_eq!(
+            plain(&held),
+            vec![
+                " paused · /resume-followups runs the queue".to_string(),
+                " ↳ 1. later".to_string(),
+            ]
+        );
     }
 
     #[test]

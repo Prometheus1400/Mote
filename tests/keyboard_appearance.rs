@@ -483,6 +483,7 @@ impl LoopPort {
 impl SessionPort for LoopPort {
     fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
         let snapshot = Snapshot {
+            ended_undelivered: None,
             session: Some("keyboard-loop".to_string()),
             turn: self.turn,
             phase: if self.turn.is_some() {
@@ -604,7 +605,7 @@ impl SessionPort for LoopPort {
         Box::pin(async { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         Box::pin(async { Ok(String::new()) })
     }
 

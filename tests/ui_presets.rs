@@ -529,7 +529,7 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
             "› ",
             "• ",
             "• Working (3s • esc to interrupt)",
-            "↳ run the tests",
+            "↳ 1. run the tests",
             "›",
             false,
         ),
@@ -538,7 +538,7 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
             "> ",
             "⏺ ",
             "✻ Working… (3s · esc to interrupt)",
-            "  ⎿  Queued: run the tests",
+            "  ⎿  Queued 1: run the tests",
             ">",
             true,
         ),
@@ -560,7 +560,7 @@ async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() 
         assert_eq!(spinner, active, "{preset} spinner");
         let idle = view("spinner", json!({"active": false})).await;
         assert_eq!(idle, "", "{preset} idle spinner renders no rows");
-        let queue = view("queue", json!({"pending_input": ["run the tests"]})).await;
+        let queue = view("queue", json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}]})).await;
         assert_eq!(queue, queued, "{preset} queue");
 
         let messages = |role: &str| {

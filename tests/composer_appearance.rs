@@ -46,6 +46,7 @@ async fn load_ui() -> Arc<Loaded> {
 fn active_core() -> TerminalCore {
     let mut core = TerminalCore::new(80, 24);
     core.on_attached(Snapshot {
+        ended_undelivered: None,
         session: Some("composer-fixture".to_string()),
         turn: Some(1),
         phase: Phase::Running,
@@ -53,7 +54,11 @@ fn active_core() -> TerminalCore {
         attempt: 1,
         through: 0,
         confirmed_through: 0,
-        pending_input: vec!["follow up".to_string()],
+        pending_input: vec![mote::contracts::PendingInput {
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "follow up".to_string(),
+            held: false,
+        }],
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
@@ -777,7 +782,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
 
     // Interrupted state is a committed notice now, not a live row. The footer
     // updates without elapsed work time while pending input is still known.
-    let _ = core.on_interrupted(1, 0);
+    let _ = core.on_interrupted(1, 0, None);
     bridge.mark_dirty();
     assert!(bridge.refresh(&mut core).await);
     let interrupted = composed_text(&bridge, &core);
@@ -926,6 +931,7 @@ fn active_turn_native_look_draws_no_activity_row() {
     let _ = core.on_live(mote::contracts::LiveEvent::Interrupted {
         turn: 7,
         through: 0,
+        undelivered: None,
     });
     let interrupted = core.live_frame();
     assert!(
@@ -940,6 +946,7 @@ async fn crowded_narrow_picker_keeps_query_and_highlight_over_live_and_hint() {
     let loaded = load_ui().await;
     let mut core = TerminalCore::new(36, 4);
     core.on_attached(Snapshot {
+        ended_undelivered: None,
         session: Some("crowded".to_string()),
         turn: Some(1),
         phase: Phase::Running,
@@ -947,7 +954,11 @@ async fn crowded_narrow_picker_keeps_query_and_highlight_over_live_and_hint() {
         attempt: 1,
         through: 0,
         confirmed_through: 0,
-        pending_input: vec!["queued".to_string()],
+        pending_input: vec![mote::contracts::PendingInput {
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "queued".to_string(),
+            held: false,
+        }],
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),

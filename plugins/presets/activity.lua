@@ -15,8 +15,12 @@
 --                   attempt = integer? }
 --     `frame` is Rust's spinner tick counter; the glyph sequence is
 --     presentation-owned here. Inactive renders no rows.
---   queue data:   { pending_input = { string, ... } }
---     Session-held follow-ups in order. Empty renders no rows.
+--   queue data:   { pending_input = { { kind = "steering" | "follow_up",
+--                   text = string, number = integer?, held = boolean },
+--                   ... } }
+--     Queued messages in order. `number` is set on follow-ups only (from 1,
+--     the number /remove-followup takes). `held` marks a paused queue.
+--     Empty renders no rows.
 --
 -- Rust wraps/clips the returned lines to the supplied width, so long labels
 -- and queue entries need no truncation here.
@@ -30,7 +34,13 @@
 ---@field frame number?
 ---@field step number?
 ---@field attempt number?
----@field pending_input string[]?
+---@field pending_input PresetQueueItem[]?
+
+---@class PresetQueueItem
+---@field kind "steering"|"follow_up"
+---@field text string
+---@field number integer?
+---@field held boolean
 
 ---@class PresetStatusViewArg
 ---@field data PresetStatusData?
@@ -79,8 +89,17 @@ local function render_queue(arg)
 	end
 	---@type string[]
 	local lines = {}
-	for index, text in ipairs(pending) do
-		lines[#lines + 1] = "⧗ " .. tostring(index) .. ". " .. (type(text) == "string" and text or ""):gsub("\n", " ")
+	local held = false
+	for _, item in ipairs(pending) do
+		held = held or item.held == true
+	end
+	if held then
+		lines[#lines + 1] = "⧗ paused · /resume-followups runs the queue"
+	end
+	for _, item in ipairs(pending) do
+		-- Steering has no number; follow-ups carry the number /remove-followup takes.
+		local label = item.number and (tostring(item.number) .. ". ") or ""
+		lines[#lines + 1] = "⧗ " .. label .. (type(item.text) == "string" and item.text or ""):gsub("\n", " ")
 	end
 	return { lines = lines }
 end

@@ -55,7 +55,9 @@ use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
-use crate::contracts::{CallActivity, Fault, Record, ViewActionRegistration};
+use crate::contracts::{
+    CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
+};
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use serde_json::Value as JsonValue;
 
@@ -113,6 +115,28 @@ pub fn valid_semantic_token(token: &str) -> bool {
 /// so take over the core's own working and queue rows (decision 0025).
 const SPINNER_VIEW: &str = "spinner";
 const QUEUE_VIEW: &str = "queue";
+
+/// Queue data for plugin views: each message with its kind, its number
+/// (follow-ups only, from 1, as `/remove-followup` takes it) and whether
+/// it is held. `kind` is `"steering"` or `"follow_up"`. Steering has no
+/// `number` key at all: a JSON null would reach Lua as a truthy value.
+fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
+    let mut number = 0;
+    let mut rows = Vec::with_capacity(pending.len());
+    for item in pending {
+        let mut row = match item.kind {
+            PendingKind::Steering => json!({"kind": "steering"}),
+            PendingKind::FollowUp => {
+                number += 1;
+                json!({"kind": "follow_up", "number": number})
+            }
+        };
+        row["text"] = json!(item.text);
+        row["held"] = json!(item.held);
+        rows.push(row);
+    }
+    rows
+}
 
 /// A global action with this name opens the external editor after its Lua
 /// callback, as `interrupt` cancels the turn (decisions 0051 and 0087).
@@ -1178,7 +1202,7 @@ impl UiBridge {
                     "attempt": core.attempt(),
                     "elapsed_ms": elapsed_millis,
                 }),
-                QUEUE_VIEW => json!({ "pending_input": core.pending_input() }),
+                QUEUE_VIEW => json!({ "pending_input": queue_data(core.pending_input()) }),
                 _ => continue,
             };
             input = input.with_data(ViewKey::from_registration(registration), data);

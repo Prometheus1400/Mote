@@ -1015,9 +1015,9 @@ where
                         let reply = port.resume_followups().await;
                         pending_effects.extend(core.on_followup_reply(reply, "resumed"));
                     }
-                    Effect::RemoveFollowUp(index) => {
-                        let reply = port.remove_followup(index).await.map(|_| ());
-                        pending_effects.extend(core.on_followup_reply(reply, "updated"));
+                    Effect::RemoveFollowUp(index, text) => {
+                        let reply = port.remove_followup(index, text).await;
+                        pending_effects.extend(core.on_removed_followup(index, reply));
                     }
                     Effect::Invoke { name, args } => {
                         let reply = port.invoke(&name, args).await;
@@ -1881,7 +1881,9 @@ where
 mod tests {
     use super::*;
     use crate::contracts::ControlReply;
-    use crate::contracts::{Entry, Fault, InvokeOutcome, LiveEvent, Page, Phase, Record, Snapshot};
+    use crate::contracts::{
+        Entry, Fault, InvokeOutcome, LiveEvent, Page, Phase, Record, Snapshot, Undelivered,
+    };
     use crate::terminal::frontend::clock::ManualClock;
     use crate::terminal::frontend::input::{QueueInput, SharedQueueInput};
     use crate::terminal::frontend::session_port::{Attached, LiveSource, SessionPort};
@@ -1916,7 +1918,7 @@ mod tests {
         invoke_outcome: Option<InvokeOutcome>,
         interrupts: Vec<crate::contracts::TurnId>,
         host: Option<Arc<crate::extensions::host::Loaded>>,
-        pending_input: Vec<String>,
+        pending_input: Vec<crate::contracts::PendingInput>,
     }
 
     struct FakePort {
@@ -1930,6 +1932,7 @@ mod tests {
     impl SessionPort for FakePort {
         fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
             let snapshot = Snapshot {
+                ended_undelivered: None,
                 session: Some("s1".to_string()),
                 turn: None,
                 phase: Phase::Idle,
@@ -2054,7 +2057,7 @@ mod tests {
             Box::pin(async move { Ok(()) })
         }
 
-        fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+        fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
             Box::pin(async move { Ok(String::new()) })
         }
     }
@@ -2278,6 +2281,7 @@ mod tests {
             live_events: vec![LiveEvent::Failed {
                 turn: 1,
                 fault: Fault::Save("disk full".to_string()),
+                undelivered: None,
             }],
             source_never_eof: false,
         });
@@ -2412,6 +2416,7 @@ mod tests {
             live_events: vec![LiveEvent::Failed {
                 turn: 1,
                 fault: Fault::Save("disk full".to_string()),
+                undelivered: None,
             }],
             source_never_eof: true,
         });
@@ -2434,6 +2439,57 @@ mod tests {
             matches!(result, Err(Fault::Save(_))),
             "save failure during drain must propagate as Err: {result:?}"
         );
+    }
+
+    /// A save fault exits with the unsent steering already written to the
+    /// scrollback: the exit path must draw the commits it queued first.
+    #[tokio::test]
+    async fn loop_save_failure_writes_unsent_steering_before_exit() {
+        let clock = Arc::new(ManualClock::new());
+        let sink = CaptureSink::new(clock.clone());
+        let trace = sink.trace_handle();
+        let state = Arc::new(StdMutex::new(FakeState::default()));
+        let port = Arc::new(FakePort {
+            state: Arc::clone(&state),
+            snapshot_through: 0,
+            page_records: Vec::new(),
+            live_events: vec![LiveEvent::Failed {
+                turn: 1,
+                fault: Fault::Save("disk full".to_string()),
+                undelivered: Some(Undelivered::new(vec![
+                    "first".to_string(),
+                    "second\n  line".to_string(),
+                ])),
+            }],
+            source_never_eof: true,
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_terminal(
+                port,
+                QueueInput::new(Vec::new()),
+                sink,
+                clock,
+                LoopConfig::default(),
+            ),
+        )
+        .await
+        .expect("loop must not hang when input EOFs but the source stays live");
+        assert!(matches!(result, Err(Fault::Save(_))), "{result:?}");
+        let lines = committed_lines(&trace.lock().unwrap());
+        let header = lines
+            .iter()
+            .position(|line| line.contains("Not sent:"))
+            .unwrap_or_else(|| panic!("no not-sent block before exit: {lines:?}"));
+        assert_eq!(
+            lines[header + 1..header + 4]
+                .iter()
+                .map(|line| line.trim())
+                .collect::<Vec<_>>(),
+            ["first", "second", "line"],
+            "{lines:?}"
+        );
+        assert!(lines[header + 3].ends_with("  line"), "{lines:?}");
     }
 
     // -- Phase 6B integration: real host, real input, real loop --
@@ -2706,7 +2762,11 @@ mod tests {
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
         let trace = sink.trace_handle();
         let mut initial = FakeState::default();
-        initial.pending_input = vec!["queued one".to_string()];
+        initial.pending_input = vec![crate::contracts::PendingInput {
+            kind: crate::contracts::PendingKind::FollowUp,
+            text: "queued one".to_string(),
+            held: false,
+        }];
         initial.host = Some(load_mote_status().await);
         let state = Arc::new(StdMutex::new(initial));
         let port = Arc::new(fake_port(

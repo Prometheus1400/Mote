@@ -1686,9 +1686,10 @@ impl HeadlessCore {
     /// returns `Fault::Cancelled`). The session identity is
     /// re-checked per turn: if a switch replaced the session,
     /// the pending turn belongs to the old one and driving stops
-    /// successfully. On error, follow-ups stay paused in the
-    /// session until resumed: `take_next_turn` is not called, so
-    /// nothing is started prematurely. Shared by `turn()` (which
+    /// successfully. On error the turn ended paused: a failed or
+    /// interrupted turn leaves queued follow-ups held in the session
+    /// until resumed, and a save fault starts nothing. `take_next_turn`
+    /// is not called on error, so nothing is started. Shared by `turn()` (which
     /// surfaces the error) and the spawned port driver (which
     /// ignores it: the failure was already published live).
     async fn drive_loop(
@@ -2906,11 +2907,11 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn remove_followup(&self, index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move {
             let session = core.open_session_arc()?;
-            session.remove_follow_up(index).await
+            session.remove_follow_up(index, text).await
         })
     }
 

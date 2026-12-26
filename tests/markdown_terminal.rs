@@ -57,6 +57,7 @@ async fn load_probe_host(init: &Path) -> Arc<Loaded> {
 
 fn idle_snapshot(through: Pos) -> Snapshot {
     Snapshot {
+        ended_undelivered: None,
         session: Some("markdown-terminal".to_string()),
         turn: None,
         phase: Phase::Idle,
