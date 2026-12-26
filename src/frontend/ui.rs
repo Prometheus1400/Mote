@@ -1478,6 +1478,7 @@ impl UiBridge {
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
         }
+        core.reset_cursor_blink();
         let draft_before = core.composer().draft().to_string();
         let outcome = core
             .composer_mut()

@@ -796,7 +796,8 @@ impl TerminalCore {
         self.composer_hold_released = true;
     }
 
-    fn reset_cursor_blink(&mut self) {
+    /// Show the cursor and start its blink again, as after any key.
+    pub(super) fn reset_cursor_blink(&mut self) {
         self.cursor_blink_origin.set(self.clock.now());
         self.last_cursor_blink_visible.set(Some(true));
     }
@@ -3360,8 +3361,11 @@ impl TerminalCore {
                 self.submitted_text = None;
                 // The submission is accepted: a restored draft is
                 // consumed, and the named turn becomes active so
-                // Enter steers it and Ctrl-C interrupts it.
-                self.clear_draft();
+                // Enter steers it and Ctrl-C interrupts it. Stopping a
+                // turn submits nothing, so the draft stays.
+                if !matches!(reply, ControlReply::Stopping(_)) {
+                    self.clear_draft();
+                }
                 // Progress only: the queue rows and the activity line show it.
                 match reply {
                     ControlReply::Started(turn)
@@ -4532,6 +4536,12 @@ mod tests {
         assert!(effects.contains(&Effect::Interrupt(7)));
         assert!(!effects.contains(&Effect::Quit));
         assert_eq!(core.draft(), "keep me", "a stopped turn keeps the draft");
+        core.on_control_reply(Ok(ControlReply::Stopping(7)));
+        assert_eq!(
+            core.draft(),
+            "keep me",
+            "and still does once it is confirmed"
+        );
         assert!(!core.is_quit());
     }
 
