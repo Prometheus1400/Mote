@@ -3070,7 +3070,7 @@ mod tests {
             )
             .with_data(
                 queue.clone(),
-                json!({"pending_input": ["run the tests", "ship it"]}),
+                json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
             );
         let out = manager.update(&loaded, &inp).await;
         assert!(
@@ -3100,7 +3100,7 @@ mod tests {
             )
             .with_data(
                 queue.clone(),
-                json!({"pending_input": ["run the tests", "ship it"]}),
+                json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
             );
         let out = manager.update(&loaded, &tick).await;
         assert_eq!(out.rendered, vec![spinner.clone()], "{out:?}");

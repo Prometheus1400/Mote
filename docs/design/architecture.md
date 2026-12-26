@@ -80,7 +80,7 @@ In the [two-read example](tool-system.md#2-code-mode-compares-two-files), the sc
 
 [Decision 0032](../decisions/0032-cancellation-grace-period.md) bounds the wait for running work. In the [two-edit example](../research/interrupted-batches.md), the session keeps the successful edit and records whether the second was cancelled before execution or its outcome is unknown. A late write can still finish.
 
-[Decision 0075](../decisions/0075-turn-boundaries.md) requires a confirmed save before publishing completion or interruption. Cancellation cannot change an outcome during final saving. Save failure stops dispatch and Mote reports the error and exits. After interruption, queued follow-ups wait for explicit resumption or removal. Steering that arrives during context preparation waits for the next step boundary.
+[Decision 0075](../decisions/0075-turn-boundaries.md) requires a confirmed save before publishing completion or interruption. Cancellation cannot change an outcome during final saving. Save failure stops dispatch and Mote reports the error and exits. After interruption or failure, queued follow-ups wait for explicit resumption or removal, and undelivered steering returns to the user. Steering that arrives during context preparation waits for the next step boundary.
 
 ## State and rendering
 

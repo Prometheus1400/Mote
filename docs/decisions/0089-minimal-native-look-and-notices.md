@@ -36,7 +36,7 @@ A command that succeeds posts a notice only when it has something to say. Silenc
 | `/compact` | `history compacted` (info) | its fault |
 | `/fork` | the session banner `── session … ──`, which the switch posts | its fault |
 | `/models`, `/model` (no argument), `/theme`, `/login` | the picker or login flow, which is the feedback; a selected model or saved theme posts its own notice | its fault |
-| `/logout`, `/effort`, `/interrupt`, `/remove-followup`, `/resume-followups` | the command's own message (for example `/effort` status, `interrupted`, `follow-ups updated`) | its fault or usage |
+| `/logout`, `/effort`, `/interrupt`, `/remove-followup`, `/resume-followups` | the command's own message (for example `/effort` status, `interrupted`, `removed follow-up 2: <message>`) | its fault or usage |
 | `/history` | the redrawn older history | its usage or cap message |
 | `/steer`, `/followup` | the queued row in the activity area | its usage or fault |
 | `/help`, `/commands` | the help report | none |

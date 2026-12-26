@@ -172,6 +172,7 @@ impl SessionPort for Port {
         Box::pin(async move {
             Ok(Attached {
                 snapshot: Snapshot {
+                    ended_undelivered: None,
                     session: Some("s1".to_string()),
                     turn: running.then_some(7),
                     phase: if running {
@@ -246,7 +247,7 @@ impl SessionPort for Port {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         Box::pin(async { Ok(()) })
     }
-    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         Box::pin(async { Ok(String::new()) })
     }
     fn ui_host(&self) -> Option<Arc<Loaded>> {
@@ -544,6 +545,7 @@ async fn fatal_session_failure_waits_for_the_editor() {
     live.send(LiveEvent::Failed {
         turn: 1,
         fault: Fault::Save("disk full".to_string()),
+        undelivered: None,
     })
     .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;

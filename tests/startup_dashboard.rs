@@ -330,6 +330,7 @@ fn assert_rows_fit(lines: &[StyledLine], width: u16, context: &str) {
 
 fn fresh_snapshot() -> Snapshot {
     Snapshot {
+        ended_undelivered: None,
         session: Some("startup-session".to_string()),
         turn: None,
         phase: Phase::Idle,
@@ -994,7 +995,11 @@ fn fresh_startup_dismisses_on_nonempty_pending_or_child_call_activity() {
         "empty pending-input heartbeat is not activity"
     );
     pending.on_live(LiveEvent::PendingInput {
-        pending_input: vec!["queued work".to_string()],
+        pending_input: vec![mote::contracts::PendingInput {
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "queued work".to_string(),
+            held: false,
+        }],
     });
     assert!(
         !pending.startup_active(),

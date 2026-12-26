@@ -2308,7 +2308,7 @@ impl SessionPort for RefusingPort {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         refused()
     }
-    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         refused()
     }
 }
@@ -2371,6 +2371,7 @@ impl SessionPort for RecordsPort {
     fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
         let through = self.0.last().map_or(0, |record| record.pos);
         let snapshot = mote::contracts::Snapshot {
+            ended_undelivered: None,
             session: Some("vt-expanded".to_string()),
             turn: None,
             phase: mote::contracts::Phase::Idle,
@@ -2448,7 +2449,7 @@ impl SessionPort for RecordsPort {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         refused()
     }
-    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         refused()
     }
 }

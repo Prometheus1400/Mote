@@ -311,10 +311,22 @@ return function(mote, opts)
                 local pending = type(data.pending_input) == "table" and data.pending_input or {}
                 local width = kit.width(arg and arg.width)
                 local lines = {}
-                for _, text in ipairs(pending) do
+                local held = false
+                for _, item in ipairs(pending) do
+                    held = held or item.held == true
+                end
+                if held then
                     lines[#lines + 1] = kit.line(kit.fit({
                         kit.span(RESULT, "text.muted"),
-                        kit.span("Queued: " .. kit.clean(text), "text.secondary"),
+                        kit.span("Paused: /resume-followups runs the queue", "text.muted"),
+                    }, width))
+                end
+                for _, item in ipairs(pending) do
+                    -- Steering has no number; follow-ups carry theirs.
+                    local label = item.number and ("Queued " .. item.number .. ": ") or "Queued: "
+                    lines[#lines + 1] = kit.line(kit.fit({
+                        kit.span(RESULT, "text.muted"),
+                        kit.span(label .. kit.clean(item.text), "text.secondary"),
                     }, width))
                 end
                 return { lines = lines }

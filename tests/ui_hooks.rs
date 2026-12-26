@@ -77,6 +77,7 @@ async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
 fn active_core() -> TerminalCore {
     let mut core = TerminalCore::new(80, 24);
     core.on_attached(Snapshot {
+        ended_undelivered: None,
         session: Some("appearance-fixture".to_string()),
         turn: Some(1),
         phase: Phase::Running,
@@ -84,7 +85,11 @@ fn active_core() -> TerminalCore {
         attempt: 1,
         through: 0,
         confirmed_through: 0,
-        pending_input: vec!["follow up".to_string()],
+        pending_input: vec![mote::contracts::PendingInput {
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "follow up".to_string(),
+            held: false,
+        }],
         partial_reply: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
@@ -363,6 +368,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
     let mut core = TerminalCore::new(40, 12);
     assert!(core.set_message_prefixes(MessagePrefixes { user, assistant }));
     let _ = core.on_attached(Snapshot {
+        ended_undelivered: None,
         session: Some("default-spacing".to_string()),
         turn: None,
         phase: Phase::Idle,

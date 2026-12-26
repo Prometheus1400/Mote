@@ -10,8 +10,9 @@ use crate::contracts::{
     ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, ChildCallRecord,
     CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault, HistoryView, InvokeOutcome,
     JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe,
-    OpenedSession, Outcome, Page, Pending, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record,
-    ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, TurnId,
+    OpenedSession, Outcome, Page, Pending, PendingInput, PendingKind, PendingTurn, Phase, Pos,
+    Preview, PreviewSlot, Record, ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd,
+    Store, TurnId, Undelivered,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -74,6 +75,7 @@ enum Command {
     },
     RemoveFollowUp {
         index: usize,
+        text: String,
         reply: oneshot::Sender<ResultOf<String>>,
     },
     ClearFollowUps {
@@ -369,14 +371,17 @@ impl Session {
         reply_rx.await.map_err(|_| self.closed_fault())?
     }
 
-    /// Remove the follow-up at `index` from the in-memory queue and
-    /// return its text. Follow-ups already accepted as a turn are not
+    /// Remove the follow-up at `index` (0-based among follow-ups only)
+    /// from the in-memory queue and return its text. `text` is the text
+    /// the caller saw at that index: if the queue no longer holds it,
+    /// nothing is removed. Follow-ups already accepted as a turn are not
     /// removable; cancel that turn instead.
-    pub async fn remove_follow_up(&self, index: usize) -> ResultOf<String> {
+    pub async fn remove_follow_up(&self, index: usize, text: String) -> ResultOf<String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::RemoveFollowUp {
                 index,
+                text,
                 reply: reply_tx,
             })
             .map_err(|_| self.closed_fault())?;
@@ -1119,6 +1124,8 @@ struct InboxState {
     cancelling: bool,
     /// Steering queued for the active turn's next boundary.
     steering: VecDeque<String>,
+    /// Undelivered steering of the last ended turn (see `Snapshot`).
+    ended_undelivered: Option<Undelivered>,
     /// Follow-ups waiting for a later turn (in memory only).
     follow_ups: VecDeque<String>,
     follow_ups_paused: bool,
@@ -1181,6 +1188,7 @@ impl InboxState {
             turn_cancel: None,
             cancelling: false,
             steering: VecDeque::new(),
+            ended_undelivered: None,
             follow_ups: VecDeque::new(),
             follow_ups_paused: false,
             resume_requested: false,
@@ -1212,12 +1220,21 @@ impl InboxState {
     }
 
     /// Undelivered input: steering for the active turn, then
-    /// follow-ups waiting for later turns.
-    fn pending_snapshot(&self) -> Vec<String> {
+    /// follow-ups waiting for later turns (held while paused).
+    fn pending_snapshot(&self) -> Vec<PendingInput> {
+        let held = self.follow_ups_paused;
         self.steering
             .iter()
-            .chain(self.follow_ups.iter())
-            .cloned()
+            .map(|text| PendingInput {
+                kind: PendingKind::Steering,
+                text: text.clone(),
+                held: false,
+            })
+            .chain(self.follow_ups.iter().map(|text| PendingInput {
+                kind: PendingKind::FollowUp,
+                text: text.clone(),
+                held,
+            }))
             .collect()
     }
 
@@ -1231,6 +1248,7 @@ impl InboxState {
         let running = self.active.is_some() || self.held.is_some();
         Snapshot {
             session: self.session_id.clone(),
+            ended_undelivered: self.ended_undelivered.clone(),
             turn: self.active,
             phase: if self.held.is_some() {
                 Phase::Closing
@@ -1290,6 +1308,7 @@ impl InboxState {
     }
 
     fn begin_turn(&mut self) {
+        self.ended_undelivered = None;
         self.step = 1;
         self.attempt = 1;
         self.partial_text.clear();
@@ -1340,6 +1359,15 @@ impl InboxState {
             session_id: self.session_id.clone(),
             cancel: self.turn_cancel.clone().unwrap_or_default(),
         }) as Arc<dyn ActiveTurn>
+    }
+
+    /// Take the steering this turn never delivered, in send order. A
+    /// message is either recorded by a step boundary or returned here,
+    /// never both. The caller publishes the queue after the turn's
+    /// terminal event, when the queue has changed.
+    fn take_undelivered(&mut self) -> Option<Undelivered> {
+        let texts: Vec<String> = self.steering.drain(..).collect();
+        (!texts.is_empty()).then(|| Undelivered::new(texts))
     }
 
     /// Record queued steering for this turn, once each, returning the
@@ -1546,6 +1574,11 @@ impl InboxState {
         }
         let had_turn = self.active.is_some();
         let turn = self.active_turn_id();
+        let undelivered = if had_turn {
+            self.take_undelivered()
+        } else {
+            None
+        };
         if had_turn {
             self.active = None;
             self.last_turn_id = turn;
@@ -1560,10 +1593,15 @@ impl InboxState {
         if had_turn {
             (self.observe)(turn, Event::Failed(fault.clone()));
         }
+        let queue_changed = undelivered.is_some();
         self.broadcast_reliable(LiveEvent::Failed {
             turn: live_turn,
             fault,
+            undelivered,
         });
+        if queue_changed {
+            self.publish_pending();
+        }
     }
 
     /// Record a writer confirmation: advance the confirmed
@@ -1686,10 +1724,22 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Interrupted(through));
-        self.broadcast_reliable(LiveEvent::Interrupted { turn, through });
         // Follow-ups pause until an explicit resume or removal.
+        let was_held = self.follow_ups_paused;
         self.follow_ups_paused = !self.resume_requested;
+        let undelivered = self.take_undelivered();
+        self.ended_undelivered = undelivered.clone();
+        let queue_changed = undelivered.is_some()
+            || (was_held != self.follow_ups_paused && !self.follow_ups.is_empty());
+        self.broadcast_reliable(LiveEvent::Interrupted {
+            turn,
+            through,
+            undelivered,
+        });
         self.clear_finished_turn();
+        if queue_changed {
+            self.publish_pending();
+        }
         let _ = reply.send(Ok(Next::Closed));
     }
 
@@ -1701,11 +1751,22 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Failed(fault.clone()));
+        // A failed turn pauses queued follow-ups just as an interrupt does.
+        let was_held = self.follow_ups_paused;
+        self.follow_ups_paused = !self.resume_requested;
+        let undelivered = self.take_undelivered();
+        self.ended_undelivered = undelivered.clone();
+        let queue_changed = undelivered.is_some()
+            || (was_held != self.follow_ups_paused && !self.follow_ups.is_empty());
         self.broadcast_reliable(LiveEvent::Failed {
             turn,
             fault: fault.clone(),
+            undelivered,
         });
         self.clear_finished_turn();
+        if queue_changed {
+            self.publish_pending();
+        }
         let _ = reply.send(Err(fault));
     }
 }
@@ -2119,6 +2180,11 @@ async fn inbox_task(
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
                         } else {
+                            // A pause only holds older follow-ups: when
+                            // none are waiting, the new one starts as usual.
+                            if state.follow_ups.is_empty() {
+                                state.follow_ups_paused = false;
+                            }
                             state.follow_ups.push_back(text);
                             state.publish_pending();
                             Ok(ControlReply::QueuedForLater)
@@ -2151,6 +2217,7 @@ async fn inbox_task(
                             Err(fault)
                         } else {
                             state.follow_ups_paused = false;
+                            state.publish_pending();
                             if state.cancelling {
                                 state.resume_requested = true;
                             }
@@ -2172,17 +2239,21 @@ async fn inbox_task(
                         };
                         let _ = reply.send(result);
                     }
-                    Command::RemoveFollowUp { index, reply } => {
+                    Command::RemoveFollowUp { index, text, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
                         } else if index >= state.follow_ups.len() {
                             Err(Fault::Invalid(format!(
                                 "no follow-up at index {index}"
                             )))
+                        } else if state.follow_ups[index] != text {
+                            Err(Fault::Invalid(
+                                "the follow-up queue changed; nothing was removed".to_string(),
+                            ))
                         } else {
-                            let text = state.follow_ups.remove(index).expect("index checked");
+                            let removed = state.follow_ups.remove(index).expect("index checked");
                             state.publish_pending();
-                            Ok(text)
+                            Ok(removed)
                         };
                         let _ = reply.send(result);
                     }
@@ -2454,6 +2525,22 @@ mod tests {
     use crate::contracts::{Call, Outcome, Reply, Status, Stop};
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    fn steering(text: &str) -> PendingInput {
+        PendingInput {
+            kind: PendingKind::Steering,
+            text: text.to_string(),
+            held: false,
+        }
+    }
+
+    fn follow_up(text: &str, held: bool) -> PendingInput {
+        PendingInput {
+            kind: PendingKind::FollowUp,
+            text: text.to_string(),
+            held,
+        }
+    }
 
     type TurnEvent = (TurnId, Event);
 
@@ -4364,7 +4451,7 @@ mod tests {
         let mut attachment = session.attach().await.unwrap();
         assert_eq!(
             attachment.snapshot.pending_input,
-            vec!["use the other file".to_string()]
+            vec![steering("use the other file")]
         );
         assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(4)));
         assert_eq!(
@@ -4677,7 +4764,7 @@ mod tests {
         assert!(turn.cancel_token().is_cancelled());
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.phase, Phase::Cancelling);
-        assert_eq!(snapshot.pending_input, vec!["later".to_string()]);
+        assert_eq!(snapshot.pending_input, vec![follow_up("later", false)]);
         assert_eq!(turn.check_active().await, Err(Fault::Cancelled));
 
         // The undispatched second edit gets its single synthetic
@@ -4727,7 +4814,8 @@ mod tests {
             next_live(&mut attachment.receiver).await,
             LiveEvent::Interrupted {
                 turn: turn_id,
-                through: 4
+                through: 4,
+                undelivered: None,
             }
         );
         // Late records from the interrupted turn never land.
@@ -4736,7 +4824,7 @@ mod tests {
         // Follow-ups are paused: no automatic next turn.
         assert!(matches!(session.take_next_turn().await, Ok(None)));
         let snapshot = session.attach().await.unwrap().snapshot;
-        assert_eq!(snapshot.pending_input, vec!["later".to_string()]);
+        assert_eq!(snapshot.pending_input, vec![follow_up("later", true)]);
         let pending = session
             .resume_follow_ups()
             .await
@@ -4857,6 +4945,334 @@ mod tests {
         assert_eq!(session.shutdown().await, Err(fault));
     }
 
+    /// Steering the turn never delivered comes back at its end, in send
+    /// order, each message whole. Queued follow-ups stay held.
+    #[tokio::test]
+    async fn interrupt_returns_undelivered_steering_in_send_order() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        let mut attachment = session.attach().await.unwrap();
+        assert_eq!(
+            session.steer(turn_id, "first".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(
+            session.steer(turn_id, "second  line\n  two".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(
+            session.follow_up("later".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        let undelivered = loop {
+            match next_live(&mut attachment.receiver).await {
+                LiveEvent::PendingInput { .. } => {}
+                LiveEvent::Interrupted {
+                    turn,
+                    through: 1,
+                    undelivered,
+                } => {
+                    assert_eq!(turn, turn_id);
+                    break undelivered;
+                }
+                other => panic!("unexpected live event {other:?}"),
+            }
+        };
+        assert_eq!(
+            undelivered.map(|batch| batch.texts),
+            Some(vec!["first".to_string(), "second  line\n  two".to_string()])
+        );
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.pending_input, vec![follow_up("later", true)]);
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// The undelivered steering of an ended turn stays in the snapshot until
+    /// the next turn starts, so a frontend that missed the terminal event can
+    /// restore it.
+    #[tokio::test]
+    async fn ended_turn_undelivered_is_kept_in_snapshot_until_next_turn() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        assert_eq!(
+            session.steer(turn_id, "kept".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(
+            snapshot.ended_undelivered.map(|batch| batch.texts),
+            Some(vec!["kept".to_string()])
+        );
+        let (next_id, pos, _next) = session.submit("again".to_string()).await.unwrap();
+        assert_eq!(pos, 2);
+        // The first turn's Interrupted event may still be queued: skip to ours.
+        while next_event(&mut event_rx).await != (next_id, Event::Accepted(2)) {}
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Ok(2)).unwrap();
+        while next_event(&mut event_rx).await != (next_id, Event::Confirmed(2)) {}
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(snapshot.ended_undelivered, None);
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// Steering that a step boundary already recorded is delivered, so an
+    /// interrupt after it returns only the steering still waiting.
+    #[tokio::test]
+    async fn steering_delivered_before_an_interrupt_is_not_returned() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fix it").await;
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            assistant_call("e1", "edit"),
+            2,
+        )
+        .await;
+        assert_eq!(
+            session.steer(turn_id, "delivered".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("e1"),
+            3,
+        )
+        .await;
+        assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(4)));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(4))
+        );
+        next_append(&mut store_rx).await.reply.send(Ok(4)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(4))
+        );
+        assert_eq!(
+            session.steer(turn_id, "still waiting".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        let mut attachment = session.attach().await.unwrap();
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        let undelivered = loop {
+            match next_live(&mut attachment.receiver).await {
+                LiveEvent::PendingInput { .. } => {}
+                LiveEvent::Interrupted { undelivered, .. } => break undelivered,
+                other => panic!("unexpected live event {other:?}"),
+            }
+        };
+        assert_eq!(
+            undelivered.map(|batch| batch.texts),
+            Some(vec!["still waiting".to_string()])
+        );
+        assert!(matches!(
+            store_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// A retry keeps steering waiting. When the retried attempt fails, the
+    /// steering comes back, and the older follow-up stays held until resumed.
+    #[tokio::test]
+    async fn failed_turn_returns_steering_and_holds_older_followups() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fail it").await;
+        let mut attachment = session.attach().await.unwrap();
+        assert_eq!(
+            session.steer(turn_id, "kept after retry".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(
+            session.follow_up("old".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        turn.retrying();
+        let fault = Fault::Invalid("provider failed".to_string());
+        assert_eq!(
+            turn.end_step(StepEnd::Failed(fault.clone())).await,
+            Err(fault.clone())
+        );
+        let undelivered = loop {
+            match next_live(&mut attachment.receiver).await {
+                LiveEvent::PendingInput { .. } | LiveEvent::Retrying { .. } => {}
+                LiveEvent::Failed {
+                    turn,
+                    fault: got,
+                    undelivered,
+                } => {
+                    assert_eq!((turn, got), (turn_id, fault.clone()));
+                    break undelivered;
+                }
+                other => panic!("unexpected live event {other:?}"),
+            }
+        };
+        assert_eq!(
+            undelivered.map(|batch| batch.texts),
+            Some(vec!["kept after retry".to_string()])
+        );
+        assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Failed(fault.clone()))
+        );
+        // The failed turn paused the queue: nothing starts by itself.
+        assert!(matches!(session.take_next_turn().await, Ok(None)));
+        assert_eq!(
+            session.follow_up("new".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert!(matches!(session.take_next_turn().await, Ok(None)));
+        let snapshot = session.attach().await.unwrap().snapshot;
+        assert_eq!(
+            snapshot.pending_input,
+            vec![follow_up("old", true), follow_up("new", true)]
+        );
+        let resumed = session
+            .resume_follow_ups()
+            .await
+            .unwrap()
+            .expect("resuming starts the oldest held follow-up");
+        assert_eq!(resumed.turn, 2);
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("old".into()));
+        request.reply.send(Ok(request.record.pos)).unwrap();
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// A follow-up queued after an interrupt, with nothing held, starts as
+    /// soon as the session is idle. The pause only holds older work.
+    #[tokio::test]
+    async fn followup_after_interrupt_starts_when_nothing_is_held() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "stop me").await;
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        assert!(matches!(session.take_next_turn().await, Ok(None)));
+        assert_eq!(
+            session.follow_up("fresh".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        let started = session
+            .take_next_turn()
+            .await
+            .unwrap()
+            .expect("nothing is held, so the new follow-up starts");
+        assert_eq!(started.turn, 2);
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(request.record.entry, Entry::User("fresh".into()));
+        request.reply.send(Ok(request.record.pos)).unwrap();
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    /// A save fault ends the turn and returns the steering it never
+    /// delivered. No queued work starts.
+    #[tokio::test]
+    async fn save_fault_returns_undelivered_steering_and_starts_nothing() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
+        let mut attachment = session.attach().await.unwrap();
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        assert_eq!(
+            session.steer(turn_id, "unsaved correction".into()).await,
+            Ok(ControlReply::Queued(turn_id))
+        );
+        assert_eq!(
+            session.follow_up("later".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        let fault = Fault::Save("disk full".into());
+        request.reply.send(Err(fault.clone())).unwrap();
+        let undelivered = loop {
+            match next_live(&mut attachment.receiver).await {
+                LiveEvent::PendingInput { .. } | LiveEvent::Accepted { .. } => {}
+                LiveEvent::Failed {
+                    turn,
+                    fault: got,
+                    undelivered,
+                } => {
+                    assert_eq!((turn, got), (turn_id, fault.clone()));
+                    break undelivered;
+                }
+                other => panic!("unexpected live event {other:?}"),
+            }
+        };
+        assert_eq!(
+            undelivered.map(|batch| batch.texts),
+            Some(vec!["unsaved correction".to_string()])
+        );
+        assert_eq!(session.take_next_turn().await.err(), Some(fault.clone()));
+        assert_eq!(session.shutdown().await, Err(fault));
+    }
+
+    /// The text removed must be the text the caller saw at that index. A
+    /// queue that has moved on is refused, and nothing is removed.
+    #[tokio::test]
+    async fn remove_followup_refuses_when_the_queue_changed() {
+        let (store, _store_rx) = controlled_store();
+        let (session, _event_rx) = test_session(store);
+        assert_eq!(
+            session.follow_up("a".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        assert_eq!(
+            session.follow_up("b".into()).await,
+            Ok(ControlReply::QueuedForLater)
+        );
+        match session.remove_follow_up(0, "b".into()).await {
+            Err(Fault::Invalid(message)) => {
+                assert!(message.contains("queue changed"), "{message}")
+            }
+            other => panic!("stale removal must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            session.attach().await.unwrap().snapshot.pending_input,
+            vec![follow_up("a", false), follow_up("b", false)]
+        );
+        assert_eq!(
+            session.remove_follow_up(0, "a".into()).await,
+            Ok("a".to_string())
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
     #[tokio::test]
     async fn unmatched_controls_error_and_followup_removal() {
         let (store, _store_rx) = controlled_store();
@@ -4879,15 +5295,18 @@ mod tests {
         );
         assert_eq!(
             session.attach().await.unwrap().snapshot.pending_input,
-            vec!["a".to_string(), "b".to_string()]
+            vec![follow_up("a", false), follow_up("b", false)]
         );
-        assert_eq!(session.remove_follow_up(0).await, Ok("a".to_string()));
+        assert_eq!(
+            session.remove_follow_up(0, "a".into()).await,
+            Ok("a".to_string())
+        );
         assert_eq!(
             session.attach().await.unwrap().snapshot.pending_input,
-            vec!["b".to_string()]
+            vec![follow_up("b", false)]
         );
         assert!(matches!(
-            session.remove_follow_up(5).await,
+            session.remove_follow_up(5, "x".into()).await,
             Err(Fault::Invalid(_))
         ));
         assert_eq!(session.clear_follow_ups().await, Ok(1));
@@ -5083,7 +5502,9 @@ mod tests {
         // Idle save failure: exactly one live Failed under turn 0,
         // and no observe Failed against the finished turn.
         match next_live(&mut attached.receiver).await {
-            LiveEvent::Failed { turn, fault: got } => {
+            LiveEvent::Failed {
+                turn, fault: got, ..
+            } => {
                 assert_eq!(turn, 0);
                 assert_eq!(got, fault);
             }
@@ -5138,7 +5559,9 @@ mod tests {
             other => panic!("expected Accepted for pos 2, got {other:?}"),
         }
         match next_live(&mut attached.receiver).await {
-            LiveEvent::Failed { turn, fault: got } => {
+            LiveEvent::Failed {
+                turn, fault: got, ..
+            } => {
                 assert_eq!(turn, turn_id);
                 assert_eq!(got, fault);
             }
@@ -5181,7 +5604,9 @@ mod tests {
             other => panic!("expected Accepted for pos 2, got {other:?}"),
         }
         match next_live(&mut attached.receiver).await {
-            LiveEvent::Failed { turn, fault: got } => {
+            LiveEvent::Failed {
+                turn, fault: got, ..
+            } => {
                 assert_eq!(turn, turn_id);
                 assert_eq!(got, fault);
             }

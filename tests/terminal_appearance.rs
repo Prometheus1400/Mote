@@ -95,6 +95,7 @@ impl SessionPort for ScriptPort {
     fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
         let through = self.records.len() as Pos;
         let snapshot = Snapshot {
+            ended_undelivered: None,
             session: Some("appearance".to_string()),
             turn: None,
             phase: Phase::Idle,
@@ -208,7 +209,11 @@ impl SessionPort for ScriptPort {
         Box::pin(async move { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
+    fn remove_followup(
+        &self,
+        _index: usize,
+        _text: String,
+    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
         Box::pin(async move { Ok(String::new()) })
     }
 }

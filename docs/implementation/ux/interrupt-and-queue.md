@@ -9,9 +9,10 @@
 Read from source, not reproduced:
 
 - Esc with text clears the draft, and `load_draft` also wipes the undo history (`src/frontend/core.rs:2103` `on_input`, `:880` `clear_draft`, `src/frontend/composer.rs:363`).
-- Steering waiting for the next step is cleared when a turn is interrupted or fails (`src/session.rs:1315` `clear_finished_turn`). No event is published, so the queue widget may still show it.
-- After an interrupt, follow-ups pause (`:1681` `finish_interrupted`) but nothing on screen says so. After a failure they stop without being marked paused (`:1696` `finish_failed`, `src/headless.rs:1657` `drive_loop`).
-- `/remove-followup N` counts displayed rows, which list steering first (`session.rs:1216`), then indexes follow-ups only (`:2175`).
+- Steering waiting for the next step is returned with the ending: `LiveEvent::Interrupted` and `LiveEvent::Failed` carry `undelivered`, in send order, and the queue is published without it. Nothing is sent by itself.
+- After an interrupt or a failure, follow-ups pause and say so in the queue (`PendingInput.held`, the `paused` row). A follow-up joining an empty queue while idle still starts at once.
+- `/remove-followup N` numbers follow-ups only, as the queue shows them. The command sends the text shown at that number, and the session refuses when that text has moved.
+- `/steer` and `/followup` keep the text as typed after the command word.
 - One Ctrl+C on an empty idle composer quits.
 
 ## Behaviour
@@ -32,14 +33,12 @@ Read from source, not reproduced:
 
 **Taking text back.** Queued messages go into the composer in delivery order, separated by a blank line, above any existing draft. The cursor lands at the end. The edit is one undo step. If nothing is queued, the status says so.
 
-**After an interrupt or failure.** Undelivered steering moves to the front of the follow-up queue, and the queue pauses. Nothing runs until the user acts:
+**After an interrupt or failure.** Undelivered steering goes back into the composer, in send order, one message per line group, ahead of any draft. The draft's cursor keeps its place. Queued follow-ups pause. Nothing is sent until the user acts, and the queue shows how to run it:
 
 ```text
 interrupted
-  paused: 2 queued
-  1. use the existing helper instead
-  2. then update the changelog
-  Enter to run · Alt+Up to edit
+  paused · /resume-followups runs the queue
+  ↳ 1. then update the changelog
 ```
 
 **While running**, the two kinds look different, because they arrive at different times:
@@ -55,7 +54,7 @@ Each entry shows at most three lines. Numbers appear only on follow-ups and matc
 **Edge cases**
 
 - Steering delivered in the same instant as Alt+Up: the session handles one command at a time, so text is either delivered or returned, never both.
-- Steering sent after final saving begins is still rejected and restored to the draft, as now.
+- A refused submission (steering, follow-up or command) goes back in front of whatever was typed since, with the cursor kept in that text. Nothing typed is replaced.
 - Queued text still disappears when the process exits (Decision 0005). Quitting with a non-empty queue uses the same two-press warning, worded "2 queued messages will be lost".
 - `/steer` and `/followup` keep newlines: take the raw text after the command name rather than rejoining split arguments (`core.rs:2814` `submit_command`).
 
@@ -72,19 +71,20 @@ Mote keeps the queue paused rather than following Claude Code, because Decision 
 **Rust mechanism**
 
 ```rust
-// src/contracts.rs
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PendingInput {
-    pub steering: Vec<String>,
-    pub follow_ups: Vec<String>,
-    pub paused: bool,
-}
-// Snapshot.pending_input and LiveEvent::PendingInput carry PendingInput
-// instead of Vec<String> (contracts.rs:1364, :1424).
+// src/contracts.rs (implemented)
+pub enum PendingKind { Steering, FollowUp }
+pub struct PendingInput { pub kind: PendingKind, pub text: String, pub held: bool }
+// Snapshot.pending_input and LiveEvent::PendingInput carry Vec<PendingInput>.
+// LiveEvent::Interrupted and LiveEvent::Failed carry `undelivered: Option<Undelivered>`; Snapshot.ended_undelivered has the same type.
+// `Undelivered { id, texts }`: `id` is unique in the process.
 ```
 
-- `InboxState::hold_undelivered(&mut self)` in `src/session.rs`: push remaining steering onto the front of `follow_ups` in order, set `follow_ups_paused` when any follow-up exists, then `publish_pending`. Call it from `finish_interrupted` and `finish_failed` before `clear_finished_turn`.
-- Keep the `resume_requested` rule: a resume that arrives while cancelling leaves the queue unpaused.
+- `InboxState::take_undelivered(&mut self)` in `src/session.rs` drains the steering that was never delivered, in order, and publishes the queue without it. `finish_interrupted`, `finish_failed` and `handle_save_fault` call it before `clear_finished_turn`. Each of them sends the list in its terminal event.
+- `finish_failed` pauses follow-ups as `finish_interrupted` does. A resume that arrives while cancelling leaves the queue unpaused (`resume_requested`).
+- A follow-up joining an empty queue clears the pause, so only older held work is held.
+- The frontend puts the returned text in the composer (`TerminalCore::restore_undelivered`, `restore_before_draft`). Accepted control replies no longer clear the draft.
+- A save fault ends the session, so the unsent steering is not put in the composer. `TerminalCore::unsent_block` writes it to the transcript, labelled "Not sent", with its line breaks kept (the event loop draws pending commits before the exit).
+- Overflow: the session keeps the last ended turn's undelivered steering in `Snapshot.ended_undelivered` until the next turn starts. Each batch is an `Undelivered { id, texts }` whose `id` is unique in the process (turn numbers are not, because a reopened session counts from 1 again). The live event and the snapshot carry the same type, and `TerminalCore::restore_batch` restores each id once, so a reattach, a reload, a late live event or a session switch never adds a second copy, and a new batch with the same turn number is still restored.
 - `begin_turn` (`src/session.rs:1292`) also clears steering. Steering must already be empty there; add a debug assertion.
 - `Command::TakePending { reply }` and `Session::take_pending() -> ResultOf<PendingInput>` drain both queues, clear the pause and publish.
 - `SessionPort::take_pending()` (`src/frontend/session_port.rs`), implemented in `src/headless.rs` beside `remove_followup` (`:2830`).
@@ -105,7 +105,7 @@ mote.register_action("edit-queue", function() return { command = "/edit-queue" }
 
 `after_action` (`src/frontend/ui.rs:1323`) already treats a global action named `interrupt` as an interrupt. Vim-style editors still see Esc first.
 
-The queue widget (`plugins/presets/activity.lua` `render_queue`) receives `steering`, `follow_ups` and `paused`. Keep the flat `pending_input` array in its data for one release so existing user widgets work.
+Queue views (`render_queue` in `plugins/presets/activity.lua`, and the claude-code and codex presets) receive `pending_input` as rows of `{ kind, text, number, held }`. `number` is set on follow-ups only and `held` marks a paused queue. Steering has no `number` key, so a plugin never shows one for it. Mote is pre-release, so the old flat array is gone.
 
 ## Files
 
@@ -137,14 +137,14 @@ All use scripted models.
 
 | Test | File | Asserts |
 | --- | --- | --- |
-| `interrupt_keeps_undelivered_steering_paused` | `src/session.rs` | Text becomes the first follow-up, `paused` is true, one event is published |
-| `failure_pauses_followups_and_keeps_steering` | `src/session.rs` | Same after `StepEnd::Failed` |
+| `interrupt_returns_undelivered_steering_in_send_order` | `src/session.rs` | Undelivered steering comes back in order; follow-ups stay held |
+| `failed_turn_returns_steering_and_holds_older_followups` | `src/session.rs` | Same after `StepEnd::Failed`, including after a retry |
 | `resume_during_cancel_leaves_queue_running` | `src/session.rs` | Existing resume rule survives |
 | `take_pending_is_atomic_with_step_boundary` | `src/session.rs` | Each message is delivered or returned exactly once |
 | `escape_interrupts_active_turn_and_keeps_draft` | `tests/terminal_controls.rs` | One cancel, draft unchanged |
 | `escape_clear_can_be_undone` | `src/frontend/core.rs` | Undo restores text and cursor |
 | `idle_ctrl_c_needs_two_presses` | `src/frontend/core.rs` | One press never quits; expiry resets it |
-| `remove_followup_ignores_steering_rows` | `src/frontend/core.rs` | The numbered row is the one removed |
+| `remove_followup_numbers_follow_ups_only_and_names_the_message` | `src/frontend/core.rs` | The numbered row is the one removed |
 | `edit_queue_joins_before_existing_draft` | `src/frontend/core.rs` | Order, blank lines, single undo step |
 | `vim_editor_sees_escape_before_interrupt` | `tests/ui_hooks.rs` | Editor handling prevents the cancel |
 
@@ -160,7 +160,7 @@ The existing test at `src/frontend/core.rs:4576` expects one press to quit and E
 
 | Question | Recommendation |
 | --- | --- |
-| Should failure pause follow-ups? Decision 0075 only covers cancellation. | Yes. Running queued work after a failure is surprising. Record it as an amendment. |
+| Should failure pause follow-ups? Decision 0075 only covers cancellation. | Yes, and implemented. Running queued work after a failure is surprising. Record it as an amendment. |
 | Should Enter on an empty composer resume a paused queue? | Yes, because the hint is on screen. `/resume-followups` remains. |
 | Should Esc return queued text to the composer, as Pi does? | No. Keep it paused and visible; Alt+Up is one key away. |
 | Decision 0051 says Mote provides no fallback binding, yet Ctrl+C works without a plugin host. | Keep Ctrl+C. Esc ships as an ordinary replaceable action. |

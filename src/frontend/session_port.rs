@@ -141,9 +141,12 @@ pub trait SessionPort: Send + Sync {
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>>;
     /// Resume queued follow-ups after a pause.
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>>;
-    /// Remove the queued follow-up at `index` (0-based, in the order
-    /// the terminal displays pending input); returns the text removed.
-    fn remove_followup(&self, index: usize) -> Pending<'_, ResultOf<String>>;
+    /// Remove the queued follow-up at `index` (0-based among follow-ups
+    /// only: the number shown on screen minus one; steering is not
+    /// counted). `text` is the text the user saw at that number; if the
+    /// queue no longer holds it, nothing is removed. Returns the text
+    /// removed.
+    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>>;
     /// The session identity pages must be scoped to, if known without
     /// attaching first.
     fn session_id(&self) -> Option<SessionId> {

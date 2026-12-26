@@ -1926,7 +1926,14 @@ mod tests {
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.turn, Some(turn_id));
         assert_eq!(snapshot.phase, Phase::Preparing);
-        assert_eq!(snapshot.pending_input, vec!["steer now".to_string()]);
+        assert_eq!(
+            snapshot.pending_input,
+            vec![crate::contracts::PendingInput {
+                kind: crate::contracts::PendingKind::Steering,
+                text: "steer now".to_string(),
+                held: false,
+            }]
+        );
         let held_history = session
             .view(1)
             .read(1, 1)

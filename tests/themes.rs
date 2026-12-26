@@ -1499,6 +1499,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
 
     let mut core = TerminalCore::new(40, 10);
     core.on_attached(Snapshot {
+        ended_undelivered: None,
         session: Some("theme-session".to_string()),
         turn: Some(7),
         phase: Phase::Running,
@@ -1506,7 +1507,11 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         attempt: 1,
         through: 0,
         confirmed_through: 0,
-        pending_input: vec!["queued".to_string()],
+        pending_input: vec![mote::contracts::PendingInput {
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "queued".to_string(),
+            held: false,
+        }],
         partial_reply: "partial".to_string(),
         provisional_tool: None,
         calls: Vec::new(),
@@ -1589,6 +1594,7 @@ impl SessionPort for ScriptPort {
     fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
         let through = self.records.len() as Pos;
         let snapshot = Snapshot {
+            ended_undelivered: None,
             session: Some("themes".to_string()),
             turn: None,
             phase: Phase::Idle,
@@ -1704,7 +1710,11 @@ impl SessionPort for ScriptPort {
         Box::pin(async move { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
+    fn remove_followup(
+        &self,
+        _index: usize,
+        _text: String,
+    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
         Box::pin(async move { Ok(String::new()) })
     }
 }

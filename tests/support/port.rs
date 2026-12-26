@@ -72,6 +72,7 @@ impl ScriptPort {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            ended_undelivered: None,
             session: Some(self.session.clone()),
             turn: None,
             phase: Phase::Idle,
@@ -189,7 +190,11 @@ impl SessionPort for ScriptPort {
         Box::pin(async move { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> mote::contracts::Pending<'_, ResultOf<String>> {
+    fn remove_followup(
+        &self,
+        _index: usize,
+        _text: String,
+    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
         Box::pin(async move { Ok(String::new()) })
     }
 }

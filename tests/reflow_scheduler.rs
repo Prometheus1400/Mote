@@ -111,6 +111,7 @@ impl SessionPort for FakePort {
             let records = state.records.lock().unwrap().clone();
             let through = records.last().map(|record| record.pos).unwrap_or(0);
             let snapshot = Snapshot {
+                ended_undelivered: None,
                 session: Some(session),
                 turn: None,
                 phase: Phase::Idle,
@@ -231,7 +232,7 @@ impl SessionPort for FakePort {
         Box::pin(async { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize) -> Pending<'_, ResultOf<String>> {
+    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         Box::pin(async { Ok(String::new()) })
     }
 
