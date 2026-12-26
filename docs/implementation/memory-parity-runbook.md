@@ -174,6 +174,6 @@ Copied position tags appeared in replies. Checking that against the installed `b
 | 95% pressure | Shorten large tool results, then texts; no model call | The same, also when a request does not fit | Matched; recent messages are shortened only when nothing else fits |
 | Provider overflow | Detects it and has recovery paths | [One smaller retry](../decisions/0092-overflow-retry.md) | Adapted |
 | Tool names | `compress`, `decompress`, `search_context`, `acp_status`, `acp_cache` | `memory_compress`, `memory_recall`, `memory_search`, `memory_status`, `memory_cache` | Renamed, no aliases |
-| Terminal reminder echoes | Yes | Status only | Open |
+| Terminal reminder echoes | Yes | [Saved notices](../decisions/0089-minimal-native-look-and-notices.md) when a reminder is sent, reminders pause or messages are shortened | Adapted: only on a change |
 
 Upstream features that are off by default (external summaries, absorb, retire/restore/rewrite, saved rules) and its proxy and subagents are out of scope.

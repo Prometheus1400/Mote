@@ -310,6 +310,44 @@ local function setup(mote, opts, blocks, runtime)
 		end
 		return set
 	end
+	-- Tell the user what memory just did to the request. Saved with the session,
+	-- never sent to the model. At most one per preparation, the most important.
+	local function announce(ctx, shortened, saved, decision)
+		local text, level
+		local reason = decision.reason
+		if ctx.overflow and shortened > 0 then
+			text = string.format("The provider said the context was too long. Shortened %s (about %s tokens) for one retry. History keeps the full text.",
+				shortened == 1 and "1 large message" or shortened .. " large messages", projection.size_label(saved))
+			level = "warning"
+		elseif shortened > 0 then
+			text = string.format("Context is nearly full. Shortened %s in the request (about %s tokens). History keeps the full text.",
+				shortened == 1 and "1 large message" or shortened .. " large messages", projection.size_label(saved))
+			level = "warning"
+		elseif decision.action == "send" then
+			local first, last, tokens = nil, nil, 0
+			for _, span in ipairs(decision.targets or {}) do
+				first = first and math.min(first, span.first) or span.first
+				last = last and math.max(last, span.last) or span.last
+				tokens = tokens + (span.tokens or 0)
+			end
+			text = first
+					and string.format("Asked the model to fold older messages (%d-%d, about %s tokens).", first, last, projection.size_label(tokens))
+				or "Asked the model to fold older messages."
+			level = "info"
+		elseif (reason == "ignored" or reason == "breaker") and state.paused ~= reason then
+			text = reason == "ignored" and "Fold reminders are paused: the model ignored the last ones. See /memory."
+				or "Fold reminders are paused: folding keeps failing. See /memory."
+			level = "warning"
+		end
+		if decision.action == "send" then
+			state.paused = nil
+		elseif reason == "ignored" or reason == "breaker" then
+			state.paused = reason
+		end
+		if text then
+			mote.ui.notify(text, { level = level, persist = true })
+		end
+	end
 	local function clip_list(set)
 		local list = {}
 		for pos in pairs(set) do
@@ -467,6 +505,7 @@ local function setup(mote, opts, blocks, runtime)
 		-- for a summary. The meter keeps the size from before, so a fold is
 		-- still suggested.
 		local estimate = meter.estimate
+		local shortened_count, shortened_tokens = 0, 0
 		if ctx.overflow or cost > remaining or meter.used * 100 >= meter.window * PRESSURE_PERCENT then
 			local before = cost
 			local excess = math.max(cost - remaining, meter.used - math.floor(meter.window * PRESSURE_PERCENT / 100) + 1)
@@ -479,6 +518,8 @@ local function setup(mote, opts, blocks, runtime)
 					+ projection.shorten(mote, blocks, view, clips, cost - saved - remaining, active and { [active] = true })
 			end
 			if saved > 0 then
+				shortened_count = #clip_list(clips) - #(clip_list(clip_set(view)) or {})
+				shortened_tokens = saved
 				output, refs, cost = projection.build(mote, blocks, view, ctx.guidance, clips)
 				estimate = estimate - (before - cost)
 				state.clipped = clip_list(clips)
@@ -530,6 +571,7 @@ local function setup(mote, opts, blocks, runtime)
 				state.pending_delivery = { step = next_step, through = ctx.through }
 			end
 			route = current_route
+			announce(ctx, shortened_count, shortened_tokens, final_decision)
 			persist(ctx, current_route, final_decision)
 			next_step = next_step + 1
 		end

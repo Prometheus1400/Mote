@@ -645,6 +645,15 @@ async fn manual_compact_uses_the_scripted_offline_model() {
 }
 
 /// Small-window client over the JSONL store, so tests can read what was saved.
+/// Notices posted since the last call, as `level persist text`.
+fn notices(hl: &PersistentHeadless) -> Vec<String> {
+    let host = hl.ui_host().unwrap();
+    let list = host.take_notices();
+    list.into_iter()
+        .map(|n| format!("{} {} {}", n.level, n.persist, n.text))
+        .collect()
+}
+
 fn small_window(fx: &Fixture, script: &Arc<Script>, init: PathBuf) -> Arc<PersistentHeadless> {
     Arc::new(PersistentHeadless::new(PersistentConfig {
         init: Some(init),
@@ -688,7 +697,14 @@ async fn oversized_evidence_is_shortened_without_a_model_call_and_stays_shortene
     hl.create("emergency").await.unwrap();
     hl.turn("earlier".into()).await.unwrap();
     hl.turn("Read the evidence file".into()).await.unwrap();
+    let posted = notices(&hl);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0].starts_with("warning true Context is nearly full. Shortened 1 large message"),
+        "{posted:?}"
+    );
     hl.turn("Continue".into()).await.unwrap();
+    assert_eq!(notices(&hl), Vec::<String>::new(), "said once");
     let requests = script.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 4, "shortening makes no extra model call");
     let shown = tool_outcomes(&requests[2])[0];
@@ -704,9 +720,9 @@ async fn oversized_evidence_is_shortened_without_a_model_call_and_stays_shortene
         tool_outcomes(&requests[3])[0],
         "later requests repeat the same shortened bytes"
     );
+    hl.shutdown().await;
     let stored = std::fs::read_to_string(fx.store.join("emergency.jsonl")).unwrap();
     assert!(stored.contains(evidence.trim_end()), "history keeps it all");
-    hl.shutdown().await;
 }
 
 #[tokio::test]
@@ -734,6 +750,12 @@ async fn provider_overflow_retries_once_with_a_smaller_request() {
     assert_eq!(requests.len(), 3);
     assert_eq!(tool_outcomes(&requests[1])[0], evidence);
     assert!(tool_outcomes(&requests[2])[0].contains("[truncated for context space"));
+    let posted = notices(&hl);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(
+        posted[0].starts_with("warning true The provider said the context was too long."),
+        "{posted:?}"
+    );
     hl.shutdown().await;
 
     // A conversation with nothing to shorten keeps the provider's error.
@@ -748,6 +770,7 @@ async fn provider_overflow_retries_once_with_a_smaller_request() {
         "{result:?}"
     );
     assert_eq!(script.requests.lock().unwrap().len(), 1);
+    assert_eq!(notices(&hl), Vec::<String>::new());
     hl.shutdown().await;
 }
 
@@ -793,8 +816,6 @@ async fn copied_tags_never_reach_the_display_or_history() {
             "{text:?}"
         );
     }
-    let stored = std::fs::read_to_string(fx.store.join("echo.jsonl")).unwrap();
-    assert!(stored.contains("No worries.") && !stored.contains("<mem "));
     let second = request_text(&script.requests.lock().unwrap()[1]);
     assert_eq!(
         second
@@ -805,6 +826,8 @@ async fn copied_tags_never_reach_the_display_or_history() {
     );
     assert!(hl.diagnostics().is_empty(), "{:?}", hl.diagnostics());
     hl.shutdown().await;
+    let stored = std::fs::read_to_string(fx.store.join("echo.jsonl")).unwrap();
+    assert!(stored.contains("No worries.") && !stored.contains("<mem "));
 }
 
 #[tokio::test]

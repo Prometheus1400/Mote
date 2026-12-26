@@ -270,4 +270,5 @@ function M.shorten(mote, blocks, view, clips, needed, keep)
 	return saved
 end
 
+M.size_label = size_label
 return M

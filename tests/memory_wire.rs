@@ -89,7 +89,9 @@ impl ManagerFixture {
                 records[pos]=control_fixture.policy_record
             end
             control_fixture.token_cost=1
-            local mote={json={},tokens={},history={},model={}}
+            local mote={json={},tokens={},history={},model={},ui={}}
+            notices_fixture={}
+            mote.ui.notify=function(text,opts) notices_fixture[#notices_fixture+1]=opts.level..': '..text end
             mote.json.array=function() return {} end
             mote.tokens.estimate_message=function(message)
                 local cost=control_fixture.token_cost
@@ -695,4 +697,47 @@ fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     assert_eq!(shared.messages[1].role, genai::chat::ChatRole::Assistant);
     assert_eq!(shared.messages[1].content.texts(), vec![summary]);
     assert_eq!(shared.messages[2].role, genai::chat::ChatRole::User);
+}
+
+#[test]
+fn notices_say_what_changed_once_and_saved_ones_never_reach_the_model() {
+    let notices = |fixture: &ManagerFixture| -> Vec<String> {
+        fixture
+            .lua
+            .load("local out=notices_fixture; notices_fixture={}; return out")
+            .eval()
+            .unwrap()
+    };
+    let sent = ManagerFixture::new(10);
+    let _: Table = sent.select.call(sent.context(10, 200)).unwrap();
+    assert_eq!(
+        notices(&sent),
+        ["info: Asked the model to fold older messages (1-2, about 26.0K tokens)."]
+    );
+
+    let muted = ManagerFixture::with_muted(10, true);
+    // Past the two steps the policy waits for a fresh usage report.
+    muted.append("control_fixture.policy_record.entry.payload.state.estimates=2");
+    let _: Table = muted.select.call(muted.context(11, 200)).unwrap();
+    assert_eq!(
+        notices(&muted),
+        ["warning: Fold reminders are paused: the model ignored the last ones. See /memory."]
+    );
+    // A saved notice lands in history before the next step.
+    muted.append(
+        "local r=control_fixture.records; r[#r+1]={pos=#r+1,entry={kind='extension',owner='mote.notice',
+         entry_kind='notice',payload={text='Fold reminders are paused',level='warning'}}}
+         control_fixture.edges[#r]=true",
+    );
+    let through: usize = muted
+        .lua
+        .load("return #control_fixture.records")
+        .eval()
+        .unwrap();
+    let items: Table = muted.select.call(muted.context(through, 200)).unwrap();
+    assert_eq!(notices(&muted), Vec::<String>::new(), "said once");
+    assert!(
+        !format!("{:?}", muted.messages(items)).contains("Fold reminders"),
+        "notices stay out of the request"
+    );
 }

@@ -1,12 +1,12 @@
 # Phase 10 · Match Billion Context’s working-memory behavior
 
-**Default behavior matched except reminder echoes · Offline verified · 2026-12-26** · [Phase 10 baseline and remaining checks](reversible-memory.md) · [Source trace](../research/references/context-reuse.md#what-triggers-a-reminder-in-pi) · [Orchestration rules](../implementation-plan.md#how-the-orchestrator-runs-a-batch)
+**Default behavior matched or adapted · Offline verified · 2026-12-26** · [Phase 10 baseline and remaining checks](reversible-memory.md) · [Source trace](../research/references/context-reuse.md#what-triggers-a-reminder-in-pi) · [Orchestration rules](../implementation-plan.md#how-the-orchestrator-runs-a-batch)
 
 The [verification record](memory-parity-runbook.md#completion-record) lists matched behavior, adaptations and remaining gaps. The [dispatch runbook](memory-parity-runbook.md) retains bounded assignments and gates; the [Lua contracts and algorithms](memory-parity-contracts.md) and [offline acceptance vectors](memory-parity-cases.md) define the implementation.
 
 The opt-in manager gives the model stable references to finished work, recommends useful folds, and preserves exact evidence for later recall. Its policy also decides when to leave the conversation alone. Long-session performance remains a separate validation target.
 
-Match the behavior of `billion-context@0.1.219` by default. For each row below, record an offline fixture and either **matched**, **adapted** with a reason, or **open**. A similar tool name or a passing storage test does not close a row. Keep `bundled.memory` opt-in. Do not port a proxy, add a second agent loop or change the default manager. **Scope:** the first pass used existing public host APIs. The [follow-up](memory-parity-runbook.md#follow-up--2026-12-26) added [reply filters](../decisions/0091-reply-filters-and-prefixes.md) and [overflow retry](../decisions/0092-overflow-retry.md); automatic terminal nudge echoes remain open.
+Match the behavior of `billion-context@0.1.219` by default. For each row below, record an offline fixture and either **matched**, **adapted** with a reason, or **open**. A similar tool name or a passing storage test does not close a row. Keep `bundled.memory` opt-in. Do not port a proxy, add a second agent loop or change the default manager. **Scope:** the first pass used existing public host APIs. The [follow-up](memory-parity-runbook.md#follow-up--2026-12-26) added [reply filters](../decisions/0091-reply-filters-and-prefixes.md) and [overflow retry](../decisions/0092-overflow-retry.md). Reminders reach the terminal as [notices](../decisions/0089-minimal-native-look-and-notices.md).
 
 ## Parity scope
 

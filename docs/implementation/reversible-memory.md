@@ -4,7 +4,7 @@
 
 `bundled.memory` is an opt-in Lua 5.4 context manager. It compresses completed history ranges into reversible summaries, searches retained/folded history, and recalls evidence. Original session records remain intact. The default context manager is unchanged unless this plugin is selected.
 
-**Behavioral parity is implemented within the accepted scope:** [work orders and checks](memory-parity.md), [contracts](memory-parity-contracts.md), and [verification record](memory-parity-runbook.md#completion-record). Automatic terminal nudge echoes remain open.
+**Behavioral parity is implemented within the accepted scope:** [work orders and checks](memory-parity.md), [contracts](memory-parity-contracts.md), and [verification record](memory-parity-runbook.md#completion-record).
 
 The initial acceptance scenario is a scripted investigation in positions 2–80 followed by unrelated active work. The plugin folds only the finished investigation, keeps the active request and recent work verbatim, and later finds an exact `refresh_token` string omitted from the summary. After restart, recall returns the original evidence as a tool result without rewriting the earlier request prefix. A fork before the fold sees original records; a fork after it sees the summary and can recall within its inherited history.
 
@@ -46,6 +46,8 @@ The [projection](../../bundled/memory/projection.lua) puts a tag such as `<mem t
 
 The pure [policy](../../bundled/memory/policy.lua) arbitrates growth, pressure, tier selection, estimate holds, ignored nudges and compression failures. The [manager](../../bundled/memory/manager.lua) adds a fitting reminder as a request-only trailing user item after completed tool groups. Standing guidance remains stable. Bookkeeping counts a fitting preparation, not confirmed provider receipt; transport retries reuse the prepared request. A quiet preparation omits the reminder.
 
+The manager posts a saved [notice](../decisions/0089-minimal-native-look-and-notices.md) when it sends a reminder, pauses reminders or shortens messages: at most one per request, and only when something changed. Successful folds already show as tool calls. Notices never reach the model. A `mote.register_ui_notice` hook can restyle or hide them by owner.
+
 At 95% of the window, when a request does not fit, or after a [provider overflow](../decisions/0092-overflow-retry.md), the manager shortens old messages of 1,000 tokens or more: the largest tool results first, then the largest texts. Each keeps 2,000 bytes at both ends. No model is called, history keeps the full text, and the choice is saved so later requests repeat the same bytes. The last three messages and the active request are spared; if the request still cannot fit, recent messages other than the active request are shortened too. `/compact` remains a model-written summary and includes earlier memory summaries.
 
 Inspection reads the last-preparation trace separately from fresh current candidates. Cache reports label partial evidence and do not treat unexplained misses as proof of TTL expiry.
@@ -57,10 +59,10 @@ Offline coverage currently includes:
 - `memory_invariants` (15 tests) and `memory_status` (6): protected closed groups, default limits, tier candidates and revisions, malformed/failed checkpoints, copy-only refs, bounded paging and inspection.
 - `memory_policy` (5), `memory_ledger` (9), and `memory_guidance` (2): deterministic policy vectors, cache formulas and static guidance.
 - `memory_echo` (3): copied, broken and look-alike tags under every two-cut split.
-- `memory_host` (1) and `memory_wire` (7): host limits/clock/JSON roundtrip, request-only reminders, unchanged protocol groups and system prefix, retry identity, omitted nonfitting reminders, recovery without a model call, post-fold usage, route provenance and metadata-less completed rounds. Wire checks cover OpenAI, OpenCode Go and the shared Anthropic adapter.
+- `memory_host` (1) and `memory_wire` (8): host limits/clock/JSON roundtrip, request-only reminders, unchanged protocol groups and system prefix, retry identity, omitted nonfitting reminders, recovery without a model call, post-fold usage, route provenance and metadata-less completed rounds. Wire checks cover OpenAI, OpenCode Go and the shared Anthropic adapter.
 - `reversible_memory` (9): opt-in registration, `/compact` after earlier folds, exact fold/search/recall/reload/fork behavior, restored accounting and failure-counter replay with both stores, shortened evidence, overflow retry and hidden tags.
 - `release_contracts` (8): fixture transports and embedded sources.
 
 The [probe](../../experiments/06-session-resume/memory.md) separately verifies resume, context projection, tool outcomes, and SQLite checkpoint-key indexing. Its search is an early hit in the first archived record, not a full-history or absent-query search. There is no full-text/content index. The measured 10/100/1,000 MiB results do not establish cold-cache performance, prompt-readiness latency, or the phase target for indexed search.
 
-Remaining targets: test more interrupted-save and reload failure cases; measure full scans/absent queries and cold-cache behavior before proposing a content index; record prompt readiness separately from first-request preparation; measure checkpoint growth and warm/cold costs; and extend the interactive probe to hierarchical revisions and `/memory` output. Automatic terminal reminder echoes remain open. No live side-by-side run against upstream exists. Offline fixtures do not establish live provider compatibility or cache performance.
+Remaining targets: test more interrupted-save and reload failure cases; measure full scans/absent queries and cold-cache behavior before proposing a content index; record prompt readiness separately from first-request preparation; measure checkpoint growth and warm/cold costs; and extend the interactive probe to hierarchical revisions and `/memory` output. No live side-by-side run against upstream exists. Offline fixtures do not establish live provider compatibility or cache performance.
