@@ -96,6 +96,9 @@ The [brief](../brief.md) preserves the existing project direction; the [architec
 | [0090. Swap a plugin's look at runtime and give plugins a small settings store](0090-runtime-looks-and-plugin-settings.md) | Accepted; adds `mote.ui.set_look` and `mote.settings` |
 | [0091. Let extensions label model input and filter reply text](0091-reply-filters-and-prefixes.md) | Accepted |
 | [0092. Retry a provider overflow once with a smaller request](0092-overflow-retry.md) | Accepted |
+| [0094. Bound the native file, shell and Code Mode tools](0094-native-tool-limits.md) | Proposed |
+| [0095. Contain MCP server failures](0095-mcp-failures.md) | Proposed |
+| [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Proposed |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 
