@@ -317,6 +317,12 @@ return function(mote, opts)
 			candidates[#candidates + 1] = request
 			root = new_root
 		end
+		local fold_metrics = {}
+		local function block_depth(block)
+			local child_depth = 0
+			for _, child in ipairs(block.children or {}) do child_depth = math.max(child_depth, block_depth(child)) end
+			return child_depth + 1
+		end
 		for i, candidate in ipairs(candidates) do
 			if active and candidate.first <= active and active <= candidate.last then return nil, "range contains the active user request" end
 			for pos in pairs(protected) do if pos >= candidate.first and pos <= candidate.last then return nil, "range touches protected recent work" end end
@@ -329,6 +335,9 @@ return function(mote, opts)
 			if not found then return nil, "stale range has no retained evidence" end
 			local replacement_cost = summary_cost(candidate)
 			if source_cost <= replacement_cost then return nil, "summary does not produce net token savings" end
+			fold_metrics[#fold_metrics + 1] = { first = candidate.first, last = candidate.last,
+				tier = block_depth(candidate), source = source_cost, summary = replacement_cost,
+				saved = source_cost - replacement_cost }
 			local placed = false
 			for index, block in ipairs(root) do
 				if candidate.first <= block.first then table.insert(root, index, clone(candidate)); placed = true; break end
@@ -357,7 +366,7 @@ return function(mote, opts)
 			end
 			receipt[#receipt + 1] = clone(locate(root))
 		end
-		return { blocks = receipt }
+		return { blocks = receipt, folds = fold_metrics }
 	end
 	local function status()
 		local v, err = view()
@@ -408,6 +417,119 @@ return function(mote, opts)
 			protected_tokens = protected_tokens, foldable_tokens = foldable_tokens,
 			estimated_savings = savings, provider_usage = usage }
 	end
+	local function candidates(v)
+		v = v or view()
+		if not v then return { spans = {}, protected = {}, pending = { 0, 0, 0 }, counts = { 0, 0, 0 } } end
+		local active, protected_set = active_and_recent(v.records)
+		-- Match compress's closed-call-group boundary rule: any protected member
+		-- protects the complete group, and unknown edges protect the remaining run.
+		local groups, group, group_protected = {}, {}, {}
+		for _, record in ipairs(v.records) do
+			group[#group + 1] = record
+			if v.edges[record.pos] == true then groups[#groups + 1], group = group, {} end
+		end
+		if #group > 0 then groups[#groups + 1] = group end
+		for _, members in ipairs(groups) do
+			local intersects = false
+			for _, record in ipairs(members) do if protected_set[record.pos] then intersects = true; break end end
+			if intersects then
+				for _, record in ipairs(members) do
+					if not protected_set[record.pos] then group_protected[record.pos] = true end
+					protected_set[record.pos] = true
+				end
+			end
+		end
+		local protected = {}
+		for pos in pairs(protected_set) do
+			local record
+			for _, item in ipairs(v.records) do if item.pos == pos then record = item; break end end
+			protected[#protected + 1] = { first = pos, last = pos,
+				tokens = record and token_cost(record) or 0,
+				reason = pos == active and "active" or group_protected[pos] and "group" or "recent" }
+		end
+		table.sort(protected, function(a, b) return a.first < b.first end)
+		local spans, pending, counts = {}, { 0, 0, 0 }, { 0, 0, 0 }
+		local function blocked(first, last)
+			for pos in pairs(protected_set) do if pos >= first and pos <= last then return true end end
+		end
+		local function add(tier, first, last, tokens, chars, ids, count)
+			spans[#spans + 1] = { first = first, last = last, tier = tier, tokens = tokens,
+				chars = chars or 0, ids = ids or {} }
+			pending[tier] = pending[tier] + tokens
+			if tier > 1 then counts[tier] = counts[tier] + (count or 0) end
+		end
+		-- T1 recommendations use closed contiguous original-record runs. Existing manual
+		-- compress calls are validated independently and retain their smaller-range behavior.
+		local run
+		local function flush()
+			if not run then return end
+			if run.chars >= 5000 and run.tokens >= 200 and v.edges[run.last] == true
+				and v.edges[run.first - 1] == true then add(1, run.first, run.last, run.tokens, run.chars) end
+			run = nil
+		end
+		for _, record in ipairs(v.records) do
+			local entry = record.entry or {}
+			local text = entry.text or entry.reply and entry.reply.text or entry.outcome and entry.outcome.content
+			local tokens = token_cost(record)
+			if protected_set[record.pos] or entry.kind == "extension" then
+				flush()
+			else
+				if run and record.pos ~= run.last + 1 then flush() end
+				if not run then run = { first = record.pos, last = record.pos, tokens = 0, chars = 0 } end
+				run.last, run.tokens = record.pos, run.tokens + tokens
+				if type(text) == "string" then run.chars = run.chars + (utf8 and utf8.len(text) or #text) end
+			end
+		end
+		flush()
+		local function depth(block)
+			local max = 0
+			for _, child in ipairs(block.children or {}) do max = math.max(max, depth(child)) end
+			return max + 1
+		end
+		local active_blocks = {}
+		-- Only top-level blocks are projected. Children are retained archive, not
+		-- active source candidates; depth is used solely to choose the next tier.
+		for _, block in ipairs(v.blocks or {}) do
+			local d = depth(block)
+			if d == 1 or d == 2 then active_blocks[#active_blocks + 1] = { block = block, depth = d } end
+		end
+		table.sort(active_blocks, function(a, b) return a.block.first < b.block.first end)
+		local function metadata_only_gap(first, last)
+			local by_pos = {}
+			for _, record in ipairs(v.records) do by_pos[record.pos] = record end
+			for pos = first + 1, last - 1 do
+				local record = by_pos[pos]
+				if not record or not record.entry or record.entry.kind ~= "extension" then return false end
+			end
+			return true
+		end
+		local function groups(target_depth, tier)
+			local group = {}
+			local function finish()
+				if #group >= 2 then
+					local first, last, tokens, ids = group[1].block.first, group[#group].block.last, 0, {}
+					for _, item in ipairs(group) do
+						local b = item.block; local msg = summary_message(b)
+						tokens = tokens + summary_cost(b); ids[#ids + 1] = b.id
+					end
+					if not blocked(first, last) and boundary_ok(v.records, first, last, v.blocks, v.edges) then
+						add(tier, first, last, tokens, 0, ids, #group)
+					end
+				end
+				group = {}
+			end
+			for _, item in ipairs(active_blocks) do
+				local b = item.block
+				if item.depth ~= target_depth or (#group > 0
+					and not metadata_only_gap(group[#group].block.last, b.first)) then finish() end
+				if item.depth == target_depth and not blocked(b.first, b.last) then group[#group + 1] = item else finish() end
+			end
+			finish()
+		end
+		groups(1, 2); groups(2, 3)
+		table.sort(spans, function(a, b) if a.first == b.first then return a.tier < b.tier end return a.first < b.first end)
+		return { spans = spans, protected = protected, pending = pending, counts = counts }
+	end
 	return { compress = compress, status = status, load = load, view = view,
-		set_budget = set_budget, summary_message = summary_message }
+		set_budget = set_budget, summary_message = summary_message, candidates = candidates }
 end

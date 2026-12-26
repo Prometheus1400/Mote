@@ -1,6 +1,6 @@
 # Mote implementation plan
 
-**2026-12-24 · Phases 1–9 complete · Phase 10 implemented, coverage pending · Live provider compatibility unverified**
+**2026-12-25 · Phases 1–9 complete · Phase 10 in progress: core and memory policy implemented, extended validation open · Live provider compatibility unverified**
 
 **Lua 5.4 migration:** [runtime work order](implementation/lua-runtime.md) is complete: standard module loading, LuaLS types and native SQLite store acceptance checks passed.
 
@@ -21,9 +21,13 @@
 | 7 · [Provider management](implementation/provider-management.md) | Persistent connections, model picker, OpenCode Go and nonblocking startup | `provider_management` |
 | 8 · [Terminal appearance](implementation/terminal-appearance.md) | Styled rendering, bundled Lua 5.4 preset, themes and terminal interaction | `terminal_appearance` |
 | 9 · [Terminal reflow](implementation/terminal-reflow.md) | Rebuild retained scrollback on resize, reload and theme confirmation | `terminal_reflow` |
-| 10 · [Reversible working memory](implementation/reversible-memory.md) | Opt-in Lua manager for selective summaries, search and recall | Coverage pending; see [offline probe](../experiments/06-session-resume/memory.md) |
+| 10 · [Reversible working memory](implementation/reversible-memory.md) and [behavioral parity work orders](implementation/memory-parity.md) | Opt-in Lua manager for selective summaries, search, recall and model-guided compression | `reversible_memory`, `memory_invariants`, `memory_wire`; [combined checks](implementation/memory-parity.md#exit-and-rollback) |
 
 Phases 1–9 contain 47 worker assignments. Each row links to the proposed files, interfaces and failure tests. Once a target exists, run `cargo test --locked --test <target>` from the repository root. Keep the first README scenario passing as each phase lands.
+
+## Proposed follow-up: first-class effort
+
+[Reasoning effort research](research/reasoning-effort.md) and the [delivery plan](implementation/reasoning-effort.md) cover model-aware Shift+Tab cycling, session persistence, public controls and provider continuation. Research is complete; all work orders are unstarted and require contract review. This proposal does not change Phase 10's status or delivery priority.
 
 ## Who does what
 
@@ -101,7 +105,9 @@ The [composer and extension views](design/frontend.md) support Lua 5.4 editors, 
 
 ### 10. Recall evidence from a summarized investigation
 
-**Implemented; coverage in progress.** The opt-in `bundled.memory` plugin supports compression, search, recall, status, and `/memory` inspection. Offline checks cover protected boundaries, nested tiers, malformed/interrupted checkpoint writes, paging and oversize recall; provider-wire checks preserve summary placement for OpenAI, OpenCode Go, and Anthropic. Integration checks cover opt-in selection, manual compact, SQLite/JSONL fold and reload, and pre-/post-fold forks. The scripted emergency-summary failure acceptance regression passes, preserving older evidence and surfacing the budget fault. The [offline probe](../experiments/06-session-resume/memory.md) measures early-hit search, not a full-index benchmark; no full-text/content index exists. See [coverage and remaining targets](implementation/reversible-memory.md#coverage-and-remaining-work).
+**In progress.** The opt-in `bundled.memory` plugin supports compression, search, recall, status, and `/memory` inspection. Offline checks cover protected boundaries, nested tiers, malformed/interrupted checkpoint writes, paging and oversize recall; provider-wire checks preserve summary placement for OpenAI, OpenCode Go, and Anthropic. Integration checks cover opt-in selection, manual compact, SQLite/JSONL fold and reload, and pre-/post-fold forks. The scripted emergency-summary failure acceptance regression passes, preserving older evidence and surfacing the budget fault. The [offline probe](../experiments/06-session-resume/memory.md) measures early-hit search, not a full-index benchmark; no full-text/content index exists. See [coverage and remaining targets](implementation/reversible-memory.md#coverage-and-remaining-work).
+
+**Behavioral parity:** stable numeric references, selective guidance, tier/growth/pressure policy, request-only reminders and bounded cache/status reports are implemented. The [verification record](implementation/memory-parity-runbook.md#completion-record) separates deterministic and both-store acceptance from adaptations. Automatic terminal echoes and typed provider-overflow forwarding remain open, along with the separate performance and interactive targets above.
 
 ## How the orchestrator runs a batch
 

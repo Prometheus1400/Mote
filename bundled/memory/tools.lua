@@ -1,11 +1,62 @@
 local search = require("bundled.memory.search")
 local presentation = require("bundled.memory.presentation")
+local projection = require("bundled.memory.projection")
 local M = {}
 
-function M.setup(mote, opts, blocks)
-	opts = opts or {}
+function M.setup(mote, opts, blocks, runtime)
+	opts, runtime = opts or {}, runtime or {}
 	local function status()
-		return blocks.status({})
+		local value, err = blocks.status()
+		if not value then return nil, err end
+		local view, view_err = blocks.view()
+		if not view then return nil, view_err end
+		value.records = view.records or {}
+		value.blocks = value.blocks or view.blocks or {}
+		local _, refs = projection.build(mote, blocks, view, nil)
+		value.refs = refs
+		if blocks.candidates then value.candidates = blocks.candidates(view) end
+		return value
+	end
+
+	local function current_snapshot(current_session_id)
+		local snapshot = runtime.snapshot
+		if type(snapshot) ~= "table" then return nil end
+		local bound = mote.history.bound()
+		local snapshot_bound = snapshot.through or snapshot.bound or snapshot.facts and snapshot.facts.through
+		local snapshot_session = snapshot.session_id or snapshot.facts and snapshot.facts.session_id
+		local session_id = current_session_id or runtime.session_id
+		if type(session_id) ~= "string" or snapshot_session ~= session_id or type(snapshot_bound) ~= "number"
+			or snapshot_bound > bound then return nil end
+		return snapshot
+	end
+
+	local function rejection_message(err)
+		local out = { "Compression failed: " .. tostring(err) }
+		local ok, view = pcall(blocks.view)
+		local candidates
+		if ok and type(view) == "table" and type(blocks.candidates) == "function" then
+			local candidates_ok, current = pcall(blocks.candidates, view)
+			if candidates_ok and type(current) == "table" then candidates = current end
+		end
+		local spans = candidates and candidates.spans or {}
+		if #spans == 0 then
+			out[#out + 1] = "Current alternatives: none; inspect with acp_status."
+		else
+			local count = math.min(3, #spans)
+			for index = 1, count do
+				local span = spans[index]
+				out[#out + 1] = string.format("Current alternative T%s %s–%s tokens≈%s", tostring(span.tier), tostring(span.first), tostring(span.last), tostring(span.tokens))
+			end
+			if #spans > count then out[#out + 1] = string.format("INCOMPLETE: %d more alternatives; inspect with acp_status.", #spans - count) end
+		end
+		return table.concat(out, "\n")
+	end
+
+	local function cache(detail, first, limit)
+		if type(runtime.report) ~= "function" then return "Cache report unavailable" end
+		local ok, report = pcall(runtime.report, detail)
+		if not ok then return "Cache report unavailable: " .. tostring(report) end
+		return presentation.cache(report, detail, first, limit)
 	end
 
 	local function find_block(id, roots)
@@ -130,33 +181,10 @@ function M.setup(mote, opts, blocks)
 		return table.concat(out, "\n")
 	end
 
-	local function inspect()
+	local function inspect(args, session_id)
 		local s, err = status()
 		if not s then return "Memory status unavailable: " .. tostring(err) end
-		local out = { presentation.blocks(mote, s.blocks or {}) }
-		out[#out + 1] = string.format(
-			"Budget: available=%s tokens; protected=%s; foldable=%s; estimated savings=%s",
-			tostring(s.available_tokens or "unknown"), tostring(s.protected_tokens or "unknown"),
-			tostring(s.foldable_tokens or "unknown"), tostring(s.estimated_savings or "unknown"))
-		out[#out + 1] = "Eligible ranges:"
-		local eligible = s.eligible or {}
-		for index = 1, math.min(#eligible, 80) do
-			local range = eligible[index]
-			out[#out + 1] = string.format("%s–%s", tostring(range.first), tostring(range.last))
-		end
-		if #eligible == 0 then
-			out[#out + 1] = "(none)"
-		elseif #eligible > 80 then
-			out[#out + 1] = string.format("INCOMPLETE: showing 80 of %d eligible ranges.", #eligible)
-		end
-		local usage = s.provider_usage
-		if usage then
-			out[#out + 1] = string.format("Provider usage: input_tokens=%s; cached_tokens=%s",
-				tostring(usage.input_tokens or "unknown"), tostring(usage.cached_tokens or "unknown"))
-		else
-			out[#out + 1] = "Provider usage: unavailable"
-		end
-		return table.concat(out, "\n")
+		return presentation.status(current_snapshot(session_id), s, args or {})
 	end
 
 	local function object(properties, required)
@@ -177,7 +205,8 @@ function M.setup(mote, opts, blocks)
 		execute = function(call)
 			local ok, result, err = pcall(blocks.compress, call.args or {})
 			if not ok then return "Compression failed: " .. tostring(result) end
-			if not result then return "Compression failed: " .. tostring(err or "rejected") end
+			if not result then return rejection_message(err or "rejected") end
+			if type(runtime.record_fold) == "function" then pcall(runtime.record_fold, call, result) end
 			return presentation.receipt(mote, result)
 		end,
 	})
@@ -203,17 +232,38 @@ function M.setup(mote, opts, blocks)
 	})
 	mote.register_tool({
 		name = "acp_status",
-		description = "Inspect blocks, eligible ranges, and estimated memory budget.",
-		schema = object({}, mote.json.array()),
-		execute = function() return inspect() end,
+		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
+		schema = object({ scope = { type = "string", enum = { "uncompressed", "compressed" } },
+			view = { type = "string", enum = { "ranges", "messages" } },
+			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),
+		execute = function(call)
+			local context = call.context or call.ctx
+			local session_id = call.session_id
+			if session_id == nil and type(context) == "table" then session_id = context.session_id end
+			return inspect(call.args or {}, session_id)
+		end,
+	})
+	mote.register_tool({
+		name = "acp_cache",
+		description = "Inspect the bounded cache and fold economics report.",
+		schema = object({ detail = { type = "string", enum = { "summary", "full" } },
+			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),
+		execute = function(call)
+			local args = call.args or {}
+			local detail = args.detail == "full" and "full" or "summary"
+			return cache(detail, args.first, args.limit)
+		end,
 	})
 	mote.register_command("memory", function(ctx)
-		local id, first, last, offset = (ctx.args or ""):match("^recall%s+(%S+)%s*(%d*)%s*(%d*)%s*(%d*)")
-		if id then
-			return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) })
-		end
-		return inspect()
-	end, { description = "Inspect reversible memory; /memory recall <id> [first] [last] [offset]." })
+		local command = ctx.args or ""
+		local detail, first, limit = command:match("^cache%s*(%S*)%s*(%d*)%s*(%d*)")
+		if command:match("^cache") then return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit)) end
+		local id, first, last, offset = command:match("^recall%s+(%S+)%s*(%d*)%s*(%d*)%s*(%d*)")
+		if id then return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) }) end
+		local scope, view, page, limit = command:match("^status%s*(%S*)%s*(%S*)%s*(%d*)%s*(%d*)")
+		if scope and scope ~= "" then return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, ctx.session_id) end
+		return inspect({}, ctx.session_id)
+	end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
 	return true
 end
 

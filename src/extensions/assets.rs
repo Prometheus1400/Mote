@@ -158,6 +158,21 @@ pub const BUNDLED_PRESET_MODULES: &[BundledAsset] = &[
         relative_path: "memory/guidance.lua",
         embedded: include_str!("../../bundled/memory/guidance.lua"),
     },
+    BundledAsset {
+        owner: "bundled.memory.projection",
+        relative_path: "memory/projection.lua",
+        embedded: include_str!("../../bundled/memory/projection.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.policy",
+        relative_path: "memory/policy.lua",
+        embedded: include_str!("../../bundled/memory/policy.lua"),
+    },
+    BundledAsset {
+        owner: "bundled.memory.ledger",
+        relative_path: "memory/ledger.lua",
+        embedded: include_str!("../../bundled/memory/ledger.lua"),
+    },
 ];
 
 /// Every bundled asset. Context first, then the store, then UI defaults whose

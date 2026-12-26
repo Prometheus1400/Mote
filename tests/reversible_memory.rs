@@ -56,12 +56,9 @@ impl Model for Script {
         if *self.fail_at.lock().unwrap() == Some(attempt) {
             return Box::pin(async { Err(ModelError::new(mote::contracts::Stop::Failed)) });
         }
-        let reply = self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected model attempt");
+        let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
+            panic!("unexpected model attempt {attempt}: {}", request_text(&req))
+        });
         Box::pin(async move { Ok(reply) })
     }
 }
@@ -163,6 +160,35 @@ impl Fixture {
 fn request_text(req: &Request) -> String {
     format!("{:?}", req.input)
 }
+fn durable_policy_failures(store: &std::path::Path, backend: &str) -> Vec<u64> {
+    let records: Vec<String> = if backend == "jsonl" {
+        std::fs::read_to_string(store.join("s1.jsonl"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        let db = rusqlite::Connection::open(store.join("sessions.sqlite3")).unwrap();
+        let mut statement = db
+            .prepare("SELECT encoded FROM records WHERE session_id='s1' ORDER BY pos")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    records
+        .into_iter()
+        .filter_map(|encoded| serde_json::from_str::<Value>(&encoded).ok())
+        .filter(|record| {
+            record["entry"]["owner"] == "bundled.memory"
+                && record["entry"]["entry_kind"] == "policy"
+        })
+        .filter_map(|record| record["entry"]["payload"]["state"]["failures"].as_u64())
+        .collect()
+}
+
 fn tool_outcomes(req: &Request) -> Vec<&str> {
     req.input
         .iter()
@@ -184,12 +210,54 @@ async fn selected_memory_tools_are_opt_in() {
         hl.create("s1").await.unwrap();
         hl.turn("inspect".into()).await.unwrap();
         let reqs = script.requests.lock().unwrap();
-        for name in ["compress", "decompress", "search_context", "acp_status"] {
+        for name in [
+            "compress",
+            "decompress",
+            "search_context",
+            "acp_status",
+            "acp_cache",
+        ] {
             assert_eq!(
                 reqs[0].tools.iter().any(|t| t.name == name),
                 expected,
                 "{name} registration selected={selected}; diagnostics={:?}",
                 hl.diagnostics()
+            );
+        }
+        if selected {
+            let status_schema: Value = serde_json::from_str(
+                &reqs[0]
+                    .tools
+                    .iter()
+                    .find(|t| t.name == "acp_status")
+                    .unwrap()
+                    .schema,
+            )
+            .unwrap();
+            for field in ["scope", "view", "first", "limit"] {
+                assert!(
+                    status_schema["properties"].get(field).is_some(),
+                    "acp_status schema missing {field}"
+                );
+            }
+            let cache_schema: Value = serde_json::from_str(
+                &reqs[0]
+                    .tools
+                    .iter()
+                    .find(|t| t.name == "acp_cache")
+                    .unwrap()
+                    .schema,
+            )
+            .unwrap();
+            for field in ["detail", "first", "limit"] {
+                assert!(
+                    cache_schema["properties"].get(field).is_some(),
+                    "acp_cache schema missing {field}"
+                );
+            }
+            assert!(
+                hl.command_definition("memory").is_some(),
+                "memory command registered with cache support"
             );
         }
         assert_eq!(script.remaining(), 0);
@@ -219,7 +287,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             reply("investigation complete", vec![]),
         ];
         replies.push(reply("child before fold", vec![]));
-        replies.extend(memory_call("compress", json!({"ranges":[{"first":2,"last":3,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
+        replies.extend(memory_call("compress", json!({"ranges":[{"first":3,"last":4,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
         replies.push(reply("child after fold", vec![]));
         replies.extend(memory_call(
             "search_context",
@@ -229,7 +297,22 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             "decompress",
             json!({"block_id":"b1","page_size":1,"offset":1}),
         ));
-        replies.extend(memory_call("acp_status", json!({})));
+        replies.push(reply(
+            "",
+            vec![
+                call("memory-status", "acp_status", json!({})),
+                call("memory-cache", "acp_cache", json!({"detail":"full"})),
+            ],
+        ));
+        replies.push(reply("continued after inspection", vec![]));
+        replies.push(reply(
+            "",
+            vec![call(
+                "restored-cache",
+                "acp_cache",
+                json!({"detail":"full"}),
+            )],
+        ));
         replies.push(reply("resumed", vec![]));
         let script = Script::new(replies);
         let hl = fx.headless(&script, fx.init(true, backend));
@@ -258,19 +341,41 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             ),
             "/memory command executes"
         );
+        let before_inspection = hl.confirmed_through();
+        assert!(
+            matches!(
+                hl.invoke_command("memory", vec!["cache".into(), "full".into()])
+                    .await
+                    .unwrap(),
+                mote::contracts::InvokeOutcome::Handled
+            ),
+            "/memory cache full executes"
+        );
+        assert_eq!(
+            hl.confirmed_through(),
+            before_inspection,
+            "status/cache commands do not write history or policy evidence"
+        );
         let child_after = hl.fork(hl.confirmed_through(), None).await.unwrap();
         hl.turn("Check the post-fold fork".into()).await.unwrap();
         let after = script.requests.lock().unwrap()[5].clone();
         assert!(
             request_text(&after).contains("Refresh flow rejected")
                 && !request_text(&after).contains("Detailed trace"),
-            "post-fold fork sees summary only"
+            "post-fold fork sees summary only: {}",
+            request_text(&after)
         );
         assert_ne!(child_before.id, child_after.id);
         hl.resume("s1").await.unwrap();
         hl.turn("Search old evidence".into()).await.unwrap();
         hl.turn("Recall b1".into()).await.unwrap();
+        let before_inspection = script.requests.lock().unwrap().len();
         hl.turn("Inspect memory".into()).await.unwrap();
+        assert_eq!(
+            script.requests.lock().unwrap().len() - before_inspection,
+            2,
+            "status/cache inspection must not invoke direct summaries or extra model requests"
+        );
         hl.shutdown().await;
         let restarted = fx.headless(&script, fx.init(true, backend));
         restarted.resume("s1").await.unwrap();
@@ -290,7 +395,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         assert!(
             tool_outcomes(&requests[7])
                 .last()
-                .is_some_and(|s| s.contains("position 3")
+                .is_some_and(|s| s.contains("position 4")
                     && s.contains("b1")
                     && s.contains("refresh_token")),
             "search has location and excerpt: {:?}",
@@ -305,16 +410,61 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         );
         assert!(
             tool_outcomes(&requests[11])
-                .last()
-                .is_some_and(|s| s.contains("estimated savings") && s.contains("protected")),
+                .iter()
+                .any(|s| s.contains("estimated_savings") && s.contains("protected")),
             "inspection reports estimates: {:?}",
             tool_outcomes(&requests[11])
         );
+        assert!(
+            tool_outcomes(&requests[11])
+                .iter()
+                .any(|s| s.contains("Cache report:")),
+            "cache report: {:?}",
+            tool_outcomes(&requests[11])
+        );
+        let inspected = tool_outcomes(&requests[11]);
+        let cache = inspected
+            .iter()
+            .find(|s| s.contains("Cache report:"))
+            .unwrap();
+        assert!(
+            cache.contains("source=") && cache.contains("summary=") && cache.contains("saved="),
+            "fold accounting: {cache}"
+        );
+        assert!(
+            cache.contains("prefix=unknown"),
+            "missing prefix remains explicit: {cache}"
+        );
+        let saved = cache
+            .split("saved=")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        assert!(
+            saved >= 500,
+            "accepted fold must retain ≥500 net saved units: {cache}"
+        );
         assert_eq!(requests[12].input.iter().filter(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::Assistant(a)) if a.text.contains("Refresh flow rejected"))).count(), 1, "restart projects one summary");
         assert!(!requests[12].input.iter().any(|m| matches!(m, mote::contracts::Message::Conversation(mote::contracts::Entry::Tool(o)) if o.id == "read-evidence")), "restart does not project original tool entry; recall result remains separate");
+        let restored_cache = tool_outcomes(&requests[13]).join("\n");
+        assert!(
+            restored_cache.contains("source=")
+                && restored_cache.contains("summary=")
+                && restored_cache.contains("saved="),
+            "fold accounting survives manager reload: {restored_cache}"
+        );
+        assert!(
+            restored_cache.contains("prefix=unknown"),
+            "reload does not invent a prefix: {restored_cache}"
+        );
         if backend == "jsonl" {
             let text = std::fs::read_to_string(fx.store.join("s1.jsonl")).unwrap();
             assert!(text.contains("bundled.memory") && text.contains("checkpoint"));
+            assert!(
+                text.contains(r#""entry_kind":"policy""#) && text.contains("fold_evidence"),
+                "policy and measured fold evidence persist for bounded replay"
+            );
             assert!(text.contains("refresh_token"));
         } else {
             assert!(
@@ -326,6 +476,96 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         }
         assert_eq!(script.remaining(), 0);
         restarted.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn three_rejected_folds_count_once_then_successful_savings_reset_failures() {
+    for backend in ["jsonl", "sqlite"] {
+        let fx = Fixture::new();
+        let evidence = format!(
+            "Large evidence for a successful later fold. {}",
+            "source detail. ".repeat(250)
+        );
+        std::fs::write(fx.work.join("evidence.txt"), &evidence).unwrap();
+        let invalid = |id| {
+            call(
+                id,
+                "compress",
+                json!({"ranges":[{"first":99,"last":100,"topic":"stale","summary":"not applicable"}]}),
+            )
+        };
+        let script = Script::new(vec![
+            reply(
+                "",
+                vec![call(
+                    "read-evidence",
+                    "read",
+                    json!({"path":"evidence.txt"}),
+                )],
+            ),
+            reply("evidence read", vec![]),
+            reply(
+                "",
+                vec![
+                    invalid("bad-fold-1"),
+                    invalid("bad-fold-2"),
+                    invalid("bad-fold-3"),
+                ],
+            ),
+            reply("three rejected folds", vec![]),
+            reply("quiet step", vec![]),
+            reply(
+                "",
+                vec![call(
+                    "good-fold",
+                    "compress",
+                    json!({"ranges":[{"first":3,"last":4,"topic":"evidence","summary":"Large evidence was read and retained as a concise verified finding."}]}),
+                )],
+            ),
+            reply("fold accepted", vec![]),
+        ]);
+        let hl = fx.headless(&script, fx.init(true, backend));
+        hl.create("s1").await.unwrap();
+        hl.turn("Read evidence".into()).await.unwrap();
+        hl.turn("Try three stale folds".into()).await.unwrap();
+        let failures = durable_policy_failures(&fx.store, backend);
+        assert_eq!(
+            failures.last(),
+            Some(&3),
+            "three rejected calls in one response count separately ({backend}): {failures:?}"
+        );
+        hl.turn("Quiet follow-up".into()).await.unwrap();
+        let failures = durable_policy_failures(&fx.store, backend);
+        assert_eq!(
+            failures.last(),
+            Some(&3),
+            "quiet replay must not recount prior rejected outcomes ({backend}): {failures:?}"
+        );
+        hl.turn("Fold the completed evidence".into()).await.unwrap();
+        let failures = durable_policy_failures(&fx.store, backend);
+        assert_eq!(
+            failures.last(),
+            Some(&0),
+            "accepted fold saving >=500 resets failures ({backend}): {failures:?}"
+        );
+        let requests = script.requests.lock().unwrap();
+        let failed = tool_outcomes(&requests[3]);
+        assert_eq!(
+            failed
+                .iter()
+                .filter(|outcome| outcome.starts_with("Compression failed:"))
+                .count(),
+            3
+        );
+        assert!(
+            tool_outcomes(&requests[6])
+                .iter()
+                .any(|outcome| outcome.contains("Compressed blocks:"))
+        );
+        assert_eq!(script.remaining(), 0);
+        drop(requests);
+        hl.shutdown().await;
     }
 }
 

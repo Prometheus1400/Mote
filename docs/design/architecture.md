@@ -1,6 +1,6 @@
 # Mote architecture
 
-Status: Draft component proposal · Updated: 2026-12-23
+Status: Draft component proposal · Updated: 2026-12-25
 
 Mote runs [one active session per process](../decisions/0072-session-extension-lifetime.md). The session runtime owns the conversation. The agent loop runs one step at a time. Rust coordinates execution and Lua 5.4 extensions supply replaceable behavior. The [brief](../brief.md) explains why these boundaries matter for Mote.
 
@@ -102,6 +102,8 @@ Compaction changes model context independently of session history. Session ident
 
 The [context and store draft](context-and-session-store.md) proposes a reader fixed to one session and an accepted position. The session combines saved and pending entries within that boundary. In the [edit example](context-and-session-store.md#follow-one-edit), the manager fetches two new entries while the final save is pending. The [bundled Lua 5.4 manager](../decisions/0044-bundled-compaction.md) summarizes older conversation near the context limit or on [`/compact`](context-and-session-store.md#bundled-compaction-policy). It keeps recent messages verbatim and [appends summaries](../decisions/0043-bundled-context-summaries.md) without deleting the originals. The selected manager runs directly. A replacement can use external state or skip summarization entirely. The opt-in [phase 10 `bundled.memory` manager](../implementation/reversible-memory.md) summarizes eligible ranges and exposes search and recall without changing the agent loop. Its [offline probe](../../experiments/06-session-resume/memory.md) measures early-hit search, not a full indexed search; no full-text/content index is implemented. Invariant, three-adapter wire, SQLite/JSONL fold/reload/fork, and scripted emergency-summary failure checks pass. Broader performance evidence remains open.
 
+The [Phase 10 implementation](../implementation/memory-parity.md) keeps reference rendering, reminder cadence and fold selection in the Lua manager. A prompt contributor supplies stable guidance. A changing reminder is temporary user input at the selected request's tail, separate from system instructions and saved history. Bounded ordinary extension records preserve policy and fold evidence for resume and fork. Rust enforces the final budget even when the manager suppresses reminders. Automatic terminal echoes and typed provider-overflow forwarding remain open.
+
 [Decision 0077](../decisions/0077-context-input.md) lets the manager return an ordered mix of references and new messages. Rust resolves references through the same bounded history reader. The model adapter translates the result for the chosen provider. In the [mixed example](context-and-session-store.md#what-the-manager-returns), Lua 5.4 supplies a summary and reuses the original edit without rebuilding its call or result.
 
 ## Resuming and forking a conversation
@@ -195,6 +197,12 @@ The session accepts [`/reload` only while idle](../decisions/0015-idle-only-relo
 [Decision 0017](../decisions/0017-cooperative-luau-callbacks.md) lets the host run other eligible callbacks while one waits for Rust. In the [nested call example](../research/rust-luau-boundary.md#why-a-waiting-tool-must-give-way), a reviewer pauses while a Lua 5.4 reader from the same plugin runs. The reviewer resumes with the outcome and can see any changes the reader made to shared plugin state. The next direct model call still waits for the review to finish.
 
 Native primitives may provide filesystem, process, network, and terminal operations to extensions. Native modules must match the Lua 5.4 ABI; loading them grants trusted in-process access under the process's permissions and failure domain, not a sandbox. The capability model and resource lifecycle need later design; the existence of a Lua 5.4 VM alone establishes no OS isolation guarantee.
+
+## Proposed: first-class reasoning effort
+
+The [effort investigation](../research/reasoning-effort.md) and [Pi source trace](../research/references/pi-effort.md) identify a missing session/request contract. Kaleb requires first-class effort and Shift+Tab cycling. The proposed design makes Rust own typed selection, capability resolution, confirmed persistence and frozen per-step settings; a bundled Lua action and replaceable live status expose them through public APIs. Provider support includes reasoning continuation, not only a request parameter.
+
+The [delivery plan](../implementation/reasoning-effort.md) is unstarted. Defaults, normalization, model-switch precedence, active-turn timing and Lua mutation authority remain proposed, not accepted decisions. Effort updates at a request boundary would not relax idle-only conversation-model switching.
 
 ## Retrying a model request
 

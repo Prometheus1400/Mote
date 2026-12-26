@@ -3,6 +3,7 @@
 use mlua::{Lua, Table};
 
 const BLOCKS: &str = include_str!("../bundled/memory/blocks.lua");
+const PROJECTION: &str = include_str!("../bundled/memory/projection.lua");
 const TOOLS: &str = include_str!("../bundled/memory/tools.lua");
 const PRESENTATION: &str = include_str!("../bundled/memory/presentation.lua");
 const SEARCH: &str = include_str!("../bundled/memory/search.lua");
@@ -153,6 +154,206 @@ fn fixture() -> (Lua, Table, Table, Table) {
 }
 
 #[test]
+fn b01_projection_keeps_numeric_positions_and_does_not_mutate_sources() {
+    let (lua, mote, blocks, _history) = fixture();
+    let projection: Table = lua.load(PROJECTION).eval().unwrap();
+    let build: mlua::Function = projection.get("build").unwrap();
+    let view: Table = lua.load("return {records={{pos=41,entry={kind='extension',owner='x'}},{pos=42,entry={kind='user',text='hello'}},{pos=59,entry={kind='tool',outcome={id='t',content='result'}}}},blocks={{id='b3',first=42,last=58,topic='x',summary='summary',children={}}},edges={}} ").eval().unwrap();
+    let records: Table = view.get("records").unwrap();
+    let before: String = lua
+        .load("return tostring(...) ")
+        .call(records.clone())
+        .unwrap();
+    let (items, refs, _cost): (Table, Table, i64) = build
+        .call((mote.clone(), blocks.clone(), view, ""))
+        .unwrap();
+    assert_eq!(items.raw_len(), 3);
+    assert_eq!(refs.get::<Table>(1).unwrap().get::<i64>("pos").unwrap(), 58);
+    assert_eq!(
+        refs.get::<Table>(1).unwrap().get::<i64>("first").unwrap(),
+        42
+    );
+    assert_eq!(
+        refs.get::<Table>(1).unwrap().get::<i64>("depth").unwrap(),
+        1
+    );
+    let block_message: Table = items.get::<Table>(1).unwrap().get("message").unwrap();
+    assert!(
+        block_message
+            .get::<Table>("entry")
+            .unwrap()
+            .get::<Table>("reply")
+            .unwrap()
+            .get::<String>("text")
+            .unwrap()
+            .contains("first=42 last=58 depth=1")
+    );
+    assert_eq!(refs.get::<Table>(2).unwrap().get::<i64>("pos").unwrap(), 42);
+    assert_eq!(refs.get::<Table>(3).unwrap().get::<i64>("pos").unwrap(), 59);
+    assert!(!refs.get::<Table>(3).unwrap().get::<bool>("tagged").unwrap());
+    assert_eq!(
+        before,
+        lua.load("return tostring(...)")
+            .call::<String>(records)
+            .unwrap()
+    );
+    let feedback_view: Table = lua.load("return {records={{pos=9,entry={kind='extension',entry_kind='workflow.feedback',payload={feedback='keep this'}}}},blocks={},edges={}} ").eval().unwrap();
+    let (feedback_items, feedback_refs, _): (Table, Table, i64) =
+        build.call((mote, blocks, feedback_view, "")).unwrap();
+    assert_eq!(
+        feedback_items
+            .get::<Table>(1)
+            .unwrap()
+            .get::<Table>("message")
+            .unwrap()
+            .get::<String>("text")
+            .unwrap(),
+        "Workflow feedback: keep this"
+    );
+    assert_eq!(
+        feedback_refs
+            .get::<Table>(1)
+            .unwrap()
+            .get::<i64>("pos")
+            .unwrap(),
+        9
+    );
+}
+
+#[test]
+fn b02_candidates_keep_small_manual_fold_path_and_recommendation_thresholds() {
+    let (lua, _mote, blocks, _history) = fixture();
+    // An active-user range remains rejected by compress; recommendations never claim it.
+    let candidates: mlua::Function = blocks.get("candidates").unwrap();
+    let view: Table = lua.load("local r={}; for i=1,3 do r[i]={pos=i,entry={kind='tool',outcome={content=string.rep('x',2500)}}} end; return {records=r,blocks={},edges={[0]=true,[1]=true,[2]=true,[3]=true}}").eval().unwrap();
+    let result: Table = candidates.call(view).unwrap();
+    let spans: Table = result.get("spans").unwrap();
+    assert_eq!(spans.raw_len(), 1);
+    let span: Table = spans.get(1).unwrap();
+    assert_eq!(span.get::<i64>("tier").unwrap(), 1);
+    assert_eq!(span.get::<i64>("chars").unwrap(), 7500);
+    assert_eq!(span.get::<i64>("tokens").unwrap(), 300);
+}
+
+#[test]
+fn b03_tier_candidates_only_join_adjacent_whole_blocks() {
+    let (lua, _mote, blocks, _history) = fixture();
+    let candidates: mlua::Function = blocks.get("candidates").unwrap();
+    let view: Table = lua.load("return {records={},edges={[0]=true,[4]=true},blocks={{id='a',first=1,last=2,topic='a',summary='A',children={}},{id='b',first=3,last=4,topic='b',summary='B',children={}},{id='c',first=6,last=7,topic='c',summary='C',children={}}}} ").eval().unwrap();
+    let result: Table = candidates.call(view).unwrap();
+    let spans: Table = result.get("spans").unwrap();
+    assert_eq!(spans.raw_len(), 1);
+    let span: Table = spans.get(1).unwrap();
+    assert_eq!(span.get::<i64>("tier").unwrap(), 2);
+    assert_eq!(span.get::<i64>("first").unwrap(), 1);
+    assert_eq!(span.get::<i64>("last").unwrap(), 4);
+    assert_eq!(
+        result
+            .get::<Table>("counts")
+            .unwrap()
+            .get::<i64>(2)
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn b02_closed_tool_group_protection_matches_compress_validation() {
+    let (lua, _mote, blocks, history) = fixture();
+    let candidates: mlua::Function = blocks.get("candidates").unwrap();
+    let view: Table = lua.load("return {records={{pos=1,entry={kind='assistant',reply={text=string.rep('x',2500),calls={{id='c'}}}}},{pos=2,entry={kind='user',text=string.rep('y',2500)}}},blocks={},edges={[0]=true,[2]=true}} ").eval().unwrap();
+    let result: Table = candidates.call(view.clone()).unwrap();
+    assert_eq!(result.get::<Table>("spans").unwrap().raw_len(), 0);
+    let protected: Table = result.get("protected").unwrap();
+    assert!(
+        protected
+            .pairs::<i64, Table>()
+            .any(|row| row.unwrap().1.get::<String>("reason").unwrap() == "group")
+    );
+    history
+        .set(
+            "boundaries",
+            lua.create_function(|lua, records: Table| {
+                let out = lua.create_table()?;
+                for i in 1..=records.raw_len() {
+                    out.set(i, i >= 2)?;
+                }
+                Ok(out)
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let compress: mlua::Function = blocks.get("compress").unwrap();
+    let args: Table = lua
+        .load("return {ranges={{first=1,last=1,topic='partial',summary='small manual fold'}}}")
+        .eval()
+        .unwrap();
+    let (value, error): (mlua::Value, String) = compress.call(args).unwrap();
+    assert!(matches!(value, mlua::Value::Nil));
+    assert!(error.contains("boundary"), "{error}");
+}
+
+#[test]
+fn b03_t2_bridges_metadata_only_gap_and_compress_accepts_full_span() {
+    let (lua, _mote, blocks, history) = fixture();
+    let checkpoint: Table = lua.load("return {pos=7,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='b1',first=1,last=2,topic='a',summary='A',children={}},{id='b2',first=4,last=5,topic='b',summary='B',children={}}}}}} ").eval().unwrap();
+    history
+        .set(
+            "latest",
+            lua.create_function(move |_, (_owner, _key): (String, String)| Ok(checkpoint.clone()))
+                .unwrap(),
+        )
+        .unwrap();
+    history.set("read", lua.create_function(|lua, (first, last): (usize, usize)| {
+        let out = lua.create_table()?;
+        if first <= 3 && last >= 3 { out.set(1, lua.load("return {pos=3,entry={kind='extension',owner='other',entry_kind='metadata',payload={}}}").eval::<Table>()?)?; }
+        if first <= 6 && last >= 6 { out.set(out.raw_len() + 1, lua.load("return {pos=6,entry={kind='assistant',reply={text='later'}}}").eval::<Table>()?)?; }
+        Ok(out)
+    }).unwrap()).unwrap();
+    let candidates: mlua::Function = blocks.get("candidates").unwrap();
+    let view: Table = blocks
+        .get::<mlua::Function>("view")
+        .unwrap()
+        .call(())
+        .unwrap();
+    let result: Table = candidates.call(view).unwrap();
+    let spans: Table = result.get("spans").unwrap();
+    let t2: Option<Table> = spans
+        .pairs::<i64, Table>()
+        .filter_map(|row| row.ok().map(|(_, span)| span))
+        .find(|span| span.get::<i64>("tier").unwrap() == 2);
+    let span = t2.expect("B03 metadata-only gap must yield T2 candidate");
+    assert_eq!(span.get::<i64>("first").unwrap(), 1);
+    assert_eq!(span.get::<i64>("last").unwrap(), 5);
+    let compress: mlua::Function = blocks.get("compress").unwrap();
+    let args: Table = lua.load("return {ranges={{first=1,last=5,topic='combined',summary='Combined concise summary'}}}").eval().unwrap();
+    let (receipt, error): (mlua::Value, mlua::Value) = compress.call(args).unwrap();
+    assert!(matches!(receipt, mlua::Value::Table(_)), "{error:?}");
+}
+
+#[test]
+fn b03_t3_uses_only_projected_roots_not_archived_children() {
+    let (lua, _mote, blocks, _history) = fixture();
+    let candidates: mlua::Function = blocks.get("candidates").unwrap();
+    let view: Table = lua.load("return {records={},edges={[0]=true,[4]=true},blocks={{id='a',first=1,last=2,topic='a',summary='A',children={{id='archived-a',first=1,last=1,topic='old',summary='old A',children={}}}},{id='b',first=3,last=4,topic='b',summary='B',children={{id='archived-b',first=3,last=3,topic='old',summary='old B',children={}}}}}} ").eval().unwrap();
+    let result: Table = candidates.call(view).unwrap();
+    let spans: Table = result.get("spans").unwrap();
+    assert_eq!(spans.raw_len(), 1);
+    let span: Table = spans.get(1).unwrap();
+    assert_eq!(span.get::<i64>("tier").unwrap(), 3);
+    assert_eq!(span.get::<i64>("first").unwrap(), 1);
+    assert_eq!(span.get::<i64>("last").unwrap(), 4);
+    assert_eq!(
+        result
+            .get::<Table>("counts")
+            .unwrap()
+            .get::<i64>(2)
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn active_and_recent_ranges_are_protected_and_invalid_batch_is_atomic() {
     let (lua, _mote, blocks, _history) = fixture();
     let compress: mlua::Function = blocks.get("compress").unwrap();
@@ -234,6 +435,20 @@ fn multi_result_tool_group_cannot_be_split_and_malformed_checkpoint_is_rejected(
     let (value, error): (mlua::Value, String) = load.call(()).unwrap();
     assert!(matches!(value, mlua::Value::Nil));
     assert!(error.contains("malformed checkpoint block"), "{error}");
+
+    let missing_blocks: Table = lua.load("return {pos=8,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1}}}").eval().unwrap();
+    history
+        .set(
+            "latest",
+            lua.create_function(move |_, (_owner, _key): (String, String)| {
+                Ok(missing_blocks.clone())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let (value, error): (mlua::Value, String) = load.call(()).unwrap();
+    assert!(matches!(value, mlua::Value::Nil));
+    assert!(error.contains("blocks/children must be arrays"), "{error}");
 }
 
 #[test]
@@ -292,6 +507,164 @@ fn successful_fold_persists_nested_tier_and_exact_range_revision() {
             .unwrap(),
         "b1"
     );
+}
+
+#[test]
+fn successful_compression_returns_savings_and_notifies_optional_runtime_only_after_commit() {
+    let (lua, _mote, blocks, _history) = fixture();
+    let direct: mlua::Function = blocks.get("compress").unwrap();
+    let valid: Table = lua
+        .load("return {ranges={{first=2,last=3,topic='trace',summary='Concise trace.'}}}")
+        .eval()
+        .unwrap();
+    let result: Table = direct.call(valid).unwrap();
+    let folds: Table = result.get("folds").unwrap();
+    let fold: Table = folds.get(1).unwrap();
+    assert_eq!(fold.get::<i64>("first").unwrap(), 2);
+    assert_eq!(fold.get::<i64>("last").unwrap(), 3);
+    assert_eq!(fold.get::<i64>("tier").unwrap(), 1);
+    let source: i64 = fold.get("source").unwrap();
+    let summary: i64 = fold.get("summary").unwrap();
+    assert!(source > summary);
+    assert_eq!(fold.get::<i64>("saved").unwrap(), source - summary);
+
+    let (lua, mote, blocks, _history) = fixture();
+    let registry = lua.create_table().unwrap();
+    let registry_handle = registry.clone();
+    mote.set(
+        "register_tool",
+        lua.create_function(move |_, spec: Table| {
+            registry_handle.set(
+                spec.get::<String>("name")?,
+                spec.get::<mlua::Function>("execute")?,
+            )?;
+            Ok(())
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    mote.set(
+        "register_command",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(()))
+            .unwrap(),
+    )
+    .unwrap();
+    let callback_state = lua.create_table().unwrap();
+    callback_state.set("count", 0).unwrap();
+    let state = callback_state.clone();
+    let runtime = lua.create_table().unwrap();
+    runtime
+        .set(
+            "record_fold",
+            lua.create_function(
+                move |_, (_call, _result): (Table, Table)| -> mlua::Result<()> {
+                    let count: i64 = state.get("count")?;
+                    state.set("count", count + 1)?;
+                    Err(mlua::Error::RuntimeError("fixture callback failure".into()))
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let setup: mlua::Function = lua
+        .load(TOOLS)
+        .eval::<Table>()
+        .unwrap()
+        .get("setup")
+        .unwrap();
+    setup
+        .call::<()>((
+            mote.clone(),
+            lua.create_table().unwrap(),
+            blocks.clone(),
+            runtime,
+        ))
+        .unwrap();
+    let execute: mlua::Function = registry.get("compress").unwrap();
+    let bad: Table = lua
+        .load("return {args={ranges={{first=1,last=5,topic='bad',summary='bad'}}}}")
+        .eval()
+        .unwrap();
+    let rejected: String = execute.call(bad).unwrap();
+    assert!(rejected.starts_with("Compression failed:"));
+    assert_eq!(callback_state.get::<i64>("count").unwrap(), 0);
+    let good: Table = lua
+        .load("return {args={ranges={{first=2,last=3,topic='trace',summary='Concise trace.'}}}}")
+        .eval()
+        .unwrap();
+    let receipt: String = execute.call(good).unwrap();
+    assert!(receipt.contains("Compressed blocks:"));
+    assert_eq!(callback_state.get::<i64>("count").unwrap(), 1);
+}
+
+#[test]
+fn rejected_compression_shows_bounded_fresh_alternatives_without_side_effects() {
+    let (lua, mote, blocks, history) = fixture();
+    let view: Table = lua.load("local r={}; for i=1,3 do r[i]={pos=i,entry={kind='tool',outcome={content=string.rep('x',2500)}}} end; return {records=r,blocks={},edges={[0]=true,[3]=true}}").eval().unwrap();
+    blocks
+        .set(
+            "view",
+            lua.create_function(move |_, ()| Ok(view.clone())).unwrap(),
+        )
+        .unwrap();
+    let registry = lua.create_table().unwrap();
+    let target = registry.clone();
+    mote.set(
+        "register_tool",
+        lua.create_function(move |_, spec: Table| {
+            target.set(
+                spec.get::<String>("name")?,
+                spec.get::<mlua::Function>("execute")?,
+            )?;
+            Ok(())
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    mote.set(
+        "register_command",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(()))
+            .unwrap(),
+    )
+    .unwrap();
+    let runtime = lua.create_table().unwrap();
+    runtime
+        .set(
+            "record_fold",
+            lua.create_function(|_, (_call, _result): (Table, Table)| -> mlua::Result<()> {
+                Err(mlua::Error::RuntimeError(
+                    "must not run on rejected compress".into(),
+                ))
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let setup: mlua::Function = lua
+        .load(TOOLS)
+        .eval::<Table>()
+        .unwrap()
+        .get("setup")
+        .unwrap();
+    setup
+        .call::<()>((mote, lua.create_table().unwrap(), blocks, runtime))
+        .unwrap();
+    let compress: mlua::Function = registry.get("compress").unwrap();
+    let call: Table = lua
+        .load("return {args={ranges={{first=99,last=100,topic='stale',summary='stale'}}}}")
+        .eval()
+        .unwrap();
+    let message: String = compress.call(call).unwrap();
+    assert!(
+        message.contains("Compression failed: invalid compression range"),
+        "{message}"
+    );
+    assert!(message.contains("Current alternative T1 1–3"), "{message}");
+    assert!(
+        message.len() < 500,
+        "unbounded rejection response: {} bytes",
+        message.len()
+    );
+    assert!(history.get::<mlua::Value>("record").unwrap().is_nil());
 }
 
 #[test]

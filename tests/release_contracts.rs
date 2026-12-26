@@ -45,7 +45,7 @@ use mote::contracts::{
     CancelToken, Entry, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Observe,
     Outcome, Pending, Preview, Record, RecordData, Reply, Request, Status, Stop, TurnId,
 };
-use mote::extensions::assets::{ASSET_STATUS_VIEW, BundledSources};
+use mote::extensions::assets::{ASSET_STATUS_VIEW, BUNDLED_PRESET_MODULES, BundledSources};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
@@ -928,6 +928,28 @@ async fn unexpected_fixture_request_fails_strictly() {
 // `cfg!(debug_assertions)` of the actual build (disk in debug,
 // embedded in release).
 // ---------------------------------------------------------------------------
+
+#[test]
+fn bundled_memory_modules_are_present_in_embedded_and_selected_sources() {
+    let sources = BundledSources::embedded_only();
+    let modules = sources.specs_for(&["bundled.memory"]);
+    for owner in [
+        "bundled.memory.projection",
+        "bundled.memory.policy",
+        "bundled.memory.ledger",
+    ] {
+        let asset = BUNDLED_PRESET_MODULES
+            .iter()
+            .find(|asset| asset.owner == owner)
+            .unwrap_or_else(|| panic!("embedded asset exists: {owner}"));
+        assert_eq!(sources.source_for(owner).as_deref(), Some(asset.embedded));
+        assert!(
+            modules
+                .iter()
+                .any(|(selected, source)| selected == owner && source == asset.embedded)
+        );
+    }
+}
 
 #[tokio::test]
 async fn bundled_status_disk_edit_vs_embedded_copy() {

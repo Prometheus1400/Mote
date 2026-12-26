@@ -789,6 +789,9 @@ mod tests {
                 "bundled.memory.search",
                 "bundled.memory.presentation",
                 "bundled.memory.guidance",
+                "bundled.memory.projection",
+                "bundled.memory.policy",
+                "bundled.memory.ledger",
             ]
         );
         let by_owner = |owner: &str| {
