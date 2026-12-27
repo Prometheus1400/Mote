@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::context_usage::{ContextUse, UsageTotals};
 use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
     ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, ChildCallRecord,
@@ -177,6 +178,9 @@ pub struct Session {
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
     active: Arc<AtomicBool>,
+    context_use: Arc<Mutex<ContextUse>>,
+    /// Last position copied from the session this one was forked from, or 0.
+    inherited: Pos,
     command_handler: Arc<Mutex<Option<Arc<dyn CommandHandler>>>>,
 }
 
@@ -207,8 +211,9 @@ pub fn start_backend(
 ) -> Session {
     let session_id: SessionId = id.into();
     let confirmed = opened.descriptor.confirmed;
+    let inherited = opened.descriptor.lineage.forked_through.unwrap_or(0);
     let store: Arc<dyn Store> = Arc::new(BackendWriter::new(Arc::clone(&backend)));
-    start_inner(
+    let mut session = start_inner(
         store,
         observe,
         AcceptedHistory::new(confirmed + 1),
@@ -216,7 +221,9 @@ pub fn start_backend(
         true,
         Some(backend),
         Some(session_id),
-    )
+    );
+    session.inherited = inherited;
+    session
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -238,6 +245,7 @@ fn start_inner(
 
     let confirmed = Arc::new(AtomicU64::new(start_confirmed));
     let active = Arc::new(AtomicBool::new(false));
+    let context_use = Arc::default();
     let state = InboxState::new(
         Arc::clone(&history),
         Arc::clone(&confirmed),
@@ -247,6 +255,7 @@ fn start_inner(
         backend.clone(),
         session_id.clone(),
         Arc::clone(&active),
+        Arc::clone(&context_use),
         confirmed_tx,
     );
     let inbox = tokio::spawn(inbox_task(
@@ -272,6 +281,8 @@ fn start_inner(
         backend,
         session_id,
         active,
+        context_use,
+        inherited: 0,
         command_handler: Arc::new(Mutex::new(None)),
     }
 }
@@ -559,6 +570,29 @@ impl Session {
             self.session_id.clone(),
             Pos::MAX,
         )
+    }
+
+    /// How full the context is, as of the newest accepted entry.
+    pub fn context_use(&self) -> ContextUse {
+        self.context_use
+            .lock()
+            .expect("context use lock poisoned")
+            .clone()
+    }
+
+    /// Read [`Self::context_use`] from saved history. Call this on opening,
+    /// before anything can start a turn.
+    pub async fn restore_context_use(&self) -> ResultOf<()> {
+        let found = ContextUse::read(&self.live_view()).await?;
+        *self.context_use.lock().expect("context use lock poisoned") = found;
+        Ok(())
+    }
+
+    /// Token totals of this session's replies, and whether it is a fork, in
+    /// which case they start at the fork: the parent counts the rest.
+    pub async fn usage_totals(&self) -> ResultOf<(UsageTotals, bool)> {
+        let totals = UsageTotals::read(&self.live_view(), self.inherited).await?;
+        Ok((totals, self.inherited > 0))
     }
 
     /// Recovery on (re)open: append and confirm one unresolved outcome
@@ -1147,6 +1181,7 @@ struct InboxState {
     confirmed_through: Pos,
     save_fault: Option<Fault>,
     active_flag: Arc<AtomicBool>,
+    context_use: Arc<Mutex<ContextUse>>,
     confirmed_tx: watch::Sender<Pos>,
     step: u64,
     attempt: u64,
@@ -1204,6 +1239,7 @@ impl InboxState {
         backend: Option<Arc<dyn SessionBackend>>,
         session_id: Option<SessionId>,
         active_flag: Arc<AtomicBool>,
+        context_use: Arc<Mutex<ContextUse>>,
         confirmed_tx: watch::Sender<Pos>,
     ) -> InboxState {
         InboxState {
@@ -1221,6 +1257,7 @@ impl InboxState {
             confirmed_through: start_confirmed,
             save_fault: None,
             active_flag,
+            context_use,
             confirmed_tx,
             step: 0,
             attempt: 0,
@@ -1709,6 +1746,9 @@ impl InboxState {
             return Err(fault);
         }
         self.next_pos += 1;
+        if let Some(context_use) = ContextUse::after(&accepted_record.entry) {
+            *self.context_use.lock().expect("context use lock poisoned") = context_use;
+        }
         (self.observe)(turn, Event::Accepted(pos));
         self.broadcast_reliable(LiveEvent::Accepted {
             turn: live_turn,

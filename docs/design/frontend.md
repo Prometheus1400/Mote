@@ -36,6 +36,33 @@ A session whose directory is gone is listed but cannot be opened. When Mote quit
 
 The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
 
+## Context use
+
+Mote says how full the context is from the token counts providers send with their replies, which history keeps. It never estimates them. The number is what the newest request carried plus its reply, so it is about what the next request starts from, before your next message and any tool results. Reasoning counts although it may not be sent again, so it can run slightly high. [`context_usage.rs`](../../src/context_usage.rs) holds the rules, the session keeps the current value, and resume and fork read it back from history.
+
+| Situation | What Mote knows |
+| --- | --- |
+| No reply yet | Only the window |
+| The newest reply has no count | Unknown |
+| A [summary](context-and-session-store.md) was recorded after the newest reply | Unknown until the next reply |
+| The model was switched | The same count against the new window. `/session` names the model that counted |
+
+The window is the one the [request budget](session-runtime-and-agent-loop.md#a-step) uses, and the automatic compaction of the default context manager follows it. What it stands for depends on the [route](providers.md#context-windows):
+
+| Route | Shown |
+| --- | --- |
+| Built-in connection | A share of Mote's fixed 100,000-token budget, which `/session` says is not the model's own window |
+| Configured endpoint with a `context_window` | A share of that |
+| Configured endpoint without one | The count alone |
+
+It appears in three places:
+
+- `/session`, with the totals of the replies in the session: input, how much of it was cached, and output. A fork counts from the fork. Summaries, failed attempts and requests that plugins make are not in history, so not in the totals.
+- The `context` status field of a footer: `42% context`, in the warning color from 80%, and with `· /compact` in the error color from 90%. A color the look chose for the field stays. Hooks get `context_used`, `context_window` and `context_unknown`.
+- Without a footer, [one notice](../decisions/0107-context-notice.md) when the context passes 80%, after the turn ends. It is not repeated until the number has been under 80% again. Resuming a session that is past it says it once.
+
+Mote shows no prices.
+
 ## Who gets a key press
 
 The first stage that handles a key ends the search ([0052](../decisions/0052-input-precedence.md)):

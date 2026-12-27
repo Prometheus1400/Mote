@@ -17,8 +17,9 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | Errors and retry | [Built](../design/session-runtime-and-agent-loop.md#retrying) |
 | First run | Built: [choosing a model](../design/providers.md#choosing-a-model) |
 | Sessions | Built: [changing session](../design/frontend.md#changing-session) |
+| Context usage | Built: [context use](../design/frontend.md#context-use) |
 | Rewind | Built: [changing session](../design/frontend.md#changing-session) |
-| Prompt history, file mentions, context usage, attachments | Open |
+| Prompt history, file mentions, attachments | Open |
 
 ## Method and sources
 
@@ -63,7 +64,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | 5 | [Prompt history](../plans/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
 | 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
 | 7 | [File mentions](../plans/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
-| 8 | [Context usage](../plans/context-usage.md) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
+| 8 | Context usage (built) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
 | 9 | [Attachments](../plans/attachments.md) | 2 × 2 × 3 = 12 | Images cross the session, store and provider contracts |
 | 10 | [Rewind](../design/frontend.md#changing-session) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
 

@@ -28,8 +28,7 @@ use crate::terminal::frontend::picker::{
 
 /// Cached display metadata for the terminal status footer. The session port
 /// supplies it from session configuration/state; `branch` is read from git
-/// metadata once per directory, never per frame, and usage is `None` when the
-/// session has no authoritative token accounting.
+/// metadata once per directory, never per frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionAppearance {
     pub cwd: Option<String>,
@@ -37,7 +36,12 @@ pub struct SessionAppearance {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub context_window: Option<u64>,
+    /// Tokens of the newest request and its reply, as the provider counted
+    /// them. `None` when there is no current count.
     pub context_used: Option<u64>,
+    /// Why a conversation with replies has no count: `compacted` or
+    /// `uncounted`.
+    pub context_unknown: Option<&'static str>,
     /// Reasoning-effort facts for the footer, derived by the frontend
     /// core from the confirmed session effort state.
     pub effort: EffortDisplay,

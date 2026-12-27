@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod connect;
+mod context;
 mod reflow;
 mod retry;
 mod rewind;
@@ -629,6 +630,7 @@ pub struct TerminalCore {
     awaiting_model: bool,
     /// The double Escape and the notice of a rewind in progress.
     rewind: rewind::RewindState,
+    context_notice: context::ContextNotice,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -753,6 +755,7 @@ impl TerminalCore {
             awaiting_model: false,
             rewind: rewind::RewindState::default(),
             countdown: None,
+            context_notice: Default::default(),
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,

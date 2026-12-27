@@ -6,27 +6,22 @@ These plans close the serious gaps that remain. A small foundation, F1, comes fi
 
 ## Next round
 
-Four plans: errors and retry ([built](../design/session-runtime-and-agent-loop.md#retrying)), [file mentions](file-mentions.md), [context usage](context-usage.md) and [images and large pastes](attachments.md). Checked against `main` at `96ed416` on 2026-12-26. None needs F1, prompt history or the rest of the editing keys.
+Two plans: [file mentions](file-mentions.md) and [images and large pastes](attachments.md). Errors and retry ([retrying](../design/session-runtime-and-agent-loop.md#retrying)) and context usage ([context use](../design/frontend.md#context-use)) are built. Checked against `main` at `96ed416` on 2026-12-26. None needs F1, prompt history or the rest of the editing keys.
 
 | Step | Work | Main files | Needs |
 | --- | --- | --- | --- |
-| 1a | Retry policy, wait loop, `Retry-After` (errors A, B) | `agent_loop.rs`, `contracts.rs`, `session.rs`, `providers/**` | — |
-| 1b | Context usage (A to C) | new `frontend/usage.rs`, `frontend/core.rs`, `frontend/ui.rs` | — |
 | 1c | File index and its Lua functions (mentions A, B) | new `file_index.rs`, `context.rs`, `extensions/host.rs` | — |
 | 2b | Mentions in the composer (C, D) | `frontend/composer.rs`, `frontend/ui.rs`, new `plugins/mentions/` | 1c |
-| 3a | `/retry`, countdown and error report (errors C, D) | `session.rs`, `headless.rs`, `frontend/core.rs`, `frontend/render.rs` | 1a |
 | 3b | Collapsed pastes (attachments A) | new `frontend/composer_elements.rs`, `frontend/composer.rs` | 2b |
-| 4 | Images (attachments B to E) | `contracts.rs`, `session.rs`, `prepare.rs`, `providers/**` | 3a, 3b |
+| 4 | Images (attachments B to E) | `contracts.rs`, `session.rs`, `prepare.rs`, `providers/**` | 3b |
 
-Work in one step can run at the same time in separate worktrees. `frontend/core.rs` has one owner per step: 1b, 3a. In step 3, 3b's submit and restore change in `core.rs` lands after 3a. Each row ships on its own, with its design doc change and the full test run.
+Work in one step can run at the same time in separate worktrees. Each row ships on its own, with its design doc change and the full test run.
 
 **Answers needed from Kaleb**
 
 | Question | Blocks | Recommendation |
 | --- | --- | --- |
-| The native look has no footer or activity row ([0089](../decisions/0089-minimal-native-look-and-notices.md)), so a retry countdown and context use would be invisible by default. May the native look show them? | 1b, 3a | Yes, narrowly: one live row while waiting to retry, and one notice when the context passes 70%. Record it as an amendment to 0089 |
 | Should a user entry hold images itself, rather than a separate extension entry before it? | 4 | Yes. See [images in history](attachments.md#images-in-history) |
-| Five attempts over about 15 seconds? [0037](../decisions/0037-bounded-model-retries.md) allows one retry | 1a | Accepted in [0101](../decisions/0101-retry-with-backoff.md) and built |
 
 ## Order
 
@@ -39,7 +34,6 @@ All open plans. The [next round](#next-round) decides what is built first.
 | 1 | [Composer editing keys](composer-editing-keys.md) (partly done) | — | `frontend/composer.rs` |
 | 2 | [Prompt history](prompt-history.md) | F1, editing keys | new `frontend/history.rs`, `frontend/composer.rs` |
 | 3 | [File mentions](file-mentions.md) | — | new `file_index.rs`, `extensions/host.rs` |
-| 3 | [Context usage](context-usage.md) | — | `frontend/core.rs`, `frontend/ui.rs` |
 | 4 | [Attachments](attachments.md) | — | `contracts.rs`, `prepare.rs`, `providers/**` |
 
 When a plan ships, move what lasts into the [design docs](../README.md) and delete the plan.
@@ -53,7 +47,7 @@ Several plans change the same files. Have one person or agent change a file at a
 | `src/frontend/core.rs` | All except editing keys and file mentions | Put feature logic in new modules and keep the change here small. |
 | `src/frontend/loop.rs` | Prompt history | Same owner as `core.rs` |
 | `src/frontend/composer.rs` | F1, editing keys, prompt history, attachments, file mentions | In that order |
-| `src/frontend/ui.rs` | F1, file mentions, context usage | F1 first; the other two touch separate functions |
+| `src/frontend/ui.rs` | F1, file mentions | F1 first |
 | `src/contracts.rs` | F1, interrupt and queue, attachments | Settle each plan's types first |
 | `types/mote.lua`, `src/extensions/host.rs` | F1, prompt history, file mentions | Append new API sections; avoid reordering |
 

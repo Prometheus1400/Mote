@@ -302,6 +302,11 @@ pub struct Call {
 
 /// Token accounting reported by the serving provider. Every field is
 /// optional: not every provider (or completion) reports every counter.
+///
+/// Adapters give every counter the same meaning: `input_tokens` is the whole
+/// prompt, including what was read from or written to a cache, and
+/// `output_tokens` is the whole reply, including reasoning. `cached_tokens`
+/// (read from a cache) and `reasoning_tokens` are parts of those two.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +319,16 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Tokens the request and its reply took up together. `None` when either
+    /// is missing. No prompt is empty, so an input of 0 means it was not
+    /// reported.
+    pub fn context_tokens(&self) -> Option<u64> {
+        let input = self.input_tokens.filter(|tokens| *tokens > 0)?;
+        input.checked_add(self.output_tokens?)
+    }
 }
 
 /// Provider-tagged provenance of a reply: which provider, model and

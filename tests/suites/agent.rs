@@ -3,6 +3,8 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test agent <file>::`.
 
+#[path = "../context_usage.rs"]
+mod context_usage;
 #[path = "../custom_endpoints.rs"]
 mod custom_endpoints;
 #[path = "../effort_contract.rs"]

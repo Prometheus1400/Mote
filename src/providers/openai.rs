@@ -1892,6 +1892,31 @@ mod tests {
         ));
     }
 
+    /// The Responses API counts a cache hit inside `input_tokens`, so the
+    /// cached part is not added again.
+    #[test]
+    fn input_tokens_include_cached() {
+        let done = json!({"type": "response.completed", "response": {
+            "id": "resp_1", "status": "completed", "model": "gpt-x",
+            "output": [{"type": "message", "id": "msg_1", "role": "assistant",
+                "content": [{"type": "output_text", "text": "hi"}]}],
+            "usage": {
+                "input_tokens": 12_000,
+                "input_tokens_details": {"cached_tokens": 11_000},
+                "output_tokens": 300,
+                "output_tokens_details": {"reasoning_tokens": 200},
+                "total_tokens": 12_300,
+            },
+        }});
+        let stream = format!("event: response.completed\ndata: {done}\n\n");
+        let mut session = make_session(ConnectionKind::ApiKey);
+        let (update, _) = feed(&mut session, stream.as_bytes(), 1024);
+        let usage = completed(update).usage.expect("usage");
+        assert_eq!(usage.input_tokens, Some(12_000));
+        assert_eq!(usage.cached_tokens, Some(11_000));
+        assert_eq!(usage.context_tokens(), Some(12_300));
+    }
+
     #[test]
     fn explicit_completion_only_eof_is_transient_never_success() {
         // Text deltas without response.completed, then EOF.

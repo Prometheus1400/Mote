@@ -821,6 +821,16 @@ where
                 );
             }
         }
+        // Right after a switch the port can be a step ahead of the core.
+        if port
+            .session_id()
+            .is_none_or(|id| core.session_id() == Some(id))
+        {
+            let footer = current_host
+                .as_deref()
+                .is_some_and(|loaded| loaded.ui_component("status").is_some());
+            pending_effects.extend(core.watch_context(bridge.appearance(), footer));
+        }
         drop(current_host);
         // Notices posted by handlers that return no effects of their own.
         pending_effects.splice(0..0, core.take_notice_effects());

@@ -55,6 +55,7 @@ use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
+use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::{
     CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
 };
@@ -167,6 +168,7 @@ pub struct StatusDisplay {
     pub model: Option<String>,
     pub context_window: Option<u64>,
     pub context_used: Option<u64>,
+    pub context_unknown: Option<&'static str>,
     pub active: bool,
     pub phase: String,
     pub elapsed_millis: u64,
@@ -448,26 +450,6 @@ pub enum StatusStyle {
     Legacy(Vec<StyledLine>),
 }
 
-fn compact_count(value: u64) -> String {
-    if value >= 1_000_000 {
-        let tenths = value / 100_000;
-        if tenths % 10 == 0 {
-            format!("{}M", tenths / 10)
-        } else {
-            format!("{}.{}M", tenths / 10, tenths % 10)
-        }
-    } else if value >= 1_000 {
-        let tenths = value / 100;
-        if tenths % 10 == 0 {
-            format!("{}k", tenths / 10)
-        } else {
-            format!("{}.{}k", tenths / 10, tenths % 10)
-        }
-    } else {
-        value.to_string()
-    }
-}
-
 fn format_elapsed(elapsed_millis: u64) -> String {
     let millis = elapsed_millis.max(0);
     if millis < 60_000 {
@@ -478,21 +460,71 @@ fn format_elapsed(elapsed_millis: u64) -> String {
     }
 }
 
+/// Put the context facts in a hook's argument. An absent one is left out, so
+/// that Lua reads it as `nil` rather than as the JSON null value.
+fn add_context(arg: &mut serde_json::Value, appearance: &SessionAppearance) {
+    let facts = [
+        ("context_window", appearance.context_window.map(Into::into)),
+        ("context_used", appearance.context_used.map(Into::into)),
+        (
+            "context_unknown",
+            appearance.context_unknown.map(Into::into),
+        ),
+    ];
+    for (key, value) in facts {
+        if let Some(value) = value {
+            let value: serde_json::Value = value;
+            arg[key] = value;
+        }
+    }
+}
+
+fn context_percent(display: &StatusDisplay) -> Option<u64> {
+    percent(display.context_used?, display.context_window?)
+}
+
+fn context_text(display: &StatusDisplay) -> Option<String> {
+    if let Some(percent) = context_percent(display) {
+        // Colour alone would not say that it is nearly full.
+        let hint = if percent >= NEARLY_FULL_PERCENT {
+            " · /compact"
+        } else {
+            ""
+        };
+        return Some(format!("{percent}% context{hint}"));
+    }
+    match display.context_unknown {
+        Some("compacted") => return Some("context compacted".to_string()),
+        Some(_) => return Some("context unknown".to_string()),
+        None => {}
+    }
+    match (display.context_window, display.context_used) {
+        (_, Some(used)) => Some(format!("{} used", short_count(used))),
+        (Some(window), None) if window > 0 => Some(format!("{} window", short_count(window))),
+        _ => None,
+    }
+}
+
+/// The token of one status item. The context field warns as it fills, unless
+/// the look chose its own colour for it.
+fn status_token<'a>(item: &'a StatusItem, display: &StatusDisplay) -> &'a str {
+    if item.field == StatusField::Context && item.token == item.field.default_token() {
+        match context_percent(display) {
+            Some(percent) if percent >= NEARLY_FULL_PERCENT => return "error",
+            Some(percent) if percent >= FILLING_PERCENT => return "warning",
+            _ => {}
+        }
+    }
+    &item.token
+}
+
 fn status_field_text(field: StatusField, display: &StatusDisplay) -> Option<String> {
     match field {
         StatusField::Cwd => display.cwd.clone().filter(|text| !text.is_empty()),
         StatusField::Branch => display.branch.clone().filter(|text| !text.is_empty()),
         StatusField::Provider => display.provider.clone().filter(|text| !text.is_empty()),
         StatusField::Model => display.model.clone().filter(|text| !text.is_empty()),
-        StatusField::Context => match (display.context_window, display.context_used) {
-            (Some(window), Some(used)) if window > 0 => {
-                let percent = used.saturating_mul(100) / window;
-                Some(format!("{percent}% context"))
-            }
-            (Some(window), _) if window > 0 => Some(format!("{} window", compact_count(window))),
-            (_, Some(used)) => Some(format!("{} used", compact_count(used))),
-            _ => None,
-        },
+        StatusField::Context => context_text(display),
         StatusField::Elapsed if display.active => Some(format_elapsed(display.elapsed_millis)),
         StatusField::Elapsed => None,
         StatusField::Queued if display.queued_count > 0 => {
@@ -519,7 +551,7 @@ fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
         super::styled::sanitize_text(&item.label),
         super::styled::sanitize_text(&value)
     );
-    vec![Span::new(text, Token::new(item.token.clone()))]
+    vec![Span::new(text, Token::new(status_token(item, display)))]
 }
 
 /// Pure Rust footer layout: the `status` hook selects fields/order/tokens, Rust formats
@@ -676,6 +708,7 @@ impl StyleStatusSnapshot {
             model: self.appearance.model.clone(),
             context_window: self.appearance.context_window,
             context_used: self.appearance.context_used,
+            context_unknown: self.appearance.context_unknown,
             active: self.active,
             phase: self.phase.clone(),
             elapsed_millis: self.elapsed_millis,
@@ -1308,7 +1341,7 @@ impl UiBridge {
         if self.ui_startup_key.as_ref() == Some(&key) {
             return None;
         }
-        let arg = json!({
+        let mut arg = json!({
             "surface": "startup",
             "width": width,
             "height": height,
@@ -1318,9 +1351,8 @@ impl UiBridge {
             "branch": self.appearance.branch,
             "provider": self.appearance.provider,
             "model": self.appearance.model,
-            "context_window": self.appearance.context_window,
-            "context_used": self.appearance.context_used,
         });
+        add_context(&mut arg, &self.appearance);
         let owner = component.owner().map(str::to_string);
         let result = loaded
             .invoke_ui_component(&component, vec![arg], None)
@@ -1395,7 +1427,7 @@ impl UiBridge {
             // The callback receives display state only. Prompt/reply text,
             // pending-input contents and time-varying tick state stay out of
             // status callbacks; structured status fields render in Rust.
-            let arg = json!({
+            let mut arg = json!({
                 "surface": "status",
                 "width": snapshot.width,
                 "height": snapshot.height,
@@ -1410,14 +1442,13 @@ impl UiBridge {
                 "branch": snapshot.appearance.branch,
                 "provider": snapshot.appearance.provider,
                 "model": snapshot.appearance.model,
-                "context_window": snapshot.appearance.context_window,
-                "context_used": snapshot.appearance.context_used,
                 "queued_count": snapshot.queued_count,
                 "effort": snapshot.appearance.effort.badge,
                 "effort_requested": snapshot.appearance.effort.requested,
                 "effort_effective": snapshot.appearance.effort.effective,
                 "effort_next": snapshot.appearance.effort.next,
             });
+            add_context(&mut arg, &snapshot.appearance);
             let owner = component.owner().map(str::to_string);
             let result = loaded
                 .invoke_ui_component(&component, vec![arg], None)
@@ -1977,6 +2008,50 @@ mod tests {
 
         let blank = render_status_frame(&footer.clone(), &StatusDisplay::default(), 80);
         assert!(blank.is_empty(), "nothing known, nothing drawn");
+    }
+
+    #[test]
+    fn context_field_warns_as_it_fills() {
+        use super::{StatusDisplay, StatusField, StatusItem, status_item_spans};
+        let shown = |used: Option<u64>, unknown, item: &StatusItem| {
+            let display = StatusDisplay {
+                context_window: Some(100_000),
+                context_used: used,
+                context_unknown: unknown,
+                ..StatusDisplay::default()
+            };
+            status_item_spans(item, &display)
+                .first()
+                .map(|span| (span.text.clone(), span.token.as_str().to_string()))
+                .expect("shown")
+        };
+        let item = StatusItem::new(StatusField::Context);
+        for (used, text, token) in [
+            (0, "0% context", "text.muted"),
+            (79_999, "79% context", "text.muted"),
+            (80_000, "80% context", "warning"),
+            (89_999, "89% context", "warning"),
+            (90_000, "90% context · /compact", "error"),
+            (130_000, "130% context · /compact", "error"),
+        ] {
+            assert_eq!(
+                shown(Some(used), None, &item),
+                (text.to_string(), token.to_string())
+            );
+        }
+        assert_eq!(shown(None, None, &item).0, "100k window");
+        assert_eq!(shown(None, Some("compacted"), &item).0, "context compacted");
+        assert_eq!(shown(None, Some("uncounted"), &item).0, "context unknown");
+        // A colour the look chose stays.
+        let mut chosen = item.clone();
+        chosen.token = "accent".to_string();
+        assert_eq!(shown(Some(95_000), None, &chosen).1, "accent");
+        // Without a window there is a count and no share.
+        let display = StatusDisplay {
+            context_used: Some(12_500),
+            ..StatusDisplay::default()
+        };
+        assert_eq!(status_item_spans(&item, &display)[0].text, "12.5k used");
     }
 
     #[test]

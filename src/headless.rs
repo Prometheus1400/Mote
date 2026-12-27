@@ -41,6 +41,7 @@ use crate::commands::{
     LifecycleFn,
 };
 use crate::context::{fn_appender, turn_appender};
+use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
     DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
@@ -224,6 +225,10 @@ pub trait ProviderActions: Send + Sync {
         Ok(Vec::new())
     }
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
+    /// Where the window of `key`'s limits comes from, for what is shown.
+    fn window_source(&self, _key: &ModelKey) -> WindowSource {
+        WindowSource::Stated
+    }
     /// Choice persisted for a session, restored on resume. Default
     /// implementations keep in-process tests and unwired hosts working.
     fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
@@ -1187,6 +1192,11 @@ impl HeadlessCore {
             self.finish_retirement().await;
             return Err(fault);
         }
+        if read_history && let Err(fault) = session.restore_context_use().await {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
         // Install this generation's fresh registry on the new
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
@@ -1447,10 +1457,21 @@ impl HeadlessCore {
     pub async fn session_info(&self) -> ResultOf<String> {
         let title = self.session_title().await?;
         let id = self.session_id().unwrap_or_default();
+        let session = self.open_session_arc()?;
+        let appearance = self.session_appearance();
+        let context = session.context_use().describe(
+            appearance.context_window,
+            self.window_source(),
+            appearance.model.as_deref(),
+        );
+        let (totals, forked) = session.usage_totals().await?;
+        let since = if forked { " · since the fork" } else { "" };
         Ok([
             format!("name       {}", title.as_deref().unwrap_or("none")),
             format!("session    {id}"),
             format!("directory  {}", self.directory().display()),
+            format!("context    {context}"),
+            format!("tokens     {}{since}", totals.describe()),
             format!(
                 "store      {}",
                 std::path::absolute(&self.cfg.store_root)
@@ -3048,11 +3069,26 @@ impl HeadlessCore {
         }
     }
 
-    /// Cached read-only appearance metadata for the live terminal footer.
-    /// Only the current directory, git branch (cached per directory), route
-    /// identity and configured context window are known; token usage is not
-    /// tracked by this core and is reported as `None` rather than invented.
+    fn window_source(&self) -> WindowSource {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|route| route.key.clone());
+        match (self.provider_actions(), key) {
+            (Some(actions), Some(key)) => actions.window_source(&key),
+            _ => WindowSource::Stated,
+        }
+    }
+
+    /// Cached read-only appearance metadata for the live terminal footer:
+    /// the current directory, git branch (cached per directory), route
+    /// identity, configured context window and how much of it the last
+    /// request used, as far as its provider said.
     pub fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
+        let window_source = self.window_source();
         let (directory, provider, model, context_window) = {
             let state = self.state.lock().unwrap();
             let directory = state.directory.clone();
@@ -3073,7 +3109,7 @@ impl HeadlessCore {
             });
             let context_window = route
                 .map(|route| route.limits.window as u64)
-                .filter(|window| *window > 0);
+                .filter(|window| *window > 0 && window_source != WindowSource::Unknown);
             (directory, provider, model, context_window)
         };
         let branch = {
@@ -3086,13 +3122,18 @@ impl HeadlessCore {
             }
             cache.as_ref().and_then(|(_, branch)| branch.clone())
         };
+        let context = self
+            .session()
+            .map(|session| session.context_use())
+            .unwrap_or_default();
         crate::terminal::frontend::session_port::SessionAppearance {
             cwd: Some(directory.to_string_lossy().into_owned()),
             branch,
             provider,
             model,
             context_window,
-            context_used: None,
+            context_used: context.tokens(),
+            context_unknown: context.unknown(),
             effort: Default::default(),
         }
     }
