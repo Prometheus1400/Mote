@@ -9,6 +9,7 @@
 ## Unverified against real services
 
 - No live request has been made through any provider adapter: OpenAI, ChatGPT, Anthropic or OpenCode Go. Tests use recorded formats.
+- [Configured endpoints](design/providers.md#configured-endpoints) have not been tried with a real server such as Ollama, vLLM or LiteLLM. The accepted format differences come from knowledge of those servers, not from recordings.
 - OpenCode Go: whether the gateway accepts `thinking` and `reasoning_content`, and `deepseek-v4.1-flash` over a long session. See [routing and billing](research/opencode-go.md).
 
 ## Known defects
@@ -21,6 +22,7 @@
 ## Gaps
 
 - Plugins are not told when the effort level changes.
+- [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.

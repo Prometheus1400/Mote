@@ -16,6 +16,7 @@ use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
 };
 use mote::providers::catalog::management::ModelKey;
+use mote::providers::endpoints::Endpoints;
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::SUPPORTED_MODEL_IDS;
 use mote::providers::transport::{
@@ -327,7 +328,8 @@ fn open_runtime(
                 transport,
                 decoder: Arc::new(OpenAiDecoder::new()),
             },
-            anthropic_http: Arc::new(|| Err("offline test".to_string())),
+            endpoints: Arc::default(),
+            anthropic_http: Arc::new(|_| Err("offline test".to_string())),
             browser: auth,
         },
     )
@@ -392,7 +394,8 @@ fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
                     transport: transport.clone(),
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
@@ -501,7 +504,8 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
                     transport: transport.clone(),
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
@@ -613,7 +617,8 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
                     transport: transport.clone(),
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
@@ -817,7 +822,8 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
                     transport,
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
@@ -849,6 +855,94 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
                 entry.key.connection == "opencode-go" && entry.key.model == *model
             }));
         }
+        runtime.close().await;
+    });
+}
+
+#[test]
+fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
+    block_on(async {
+        let auth = FakeAuth::new(Vec::new());
+        let transport = TestTransport::new();
+        let root = TempDir::new().unwrap();
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let endpoints = Endpoints::parse(
+            r#"{
+                "box": {"api": "openai-chat", "base_url": "https://box.example/v1",
+                        "models": [{"id": "m", "context_window": 32000}]},
+                "free": {"api": "openai-chat", "base_url": "http://localhost:1/v1", "auth": "none"}
+            }"#,
+        )
+        .unwrap();
+        let runtime = Runtime::open(
+            root.path().join("store"),
+            sessions,
+            "conv-endpoint".to_string(),
+            true,
+            RuntimeDeps {
+                accounts: auth.clone(),
+                discovery: auth.clone(),
+                sign_out: auth.clone(),
+                refresher: auth.clone(),
+                env: Arc::new(|_| None),
+                client: launcher::ClientDeps {
+                    transport: transport.clone(),
+                    decoder: Arc::new(OpenAiDecoder::new()),
+                },
+                endpoints: Arc::new(endpoints),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                browser: auth.clone(),
+            },
+        )
+        .unwrap();
+        let key = ModelKey::new("box", None, "m");
+        let listed = || async {
+            let entries = runtime.list_models(false).await.unwrap();
+            entries.iter().any(|entry| entry.key == key)
+        };
+
+        // No key yet: not offered, not usable, and the name is suggested.
+        assert!(!listed().await);
+        assert!(runtime.prepare_route(&key).await.is_err());
+        let usage = runtime.login(Vec::new()).await.unwrap();
+        assert!(format!("{usage:?}").contains("opencode-go|box"));
+        assert!(!format!("{usage:?}").contains("free"));
+
+        runtime.login(vec!["box".to_string()]).await.unwrap();
+        runtime.submit_secret("sk-box".to_string()).await.unwrap();
+        assert!(listed().await);
+        let route = runtime.prepare_route(&key).await.unwrap();
+        assert_eq!(route.limits.window, 32_000);
+
+        transport.push(go_sse("from the box"));
+        let reply = attempt_ok(&route.model, "m", "box").await.unwrap();
+        assert_eq!(reply.text, "from the box");
+        assert_eq!(reply.metadata.unwrap().provider, "box");
+        let sent = transport.captures().remove(0);
+        assert_eq!(sent.connection, "box");
+        assert_eq!(sent.route, "https://box.example/v1/chat/completions");
+        assert_eq!(
+            transport.header("authorization").as_deref(),
+            Some("Bearer sk-box")
+        );
+        assert_eq!(transport.header("x-opencode-session"), None);
+
+        // Signing out stops the open route as well as new ones.
+        let message = runtime.logout(vec!["box".to_string()]).await.unwrap();
+        assert_eq!(message, "signed out box");
+        let error = attempt_ok(&route.model, "m", "box").await.unwrap_err();
+        assert_eq!(error.stop, Stop::AuthDenied);
+        assert!(!listed().await);
+        assert_eq!(transport.captures().len(), 1);
+
+        let error = runtime.login(vec!["free".to_string()]).await.unwrap_err();
+        assert!(format!("{error:?}").contains("does not use a key"));
+        let gone = ModelKey::new("removed", None, "m");
+        let Err(error) = runtime.prepare_route(&gone).await else {
+            panic!("a connection that is gone must not route");
+        };
+        assert!(format!("{error:?}").contains("connections.json"));
         runtime.close().await;
     });
 }
@@ -899,7 +993,8 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
                         transport: transport.clone(),
                         decoder: Arc::new(OpenAiDecoder::new()),
                     },
-                    anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                    endpoints: Arc::default(),
+                    anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                     browser: auth.clone(),
                 },
             )
@@ -994,7 +1089,8 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
                     transport: transport.clone(),
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
@@ -1064,7 +1160,8 @@ fn interactive_missing_key_returns_typed_recoverable_stub_route() {
                     transport: transport.clone(),
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
-                anthropic_http: Arc::new(|| Err("offline test".to_string())),
+                endpoints: Arc::default(),
+                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
                 browser: auth.clone(),
             },
         )
