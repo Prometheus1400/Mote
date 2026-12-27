@@ -377,7 +377,11 @@ return function(mote, opts)
         -- Footer: `model effort · directory · N% context left`. Shape from the
         -- codex-rs/tui status line and footer (`N% context left`); the joins
         -- and order are Mote's choice. Absent or unknown values are left out.
-        return { queue = {
+        return { todo = { widget = {
+            rail = { row = "  ", last = "  " },
+            icons = { done = "✔", active = "□", open = "□" },
+            tokens = { heading = "text.primary", done_icon = "text.muted", active = "accent", open = "text.muted" },
+        } }, queue = {
             header = false,
             words = { steering = "↳ next · ", follow_up = "↳ " },
             tokens = { marker = "text.primary", selected = "text.primary" },

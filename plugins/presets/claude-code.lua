@@ -354,7 +354,12 @@ return function(mote, opts)
         -- Footer: one quiet muted line, `model effort · directory · N% context
         -- left`. UNVERIFIED against Claude Code (see the header note); Mote's
         -- choice of fields and wording. Absent or unknown values are left out.
-        return { queue = {
+        return { todo = { widget = {
+            heading = "",
+            rail = { row = "  ", last = "  " },
+            icons = { done = "☒", active = "☐", open = "☐" },
+            tokens = { done_icon = "text.muted", active_icon = "text.primary" },
+        } }, queue = {
             header = false,
             indent = "  ⎿ ",
             words = { steering = "Next: ", follow_up = "Queued: " },

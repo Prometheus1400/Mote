@@ -112,7 +112,7 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions. Sits above the composer, where all views are |
 | `mote.processes` | A tool with many actions, plus a settings file to block `&` in shell commands | A small tool. A tool check on `shell` catches `&` and says what to use. What wakes the agent is a Lua function in `opts` |
 | `mote.subagents` | Six tools, Markdown definitions, and allow and block lists for models | One tool. Agents are Markdown files. A `launch` function in `opts` can change or refuse any run. Parallel work is [Code Mode](../design/tool-system.md#code-mode) with `Promise.all`, so one tool covers foreground runs |
-| `mote.todo` | State rebuilt from tool results | A history record, which forks inherit. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items |
+| `mote.todo` | State rebuilt from tool results. One change per call | A history record, which forks inherit. One call finishes a todo, starts the next and adds others: 373 of the 501 Pi calls only changed the status of one item. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items, and is off by default |
 | `mote.ask` | An overlay | A focusable view above the composer, so the transcript stays in native scrollback |
 | `mote.queue` | Keeps its own queue and watches raw terminal input | Drives the session's own queue, so what you see is what will be sent |
 | `mote.stash` | A file per session, shown in the footer | A session record, offered to the footer as an item of `mote.line` |
@@ -151,7 +151,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 5. **`mote.subagents`** (done). Agents defined in Markdown, foreground and background runs, follow-ups, a list above the composer, and opening an agent to talk to it. See [its README](../../plugins/subagents/README.md). Not built: how many agents an agent has started, progress inside the tool call (Lua tools cannot stream it), and permission prompts from an agent. Left out (Kaleb, 2026-12-27): Ctrl+B to send a waiting call to the background, `@name` in the composer, `/agents`, `/ps`, and finished agents in the dock.
 6. **`mote.stash`, `mote.queue` and `mote.history`** (done; see [the stash](../../plugins/stash/README.md), [the queue](../../plugins/queue/README.md) and [the history](../../plugins/history/README.md)). Lists match words, as all of Mote's do, not letters in between.
 7. **`mote.line` and `mote.widgets`** (done; see [the footer](../../plugins/line/README.md) and [the rows above the composer](../../plugins/widgets/README.md)). `mote.widgets` only places views, which stay with their plugins, because keys, focus and clicks belong to them.
-8. **`mote.todo`, `mote.ask`, `mote.web-search`.**
+8. **`mote.todo`** (done; see [its README](../../plugins/todo/README.md)), **`mote.ask`, `mote.web-search`.**
 9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
 
 ## Open questions

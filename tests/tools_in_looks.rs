@@ -19,7 +19,7 @@ async fn look(name: &str) -> Arc<Loaded> {
         name => format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
     };
     let source = format!(
-        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents'{preset} }} }} }}",
+        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents', 'mote.todo'{preset} }} }} }}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::write(&init, source).unwrap();
@@ -216,6 +216,33 @@ fn cases() -> Vec<Case> {
                 "Cache report: partial=false input=10 cached=9 output=1 hit_pct=90.0 new=1 repay=0 unknown=0\nx",
             ),
         ),
+        ("todo", json!({"done": [1], "start": [2]}), None),
+        (
+            "todo",
+            json!({"done": [1], "start": [2]}),
+            ok("1 of 3 done\n1  done  Read the parser\n2  now   Write tests\n3  open  Update docs"),
+        ),
+        (
+            "todo",
+            json!({"add": ["Write tests", "Update docs"]}),
+            ok("0 of 2 done\n1  open  Write tests\n2  open  Update docs"),
+        ),
+        (
+            "todo",
+            json!({"start": [1]}),
+            ok("0 of 2 done\n1  now   Write tests\n2  open  Update docs"),
+        ),
+        (
+            "todo",
+            json!({"remove": [2]}),
+            ok("0 of 1 done\n1  now   Write tests"),
+        ),
+        ("todo", json!({}), ok("0 of 1 done\n1  now   Write tests")),
+        (
+            "todo",
+            json!({"done": [9]}),
+            failed("there is no todo 9; call todo without arguments to see them"),
+        ),
     ]
 }
 
@@ -270,6 +297,14 @@ async fn the_native_look_uses_the_tools_words() {
             " • searched memory for retry · 1 match",
             " • checked memory",
             " • checked the memory cache · 90% cached",
+            " · updating todos",
+            " • finished Read the parser · now Write tests",
+            " • added 2 todos",
+            "   Update docs",
+            " • started Write tests · 0 of 2 done",
+            " • removed 1 todo · 0 of 1 done",
+            " • read todos · 0 of 1 done",
+            " × could not update todos",
         ],
     );
 }
@@ -299,6 +334,9 @@ async fn codex_uses_the_tools_words() {
             "• Recalled block b1 (1 of 3 items)",
             "• Searched memory for retry (1 match)",
             "• Checked the memory cache (90% cached)",
+            "• Finished Read the parser (now Write tests)",
+            "• Added 2 todos",
+            "• Could not update todos",
         ],
     );
     assert!(!shown.contains("Called"), "{shown}");
@@ -329,6 +367,9 @@ async fn claude_code_names_the_tool_and_says_what_it_did_below() {
             "  ⎿  Searched memory for retry (1 match)",
             "⏺ Memory",
             "  ⎿  Checked the memory cache (90% cached)",
+            "⏺ Todo(Read the parser)",
+            "  ⎿  Finished Read the parser (now Write tests)",
+            "  ⎿  Added 2 todos",
         ],
     );
 }
@@ -348,19 +389,21 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
         "folded 1 range · retry fix",
         "searched memory for retry · 1 match",
         "checked memory",
+        "updating todos",
+        "could not update todos",
     ] {
         assert!(shown.contains(text), "no {text:?} in\n{shown}");
     }
     let together = draw(&loaded, 100, false, &cases()[1..]).await;
     let first = together.lines().next().unwrap();
     assert!(
-        ["process 7", "agent 8", "memory 7"]
+        ["process 7", "agent 8", "memory 7", "todo 2"]
             .iter()
             .all(|count| first.contains(count)),
         "{together}"
     );
     assert!(
-        first.contains("3 failed") && first.contains("2 running"),
+        first.contains("4 failed") && first.contains("3 running"),
         "{together}"
     );
 }

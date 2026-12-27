@@ -17,6 +17,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `queue/` | `mote.queue` | Queues what you send while a turn runs, to steer, edit, remove or send now. See [its README](queue/README.md) |
 | `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
+| `todo/` | `mote.todo` | What is left to do, kept by the model and shown above the composer. See [its README](todo/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |

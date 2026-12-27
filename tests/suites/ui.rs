@@ -69,6 +69,8 @@ mod terminal_geometry;
 mod terminal_reflow;
 #[path = "../themes.rs"]
 mod themes;
+#[path = "../todo_plugin.rs"]
+mod todo_plugin;
 #[path = "../tool_backgrounds.rs"]
 mod tool_backgrounds;
 #[path = "../tool_describe.rs"]
