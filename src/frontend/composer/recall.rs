@@ -150,3 +150,145 @@ impl Composer {
         self.recall.shown += 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DefaultAction, KeyStroke};
+    use super::*;
+
+    fn composer(submitted: &[&str]) -> Composer {
+        let mut composer = Composer::new();
+        for (at, text) in submitted.iter().enumerate() {
+            composer.prompts_mut().record(text, at as i64);
+        }
+        composer
+    }
+
+    fn press(composer: &mut Composer, key: &str) {
+        let stroke = KeyStroke::named(key, None);
+        assert_eq!(composer.apply_default_key(&stroke), DefaultAction::Edited);
+    }
+
+    fn state(composer: &Composer) -> (&str, usize) {
+        (composer.draft(), composer.cursor())
+    }
+
+    fn saved(text: &str) -> SavedPrompt {
+        SavedPrompt {
+            text: text.to_string(),
+            session_used_at: None,
+            directory: "/work".into(),
+        }
+    }
+
+    #[test]
+    fn up_then_down_returns_the_draft_cursor_and_undo_history() {
+        let mut composer = composer(&["first", "second"]);
+        composer.insert_text("half");
+        composer.insert_text(" typed");
+        composer.undo();
+        composer.set_cursor(2);
+
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("second", 6));
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("first", 5));
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("first", 5), "the oldest stays");
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("second", 6));
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("half", 2));
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("half", 2));
+
+        assert!(composer.redo(), "what could be redone still can");
+        assert_eq!(composer.draft(), "half typed");
+        assert!(composer.undo() && composer.undo());
+        assert_eq!(composer.draft(), "", "the walk left no undo steps");
+    }
+
+    #[test]
+    fn a_draft_uses_its_own_rows_first_and_long_prompts_are_passed() {
+        let mut composer = composer(&["one\ntwo", "three\nfour"]);
+        composer.insert_text("a\nb");
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("a\nb", 1), "Up moved within the draft");
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("three\nfour", 5));
+        press(&mut composer, "up");
+        assert_eq!(state(&composer), ("one\ntwo", 3));
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("one\ntwo", 7), "within the prompt");
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("three\nfour", 10));
+        press(&mut composer, "down");
+        assert_eq!(state(&composer), ("a\nb", 1));
+    }
+
+    #[test]
+    fn a_wrapped_first_row_keeps_the_cursor_on_it() {
+        use crate::terminal::frontend::composer::ComposerPresentation;
+        let long = "alpha beta gamma delta epsilon";
+        let mut composer = composer(&["older", long]);
+        let presentation = ComposerPresentation {
+            prompt: String::new(),
+            border: false,
+            ..ComposerPresentation::default()
+        };
+        composer.styled_frame(10, 10, &presentation);
+        press(&mut composer, "up");
+        assert!(composer.cursor() <= 10, "{}", composer.cursor());
+        press(&mut composer, "up");
+        assert_eq!(composer.draft(), "older");
+    }
+
+    #[test]
+    fn editing_a_recalled_prompt_ends_the_walk_with_one_step_back() {
+        let mut composer = composer(&["first", "second"]);
+        composer.insert_text("draft");
+        press(&mut composer, "up");
+        press(&mut composer, "up");
+        composer.insert_text(" again");
+        press(&mut composer, "down");
+        assert_eq!(composer.draft(), "first again", "no way forward now");
+        composer.undo();
+        assert_eq!(composer.draft(), "first");
+        composer.undo();
+        assert_eq!(composer.draft(), "draft");
+        press(&mut composer, "up");
+        assert_eq!(composer.draft(), "second", "from the newest again");
+    }
+
+    #[test]
+    fn a_prompt_equal_to_the_draft_is_passed_over() {
+        let mut composer = composer(&["older", "refused"]);
+        composer.insert_text("refused");
+        press(&mut composer, "up");
+        assert_eq!(composer.draft(), "older");
+        press(&mut composer, "down");
+        assert_eq!(composer.draft(), "refused");
+    }
+
+    #[test]
+    fn an_up_made_while_reading_happens_when_the_prompts_arrive() {
+        let mut composer = Composer::new();
+        composer.insert_text("draft");
+        press(&mut composer, "up");
+        let load = composer.prompts_mut().take_requests()[0];
+        composer.saved_prompts_loaded(load, Some(vec![saved("kept")]));
+        assert_eq!(composer.draft(), "kept");
+        press(&mut composer, "down");
+        assert_eq!(composer.draft(), "draft");
+    }
+
+    #[test]
+    fn typing_while_reading_cancels_the_waiting_up() {
+        let mut composer = Composer::new();
+        press(&mut composer, "up");
+        let load = composer.prompts_mut().take_requests()[0];
+        composer.insert_text("new");
+        composer.saved_prompts_loaded(load, Some(vec![saved("kept")]));
+        assert_eq!(composer.draft(), "new");
+    }
+}

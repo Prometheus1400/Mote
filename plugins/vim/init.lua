@@ -308,6 +308,19 @@ local function setup(opts)
         return buf:clamp(target or pos)
     end
 
+    ---On the first or last row, `k` and `j` walk earlier prompts, as Up and
+    ---Down do in Insert mode. A count stays a motion.
+    local function recall_op(ctx, buf, pos, command)
+        if command.count then return nil end
+        local offset = buf:offset(pos)
+        if command.key == "k" and (#ctx.rows < 2 or offset < ctx.rows[2].start) then
+            return "history_previous"
+        end
+        if command.key == "j" and offset >= ctx.rows[#ctx.rows].start then
+            return "history_next"
+        end
+    end
+
     local function is_motion(command)
         return motions[command.key] ~= nil or command.key == ";" or command.key == ","
     end
@@ -358,6 +371,15 @@ local function setup(opts)
                 end
                 return show(edit)
             elseif is_motion(command) then
+                local op = recall_op(ctx, edit.buf, edit.pos, command)
+                if op then
+                    column = nil
+                    return {
+                        ops = { { op = op } },
+                        menu = "dismiss",
+                        presentation = { cursor = "block", label = LABELS.normal },
+                    }
+                end
                 edit.pos = destination(ctx, edit.buf, edit.pos, command)
                 return show(edit)
             elseif not actions.commands[key] then
