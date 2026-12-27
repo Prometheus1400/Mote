@@ -61,10 +61,13 @@ use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::terminal::frontend::render::fault_label;
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
+use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink, ShellRecord};
 
 /// Where sessions are kept, relative to the launch directory, unless
 /// `--store` says otherwise.
 pub const DEFAULT_STORE_ROOT: &str = ".mote/store";
+
+mod shell;
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
     let session = session::start(services.store.clone(), observe);
@@ -484,6 +487,7 @@ impl PersistentHeadless {
                 effort_carry: None,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            shell_running: Default::default(),
             session_cell: Arc::new(Mutex::new(None)),
             check_diagnostics: Arc::new(Mutex::new(Vec::new())),
             weak_self: Mutex::new(None),
@@ -568,6 +572,8 @@ pub struct HeadlessCore {
     provider_actions: Mutex<Option<Arc<dyn ProviderActions>>>,
     launch_model: Mutex<Option<ModelKey>>,
     op_lock: Arc<tokio::sync::Mutex<()>>,
+    /// A `!` command is running (see `headless::shell`).
+    shell_running: std::sync::atomic::AtomicBool,
     session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
     check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// Weak handle to this core, set once by [`PersistentHeadless::new`]
@@ -1250,7 +1256,7 @@ impl HeadlessCore {
 
     /// Saved sessions to offer the user, newest use first: those of the
     /// current directory, or of every directory in the store. A session that
-    /// has neither a prompt nor a name is left out: it was only opened, with
+    /// has no prompt, `!` command or name is left out: it was only opened, with
     /// `--new ID` or while a plugin or setting saved something.
     pub async fn session_rows(&self, all_directories: bool) -> ResultOf<Vec<SessionRow>> {
         let _op = self.try_op()?;
@@ -1420,18 +1426,18 @@ impl HeadlessCore {
         .join("\n"))
     }
 
-    /// Whether the open session holds a prompt, so is worth coming back to.
+    /// Whether the open session holds a prompt or a `!` command, so is worth
+    /// coming back to.
     pub async fn has_prompt(&self) -> ResultOf<bool> {
         let session = self.open_session_arc()?;
         let through = session.confirmed_through();
         let mut cursor = 1;
         while cursor <= through {
             let page = session.page(self.session_id(), through, cursor, 64).await?;
-            if page
-                .records
-                .iter()
-                .any(|record| matches!(record.entry, Entry::User(_)))
-            {
+            if page.records.iter().any(|record| {
+                matches!(record.entry, Entry::User(_))
+                    || ShellRecord::from_entry(&record.entry).is_some()
+            }) {
                 return Ok(true);
             }
             match page.next {
@@ -2024,6 +2030,7 @@ impl HeadlessCore {
     /// the accepted user entry) and spawn the driver. A busy
     /// session reports `Fault::Busy` without queueing anything.
     async fn submit_and_drive(&self, text: String) -> ResultOf<ControlReply> {
+        self.refuse_during_shell()?;
         let op = match self.try_op() {
             Ok(guard) => guard,
             Err(Fault::Busy) => {
@@ -2061,6 +2068,7 @@ impl HeadlessCore {
     /// idle nothing else would drive the queued turn, so kick the
     /// driver for the first accepted follow-up.
     async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
+        self.refuse_during_shell()?;
         let session = self.open_session_arc()?;
         let reply = session.follow_up(text).await?;
         if !session.is_busy()
@@ -2074,6 +2082,7 @@ impl HeadlessCore {
     /// Port `resume_followups`: unpause in the session; if that
     /// accepted a turn immediately, drive it.
     async fn port_resume_follow_ups(&self) -> ResultOf<()> {
+        self.refuse_during_shell()?;
         let session = self.open_session_arc()?;
         if let Some(pending) = session.resume_follow_ups().await? {
             self.kick_driver(Arc::clone(&session), pending);
@@ -3027,13 +3036,17 @@ async fn read_labels(
     let page = backend
         .read(&descriptor.id, 1, descriptor.confirmed.min(8))
         .await?;
-    descriptor.preview = page
-        .records
-        .into_iter()
-        .find_map(|record| match record.entry {
-            Entry::User(text) => Some(text),
-            _ => None,
-        });
+    // The first prompt, or else the first command the user ran.
+    let prompt = page.records.iter().find_map(|record| match &record.entry {
+        Entry::User(text) => Some(text.clone()),
+        _ => None,
+    });
+    descriptor.preview = prompt.or_else(|| {
+        page.records
+            .iter()
+            .find_map(|record| ShellRecord::from_entry(&record.entry))
+            .map(|run| format!("!{}", run.command))
+    });
     Ok(())
 }
 
@@ -3211,6 +3224,16 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.port_resume_follow_ups().await })
+    }
+
+    fn run_shell(
+        &self,
+        shell: ShellCommand,
+        cancel: CancelToken,
+        sink: ShellOutputSink,
+    ) -> Pending<'_, ResultOf<ShellDone>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.run_shell(shell, cancel, sink).await })
     }
 
     fn save_notice(
