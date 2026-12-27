@@ -3,6 +3,8 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test agent <file>::`.
 
+#[path = "../background_work.rs"]
+mod background_work;
 #[path = "../context_usage.rs"]
 mod context_usage;
 #[path = "../custom_endpoints.rs"]
@@ -15,6 +17,8 @@ mod effort_routes;
 mod extensions_storage;
 #[path = "../fixtures.rs"]
 mod fixtures;
+#[path = "../json_session.rs"]
+mod json_session;
 #[path = "../lua_native.rs"]
 mod lua_native;
 #[path = "../mcp_startup.rs"]
@@ -37,6 +41,8 @@ mod memory_status;
 mod memory_wire;
 #[path = "../nested_tools.rs"]
 mod nested_tools;
+#[path = "../plugin_sessions.rs"]
+mod plugin_sessions;
 #[path = "../provider_management.rs"]
 mod provider_management;
 #[path = "../provider_tools.rs"]
@@ -55,6 +61,8 @@ mod session_launch;
 mod sqlite_bundled;
 #[path = "../sqlite_store.rs"]
 mod sqlite_store;
+#[path = "../subagents_plugin.rs"]
+mod subagents_plugin;
 #[path = "../suite_layout.rs"]
 mod suite_layout;
 #[path = "../xdg_paths.rs"]

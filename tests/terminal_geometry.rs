@@ -2308,9 +2308,6 @@ impl SessionPort for RefusingPort {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         refused()
     }
-    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-        refused()
-    }
 }
 
 #[tokio::test]
@@ -2449,9 +2446,6 @@ impl SessionPort for RecordsPort {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         refused()
     }
-    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-        refused()
-    }
 }
 
 /// A turn with a 30-line shell result, then a final answer.
@@ -2473,6 +2467,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -2488,6 +2483,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 4,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

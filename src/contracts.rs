@@ -51,7 +51,7 @@ impl Image {
 /// unique in this process, so two batches that end the same turn number
 /// (a reopened session counts turns from 1 again) are told apart by
 /// frontends that restore each one once.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undelivered {
     pub id: u64,
     pub texts: Vec<String>,
@@ -77,7 +77,8 @@ pub const FEEDBACK_KIND: &str = "workflow.feedback";
 /// Entry kind recorded for a context-manager summary (owner is the manager).
 pub const SUMMARY_KIND: &str = "summary";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "code", content = "detail", rename_all = "snake_case")]
 pub enum Fault {
     Busy,
     StaleTurn,
@@ -105,7 +106,8 @@ impl Fault {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stop {
     Transient,
     Failed,
@@ -129,7 +131,7 @@ pub const READ_TIMEOUT_CODE: &str = "read_timeout";
 /// length, no control characters) so a provider payload can never smuggle
 /// secrets or terminal escapes into faults, DTOs, or logs. Equality is
 /// structural over every field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelError {
     pub stop: Stop,
     pub code: Option<String>,
@@ -213,7 +215,7 @@ impl From<Stop> for ModelError {
 }
 
 /// A request is about to be sent again after `error`, once `delay` passes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RetryWait {
     /// The request about to be sent, counting the first as 1.
     pub attempt: u64,
@@ -415,9 +417,36 @@ impl ProviderReplay {
     }
 }
 
+/// A web page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+impl Source {
+    /// Add the page of a citation, once.
+    pub fn collect(sources: &mut Vec<Source>, citation: &JsonValue) {
+        let field = |name: &str| citation.get(name).and_then(JsonValue::as_str);
+        let Some(url) = field("url").filter(|url| !url.is_empty()) else {
+            return;
+        };
+        if sources.iter().all(|source| source.url != url) {
+            sources.push(Source {
+                url: url.to_string(),
+                title: field("title").unwrap_or_default().to_string(),
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
+    /// The web pages the text cites, when the provider searched the web.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -517,9 +546,30 @@ pub struct ExtensionEntry {
     pub payload: JsonValue,
 }
 
+/// Input for the agent that a plugin wrote, not the user. Lua sees it as a
+/// `user` entry with `from` set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    /// Owner of the plugin that sent it.
+    pub from: String,
+    pub text: String,
+}
+
+impl AgentMessage {
+    /// What the model reads. It names the sender, so that text a program
+    /// printed is never taken for the user's own words.
+    pub fn for_model(&self) -> String {
+        format!(
+            "[Automatic message from the {} extension, not from the user]\n{}",
+            self.from, self.text
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Entry {
     User(String),
+    Message(AgentMessage),
     Assistant(Reply),
     Tool(Outcome),
     Extension(ExtensionEntry),
@@ -596,6 +646,9 @@ pub struct Request {
     pub effort: ResolvedEffort,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
+    /// Let the provider search the web while it answers. An adapter that
+    /// cannot offer this fails the request.
+    pub web_search: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -605,7 +658,8 @@ pub struct Limits {
     pub framing: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Preview {
     Text(String),
     Tool(ToolPreview),
@@ -613,7 +667,7 @@ pub enum Preview {
 
 /// A call the model is still writing. `args` is the raw text so far, usually
 /// incomplete JSON that can end inside a value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolPreview {
     pub name: String,
     pub args: String,
@@ -684,6 +738,8 @@ impl From<CallData> for Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplyData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -700,6 +756,7 @@ impl From<&Reply> for ReplyData {
     fn from(reply: &Reply) -> ReplyData {
         ReplyData {
             text: reply.text.clone(),
+            sources: reply.sources.clone(),
             effort: reply.effort.clone(),
             replay: reply.replay.clone(),
             calls: reply.calls.iter().map(CallData::from).collect(),
@@ -713,6 +770,7 @@ impl From<ReplyData> for Reply {
     fn from(data: ReplyData) -> Reply {
         Reply {
             text: data.text,
+            sources: data.sources,
             effort: data.effort,
             replay: data.replay,
             calls: data.calls.into_iter().map(Call::from).collect(),
@@ -791,6 +849,9 @@ impl From<OutcomeData> for Outcome {
 pub enum EntryData {
     User {
         text: String,
+        /// The plugin that wrote it. Absent for the user's own input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     Assistant {
         reply: ReplyData,
@@ -837,6 +898,30 @@ impl From<RecordData> for Record {
     }
 }
 
+/// A record as another program sees it: the Lua shape.
+mod shown_record {
+    use super::{Record, RecordData, without_replay};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(record: &Record, to: S) -> Result<S::Ok, S::Error> {
+        let mut record = record.clone();
+        without_replay(&mut record);
+        RecordData::from(&record).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Record, D::Error> {
+        RecordData::deserialize(from).map(Record::from)
+    }
+}
+
+/// Drop what only the model's provider can read. It is often much larger than
+/// the reply, and no client shows it.
+pub fn without_replay(record: &mut Record) {
+    if let Entry::Assistant(reply) = &mut record.entry {
+        reply.replay = None;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageData {
     pub records: Vec<RecordData>,
@@ -864,7 +949,14 @@ impl From<PageData> for Page {
 
 pub fn entry_data(entry: &Entry) -> EntryData {
     match entry {
-        Entry::User(text) => EntryData::User { text: text.clone() },
+        Entry::User(text) => EntryData::User {
+            text: text.clone(),
+            from: None,
+        },
+        Entry::Message(message) => EntryData::User {
+            text: message.text.clone(),
+            from: Some(message.from.clone()),
+        },
         Entry::Assistant(reply) => EntryData::Assistant {
             reply: ReplyData::from(reply),
         },
@@ -882,7 +974,14 @@ pub fn entry_data(entry: &Entry) -> EntryData {
 
 pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
-        EntryData::User { text } => Entry::User(text.clone()),
+        EntryData::User { text, from: None } => Entry::User(text.clone()),
+        EntryData::User {
+            text,
+            from: Some(from),
+        } => Entry::Message(AgentMessage {
+            from: from.clone(),
+            text: text.clone(),
+        }),
         EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
         EntryData::Tool { outcome, children } => {
             let mut restored: Outcome = outcome.clone().into();
@@ -1331,7 +1430,7 @@ pub struct EffortBoundary {
     pub resolved: ResolvedEffort,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EffortState {
     pub selected: EffortChoice,
     pub pending: Option<EffortChoice>,
@@ -1484,7 +1583,8 @@ pub const LIVE_CAPACITY: usize = 64;
 /// are clamped to this bound.
 pub const MAX_PAGE_ENTRIES: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     Idle,
     /// Context preparation and model streaming for a step.
@@ -1501,7 +1601,8 @@ pub enum Phase {
     Closing,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CallState {
     /// Reported provisionally before an accepted assistant entry (or a
     /// provisional preview) names this call.
@@ -1516,7 +1617,7 @@ pub enum CallState {
 /// One tool call in the active step, including nested calls. `parent`
 /// is the enclosing call ID for a child call, `None` for a top-level
 /// call from an accepted assistant entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallActivity {
     pub id: String,
     pub name: String,
@@ -1544,7 +1645,8 @@ pub enum CallReport {
 
 /// Where a queued message waits. Steering is delivered at the active
 /// turn's next step boundary; a follow-up waits for a later turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PendingKind {
     Steering,
     FollowUp,
@@ -1553,11 +1655,32 @@ pub enum PendingKind {
 /// One queued message as the frontend shows it. Follow-ups are numbered
 /// from 1 in queue order (`/remove-followup N`); steering is not numbered.
 /// `held` is true for follow-ups paused by an interrupted or failed turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingInput {
+    /// Names this message until it is sent or taken back. Never used again
+    /// in the same session run.
+    pub id: QueueId,
     pub kind: PendingKind,
     pub text: String,
     pub held: bool,
+}
+
+pub type QueueId = u64;
+
+/// What can be done to messages that wait. A change names each message by its
+/// id. If one of them is no longer waiting, nothing is changed at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueChange {
+    /// Take them out of the queue and return their texts.
+    Take { ids: Vec<QueueId> },
+    /// Give them to the running turn at its next step.
+    Steer { ids: Vec<QueueId> },
+    /// Put a follow-up at `to`, counted from 0 among the follow-ups.
+    Move { id: QueueId, to: usize },
+    /// Send them as one message now, before anything else that waits. A
+    /// running turn is stopped first. The queue then goes on by itself.
+    Send { ids: Vec<QueueId> },
 }
 
 /// Atomic attach snapshot. `through` is the accepted maximum at capture;
@@ -1566,7 +1689,7 @@ pub struct PendingInput {
 /// 0 when idle. `partial_reply` and `provisional_tool` hold the latest
 /// preview of the current attempt (previews are cumulative per attempt:
 /// a retry discards the failed attempt's preview).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub session: Option<SessionId>,
     pub turn: Option<TurnId>,
@@ -1590,10 +1713,12 @@ pub struct Snapshot {
 /// variants are never dropped silently: on overflow the receiver gets
 /// exactly one [`LiveEvent::Overflow`] and then closes. Preview
 /// variants are disposable and coalesced to the latest value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveEvent {
     Accepted {
         turn: TurnId,
+        #[serde(with = "shown_record")]
         record: Record,
     },
     Confirmed {
@@ -1792,7 +1917,8 @@ pub enum InvokeOutcome {
 
 /// Reply to a turn-control request (shared vocabulary for the clients;
 /// the semantics are implemented with the turn controls in Phase 3B).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "turn", rename_all = "snake_case")]
 pub enum ControlReply {
     Started(TurnId),
     Queued(TurnId),
@@ -1855,6 +1981,7 @@ impl TokenEstimator for CharEstimator {
     fn entry(&self, entry: &Entry) -> usize {
         match entry {
             Entry::User(text) => self.text(text),
+            Entry::Message(message) => self.text(&message.for_model()),
             Entry::Assistant(reply) => {
                 self.text(&reply.text)
                     + reply
@@ -1921,6 +2048,8 @@ pub struct DirectRequest {
     pub effort: Option<EffortChoice>,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
+    /// See [`Request::web_search`].
+    pub web_search: bool,
 }
 
 pub trait DirectModel: Send + Sync {
@@ -2239,11 +2368,76 @@ pub struct ViewRegistration {
     pub export: String,
 }
 
+/// A state of the terminal that an action's shortcut can depend on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionCondition {
+    TurnActive,
+    Idle,
+    DraftEmpty,
+    DraftPresent,
+    QueuePresent,
+    QueueEmpty,
+    /// The transcript is the open session's.
+    Main,
+    /// Another session is shown in its place.
+    Shown,
+    /// The view the action names has rows on screen.
+    ViewVisible,
+}
+
+impl ActionCondition {
+    pub const NAMES: [(&str, ActionCondition); 9] = [
+        ("turn_active", ActionCondition::TurnActive),
+        ("idle", ActionCondition::Idle),
+        ("draft_empty", ActionCondition::DraftEmpty),
+        ("draft_present", ActionCondition::DraftPresent),
+        ("queue_present", ActionCondition::QueuePresent),
+        ("queue_empty", ActionCondition::QueueEmpty),
+        ("main", ActionCondition::Main),
+        ("shown", ActionCondition::Shown),
+        ("view_visible", ActionCondition::ViewVisible),
+    ];
+}
+
+/// What [`ActionCondition`]s are checked against when a key is pressed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActionState {
+    pub turn_active: bool,
+    pub draft_present: bool,
+    pub queue_present: bool,
+    pub shown: bool,
+    /// Owner and id of each view that has rows on screen.
+    pub visible_views: Vec<(String, String)>,
+}
+
+impl ActionState {
+    pub fn allows(&self, action: &ViewActionRegistration) -> bool {
+        action.when.iter().all(|condition| match condition {
+            ActionCondition::TurnActive => self.turn_active,
+            ActionCondition::Idle => !self.turn_active,
+            ActionCondition::DraftEmpty => !self.draft_present,
+            ActionCondition::DraftPresent => self.draft_present,
+            ActionCondition::QueuePresent => self.queue_present,
+            ActionCondition::QueueEmpty => !self.queue_present,
+            ActionCondition::Main => !self.shown,
+            ActionCondition::Shown => self.shown,
+            ActionCondition::ViewVisible => self.visible_views.iter().any(|(owner, view)| {
+                *owner == action.owner && Some(view) == action.view_id.as_ref()
+            }),
+        })
+    }
+}
+
 /// One committed `mote.register_action` registration. `shortcut` is
 /// the declared key binding text (frontend-owned parsing in 6B);
 /// `priority` participates in shortcut-tie rules (decision 0023).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewActionRegistration {
+    /// All must hold for its shortcut to match. Otherwise the key goes on to
+    /// other actions and Mote's defaults.
+    #[serde(default)]
+    pub when: Vec<ActionCondition>,
     pub owner: String,
     pub action_name: String,
     pub view_id: Option<String>,
@@ -2354,6 +2548,7 @@ mod tests {
         let record = Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -2395,6 +2590,7 @@ mod tests {
     #[test]
     fn reply_usage_and_metadata_round_trip_through_dto() {
         let reply = Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: "hi".into(),

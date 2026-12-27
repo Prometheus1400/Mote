@@ -27,10 +27,11 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
-    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record,
-    ResultOf,
+    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview,
+    QueueChange, Record, ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
+use crate::prompt_history::SavedPrompt;
 use crate::terminal::frontend::clock::{
     Clock, TRANSCRIPT_REFLOW_DEBOUNCE, TranscriptGeometry, TranscriptReflowState,
 };
@@ -44,9 +45,11 @@ use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::picker::{
     PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
 };
+use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::MessagePrefixes;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
+use crate::terminal::frontend::shown::Stage;
 use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, parse_transcript_style};
 use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
 use crate::terminal::frontend::theme::{
@@ -59,6 +62,8 @@ use crate::terminal::frontend::writer::OutputSink;
 use crate::user_shell::ShellDone;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
+/// The shortest wait for a timer of a plugin, so that none can keep the loop busy.
+const SHORTEST_TIMER: Duration = Duration::from_millis(10);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
 
 type PageReply = Pending<'static, (PageToken, ResultOf<crate::contracts::Page>)>;
@@ -75,6 +80,8 @@ enum ProviderJobReply {
 type ProviderJob = Pending<'static, ProviderJobReply>;
 
 type ShellJob = Pending<'static, ResultOf<ShellDone>>;
+/// A read of saved prompts, which must not hold up typing.
+type PromptJob = Pending<'static, (Load, ResultOf<Vec<SavedPrompt>>)>;
 
 type ReplayFuture = Pin<Box<dyn Future<Output = ResultOf<TranscriptReplay>> + Send + 'static>>;
 
@@ -380,7 +387,7 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
     };
     let owner = component.owner().map(str::to_string);
     let mut prefix = Vec::new();
-    for role in ["user", "assistant"] {
+    for role in ["user", "assistant", "message"] {
         let value = invoke_ui_callback(
             host,
             "messages",
@@ -392,9 +399,19 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
             .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
         prefix.push(lines);
     }
+    // A look may not know this role, and an unmarked message would pass for
+    // an answer.
+    let message = prefix
+        .pop()
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or_else(super::render::agent_message_prefix);
     let assistant = prefix.pop().unwrap_or_default();
     let user = prefix.pop().unwrap_or_default();
-    Ok(Some(MessagePrefixes { user, assistant }))
+    Ok(Some(MessagePrefixes {
+        user,
+        assistant,
+        message,
+    }))
 }
 
 async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {
@@ -589,6 +606,9 @@ where
     I: InputSource,
     S: OutputSink,
 {
+    let port = Arc::new(Stage::new(port));
+    // Why a shown session is gone, to say once the open one is back.
+    let mut lost: Option<String> = None;
     let mut core = TerminalCore::new(config.width, config.height);
     core.set_clock(clock.clone());
     sink.set_color_capability(capability);
@@ -649,6 +669,7 @@ where
     // Dropping a job kills its command, so none outlives the terminal.
     let mut shell_jobs: FuturesUnordered<ShellJob> = FuturesUnordered::new();
     let mut shell_cancel = CancelToken::new();
+    let mut prompt_jobs: FuturesUnordered<PromptJob> = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
     let mut pending_closing_commits: Vec<Vec<StyledLine>> = Vec::new();
     // Inline transcript rebuild scheduling. Resize waits for 75 ms of
@@ -670,6 +691,8 @@ where
     let mut replace_retry_immediate = false;
     // One pinned sleep for the whole run: input and live events do
     // not restart the spinner cadence; only a fired tick rearms it.
+    // When the first timer of a plugin is due, and when to wake for it.
+    let mut plugin_wake: Option<(std::time::Instant, tokio::time::Instant)> = None;
     let mut tick_sleep = Box::pin(tokio::time::sleep(config.tick_interval));
     // EOF bookkeeping: a branch that ends is disabled. EOF from
     // either side (real stdin closing while the session receiver
@@ -715,6 +738,15 @@ where
             _ => true,
         };
         bridge.sync_host(current_host.clone(), &mut core);
+        // `mote.session` asked for another session on screen, or for the open
+        // one again. A new host shows the open one.
+        let wanted = current_host.as_ref().and_then(|host| host.shown());
+        if port.show(wanted.clone()) {
+            core.show(wanted.map(|shown| shown.title.clone()));
+            if !pending_effects.contains(&Effect::Attach) {
+                pending_effects.push(Effect::Attach);
+            }
+        }
         let mut appearance = port.session_appearance();
         appearance.effort = core.effort_display();
         bridge.set_appearance(appearance);
@@ -850,6 +882,7 @@ where
                     continue;
                 };
                 match port.save_notice(payload).await {
+                    Ok(_) if core.shown().is_some() => core.notice_saved_elsewhere(order),
                     Ok(_) => core.notice_saved(order),
                     Err(fault) => core.notice_not_saved(
                         order,
@@ -876,6 +909,11 @@ where
                     .await?;
                 }
                 match effect {
+                    Effect::ShowMain => {
+                        if let Some(host) = port.ui_host() {
+                            host.show(None);
+                        }
+                    }
                     Effect::Attach => {
                         let first_attach = attached_session.is_none();
                         let was_reload = reload_attach_pending;
@@ -917,7 +955,7 @@ where
                                     .is_some_and(|capture| capture.kind == ReplayKind::Replace);
                                 let retry_was_pending = replace_retry_immediate;
                                 if switched {
-                                    bridge.reset_views();
+                                    bridge.on_session_changed(&core, &snapshot);
                                 }
                                 history_summary = ToolHistorySummaryState::new()
                                     .with_gap(core.transcript_style().gap);
@@ -981,6 +1019,12 @@ where
                                         bridge.seed_tool_calls(&open_calls);
                                     }
                                 }
+                                if port.shown().is_none()
+                                    && let Some(why) = lost.take()
+                                {
+                                    pending_effects
+                                        .extend(core.notify_text(NoticeLevel::Warning, why));
+                                }
                                 if first_attach && let Some(query) = port.take_session_picker() {
                                     pending_effects.extend(core.open_sessions(query));
                                 }
@@ -992,6 +1036,11 @@ where
                                         format!("theme: {}", diagnostics.join("; ")),
                                     ));
                                 }
+                            }
+                            Err(fault) if let Some(shown) = port.shown() => {
+                                let why = crate::terminal::frontend::render::fault_label(&fault);
+                                lost = Some(format!("{} cannot be shown: {why}", shown.title));
+                                pending_effects.push(Effect::ShowMain);
                             }
                             Err(fault) => {
                                 finish_editor(&mut editor_job, &mut sink).await;
@@ -1048,9 +1097,9 @@ where
                         let reply = port.resume_followups().await;
                         pending_effects.extend(core.on_followup_reply(reply, "resumed"));
                     }
-                    Effect::RemoveFollowUp(index, text) => {
-                        let reply = port.remove_followup(index, text).await;
-                        pending_effects.extend(core.on_removed_followup(index, reply));
+                    Effect::RemoveFollowUp { number, id } => {
+                        let reply = port.change_queue(QueueChange::Take { ids: vec![id] }).await;
+                        pending_effects.extend(core.on_removed_followup(number, reply));
                     }
                     Effect::Invoke { name, args } => {
                         let reply = port.invoke(&name, args).await;
@@ -1230,6 +1279,12 @@ where
                     Effect::SessionName { title } => {
                         let reply = port.session_name(title).await;
                         pending_effects.extend(core.on_session_message(reply));
+                    }
+                    Effect::LoadPrompts(load) => {
+                        let port = Arc::clone(&port);
+                        prompt_jobs.push(Box::pin(async move {
+                            (load, port.saved_prompts(load.all_directories).await)
+                        }));
                     }
                     Effect::SessionInfo => {
                         let reply = port.session_info().await;
@@ -1542,7 +1597,26 @@ where
         };
         tokio::pin!(replay_timer);
 
-        let want_tick = core.wants_tick() || bridge.has_refresh_timers();
+        let want_tick = core.wants_tick();
+        // Timers of plugins (`mote.ui.request_refresh` with a delay and
+        // `mote.ui.after`) run when they are due and not on the next tick.
+        // The wake-up stays the same while other events pass, or enough of them
+        // would put it off for ever.
+        plugin_wake = bridge.next_timer().map(|due| match plugin_wake {
+            Some((same, wake)) if same == due => (due, wake),
+            _ => {
+                let wait = due.saturating_duration_since(clock.now());
+                let wake = tokio::time::Instant::now() + wait.max(SHORTEST_TIMER);
+                (due, wake)
+            }
+        });
+        let plugin_timer = async move {
+            match plugin_wake {
+                Some((_, wake)) => tokio::time::sleep_until(wake).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(plugin_timer);
         let interval = config.tick_interval;
 
         let input_future = input.next();
@@ -1665,6 +1739,7 @@ where
                                     let _ = bridge.feed_tool_record(&Record {
                                         pos: 0,
                                         entry: Entry::Assistant(crate::contracts::Reply {
+                                            sources: Vec::new(),
             effort: None,
             replay: None,
                                             text: String::new(),
@@ -1706,6 +1781,10 @@ where
             Some(reply) = shell_jobs.next(), if !shell_jobs.is_empty() => {
                 bridge.mark_dirty();
                 pending_effects.extend(core.on_shell_done(reply));
+            }
+            Some((load, reply)) = prompt_jobs.next(), if !prompt_jobs.is_empty() => {
+                bridge.mark_dirty();
+                pending_effects.extend(core.on_saved_prompts(load, reply));
             }
             Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
                 match job {
@@ -1797,7 +1876,14 @@ where
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
                     }
-                    None => source_done = true,
+                    None => match port.shown() {
+                        // Its process has ended.
+                        Some(shown) => {
+                            lost = Some(format!("{} has ended", shown.title));
+                            pending_effects.push(Effect::ShowMain);
+                        }
+                        None => source_done = true,
+                    },
                 }
             }
             input = &mut input_future, if !input_done && editor_job.is_none() => {
@@ -1821,7 +1907,9 @@ where
                             || is_provider_global_shortcut(&event)
                             || theme_command_submit
                         {
-                            core.on_input(event)
+                            let mut effects = core.on_input(event);
+                            effects.extend(bridge.finish_pick(&mut core).await);
+                            effects
                         } else {
                             match bridge.route_input(&mut core, &event).await {
                                 Some(effects) => {
@@ -1832,6 +1920,7 @@ where
                             }
                         };
                         pending_effects.extend(effects);
+                        pending_effects.extend(core.take_prompt_loads());
                     }
                     None => input_done = true,
                 }
@@ -1848,7 +1937,8 @@ where
             _ = &mut replay_timer, if replay_deadline.is_some() => {}
             _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done)
                 && replay_future.is_none()
-                && editor_job.is_none() =>
+                && editor_job.is_none()
+                && prompt_jobs.is_empty() =>
             {
                 // Nothing queued was ready in this pass: the drain
                 // is complete. Effects produced by the last drained
@@ -1860,15 +1950,21 @@ where
             // Effects deferred by the last batch (host notices drained during
             // a frame) run now, instead of waiting for the next input.
             _ = std::future::ready(()), if !pending_effects.is_empty() => {}
+            _ = &mut plugin_timer => {
+                plugin_wake = None;
+                // The clock of the interface decides. If it is behind, the next
+                // pass waits again.
+                if bridge.next_timer().is_some_and(|due| due <= clock.now()) {
+                    bridge.mark_dirty();
+                    pending_effects.push(core.render_live());
+                }
+            }
             _ = &mut tick_sleep, if want_tick => {
                 tick_sleep
                     .as_mut()
                     .reset(tokio::time::Instant::now() + interval);
                 let effects = core.on_input(InputEvent::Tick);
-                // A pending delayed refresh (`mote.ui.request_refresh` with a
-                // delay) is checked on the bridge clock, so each tick redraws
-                // until it has fired.
-                if !effects.is_empty() || bridge.has_refresh_timers() {
+                if !effects.is_empty() {
                     bridge.mark_dirty();
                     pending_effects.extend(effects);
                     pending_effects.push(core.render_live());
@@ -2147,10 +2243,6 @@ mod tests {
         fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
             Box::pin(async move { Ok(()) })
         }
-
-        fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-            Box::pin(async move { Ok(String::new()) })
-        }
     }
 
     fn typed(text: &str) -> Vec<InputEvent> {
@@ -2184,6 +2276,7 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -2420,6 +2513,7 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -2597,21 +2691,12 @@ mod tests {
         )
     }
 
-    async fn load_mote_status() -> Arc<crate::extensions::host::Loaded> {
-        let dir = tempfile::tempdir().unwrap();
-        let init = dir.path().join("init.lua");
-        std::fs::write(
-            &init,
-            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
-        )
-        .unwrap();
-        let specs = crate::extensions::assets::BundledSources::embedded_only()
-            .specs_for(&["mote.ui.presets"]);
-        Arc::new(
-            crate::extensions::host::load(Some(&init), specs)
-                .await
-                .expect("fixture host loads"),
-        )
+    async fn load_activity_views() -> Arc<crate::extensions::host::Loaded> {
+        load_host(&[(
+            "test.activity",
+            include_str!("../../tests/fixtures/activity_views.lua"),
+        )])
+        .await
     }
 
     fn fake_port(state: &Arc<StdMutex<FakeState>>, live_events: Vec<LiveEvent>) -> FakePort {
@@ -2896,6 +2981,7 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -2960,16 +3046,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loop_bundled_status_owns_spinner_and_queue_rows() {
+    async fn loop_views_with_activity_ids_own_the_spinner_and_queue_rows() {
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
         let trace = sink.trace_handle();
         let mut initial = FakeState::default();
         initial.pending_input = vec![crate::contracts::PendingInput {
+            id: 1,
             kind: crate::contracts::PendingKind::FollowUp,
             text: "queued one".to_string(),
             held: false,
         }];
-        initial.host = Some(load_mote_status().await);
+        initial.host = Some(load_activity_views().await);
         let state = Arc::new(StdMutex::new(initial));
         let port = Arc::new(fake_port(
             &state,
@@ -3005,14 +3092,15 @@ mod tests {
             .lines
             .iter()
             .filter(|line| {
-                line.chars()
+                line.trim_start()
+                    .chars()
                     .next()
                     .is_some_and(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
             })
             .count();
         assert_eq!(
             spinners, 1,
-            "only the bundled spinner renders (core copy suppressed): {:?}",
+            "only the spinner of the plugin renders (core copy suppressed): {:?}",
             last_live.lines
         );
     }
@@ -3031,6 +3119,7 @@ mod tests {
             page_records: vec![Record {
                 pos: 1,
                 entry: Entry::Assistant(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -3063,6 +3152,7 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -3095,6 +3185,7 @@ mod tests {
                     record: Record {
                         pos: 4,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 

@@ -1,7 +1,7 @@
 //! An OpenAI-compatible server on loopback, for tests that run the built
 //! program. Mote reaches it as a configured endpoint (ADR 0099), so the
 //! program holds no test model. Replies are queued in order and a request with
-//! none queued is refused (ADR 0080).
+//! none queued is refused (ADR 0080). An echoing one answers every request.
 
 #![allow(dead_code)]
 
@@ -21,6 +21,7 @@ struct State {
     replies: VecDeque<String>,
     requests: Vec<Value>,
     unexpected: usize,
+    echo: bool,
 }
 
 pub struct FixtureProvider {
@@ -45,6 +46,14 @@ impl FixtureProvider {
         Self { origin, state }
     }
 
+    /// Like [`Self::start`], but answers `echo: ` and the newest message, for
+    /// programs that start others in an order the test does not know.
+    pub fn echoing() -> Self {
+        let provider = Self::start();
+        provider.state.lock().unwrap().echo = true;
+        provider
+    }
+
     /// Declare this server as the connection `fixture` under `config_home`,
     /// the program's `XDG_CONFIG_HOME`.
     pub fn connect(&self, config_home: &Path) {
@@ -59,17 +68,21 @@ impl FixtureProvider {
         std::fs::write(directory.join("connections.json"), connections.to_string()).unwrap();
     }
 
+    /// Make its model the saved default as well, so that a program started
+    /// without [`SELECT`], such as another one's child, uses it.
+    pub fn connect_default(&self, config_home: &Path) {
+        self.connect(config_home);
+        let key = json!({"connection": "fixture", "account": null, "model": "m"});
+        std::fs::write(
+            config_home.join("mote/settings.json"),
+            json!({ "default_model": key }).to_string(),
+        )
+        .unwrap();
+    }
+
     /// Queue one plain text reply.
     pub fn reply(&self, text: &str) {
-        let events = [
-            json!({"id": "a", "choices": [{"delta": {"role": "assistant", "content": text}}]}),
-            json!({"id": "a", "choices": [{"finish_reason": "stop"}]}),
-        ];
-        let body = events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect();
-        self.state.lock().unwrap().replies.push_back(body);
+        self.state.lock().unwrap().replies.push_back(events(text));
     }
 
     /// The request bodies received so far.
@@ -85,14 +98,36 @@ impl FixtureProvider {
     }
 }
 
+/// The body of one plain text reply.
+fn events(text: &str) -> String {
+    let events = [
+        json!({"id": "a", "choices": [{"delta": {"role": "assistant", "content": text}}]}),
+        json!({"id": "a", "choices": [{"finish_reason": "stop"}]}),
+    ];
+    events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect()
+}
+
+/// The text of a request's last message.
+fn newest(body: &Value) -> &str {
+    let content = &body["messages"].as_array().unwrap().last().unwrap()["content"];
+    let text = content.as_str().or_else(|| content[0]["text"].as_str());
+    text.unwrap_or_default()
+}
+
 fn answer(stream: &mut TcpStream, state: &Mutex<State>) {
     let Some(body) = read_body(stream) else {
         return;
     };
     let reply = {
         let mut state = state.lock().unwrap();
+        let echo = state
+            .echo
+            .then(|| events(&format!("echo: {}", newest(&body))));
         state.requests.push(body);
-        let reply = state.replies.pop_front();
+        let reply = state.replies.pop_front().or(echo);
         state.unexpected += usize::from(reply.is_none());
         reply
     };

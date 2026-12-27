@@ -16,12 +16,20 @@ pub const OWNER: &str = "mote.ui.presets";
 /// `init.lua` source that enables the plugin with `preset`, or with no look
 /// chosen when `preset` is `None`.
 pub fn init_source(preset: Option<&str>) -> String {
-    match preset {
-        Some(name) => {
-            format!("return {{ {{ name = '{OWNER}', opts = {{ preset = '{name}' }} }} }}\n")
-        }
-        None => format!("return {{ '{OWNER}' }}\n"),
-    }
+    format!(
+        "return {{ {{ dir = {:?}, plugins = {{ {} }} }} }}\n",
+        env!("CARGO_MANIFEST_DIR"),
+        entry(preset)
+    )
+}
+
+fn entry(preset: Option<&str>) -> String {
+    let opts = match preset {
+        Some(name) => format!(", opts = {{ preset = '{name}' }}"),
+        None => String::new(),
+    };
+    // The looks leave the footer and the tool calls to these.
+    format!("'mote.line', 'mote.tools', {{ '{OWNER}'{opts} }}")
 }
 
 /// Write the enabling `init.lua` into `dir` and return its path.
@@ -31,11 +39,24 @@ pub fn write_init(dir: &Path, preset: Option<&str>) -> PathBuf {
     path
 }
 
-/// Load `specs` (which should include the plugin's sources, as
-/// `BundledSources::specs_for(&[OWNER])` gives them) with the plugin enabled
-/// on `preset`.
+/// Load `specs` with the plugin enabled on `preset` from this checkout. A spec
+/// that is not one of Mote's own is a user plugin: it becomes a file listed
+/// after the presets, so its hooks win as they would for a user.
 pub async fn load(specs: Vec<(String, String)>, preset: Option<&str>) -> ResultOf<Loaded> {
     let dir = tempfile::tempdir().unwrap();
     let init = write_init(dir.path(), preset);
-    host::load_with_home(Some(&init), specs, None).await
+    let (mote, user): (Vec<_>, Vec<_>) = specs
+        .into_iter()
+        .partition(|(owner, _)| owner.starts_with("bundled."));
+    let mut entries = format!(
+        "{{ dir = {:?}, plugins = {{ {} }} }}",
+        env!("CARGO_MANIFEST_DIR"),
+        entry(preset)
+    );
+    for (index, (_, source)) in user.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("user-{index}.lua")), source).unwrap();
+        entries.push_str(&format!(", \"./user-{index}.lua\""));
+    }
+    std::fs::write(&init, format!("return {{ {entries} }}\n")).unwrap();
+    host::load_with_home(Some(&init), mote, None).await
 }

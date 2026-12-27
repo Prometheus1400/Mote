@@ -2,11 +2,11 @@
 
 Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
-A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/presets/quiet.lua`](../../plugins/presets/quiet.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
+A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships three more, and `/preset` switches between them and [your own](../../plugins/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 ## The quiet preset
 
-This is the design of the `quiet` look in `mote.ui.presets`, which has been opt-in since [decision 0086](../decisions/0086-required-components-and-plugins.md).
+This is the design of [`quiet`](../../plugins/presets/looks/quiet.lua), a look of `mote.ui.presets`. Its tool calls are the `summary` layout of [`mote.tools`](../../plugins/tools/README.md).
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
@@ -124,7 +124,7 @@ flowchart LR
     E --> F[Rust wrapping and layout]
 ```
 
-An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal first-party, plugin and user priority. The quiet preset registers native detail bodies through this same API. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
+An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal first-party, plugin and user priority. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
 
 ### Expansion controls
 
@@ -200,7 +200,7 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown` through the root `mote.register_ui_*` functions. To show just the model in the footer, override `status` in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet look registers `startup`, `composer`, `messages` and `picker`, and `mote.tools` registers `tools`, `tool_group` and `notice`. When one of those three returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.register_ui_status(function(ctx)
@@ -208,20 +208,55 @@ mote.register_ui_status(function(ctx)
 end)
 ```
 
+One plugin draws the whole footer. For a footer that several plugins can add to, use [`mote.line`](../../plugins/line/README.md): a plugin exports `line_items`, a look exports `line_options`, and your options decide the rows, order and colours. The looks of the presets plugin do that, and have no footer without it. The hook accepts several rows, is called again when its context changes, and `mote.ui.request_refresh("<status>")` asks for one more call.
+
 To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `quiet` look to fill in untouched surfaces, or leave it out for a complete replacement:
 
 ```lua
 -- init.lua: quiet fills in untouched surfaces, minimal overrides some
 return {
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },
+    { "Prometheus1400/Mote", plugins = { { "mote.ui.presets", opts = { preset = "quiet" } } } },
     { "./presets/minimal.lua" },
 }
 ```
 
-Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over first-party plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
+Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 
 For a compact transcript, the `mote.register_ui_tool_group` callback receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering with `mote.register_ui_tools` disables the bundled group layout; registering with `mote.register_ui_tool_group` lets you control the entire summary instead.
+
+### Tools that describe their calls
+
+A tool can say what one call does. Every look then draws that in its own style, so a look never has to know the tool, and a tool never has to know the look:
+
+```lua
+mote.register_tool({ name = "deploy", execute = run, display = {
+    label = "deploy",
+    describe = function(call)   -- { name, args, status, output }
+        return {
+            verb = call.status == "running" and "Deploying" or "Deployed",
+            subject = call.args.app,
+            detail = "to " .. call.args.region,
+            body = false,       -- or shorter text; leave it out for the output
+        }
+    end,
+} })
+```
+
+| Look | Draws |
+| --- | --- |
+| Native | `• deployed shop · to eu-west` |
+| `codex` | `• Deployed shop (to eu-west)` |
+| `claude-code` | `⏺ Deploy(shop)` with `⎿  Deployed shop (to eu-west)` below |
+| `quiet` | `deployed shop · to eu-west`; several calls become a count under the label |
+
+- **When:** it runs each time the call is drawn, also for old sessions. Derive the answer from the call alone. It does not run while the model is still writing the arguments. Return `nil` to leave a call to the other hints.
+- **Status:** `running`, `success`, `error`, `interrupted` or `unresolved`. Give the verb a form for the first three. For the last two the verb is dropped, because the look says what happened.
+- **Body:** it applies while collapsed. Expanded always shows the recorded output, so nothing can be hidden for good.
+- **Problems:** an error or an unknown field is reported once, and the call is drawn as if it had no `describe`.
+- **Secrets:** what it returns is shown as it is. Arguments are masked by name only for tools without one.
+
+A look gets the subject as `argument`, the detail as `arguments` in `mote.register_ui_tool_group` and as `summary` in `mote.register_ui_tools`, and the verb as `verb`. A look that ignores `verb` still shows the rest. `mote.register_tool_display(name, { describe = ... })` changes the words of any tool, and works inside `mote.ui.set_look`. It replaces the tool's whole hint, so repeat the `label` if you want to keep it. [Tests of the contract](../../tests/tool_describe.rs), [every tool here in every look](../../tests/tools_in_looks.rs).
 
 The `messages` callback receives only `role` (`user` or `assistant`) and returns prefix lines. The last user prefix supplies the background and padding for the wrapped message. Rust renders the body once, including streamed Markdown. The `tools` callback receives a bounded header description, not the original call or result. Tool details inherit the header background unless a row or span has its own highlight. Compact summaries skip vertical padding. The footer sees display facts such as the model and queued count, not the draft or queued messages. The [UI hook fixtures](../../tests/ui_hooks.rs) cover plugin composition, a footer-only override alongside independent views, and recovery after a broken callback.

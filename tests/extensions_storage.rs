@@ -72,6 +72,7 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -97,6 +98,7 @@ impl QueueModel {
     fn reply_gated(&self, text: &str, hold: Gate, started: GateOpener, previews: Vec<Preview>) {
         self.push(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -284,6 +286,7 @@ fn events_log() -> Arc<Mutex<Vec<(TurnId, Event)>>> {
 fn entry_text(entry: &Entry) -> String {
     match entry {
         Entry::User(text) => text.clone(),
+        Entry::Message(message) => message.for_model(),
         Entry::Assistant(reply) => {
             let mut text = reply.text.clone();
             for call in &reply.calls {
@@ -2338,7 +2341,7 @@ async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
     fx.write("plugins/notes.lua", NOTE_PLUGIN);
     let init = fx.write(
         "plugins/init.lua",
-        r#"return { "mote.examples.notice-footer", "./notes.lua" }"#,
+        r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { "mote.examples.notice-footer" } }, "./notes.lua" }"#,
     );
     let model = QueueModel::new();
     model.reply("an answer to redraw", vec![]);
@@ -2371,6 +2374,8 @@ async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
         "still fresh at 3 s"
     );
     clock.advance(Duration::from_millis(2_000));
+    // The loop sleeps by a real clock, so an input wakes it.
+    input.push(mote::terminal::InputEvent::Char('x'));
     wait_trace(&trace, "footer note expires after 4 s", |entries| {
         !live_text(entries).contains("footer note")
     })
@@ -2383,6 +2388,8 @@ async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
     })
     .await;
     clock.advance(Duration::from_millis(5_000));
+    // The loop sleeps by a real clock, so an input wakes it.
+    input.push(mote::terminal::InputEvent::Char('x'));
     wait_trace(&trace, "saved note expires", |entries| {
         !live_text(entries).contains("saved note")
     })
@@ -2642,7 +2649,7 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
 #[tokio::test]
 async fn notifier_override_and_bundled_rows() {
     let rows = committed_for_actions(
-        r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } }, "./actions.lua" }"#,
+        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./actions.lua" }"#,
         &[("plugins/actions.lua", NOTE_ACTIONS)],
         &["note", "fail"],
     )
@@ -2658,7 +2665,7 @@ async fn notifier_override_and_bundled_rows() {
 
     let notifier = notifier_plugin(r#"return { lines = { "ROW " .. notice.text } }"#);
     let rows = committed_for_actions(
-        r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } }, "./notifier.lua", "./actions.lua" }"#,
+        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./notifier.lua", "./actions.lua" }"#,
         &[
             ("plugins/notifier.lua", notifier.as_str()),
             ("plugins/actions.lua", NOTE_ACTIONS),
@@ -2676,7 +2683,7 @@ async fn notifier_override_and_bundled_rows() {
     );
 
     let rows = committed_for_actions(
-        r#"return { { name = 'mote.ui.presets', opts = { preset = 'claude-code' } }, "./actions.lua" }"#,
+        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }, "./actions.lua" }"#,
         &[("plugins/actions.lua", NOTE_ACTIONS)],
         &["note"],
     )
@@ -2804,7 +2811,7 @@ async fn notice_replay_cost() {
         ("trivial notifier", r#"return { "./trivial.lua" }"#),
         (
             "codex notifier",
-            r#"return { { name = 'mote.ui.presets', opts = { preset = 'codex' } } }"#,
+            r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } } }"#,
         ),
     ] {
         let fx = Fixture::new();

@@ -46,18 +46,20 @@ use serde_json::json;
 
 use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
-use super::core::{Effect, Notice, NoticeLevel, ReplayNotice, TerminalCore};
+use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
-    EXTERNAL_EDITOR_KEY, InputEvent, PointerInput, PointerKind, TOGGLE_EXPANDED_KEYS,
+    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
+    TOGGLE_EXPANDED_KEYS,
 };
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
-    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
+    ActionOutcome, DisplayedView, IN_PLACE, Place, ViewFrame, ViewFrameInput, ViewKey, ViewManager,
+    ViewPlacement, parse_ui_lines,
 };
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::{
-    CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
+    ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use serde_json::Value as JsonValue;
@@ -132,6 +134,7 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
                 json!({"kind": "follow_up", "number": number})
             }
         };
+        row["id"] = json!(item.id);
         row["text"] = json!(item.text);
         row["held"] = json!(item.held);
         rows.push(row);
@@ -155,6 +158,15 @@ const TOGGLE_EXPANDED_ACTION: &str = "toggle-expanded";
 
 fn is_toggle_expanded_action(action: &ViewActionRegistration) -> bool {
     action.action_name == TOGGLE_EXPANDED_ACTION
+        && action.scope == crate::contracts::ActionScope::Global
+}
+
+/// A global action with this name opens the prompt search after its Lua
+/// callback (`ctrl+r` by default), in the same way.
+const PROMPT_SEARCH_ACTION: &str = "search-history";
+
+fn is_prompt_search_action(action: &ViewActionRegistration) -> bool {
+    action.action_name == PROMPT_SEARCH_ACTION
         && action.scope == crate::contracts::ActionScope::Global
 }
 
@@ -851,6 +863,7 @@ pub struct UiBridge {
     ui_startup_key: Option<UiStartupKey>,
     startup_rows: Vec<StyledLine>,
     startup_was_active: bool,
+    draft_was_empty: bool,
     last_ui_diagnostic: Option<String>,
     /// Render warnings already posted for this host.
     posted_warnings: std::collections::BTreeSet<String>,
@@ -863,6 +876,12 @@ pub struct UiBridge {
     clock_origin: Instant,
     work_started: Option<Instant>,
     last_work_active: bool,
+    /// What the `shown` hook was last asked, and drew. `None`: the native row.
+    shown_rows: Option<(JsonValue, Option<Vec<StyledLine>>)>,
+    /// What the `views` hook was told, and the views it chose.
+    placements: Option<(JsonValue, Option<Vec<ViewPlacement>>)>,
+    /// When the turn began that the open session was left with.
+    work_left: Option<(Instant, crate::contracts::TurnId)>,
     /// Set whenever something that can change a view's inputs
     /// happened (key, live event, tick, resize, refresh wake,
     /// host change). While clean and idle, `refresh` is a no-op
@@ -893,6 +912,7 @@ impl UiBridge {
             ui_startup_key: None,
             startup_rows: Vec::new(),
             startup_was_active: false,
+            draft_was_empty: true,
             last_ui_diagnostic: None,
             posted_warnings: Default::default(),
             appearance: SessionAppearance::default(),
@@ -900,6 +920,9 @@ impl UiBridge {
             clock_origin: Instant::now(),
             work_started: None,
             last_work_active: false,
+            shown_rows: None,
+            placements: None,
+            work_left: None,
             dirty: false,
             drawn: None,
             frame: ViewFrame::default(),
@@ -966,11 +989,12 @@ impl UiBridge {
     /// unchanged.
     pub fn compose_live_frame(&self, core: &TerminalCore) -> Vec<StyledLine> {
         let mut frame = core.live_frame_styled();
-        if self.style_rows.is_empty() {
+        let below = self.below_rows(core);
+        if below.is_empty() && self.style_rows.is_empty() {
             return frame;
         }
         let height = core.height().max(1);
-        let footer = &self.style_rows;
+        let footer = [below.as_slice(), &self.style_rows].concat();
         // Reserve room for the footer and the active input line; oversized
         // upper output drops first, preserving the composer and footer.
         let max_above = height.saturating_sub(footer.len()).max(0);
@@ -984,6 +1008,31 @@ impl UiBridge {
             frame.drain(..remove);
         }
         frame
+    }
+
+    fn views_in(&self, place: Place) -> impl Iterator<Item = &DisplayedView> {
+        self.frame
+            .views
+            .iter()
+            .filter(move |view| view.place() == place)
+    }
+
+    /// The rows of views between the composer and the footer. A low terminal
+    /// cuts them off before it does the composer.
+    fn below_rows(&self, core: &TerminalCore) -> Vec<StyledLine> {
+        const COMPOSER_ROWS: usize = 4;
+        let mut in_place = self
+            .views_in(Place::InPlace)
+            .filter(|view| !view.rows.is_empty());
+        let composer = (in_place.next()).map_or(COMPOSER_ROWS, |view| view.rows.len() + 2);
+        let room = core
+            .height()
+            .saturating_sub(self.style_rows.len() + composer);
+        let views = self.views_in(Place::Below);
+        views
+            .flat_map(|view| view.styled_rows.iter().cloned())
+            .take(room)
+            .collect()
     }
 
     pub fn has_host(&self) -> bool {
@@ -1026,6 +1075,8 @@ impl UiBridge {
         self.status_output = None;
         self.ui_startup_key = None;
         self.startup_rows.clear();
+        self.shown_rows = None;
+        self.placements = None;
         self.startup_was_active = false;
         self.last_ui_diagnostic = None;
         self.posted_warnings.clear();
@@ -1038,6 +1089,7 @@ impl UiBridge {
         if self.host.is_none() {
             core.set_above_composer_rows(Vec::new());
             core.set_above_composer_styled_rows(Vec::new());
+            core.replace_composer(None);
         }
     }
 
@@ -1055,10 +1107,14 @@ impl UiBridge {
         self.status_output = None;
         self.ui_startup_key = None;
         self.startup_rows.clear();
+        self.shown_rows = None;
+        self.placements = None;
         self.last_ui_diagnostic = None;
         self.dirty = true;
         core.set_footer_height(0);
         core.set_external_widgets(false);
+        core.set_external_queue(false);
+        core.close_pick();
         core.set_above_composer_styled_rows(Vec::new());
     }
 
@@ -1070,6 +1126,22 @@ impl UiBridge {
         self.views.set_expanded(self.expanded);
         self.frame = ViewFrame::default();
         self.dirty = true;
+    }
+
+    /// Another session is on screen: forget what was counted for the last.
+    /// A turn that already runs in the next one began at an unknown time,
+    /// unless it is the one the open session was left with.
+    pub fn on_session_changed(&mut self, core: &TerminalCore, next: &crate::contracts::Snapshot) {
+        self.reset_views();
+        self.last_work_active = next.turn.is_some();
+        let left = self.work_started.take().zip(core.active_turn());
+        if core.shown().is_none() {
+            self.work_started = (self.work_left.take())
+                .filter(|(_, turn)| next.turn == Some(*turn))
+                .map(|(started, _)| started);
+        } else if self.work_left.is_none() {
+            self.work_left = left;
+        }
     }
 
     /// Reset the views after the transcript was replaced, keeping the tool
@@ -1101,14 +1173,18 @@ impl UiBridge {
     /// Returns false when there is no host or nothing is dirty
     /// and no turn is active (an active turn advances the bundled
     /// spinner, so each tick legitimately re-renders it alone).
-    /// Whether a delayed refresh is waiting, so the loop keeps ticking.
-    pub fn has_refresh_timers(&self) -> bool {
-        !self.refresh_timers.is_empty() || !self.after_timers.is_empty()
+    /// When the first delayed refresh or callback is due.
+    pub fn next_timer(&self) -> Option<std::time::Instant> {
+        let refreshes = self.refresh_timers.iter().map(|(due, _, _)| *due);
+        refreshes
+            .chain(self.after_timers.iter().map(|(due, _)| *due))
+            .min()
     }
 
-    /// Notices and delayed refreshes queued by Lua since the last frame.
-    /// Delays become timers on the bridge clock; due timers request a refresh.
-    fn take_host_requests(&mut self, loaded: &Loaded, core: &mut TerminalCore) {
+    /// Start the delays that Lua asked for since the last time. This is also
+    /// done after a frame, or a view that asks while it draws would wait for
+    /// the next frame first.
+    fn start_timers(&mut self, loaded: &Loaded) {
         for timer in loaded.take_refresh_timers() {
             let due = self.clock.now() + std::time::Duration::from_millis(timer.delay_ms);
             match self
@@ -1120,6 +1196,19 @@ impl UiBridge {
                 None => self.refresh_timers.push((due, timer.owner, timer.view_id)),
             }
         }
+        for request in loaded.take_after_requests() {
+            let due = self.clock.now() + std::time::Duration::from_millis(request.delay_ms);
+            self.after_timers.retain(|(_, pending)| {
+                pending.owner != request.owner || pending.key != request.key
+            });
+            self.after_timers.push((due, request));
+        }
+    }
+
+    /// Notices and delayed refreshes queued by Lua since the last frame.
+    /// Delays become timers on the bridge clock; due timers request a refresh.
+    fn take_host_requests(&mut self, loaded: &Arc<Loaded>, core: &mut TerminalCore) {
+        self.start_timers(loaded);
         let now = self.clock.now();
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.refresh_timers)
             .into_iter()
@@ -1130,12 +1219,14 @@ impl UiBridge {
             // A fired refresh redraws even when the frame is otherwise clean.
             self.dirty = true;
         }
-        for request in loaded.take_after_requests() {
-            let due = self.clock.now() + std::time::Duration::from_millis(request.delay_ms);
-            self.after_timers.retain(|(_, pending)| {
-                pending.owner != request.owner || pending.key != request.key
-            });
-            self.after_timers.push((due, request));
+        if let Some(request) = loaded.take_pick() {
+            core.open_pick(request);
+        }
+        for rows in loaded.take_pick_rows() {
+            core.on_pick_rows(rows);
+        }
+        if let Some((owner, id, tab)) = core.take_pick_load() {
+            loaded.load_pick_rows(owner, id, tab);
         }
         for notice in loaded.take_notices() {
             core.queue_notice(Notice {
@@ -1193,6 +1284,13 @@ impl UiBridge {
             Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
         };
+        let draft_empty = core.composer().draft().is_empty();
+        if self.draft_was_empty != draft_empty
+            && (!core.pending_input().is_empty() || core.is_replaced())
+        {
+            self.dirty = true;
+        }
+        self.draft_was_empty = draft_empty;
         let startup_active = core.startup_active();
         let startup_changed = self.startup_was_active != startup_active;
         if !self.dirty && !ui_input_changed && !startup_changed && core.active_turn().is_none() {
@@ -1214,17 +1312,26 @@ impl UiBridge {
             self.work_started = None;
             self.last_work_active = false;
         }
-        let elapsed_millis = self
-            .work_started
-            .map(|started| {
-                now.duration_since(started)
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64
-            })
-            .unwrap_or(0);
+        let elapsed_millis = self.work_started.map(|started| {
+            now.duration_since(started)
+                .as_millis()
+                .min(u64::MAX as u128) as u64
+        });
         let mut input = ViewFrameInput::new(core.width());
+        // One row is for its text field, and one parts it from the text.
+        let free = core.height().saturating_sub(self.style_rows.len() + 2);
+        input.max_height_in_place = Some(free.max(1));
+        input.shown = core.shown().map(|title| {
+            json!({
+                "title": title,
+                "active": active,
+                "phase": core.phase_label(),
+                "step": core.step(),
+            })
+        });
         input.gap = core.transcript_style().gap;
         input.theme = self.theme.clone();
+        input.now_ms = self.now_ms();
         let registrations = loaded.view_registrations();
         for registration in &registrations {
             let data = match registration.view_id.as_str() {
@@ -1240,7 +1347,15 @@ impl UiBridge {
                     core.add_countdown_data(&mut activity);
                     activity
                 }
-                QUEUE_VIEW => json!({ "pending_input": queue_data(core.pending_input()) }),
+                QUEUE_VIEW => json!({
+                    "pending_input": queue_data(core.pending_input()),
+                    "active": active,
+                    "draft_empty": draft_empty,
+                }),
+                // Text from before the view was there is set aside.
+                _ if registration.area == IN_PLACE => json!({
+                    "draft_empty": draft_empty || !core.is_replaced(),
+                }),
                 _ => continue,
             };
             input = input.with_data(ViewKey::from_registration(registration), data);
@@ -1248,6 +1363,14 @@ impl UiBridge {
         let status_owned = registrations
             .iter()
             .any(|registration| registration.view_id == SPINNER_VIEW);
+        let queue_owned = registrations
+            .iter()
+            .any(|registration| registration.view_id == QUEUE_VIEW);
+        let views_warning = self.refresh_ui_views(&loaded, core, active).await;
+        input.placements = self
+            .placements
+            .as_ref()
+            .and_then(|(_, views)| views.clone());
         let frame = self.views.update(&loaded, &input).await;
         self.status_forced |= self.views.take_status_refresh();
         let snapshot = StyleStatusSnapshot {
@@ -1259,28 +1382,37 @@ impl UiBridge {
             attempt: core.attempt(),
             appearance: self.appearance.clone(),
             queued_count: core.pending_input().len(),
-            elapsed_millis,
+            elapsed_millis: elapsed_millis.unwrap_or(0),
         };
         let startup_warning = self
             .refresh_ui_startup(&loaded, startup_active, core.width(), core.height())
             .await;
         self.startup_was_active = startup_active;
+        let shown_warning = self.refresh_ui_shown(&loaded, core).await;
         let style_warning = self
             .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
-        core.set_footer_height(self.style_rows.len());
-        core.set_external_widgets(status_owned);
         self.frame = frame;
+        let in_place = self
+            .views_in(Place::InPlace)
+            .find(|view| !view.rows.is_empty());
+        let replaced = core.is_replaced();
+        core.replace_composer(in_place.map(|view| (view.styled_rows.clone(), view.input.clone())));
+        core.set_footer_height(self.below_rows(core).len() + self.style_rows.len());
+        core.set_external_widgets(status_owned);
+        core.set_external_queue(queue_owned);
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
-        if let Some(warning) = startup_warning {
-            warnings.push(warning);
-        }
+        warnings.extend(startup_warning);
+        warnings.extend(shown_warning);
+        warnings.extend(views_warning);
         if let Some(warning) = style_warning {
             warnings.push(warning);
         }
         self.post_warnings(core, warnings);
-        self.dirty = false;
+        self.start_timers(&loaded);
+        // With the draft swapped, the next frame draws the views for the other one.
+        self.dirty = replaced != core.is_replaced();
         true
     }
 
@@ -1308,6 +1440,106 @@ impl UiBridge {
         loaded.report_diagnostic(owner, message.clone());
         self.last_ui_diagnostic = Some(message.clone());
         Some(message)
+    }
+
+    /// Let the `views` hook choose which views are drawn and in what order. It
+    /// is asked again only when what it was told has changed. After an error
+    /// all of them are drawn as registered.
+    async fn refresh_ui_views(
+        &mut self,
+        loaded: &Loaded,
+        core: &mut TerminalCore,
+        active: bool,
+    ) -> Option<String> {
+        let Some(component) = loaded.ui_component("views") else {
+            self.placements = None;
+            return None;
+        };
+        let focus = self.views.view_focus();
+        let focused = |view: &crate::contracts::ViewRegistration| {
+            let holds = |focus: &super::composer::ViewFocus| {
+                focus.owner == view.owner && focus.view_id == view.view_id
+            };
+            focus.as_ref().is_some_and(holds)
+        };
+        let views: Vec<JsonValue> = loaded
+            .view_registrations()
+            .iter()
+            .map(
+                |view| json!({ "owner": view.owner, "id": view.view_id, "focused": focused(view) }),
+            )
+            .collect();
+        let mut arg = json!({
+            "views": views,
+            "active": active,
+            "width": core.width(),
+            "height": core.height(),
+            "theme": self.theme,
+        });
+        let key = json!([arg, loaded.ui_revision()]);
+        if matches!(&self.placements, Some((asked, _)) if *asked == key) {
+            return None;
+        }
+        arg["surface"] = json!("views");
+        let owner = component.owner().map(str::to_string);
+        let answer = loaded.invoke_ui_component(&component, vec![arg], None);
+        let chosen = match answer.await {
+            Ok(value) => ViewPlacement::parse(&value)
+                .map_err(|error| format!("ui.views callback returned invalid data: {error}")),
+            Err(fault) => Err(format!("ui.views callback failed: {fault:?}")),
+        };
+        let (views, problem) = match chosen {
+            Ok(views) => (views, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        self.placements = Some((key, views));
+        self.note_ui_error(loaded, owner.as_deref(), problem?)
+    }
+
+    /// Let the `shown` hook draw the row that names another session on screen.
+    /// Like a notifier it returns rows, nil for the native row or false for
+    /// none, and it is asked again only when what it was told has changed.
+    async fn refresh_ui_shown(
+        &mut self,
+        loaded: &Loaded,
+        core: &mut TerminalCore,
+    ) -> Option<String> {
+        let component = core.shown().and_then(|_| loaded.ui_component("shown"));
+        let Some(component) = component else {
+            self.shown_rows = None;
+            return None;
+        };
+        let mut arg = json!({
+            "title": core.shown(),
+            "active": core.active_turn().is_some(),
+            "phase": core.phase_label(),
+            "width": core.width(),
+            "theme": self.theme,
+        });
+        let key = json!([arg, loaded.ui_revision()]);
+        if matches!(&self.shown_rows, Some((asked, _)) if *asked == key) {
+            return None;
+        }
+        arg["surface"] = json!("shown");
+        let owner = component.owner().map(str::to_string);
+        let answer = loaded.invoke_ui_component(&component, vec![arg], None);
+        let drawn = match answer.await {
+            Ok(JsonValue::Null) => Ok(None),
+            Ok(JsonValue::Bool(false)) => Ok(Some(Vec::new())),
+            Ok(value) => super::views::parse_ui_lines(&value)
+                .map(|rows| {
+                    let clip = |row| clip_footer_line(row, core.width());
+                    Some(rows.into_iter().map(clip).collect())
+                })
+                .map_err(|error| format!("ui.shown callback returned invalid data: {error}")),
+            Err(fault) => Err(format!("ui.shown callback failed: {fault:?}")),
+        };
+        let (rows, problem) = match drawn {
+            Ok(rows) => (rows, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        self.shown_rows = Some((key, rows));
+        self.note_ui_error(loaded, owner.as_deref(), problem?)
     }
 
     /// Invoke the public `startup` hook only while the core reports a fresh,
@@ -1504,8 +1736,13 @@ impl UiBridge {
         let tool_rows = self.views.tool_live_rows_styled();
         core.set_above_composer_tool_rows(tool_rows.len());
         rows.extend(tool_rows);
-        for view in &self.frame.views {
+        for view in self.views_in(Place::Above) {
             rows.extend(view.styled_rows.iter().cloned());
+        }
+        // Next to the composer, since it says where the text will go.
+        match &self.shown_rows {
+            Some((_, Some(drawn))) if core.shown().is_some() => rows.extend(drawn.clone()),
+            _ => rows.extend(core.shown_row()),
         }
         // A blank row from a widget is an unpainted blank, the same row the
         // core draws for a gap, so it counts as one.
@@ -1531,18 +1768,35 @@ impl UiBridge {
         event: &InputEvent,
     ) -> Option<Vec<Effect>> {
         let loaded = self.host.clone()?;
+        self.views.set_draft(core.composer().draft());
         if let InputEvent::Pointer(pointer) = event {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }
         let stroke = KeyStroke::from_input_event(event)?;
+        let queue_present = !core.pending_input().is_empty();
+        let on_screen = self.frame.views.iter().filter(|view| !view.rows.is_empty());
+        let visible_views: Vec<(String, String)> = on_screen
+            .map(|view| (view.key.owner.clone(), view.key.view_id.clone()))
+            .collect();
+        self.views.set_action_state(ActionState {
+            turn_active: core.active_turn().is_some(),
+            draft_present: !core.composer().draft().is_empty(),
+            queue_present,
+            shown: core.shown().is_some(),
+            visible_views: visible_views.clone(),
+        });
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
         }
         core.reset_cursor_blink();
         core.note_input(event);
         let draft_before = core.composer().draft().to_string();
+        let recalls_before = core.composer().recall_count();
         let context = RouteContext {
             turn_active: core.active_turn().is_some() || core.shell_running(),
+            queue_present,
+            shown: core.shown().is_some(),
+            visible_views,
             ..RouteContext::composer()
         };
         let outcome = core
@@ -1558,8 +1812,11 @@ impl UiBridge {
             RouteOutcome::EditorHandled { .. } | RouteOutcome::DefaultEdited => {
                 // Refresh suggestions only when the text actually
                 // changed: a key that only moves the cursor must not
-                // reopen a closed menu.
-                if core.composer().draft() != draft_before {
+                // reopen a closed menu. A recalled prompt is not being
+                // typed: a menu over it would take the next Up.
+                if core.composer().draft() != draft_before
+                    && core.composer().recall_count() == recalls_before
+                {
                     self.refresh_suggestions(core, &loaded).await;
                 }
                 Some(vec![core.render_live()])
@@ -1583,7 +1840,9 @@ impl UiBridge {
                     .invoke_named_action(&loaded, &registration.owner, &registration.action_name)
                     .await
                 {
-                    ActionOutcome::Invoked { action, .. } => Some(self.after_action(core, &action)),
+                    ActionOutcome::Invoked { action, result } => {
+                        Some(self.after_action(core, &action, &result))
+                    }
                     // The registration vanished between routing and
                     // invocation: fall back to the default behavior
                     // for the key rather than swallowing it.
@@ -1632,6 +1891,14 @@ impl UiBridge {
                 {
                     return Some(Vec::new());
                 }
+                if stroke.key == PROMPT_SEARCH_KEY
+                    && loaded
+                        .action_registrations()
+                        .iter()
+                        .any(is_prompt_search_action)
+                {
+                    return Some(Vec::new());
+                }
                 None
             }
         }
@@ -1647,7 +1914,9 @@ impl UiBridge {
         stroke: &KeyStroke,
     ) -> Vec<Effect> {
         match self.views.invoke_for_key(loaded, &stroke.key).await {
-            ActionOutcome::Invoked { action, .. } => return self.after_action(core, &action),
+            ActionOutcome::Invoked { action, result } => {
+                return self.after_action(core, &action, &result);
+            }
             ActionOutcome::Tie { actions, .. } => {
                 return core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions));
             }
@@ -1664,7 +1933,7 @@ impl UiBridge {
             ActionOutcome::Unhandled => {}
         }
         match self.views.invoke_global_for_key(loaded, &stroke.key).await {
-            ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
+            ActionOutcome::Invoked { action, result } => self.after_action(core, &action, &result),
             ActionOutcome::Tie { actions, .. } => {
                 core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions))
             }
@@ -1686,7 +1955,8 @@ impl UiBridge {
         }
     }
 
-    /// After a successful action invocation: only a *global*
+    /// After a successful action invocation, the draft and the focus it
+    /// returned take effect. Beyond that, only a *global*
     /// action named `interrupt` also cancels the active turn
     /// (decision 0051 — the session accepts cancellation, Rust
     /// carries it out). A local plugin action that merely shares
@@ -1695,8 +1965,12 @@ impl UiBridge {
         &mut self,
         core: &mut TerminalCore,
         action: &ViewActionRegistration,
+        result: &serde_json::Value,
     ) -> Vec<Effect> {
-        self.dirty = true;
+        let name = format!("action {}", action.action_name);
+        if let Some(effects) = self.apply_result(core, &action.owner, &name, result) {
+            return effects;
+        }
         if action.action_name == "interrupt"
             && action.scope == crate::contracts::ActionScope::Global
         {
@@ -1708,9 +1982,76 @@ impl UiBridge {
         if is_toggle_expanded_action(action) {
             return core.toggle_expanded();
         }
+        if is_prompt_search_action(action) {
+            return core.open_prompt_search();
+        }
         // The user's action may have closed rows above the composer.
         core.release_composer_hold();
         vec![core.render_live()]
+    }
+
+    /// Tell a plugin which row of its `mote.ui.pick` list was chosen. What it
+    /// returns takes effect as for an action.
+    pub async fn finish_pick(&mut self, core: &mut TerminalCore) -> Vec<Effect> {
+        let (Some(choice), Some(loaded)) = (core.take_pick_choice(), self.host.clone()) else {
+            return Vec::new();
+        };
+        let PickChoice {
+            owner,
+            id,
+            row,
+            tab,
+            query,
+        } = choice;
+        let name = format!("{owner}: mote.ui.pick");
+        match loaded.choose_pick(&owner, id, row, tab, &query).await {
+            Ok(result) => self
+                .apply_result(core, &owner, &name, &result)
+                .unwrap_or_else(|| vec![core.render_live()]),
+            Err(fault) => core.notify_text(NoticeLevel::Error, format!("{name} failed: {fault:?}")),
+        }
+    }
+
+    /// The draft, focus and submission a callback returned. Effects end what
+    /// the caller does about it.
+    fn apply_result(
+        &mut self,
+        core: &mut TerminalCore,
+        owner: &str,
+        name: &str,
+        result: &serde_json::Value,
+    ) -> Option<Vec<Effect>> {
+        self.dirty = true;
+        let warn = |core: &mut TerminalCore, message: String| {
+            Some(core.notify_text(NoticeLevel::Warning, format!("{name}: {message}")))
+        };
+        match result.get("draft") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(text)) => {
+                core.composer_mut().replace_draft(text);
+            }
+            Some(other) => return warn(core, format!("draft is not a text: {other}")),
+        }
+        match result.get("focus").and_then(serde_json::Value::as_str) {
+            None => {}
+            Some("composer") => self.views.set_focus_composer(),
+            Some(view) => {
+                if !self.views.set_focus_view(ViewKey::new(owner, view)) {
+                    return warn(core, format!("no focusable view {view}"));
+                }
+            }
+        }
+        match result.get("submit") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(how) => match how.as_str() {
+                Some("send") => Some(core.submit_composer(false)),
+                Some("follow_up") => Some(core.submit_composer(true)),
+                _ => warn(
+                    core,
+                    format!("submit is \"send\" or \"follow_up\", not {how}"),
+                ),
+            },
+        }
     }
 
     /// Redo the suggestions when a contributor's earlier answer has changed.
@@ -1770,7 +2111,34 @@ impl UiBridge {
         if relative >= drawn_rows {
             return vec![core.render_live()];
         }
+        let below = self.below_rows(core).len();
+        let below_start = (start + drawn_rows).saturating_sub(below + self.style_rows.len());
         let relative = start + relative;
+        if (below_start..below_start + below).contains(&relative) {
+            return self
+                .press_view_row(core, loaded, Place::Below, relative - below_start)
+                .await;
+        }
+        let composer_rows = core.composer_rows();
+        let in_place = self
+            .views_in(Place::InPlace)
+            .find(|view| !view.rows.is_empty());
+        if let Some(view) = in_place
+            && relative < below_start
+            && let Some(row) = (relative + composer_rows).checked_sub(below_start)
+        {
+            let after = match &view.input {
+                Some(input) => input.after.min(view.rows.len()),
+                None => view.rows.len(),
+            };
+            let field = composer_rows.saturating_sub(view.rows.len());
+            if row >= after && row < after + field {
+                self.views.set_focus_composer();
+                return vec![core.render_live()];
+            }
+            let row = if row < after { row } else { row - field };
+            return self.press_view_row(core, loaded, Place::InPlace, row).await;
+        }
         let Some(above_start) = core.above_composer_start() else {
             self.views.set_focus_composer();
             return vec![core.render_live()];
@@ -1784,13 +2152,28 @@ impl UiBridge {
             self.views.set_focus_composer();
             return vec![core.render_live()];
         }
-        let view_rows: usize = self.frame.views.iter().map(|view| view.rows.len()).sum();
+        let above = self.views_in(Place::Above);
+        let view_rows: usize = above.map(|view| view.rows.len()).sum();
         let tool_rows = self.frame.rows.len().saturating_sub(view_rows);
         if above_relative < tool_rows {
             return vec![core.render_live()];
         }
-        let mut row_in_views = above_relative - tool_rows;
+        self.press_view_row(core, loaded, Place::Above, above_relative - tool_rows)
+            .await
+    }
+
+    /// A press on this row of the views of one place.
+    async fn press_view_row(
+        &mut self,
+        core: &mut TerminalCore,
+        loaded: &Loaded,
+        place: Place,
+        mut row_in_views: usize,
+    ) -> Vec<Effect> {
         for view in self.frame.views.clone() {
+            if view.place() != place {
+                continue;
+            }
             if row_in_views >= view.rows.len() {
                 row_in_views -= view.rows.len();
                 continue;
@@ -1805,7 +2188,9 @@ impl UiBridge {
                 return vec![core.render_live()];
             };
             return match self.views.invoke_pointer_target(loaded, &target).await {
-                ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
+                ActionOutcome::Invoked { action, result } => {
+                    self.after_action(core, &action, &result)
+                }
                 ActionOutcome::Failed { action, fault } => core.notify_text(
                     NoticeLevel::Error,
                     format!("action {} failed: {fault:?}", action.action_name),
@@ -1984,7 +2369,7 @@ mod tests {
     fn footer_of_mote_ui_status_cuts_the_left_side_first_with_a_gutter() {
         use super::super::session_port::EffortDisplay;
         use super::{StatusDisplay, StatusPresentation, render_status_frame};
-        // The footer `mote-status` registers: directory and branch on the
+        // The footer `mote` registers: directory and branch on the
         // left, model, effort and context on the right.
         let footer = StatusPresentation::from_json(&serde_json::json!({
             "left": ["cwd", "branch"],

@@ -35,7 +35,6 @@ pub const BUNDLED_CONTEXT_OWNER: &str = "bundled.context";
 pub const BUNDLED_PROMPT_OWNER: &str = "bundled.prompt";
 pub const BUNDLED_PROJECT_GUIDANCE_OWNER: &str = "bundled.project-guidance";
 pub const BUNDLED_SKILL_GUIDANCE_OWNER: &str = "bundled.skill-guidance";
-pub const BUNDLED_MEMORY_OWNER: &str = "bundled.memory";
 
 pub fn bundled_contributor_owners() -> Vec<String> {
     vec![
@@ -60,7 +59,6 @@ pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(
         BUNDLED_PROMPT_OWNER,
         BUNDLED_PROJECT_GUIDANCE_OWNER,
         BUNDLED_SKILL_GUIDANCE_OWNER,
-        BUNDLED_MEMORY_OWNER,
     ])
 }
 
@@ -109,7 +107,7 @@ const MAX_GUIDANCE_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SKILL_FILE_BYTES: u64 = 128 * 1024;
 const MAX_GUIDANCE_FILES: usize = 32;
 
-/// Install bounded `mote.discovery`, `mote.env`, and `mote.fs` helpers on the host `mote` table,
+/// Install the `mote.discovery`, `mote.env`, and `mote.fs` helpers on the host `mote` table,
 /// resolving the user home from `$HOME`. Called once per owner
 /// (re)build. The primitives are stateless — every call recomputes —
 /// so a rebuilt VM never inherits stale results; caching, where a
@@ -191,6 +189,15 @@ pub fn install_api_with_home(
         })?,
     )?;
 
+    fs.set(
+        "list",
+        lua.create_function(|lua, path: String| {
+            list_folder(Path::new(&path))
+                .map(|entries| lua.to_value(&entries))
+                .transpose()
+        })?,
+    )?;
+
     env.set(
         "cwd",
         lua.create_function(move |_lua, (): ()| {
@@ -269,6 +276,22 @@ fn list_skills_in(skills_dir: &Path) -> Vec<JsonValue> {
         }));
     }
     skills
+}
+
+/// What `folder` holds, by name. A link counts as what it leads to. `None`
+/// when the folder cannot be read.
+fn list_folder(folder: &Path) -> Option<JsonValue> {
+    let mut entries: Vec<(String, bool)> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.path().is_dir())
+        })
+        .collect();
+    entries.sort();
+    let entry = |(name, folder)| json!({ "name": name, "folder": folder });
+    Some(entries.into_iter().map(entry).collect())
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Option<String> {
@@ -1260,6 +1283,7 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -1295,6 +1319,7 @@ mod tests {
             record(
                 6,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -1405,6 +1430,7 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -1431,6 +1457,7 @@ mod tests {
             record(
                 4,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 

@@ -10,7 +10,7 @@ The composer's menu offered only slash commands, and Lua could read a named file
 
 ## Decision
 
-**Rust walks and ranks; a plugin decides what `@` means.** [`mote.fs.search`](../design/frontend.md#file-mentions) is public, and `mote.mentions` is an ordinary default plugin over it. A walk in Lua would hold up the shared VM, and an external program such as `fd` would have to be installed.
+**Rust walks and ranks; a plugin decides what `@` means.** [`mote.fs.search`](../design/frontend.md#file-mentions) is public, and `bundled.mentions` is an ordinary default plugin over it. A walk in Lua would hold up the shared VM, and an external program such as `fd` would have to be installed.
 
 **A mention stays in the message as `@path`.** Mote attaches no contents: that spends context without asking, and the copy goes stale. One line of prompt guidance tells the model to read the path without the `@`.
 

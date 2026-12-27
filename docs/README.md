@@ -11,7 +11,7 @@ Start with the [architecture](design/architecture.md). Using Mote is covered in 
 | [Providers](design/providers.md) | Connections, model choice, billing, effort and adapters |
 | [Tools](design/tool-system.md) | Native tools, checks, Code Mode and MCP |
 | [Context and session store](design/context-and-session-store.md) | What the model sees, compaction, resume and fork |
-| [Reversible memory](design/memory.md) | The opt-in `bundled.memory` context manager |
+| [Reversible memory](design/memory.md) | The `mote.memory` plugin, a context manager that folds finished work |
 | [Extension host](design/extension-host.md) | Loading, configuration, replacement and reload |
 | [Frontend](design/frontend.md) | Rendering, input, the composer and extension views |
 | [Terminal appearance](design/terminal-appearance.md) | UI hooks, themes and tool rendering |

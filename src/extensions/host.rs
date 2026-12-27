@@ -49,9 +49,11 @@
 //!   never by directory scan.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
@@ -66,16 +68,20 @@ use crate::commands::{
     parse_effort_choice,
 };
 use crate::contracts::{
-    ActionScope, AutocompleteContributorRef, AutocompleteFilterRef, AutocompleteRankerRef,
-    Availability, ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest,
-    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, OutcomeData,
-    Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle, TokenEstimator,
-    ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
+    ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
+    AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
+    DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
+    OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
+    StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration,
+    ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
+use crate::extensions::process::{self, Process};
 use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
+use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
+use crate::terminal::frontend::shown::Shown;
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
 /// names one of these (or `tool.<name>`) in configuration.
@@ -89,6 +95,14 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// 0031): exactly one owner orders suggestions; contributors and
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
+
+mod pick;
+pub use pick::{PickRequest, PickRow, PickRows, PickTab};
+mod promise;
+mod prompts;
+mod queue;
+mod sessions;
+pub use sessions::{SessionPrograms, SessionRun};
 
 /// Owner attributed to inline registrations made directly by `init.lua`.
 pub const INIT_OWNER: &str = "init";
@@ -515,8 +529,15 @@ impl Loaded {
 
     /// Record a diagnostic attributed to a live component (for example a
     /// UI callback that failed or returned malformed data).
+    ///
+    /// A problem already in the list is not added again: what draws a view or
+    /// a call runs on every redraw, and fails the same way each time.
     pub fn report_diagnostic(&self, owner: Option<&str>, message: impl Into<String>) {
-        self.shared.diagnostic(owner, message);
+        let problem = Diagnostic::new(owner.map(str::to_string), message);
+        let mut known = self.shared.diagnostics.lock().unwrap();
+        if !known.contains(&problem) {
+            known.push(problem);
+        }
     }
 
     /// Monotonic revision for committed UI surface registrations.
@@ -530,6 +551,16 @@ impl Loaded {
     /// every cached row and redraws the transcript.
     pub fn look_revision(&self) -> u64 {
         self.shared.look_revision.load(Ordering::SeqCst)
+    }
+
+    /// The session a plugin wants on screen in place of the open one.
+    pub fn shown(&self) -> Option<Arc<Shown>> {
+        self.shared.shown.lock().unwrap().1.clone()
+    }
+
+    pub fn show(&self, shown: Option<Arc<Shown>>) {
+        let order = self.shared.next_show();
+        self.shared.show(order, shown, self.host.generation());
     }
 
     /// All committed theme definitions by name. Definitions stay structured;
@@ -662,6 +693,16 @@ impl Loaded {
         std::mem::take(&mut *self.shared.notices.lock().unwrap())
     }
 
+    /// Queue a notice from Mote itself, shown like one from `mote.ui.notify`.
+    pub fn notice(&self, text: String, level: &str) {
+        self.shared.notices.lock().unwrap().push(PendingNotice {
+            owner: None,
+            text,
+            level: level.to_string(),
+            persist: false,
+        });
+    }
+
     /// Take the `mote.ui.after` requests made since the last call.
     pub fn take_after_requests(&self) -> Vec<AfterRequest> {
         std::mem::take(&mut self.shared.after_timers.lock().unwrap().requests)
@@ -686,6 +727,24 @@ impl Loaded {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Connect `mote.agent`, `mote.process` and `mote.session` to the open
+    /// session.
+    pub fn set_session_link(&self, link: SessionLink) {
+        *self.shared.session_link.lock().unwrap() = Some(link);
+    }
+
+    /// Wait until every process has ended. For use after the generation has
+    /// retired, which stops them.
+    pub async fn processes_ended(&self) {
+        let running: Vec<Process> = std::mem::take(&mut *self.shared.processes.lock().unwrap())
+            .into_values()
+            .map(|entry| entry.process)
+            .collect();
+        for process in running {
+            process.wait().await;
+        }
     }
 
     /// Refresh a view now, from the frontend's delay timers.
@@ -758,7 +817,9 @@ impl Loaded {
             if cancel.is_cancelled() || self.host.generation() != generation {
                 return false;
             }
-            if self.has_refresh(generation) || self.shared.suggestions_stale.load(Ordering::SeqCst)
+            if self.has_refresh(generation)
+                || self.shared.suggestions_stale.load(Ordering::SeqCst)
+                || self.shared.picks.lock().unwrap().waiting()
             {
                 return true;
             }
@@ -977,7 +1038,7 @@ struct PendingRegs {
     reply_filters: Vec<Value>,
     tool_defs: Vec<(String, String, Availability)>,
     tool_detail_defaults: Vec<(String, Value, UiRank)>,
-    tool_displays: Vec<(String, ToolDisplay, bool, UiRank)>,
+    tool_displays: Vec<(ToolDisplayReg, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
     views: Vec<(String, String, bool, Value)>,
@@ -987,6 +1048,7 @@ struct PendingRegs {
         ActionScope,
         Option<String>,
         i64,
+        Vec<ActionCondition>,
         Value,
     )>,
     editors: Vec<Value>,
@@ -1009,7 +1071,7 @@ struct LookRegs {
     ui: Vec<PendingUi>,
     views: Vec<(String, String, bool, Value)>,
     tool_detail_defaults: Vec<(String, Value)>,
-    tool_displays: Vec<(String, ToolDisplay, bool)>,
+    tool_displays: Vec<ToolDisplayReg>,
 }
 
 /// One owner's committed look. It is kept apart from the other
@@ -1061,10 +1123,11 @@ const NOT_IN_A_LOOK: [(&str, &str); 20] = [
 
 /// Reserved refresh target that wakes the frontend after a look swap.
 const LOOK_REFRESH_TARGET: &str = "<look>";
+const SHOWN_REFRESH_TARGET: &str = "<shown>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 10] = [
+const UI_SURFACES: [&str; 12] = [
     "composer",
     "messages",
     "tools",
@@ -1075,6 +1138,8 @@ const UI_SURFACES: [&str; 10] = [
     "markdown",
     "transcript",
     "notice",
+    "shown",
+    "views",
 ];
 
 /// Reserved refresh target that re-renders the footer (`status` surface).
@@ -1343,7 +1408,7 @@ struct ToolDetailDefault {
 
 /// How a tool wants its calls labelled, whatever preset draws them. Every
 /// field is optional; presets infer the rest from the recorded call.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolDisplay {
     /// Shown instead of the registered tool name.
     pub label: Option<String>,
@@ -1352,6 +1417,17 @@ pub struct ToolDisplay {
     pub kind: Option<String>,
     /// Name of the argument that identifies a call.
     pub argument: Option<String>,
+    /// Lua function that says what one call does. The frontend calls it with
+    /// the call's arguments, status and output.
+    pub describe: Option<UiComponent>,
+}
+
+/// A display hint before its function has a place in the function table.
+struct ToolDisplayReg {
+    name: String,
+    display: ToolDisplay,
+    describe: Option<Value>,
+    explicit: bool,
 }
 
 struct ToolDisplayEntry {
@@ -1365,7 +1441,7 @@ struct ToolDisplayEntry {
 
 const TOOL_DISPLAY_KINDS: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
 
-fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay> {
+fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDisplay, Option<Value>)> {
     let Value::Table(table) = value else {
         return Err(runtime_err(format!(
             "{api}: display must be a table, got {}",
@@ -1375,7 +1451,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
         let known = matches!(&key, Value::String(name)
-            if ["label", "kind", "argument"].iter().any(|field| name.as_bytes() == field.as_bytes()));
+            if ["label", "kind", "argument", "describe"].iter().any(|field| name.as_bytes() == field.as_bytes()));
         if !known {
             let shown = match &key {
                 Value::String(name) => name
@@ -1385,7 +1461,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
                 other => other.type_name().to_string(),
             };
             return Err(runtime_err(format!(
-                "{api}: display.{shown} is not a known field; display accepts label, kind and argument"
+                "{api}: display.{shown} is not a known field; display accepts label, kind, argument and describe"
             )));
         }
     }
@@ -1404,6 +1480,16 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
         label: field("label")?,
         kind: field("kind")?,
         argument: field("argument")?,
+        describe: None,
+    };
+    let describe = match table.get::<Value>("describe")? {
+        Value::Nil => None,
+        value @ Value::Function(_) => Some(value),
+        _ => {
+            return Err(runtime_err(format!(
+                "{api}: display.describe must be a function"
+            )));
+        }
     };
     if let Some(kind) = &display.kind
         && !TOOL_DISPLAY_KINDS.contains(&kind.as_str())
@@ -1413,7 +1499,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
             TOOL_DISPLAY_KINDS.join(", ")
         )));
     }
-    Ok(display)
+    Ok((display, describe))
 }
 
 fn tool_detail_ui_key(name: &str) -> String {
@@ -1451,7 +1537,40 @@ struct EventQueue {
 /// headless core for the current VM generation.
 pub type ServicesFactory = Arc<dyn Fn() -> HostServices + Send + Sync>;
 
+/// What the open session gives every callback, whatever services it has.
+#[derive(Clone)]
+pub struct SessionLink {
+    /// The session's folder, where relative process folders start.
+    pub directory: PathBuf,
+    /// Hand the agent a message. True lets it start or prolong a turn.
+    pub send: Arc<dyn Fn(crate::contracts::AgentMessage, bool) + Send + Sync>,
+    /// The messages the user wrote that wait to be sent.
+    pub queue: Arc<dyn Fn() -> Vec<PendingInput> + Send + Sync>,
+    pub change_queue: queue::ChangeQueue,
+    /// What the user wrote in the saved sessions, newest first.
+    pub prompts: prompts::ReadPrompts,
+    /// How to run another session.
+    pub programs: SessionPrograms,
+}
+
+/// One process and the plugin functions that listen to it, by name.
+struct ProcessEntry {
+    process: Process,
+    callbacks: BTreeMap<&'static str, Value>,
+}
+
 struct Shared {
+    /// Unset while no session is open.
+    session_link: Mutex<Option<SessionLink>>,
+    /// Processes that run, or whose listeners are still being called.
+    processes: Mutex<BTreeMap<(String, String), ProcessEntry>>,
+    /// Where plugin repositories are kept. `None` in tests and embedding
+    /// hosts that allow only local folders.
+    plugin_paths: Option<PluginPaths>,
+    /// Repositories `init.lua` names, in order.
+    repos: Mutex<Vec<Repo>>,
+    /// Folder of each plugin that came from a repository.
+    plugin_folders: Mutex<BTreeMap<String, PathBuf>>,
     /// Per-coroutine services, keyed by Lua thread pointer.
     services: Mutex<HashMap<usize, Arc<HostServices>>>,
     /// Services for view actions invoked without explicit services.
@@ -1476,6 +1595,8 @@ struct Shared {
     ui: Mutex<BTreeMap<String, UiSelection>>,
     looks: Mutex<Looks>,
     look_revision: AtomicU64,
+    /// The number of the newest wish, and what is shown.
+    shown: Mutex<(u64, Option<Arc<Shown>>)>,
     /// Where `mote.settings` files live. `None` refuses writes.
     settings_root: Option<PathBuf>,
     /// Owners already told that their settings file is unusable.
@@ -1493,6 +1614,7 @@ struct Shared {
     /// Delayed refresh requests for the frontend to schedule.
     refresh_timers: Mutex<Vec<RefreshTimer>>,
     after_timers: Mutex<AfterTimers>,
+    picks: Mutex<pick::Picks>,
     /// Notices from `mote.ui.notify`, drained by the frontend.
     notices: Mutex<Vec<PendingNotice>>,
     /// Rate windows of `mote.ui.notify`, per owner.
@@ -1520,6 +1642,9 @@ struct Shared {
 impl Shared {
     fn new() -> Shared {
         Shared {
+            plugin_paths: None,
+            repos: Mutex::new(Vec::new()),
+            plugin_folders: Mutex::new(BTreeMap::new()),
             services: Mutex::new(HashMap::new()),
             main_key: OnceLock::new(),
             functions: Mutex::new(BTreeMap::new()),
@@ -1541,10 +1666,13 @@ impl Shared {
             ui: Mutex::new(BTreeMap::new()),
             looks: Mutex::new(Looks::default()),
             look_revision: AtomicU64::new(0),
+            shown: Mutex::default(),
             settings_root: None,
             settings_reported: Mutex::new(BTreeSet::new()),
             selected_theme: Mutex::new(None),
             action_services: Mutex::new(None),
+            session_link: Mutex::new(None),
+            processes: Mutex::new(BTreeMap::new()),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
             actions: Mutex::new(Vec::new()),
@@ -1555,6 +1683,7 @@ impl Shared {
             refresh_queue: Mutex::new(Vec::new()),
             refresh_timers: Mutex::new(Vec::new()),
             after_timers: Mutex::new(AfterTimers::default()),
+            picks: Mutex::default(),
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
@@ -1566,6 +1695,14 @@ impl Shared {
             handle: Mutex::new(None),
             counter: AtomicU64::new(0),
         }
+    }
+
+    fn git_repo(&self, location: &str, pin: Pin) -> Result<Repo, String> {
+        let paths = self
+            .plugin_paths
+            .as_ref()
+            .ok_or_else(|| format!("{location}: this session cannot use git plugins"))?;
+        Repo::git(location, pin, &paths.checkouts)
     }
 
     fn next_id(&self) -> u64 {
@@ -1673,7 +1810,23 @@ impl Shared {
                 order,
             });
         }
-        for (name, display, explicit, rank) in pending.tool_displays {
+        for (registration, rank) in pending.tool_displays {
+            let ToolDisplayReg {
+                name,
+                mut display,
+                describe,
+                explicit,
+            } = registration;
+            if let Some(value) = describe {
+                // The tool's own function and a hint for it are kept apart.
+                let role = if explicit { "display" } else { "tool" };
+                let export = format!("tool-describe:{role}:{name}");
+                self.insert_function(owner, &export, value);
+                display.describe = Some(UiComponent::Callback {
+                    owner: owner.to_string(),
+                    export,
+                });
+            }
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut displays = self.tool_displays.lock().unwrap();
             displays.retain(|entry| {
@@ -1736,12 +1889,13 @@ impl Shared {
                 },
             ));
         }
-        for (action_name, view_id, scope, shortcut, priority, value) in pending.actions {
+        for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
             let export = format!("action.{action_name}");
             self.insert_function(owner, &export, value);
             let mut actions = self.actions.lock().unwrap();
             actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
             actions.push(ViewActionRegistration {
+                when,
                 owner: owner.to_string(),
                 action_name,
                 view_id,
@@ -1961,7 +2115,18 @@ impl Shared {
             tool_details.insert(name, component(export));
         }
         let mut tool_displays: Vec<(String, ToolDisplay, bool)> = Vec::new();
-        for (name, display, explicit) in regs.tool_displays {
+        for registration in regs.tool_displays {
+            let ToolDisplayReg {
+                name,
+                mut display,
+                describe,
+                explicit,
+            } = registration;
+            if let Some(value) = describe {
+                let role = if explicit { "display" } else { "tool" };
+                let export = callback(format!("tool-describe:{role}:{name}"), value);
+                display.describe = Some(component(export));
+            }
             tool_displays
                 .retain(|(other, _, was_explicit)| !(*other == name && *was_explicit == explicit));
             tool_displays.push((name, display, explicit));
@@ -1988,6 +2153,26 @@ impl Shared {
     /// Queue one refresh, coalesced per (owner, view): repeat
     /// requests for a view already pending are dropped (decision
     /// 0048 per-frame coalescing).
+    /// Number a wish to show something, so a later one wins even if this one
+    /// takes longer to be ready.
+    fn next_show(&self) -> u64 {
+        let mut shown = self.shown.lock().unwrap();
+        shown.0 += 1;
+        shown.0
+    }
+
+    fn show(&self, order: u64, wanted: Option<Arc<Shown>>, generation: Generation) {
+        {
+            let mut shown = self.shown.lock().unwrap();
+            if shown.0 != order {
+                return;
+            }
+            shown.1 = wanted;
+        }
+        // Wakes the terminal, which then looks here.
+        self.queue_refresh("", SHOWN_REFRESH_TARGET, generation);
+    }
+
     fn queue_refresh(&self, owner: &str, view_id: &str, generation: Generation) {
         {
             let mut queue = self.refresh_queue.lock().unwrap();
@@ -2387,12 +2572,23 @@ impl PluginCtx {
         }
     }
 
-    fn add_tool_display(&self, name: String, display: ToolDisplay, explicit: bool) {
+    fn add_tool_display(
+        &self,
+        name: String,
+        (display, describe): (ToolDisplay, Option<Value>),
+        explicit: bool,
+    ) {
+        let registration = ToolDisplayReg {
+            name,
+            display,
+            describe,
+            explicit,
+        };
         if let Some(look) = &mut *self.capture.lock().unwrap() {
-            look.tool_displays.push((name, display, explicit));
+            look.tool_displays.push(registration);
             return;
         }
-        let registration = (name, display, explicit, self.ui_rank);
+        let registration = (registration, self.ui_rank);
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
             Some(pending) => pending.tool_displays.push(registration),
@@ -2471,6 +2667,7 @@ impl PluginCtx {
         scope: ActionScope,
         shortcut: Option<String>,
         priority: i64,
+        when: Vec<ActionCondition>,
         value: Value,
     ) {
         let mut pending = self.pending.lock().unwrap();
@@ -2478,14 +2675,22 @@ impl PluginCtx {
             Some(pending) => {
                 pending
                     .actions
-                    .push((action_name, view_id, scope, shortcut, priority, value))
+                    .push((action_name, view_id, scope, shortcut, priority, when, value))
             }
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        actions: vec![(action_name, view_id, scope, shortcut, priority, value)],
+                        actions: vec![(
+                            action_name,
+                            view_id,
+                            scope,
+                            shortcut,
+                            priority,
+                            when,
+                            value,
+                        )],
                         ..PendingRegs::default()
                     },
                 );
@@ -2671,6 +2876,106 @@ impl PluginCtx {
             generation,
         });
         Ok(())
+    }
+
+    fn send_to_agent(&self, text: String, wake: bool) -> mlua::Result<()> {
+        if text.trim().is_empty() {
+            return Err(runtime_err("mote.agent.send: the text is empty"));
+        }
+        if text.len() > AGENT_MESSAGE_LIMIT {
+            return Err(runtime_err(format!(
+                "mote.agent.send: the text is longer than {AGENT_MESSAGE_LIMIT} bytes"
+            )));
+        }
+        let link = self.shared.session_link.lock().unwrap().clone();
+        let link = link.ok_or_else(|| runtime_err("mote.agent.send: no session is open"))?;
+        let from = self.owner.clone();
+        (link.send)(crate::contracts::AgentMessage { from, text }, wake);
+        Ok(())
+    }
+
+    fn spawn_process(&self, lua: &Lua, spec: &Table) -> mlua::Result<ProcessHandle> {
+        let fail = |message: String| runtime_err(format!("mote.process.spawn: {message}"));
+        if !self.is_committed() {
+            return Err(fail("call it from a callback, not during setup".into()));
+        }
+        let program = match spec.get::<Value>("command")? {
+            Value::String(line) if !line.to_str()?.trim().is_empty() => {
+                process::Program::Shell(line.to_str()?.to_string())
+            }
+            Value::Table(words) if words.raw_len() > 0 => {
+                process::Program::Direct(words.sequence_values().collect::<Result<_, _>>()?)
+            }
+            _ => return Err(fail("`command` must be a command line or a list".into())),
+        };
+        let base = match self.shared.session_link.lock().unwrap().as_ref() {
+            Some(link) => link.directory.clone(),
+            None => absolute_path(Path::new(".")),
+        };
+        let cwd = match spec.get::<Option<String>>("cwd")? {
+            Some(cwd) => base.join(cwd),
+            None => base,
+        };
+        if !cwd.is_dir() {
+            return Err(fail(format!("no folder {}", cwd.display())));
+        }
+        let env = spec.get::<Option<BTreeMap<String, String>>>("env")?;
+        let input = spec.get::<Option<bool>>("input")?.unwrap_or(false);
+        let callback = |name: &str| match spec.get::<Value>(name)? {
+            Value::Nil => Ok(None),
+            value @ Value::Function(_) => Ok(Some(value)),
+            _ => Err(fail(format!("`{name}` must be a function"))),
+        };
+        let (on_lines, on_exit) = (callback("on_lines")?, callback("on_exit")?);
+        let (handle, host) = self.live_host().map_err(fail)?;
+        let generation = self.generation_for(lua);
+        if host.generation() != generation {
+            return Err(fault_err(Fault::Cancelled));
+        }
+        let key = (
+            self.owner.clone(),
+            format!("process-{}", self.shared.next_id()),
+        );
+        // Held until the entry is in place, so its first line finds it.
+        let mut processes = self.shared.processes.lock().unwrap();
+        let process = process::spawn(
+            process::Spec {
+                program,
+                cwd,
+                env: env.unwrap_or_default(),
+                input,
+                grace: process::STOP_GRACE,
+            },
+            host.cancel_token(),
+            process::Hears::Lines(process_listener(
+                handle,
+                Arc::downgrade(&self.shared),
+                key.clone(),
+                generation,
+                on_lines.is_some(),
+                on_exit.is_some(),
+            )),
+        )
+        .map_err(fail)?;
+        processes.insert(
+            key,
+            ProcessEntry {
+                process: process.clone(),
+                callbacks: [("on_lines", on_lines), ("on_exit", on_exit)]
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name, value?)))
+                    .collect(),
+            },
+        );
+        Ok(ProcessHandle(process))
+    }
+
+    fn live_host(&self) -> Result<(Weak<HostHandle>, Arc<HostHandle>), String> {
+        let handle = self.shared.handle.lock().unwrap().clone();
+        let host = handle.as_ref().and_then(Weak::upgrade);
+        handle
+            .zip(host)
+            .ok_or_else(|| "the plugin host is closed".to_string())
     }
 
     /// The host generation a callback running on `lua` belongs to.
@@ -4159,7 +4464,7 @@ end"#,
             "register_action",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64)> {
+                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
                     let view_id = table
                         .get::<Option<String>>("view")?
                         .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
@@ -4177,20 +4482,38 @@ end"#,
                         .get::<Option<String>>("shortcut")?
                         .or_else(|| table.get::<Option<String>>("key").ok().flatten());
                     let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
-                    Ok((view_id, scope, shortcut, priority))
+                    let when = table
+                        .get::<Option<Vec<String>>>("when")?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|name| {
+                            let known = ActionCondition::NAMES;
+                            known.iter().find(|(known, _)| *known == name).map(|(_, c)| *c).ok_or_else(|| {
+                                runtime_err(format!(
+                                    "register_action: no condition \"{name}\"; use {}",
+                                    known.map(|(name, _)| name).join(", ")
+                                ))
+                            })
+                        })
+                        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
+                    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
+                        return Err(runtime_err("register_action: \"view_visible\" needs a `view`"));
+                    }
+                    Ok((view_id, scope, shortcut, priority, when))
                 };
-                let (name, view_id, scope, shortcut, priority, func) = match values.as_slice() {
+                let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
                     [Value::String(name), Value::Function(func)] => (
                         name.to_str()?.to_string(),
                         None,
                         ActionScope::Local,
                         None,
                         0,
+                        Vec::new(),
                         func.clone(),
                     ),
                     [Value::String(name), Value::Function(func), Value::Table(opts)] => {
-                        let (view_id, scope, shortcut, priority) = parse_opts(opts)?;
-                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, func.clone())
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(opts)?;
+                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, when, func.clone())
                     }
                     [Value::Table(table)] => {
                         let name = table
@@ -4207,8 +4530,8 @@ end"#,
                         let func = found.ok_or_else(|| {
                             runtime_err("register_action table needs a handler function")
                         })?;
-                        let (view_id, scope, shortcut, priority) = parse_opts(table)?;
-                        (name, view_id, scope, shortcut, priority, func)
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(table)?;
+                        (name, view_id, scope, shortcut, priority, when, func)
                     }
                     _ => {
                         return Err(runtime_err("mote.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
@@ -4217,7 +4540,7 @@ end"#,
                 if name.is_empty() {
                     return Err(runtime_err("register_action: action name must not be empty"));
                 }
-                c.add_action(name, view_id, scope, shortcut, priority, Value::Function(func));
+                c.add_action(name, view_id, scope, shortcut, priority, when, Value::Function(func));
                 Ok(())
             })?,
         )?;
@@ -4375,6 +4698,7 @@ end"#,
                     .map_err(runtime_err)
             })?,
         )?;
+        pick::install(lua, &ui, ctx)?;
         let c = ctx.clone();
         ui.raw_set(
             "request_refresh",
@@ -4498,6 +4822,7 @@ end"#,
                 Ok(estimator.message(&message))
             })?,
         )?;
+        prompts::install(lua, &history, ctx)?;
         {
             let c = ctx.clone();
             history.raw_set(
@@ -4745,9 +5070,17 @@ end"#,
                             return Err(runtime_err("model.request effort must be a string"));
                         }
                     };
+                    let web_search = match object.get("web_search") {
+                        None | Some(JsonValue::Null) => false,
+                        Some(JsonValue::Bool(on)) => *on,
+                        Some(_) => {
+                            return Err(runtime_err("model.request web_search must be a boolean"));
+                        }
+                    };
                     let reply = direct
                         .request(
                             DirectRequest {
+                                web_search,
                                 model,
                                 effort,
                                 input: input
@@ -4769,6 +5102,33 @@ end"#,
             })?,
         )?;
         mote.raw_set("model", model_table)?;
+    }
+
+    // --- processes and messages to the agent ---
+    {
+        let process_table = lua.create_table()?;
+        let c = ctx.clone();
+        process_table.raw_set(
+            "spawn",
+            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
+        )?;
+        mote.raw_set("process", process_table)?;
+        let agent_table = lua.create_table()?;
+        let c = ctx.clone();
+        agent_table.raw_set(
+            "send",
+            lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+                let wake = match opts {
+                    Some(opts) => opts.get::<Option<bool>>("wake")?.unwrap_or(true),
+                    None => true,
+                };
+                c.send_to_agent(text, wake)
+            })?,
+        )?;
+        mote.raw_set("agent", agent_table)?;
+        sessions::install(lua, &mote, ctx)?;
+        queue::install(lua, &mote, ctx)?;
+        promise::install(lua, &mote, ctx)?;
     }
 
     // --- effort: session-scoped, never saves a default ---
@@ -5084,6 +5444,150 @@ end"#,
     Ok(mote)
 }
 
+/// Longest text of one `mote.agent.send`. It goes into the model's context.
+const AGENT_MESSAGE_LIMIT: usize = 32 * 1024;
+
+/// Calls a process's Lua listeners, and forgets the process once they have
+/// heard of its end.
+fn process_listener(
+    host: Weak<HostHandle>,
+    shared: Weak<Shared>,
+    key: (String, String),
+    generation: Generation,
+    hears_lines: bool,
+    hears_exit: bool,
+) -> process::Listener {
+    Arc::new(move |update| {
+        let (host, shared, key) = (host.clone(), shared.clone(), key.clone());
+        Box::pin(async move {
+            let ended = matches!(update, process::Update::Exit(_));
+            let (name, args) = match update {
+                process::Update::Lines(..) if !hears_lines => return false,
+                process::Update::Lines(lines, dropped) => {
+                    let lines: Vec<JsonValue> = lines
+                        .into_iter()
+                        .map(|(stream, text)| {
+                            let stream = match stream {
+                                process::Stream::Stdout => "stdout",
+                                process::Stream::Stderr => "stderr",
+                            };
+                            json!({ "stream": stream, "text": text })
+                        })
+                        .collect();
+                    ("on_lines", vec![json!(lines), json!(dropped)])
+                }
+                process::Update::Exit(exit) => ("on_exit", vec![exit_json(exit)]),
+            };
+            let heard = (!ended || hears_exit)
+                && call_back(&host, &shared, &key, generation, name, args).await;
+            if ended && let Some(shared) = shared.upgrade() {
+                shared.processes.lock().unwrap().remove(&key);
+            }
+            heard
+        })
+    })
+}
+
+/// Call the function `name` that a plugin gave with a process. False when it
+/// failed or is gone.
+async fn call_back(
+    host: &Weak<HostHandle>,
+    shared: &Weak<Shared>,
+    key: &(String, String),
+    generation: Generation,
+    name: &'static str,
+    mut args: Vec<JsonValue>,
+) -> bool {
+    let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
+        return false;
+    };
+    args.insert(0, json!(name));
+    let mut request = InvokeRequest::new(
+        generation,
+        host.cancel_token(),
+        key.0.clone(),
+        key.1.clone(),
+        CallbackKind::Process,
+        args,
+    );
+    let factory = shared.action_services.lock().unwrap().clone();
+    if let Some(factory) = factory {
+        request = request.with_services(factory());
+    }
+    match host.invoke(request).await {
+        Ok(_) => true,
+        Err(Fault::Cancelled) => false,
+        Err(fault) => {
+            shared.diagnostic(Some(&key.0), format!("{name} failed: {fault:?}"));
+            false
+        }
+    }
+}
+
+fn exit_json(exit: process::Exit) -> JsonValue {
+    let mut value = json!({ "stopped": exit.stopped });
+    if let Some(code) = exit.code {
+        value["code"] = json!(code);
+    }
+    if let Some(signal) = exit.signal {
+        value["signal"] = json!(signal);
+    }
+    value
+}
+
+/// What `mote.process.spawn` returns.
+struct ProcessHandle(Process);
+
+impl mlua::UserData for ProcessHandle {
+    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("pid", |_, this| Ok(this.0.pid));
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("output", |_, this, max: Option<usize>| {
+            Ok(this.0.output(max.unwrap_or(process::KEPT_OUTPUT)))
+        });
+        methods.add_method("exit", |lua, this, ()| match this.0.exit() {
+            Some(exit) => json_to_lua(lua, &exit_json(exit)),
+            None => Ok(Value::Nil),
+        });
+        methods.add_async_method("wait", |lua, this, timeout: Option<f64>| async move {
+            let process = this.0.clone();
+            drop(this);
+            let exit = match timeout {
+                None => process.wait().await,
+                Some(ms) => {
+                    let limit = Duration::from_millis(ms.max(0.0).min(DELAY_MAX_MS as f64) as u64);
+                    match tokio::time::timeout(limit, process.wait()).await {
+                        Ok(exit) => exit,
+                        Err(_) => return Ok(Value::Nil),
+                    }
+                }
+            };
+            json_to_lua(&lua, &exit_json(exit))
+        });
+        methods.add_async_method("stop", |lua, this, ()| async move {
+            let process = this.0.clone();
+            drop(this);
+            json_to_lua(&lua, &exit_json(process.stop().await))
+        });
+        methods.add_async_method("write", |_, this, text: String| async move {
+            let process = this.0.clone();
+            drop(this);
+            process
+                .write(&text)
+                .await
+                .map_err(|error| runtime_err(format!("cannot write to the process: {error}")))
+        });
+        methods.add_async_method("close_input", |_, this, ()| async move {
+            let process = this.0.clone();
+            drop(this);
+            process.close_input().await;
+            Ok(())
+        });
+    }
+}
+
 fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
     services
         .store_io
@@ -5233,20 +5737,43 @@ return {
     loaded.set_metatable(Some(metatable))
 }
 
-fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> mlua::Result<()> {
+/// The file `<plugin>/<path>` means, for a plugin from a repository.
+fn plugin_module(shared: &Shared, name: &str) -> Option<PathBuf> {
+    let (plugin, rest) = name.split_once('/')?;
+    let inside = Path::new(rest)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let folders = shared.plugin_folders.lock().unwrap();
+    let file = folders.get(plugin)?.join(rest);
+    (inside && file.is_file()).then_some(file)
+}
+
+fn install_mote_searcher(
+    lua: &Lua,
+    bundled: Arc<BTreeMap<String, String>>,
+    shared: Arc<Shared>,
+) -> mlua::Result<()> {
     let globals = lua.globals();
     let package: Table = globals.get("package")?;
     let searchers: Table = package.get("searchers")?;
     install_relative_cache(lua, &package.get::<Table>("loaded")?, bundled.clone())?;
-    let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Value> {
+    // Like the standard file searcher, this hands a module its name and its file.
+    type Found = (Value, Option<String>);
+    let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Found> {
         if let Some(source) = bundled.get(&name) {
             let loader = make_module_loader(lua, &name, &name, source)?;
-            return Ok(Value::Function(loader));
+            return Ok((Value::Function(loader), None));
+        }
+        if let Some(file) = plugin_module(&shared, &name) {
+            let source = std::fs::read_to_string(&file)
+                .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
+            let file = file.display().to_string();
+            let loader = make_module_loader(lua, &name, &file, &source)?;
+            return Ok((Value::Function(loader), Some(file)));
         }
         if !is_explicit_module_path(&name) {
-            return Ok(Value::String(
-                lua.create_string(format!("\n\tno Mote module '{name}'"))?,
-            ));
+            let missing = lua.create_string(format!("\n\tno Mote module '{name}'"))?;
+            return Ok((Value::String(missing), None));
         }
         let Some(origin) = caller_origin(lua, &bundled) else {
             return Err(runtime_err(format!(
@@ -5262,7 +5789,7 @@ fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> m
                     runtime_err(format!("cannot require '{name}': no embedded module"))
                 })?;
                 let loader = make_module_loader(lua, &name, &resolved, source)?;
-                Ok(Value::Function(loader))
+                Ok((Value::Function(loader), None))
             }
             ModuleOrigin::File(source_path) => {
                 let parent = source_path.parent().unwrap_or_else(|| Path::new(""));
@@ -5270,9 +5797,9 @@ fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> m
                 let source = std::fs::read_to_string(&candidate)
                     .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
                 let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-                let loader =
-                    make_module_loader(lua, &name, &resolved.display().to_string(), &source)?;
-                Ok(Value::Function(loader))
+                let resolved = resolved.display().to_string();
+                let loader = make_module_loader(lua, &name, &resolved, &source)?;
+                Ok((Value::Function(loader), Some(resolved)))
             }
         }
     })?;
@@ -5319,7 +5846,11 @@ struct Spec {
     source: Option<String>,
     inline: Option<(Function, Table)>,
     enabled: bool,
-    opts: JsonValue,
+    /// The entry's `opts` as written, functions included. `None` when it
+    /// has none; `setup` then gets an empty table.
+    opts: Option<Value>,
+    /// Plugins that must be set up before this one.
+    needs: Vec<String>,
 }
 
 fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
@@ -5327,25 +5858,23 @@ fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
 }
 
 fn upsert_named_spec(
+    lua: &Lua,
     specs: &mut Vec<Spec>,
     shared: &Shared,
     name: &str,
     enabled: bool,
-    opts: Option<JsonValue>,
+    opts: Option<Value>,
     base_dir: &Path,
 ) {
     if let Some(index) = spec_index(specs, name) {
         specs[index].enabled = enabled;
-        if let Some(opts) = opts {
-            specs[index].opts = opts;
-        }
+        add_opts(lua, shared, &mut specs[index], opts);
         return;
     }
-    let candidate = absolute_path(&if Path::new(name).is_absolute() {
-        PathBuf::from(name)
-    } else {
-        base_dir.join(name)
-    });
+    let mut candidate = absolute_path(&user_path(name, base_dir));
+    if candidate.is_dir() {
+        candidate.push("init.lua");
+    }
     match std::fs::read_to_string(&candidate) {
         Ok(text) => {
             specs.push(Spec {
@@ -5354,12 +5883,23 @@ fn upsert_named_spec(
                 source: Some(text),
                 inline: None,
                 enabled,
-                opts: opts.unwrap_or_else(|| json!({})),
+                opts: None,
+                needs: Vec::new(),
             });
+            add_opts(lua, shared, specs.last_mut().expect("just added"), opts);
         }
         Err(err) => {
             shared.diagnostic(Some(name), format!("cannot load extension '{name}': {err}"));
         }
+    }
+}
+
+/// A path as written in `init.lua`: absolute, from the home folder with `~/`,
+/// or relative to `base_dir`.
+fn user_path(written: &str, base_dir: &Path) -> PathBuf {
+    match (written.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => base_dir.join(written),
     }
 }
 
@@ -5371,15 +5911,68 @@ fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
     table.get::<Option<bool>>(field).ok().flatten()
 }
 
-fn table_opts(table: &Table) -> Option<JsonValue> {
-    for field in ["opts", "options"] {
-        if let Ok(value) = table.raw_get::<Value>(field) {
-            if !matches!(value, Value::Nil) {
-                return lua_to_json(&value).ok();
-            }
+fn table_opts(table: &Table) -> Option<Value> {
+    ["opts", "options"]
+        .into_iter()
+        .find_map(|field| match table.raw_get::<Value>(field) {
+            Ok(Value::Nil) | Err(_) => None,
+            Ok(value) => Some(value),
+        })
+}
+
+/// Combine an entry's `opts` with those of earlier entries for the same
+/// plugin, so a look can configure a plugin and the user can adjust it. Tables
+/// merge key by key and lists are replaced whole. A function gets the options
+/// so far, and may change them or return new ones.
+fn add_opts(lua: &Lua, shared: &Shared, spec: &mut Spec, opts: Option<Value>) {
+    let Some(opts) = opts else { return };
+    let result = match (&spec.opts, &opts) {
+        (before, Value::Function(change)) => (|| {
+            let nothing = Value::Table(lua.create_table()?);
+            let so_far = merged(lua, &nothing, before.as_ref().unwrap_or(&nothing))?;
+            Ok(match change.call::<Value>(so_far.clone())? {
+                Value::Nil => so_far,
+                returned => returned,
+            })
+        })(),
+        (Some(before), after) => merged(lua, before, after),
+        (None, after) => Ok(after.clone()),
+    };
+    match result {
+        Ok(value) => spec.opts = Some(value),
+        Err(error) => shared.diagnostic(
+            Some(&spec.owner),
+            format!("`opts` failed, so this entry's options are ignored: {error}"),
+        ),
+    }
+}
+
+/// `after` over `before`, as new tables all the way down, so that neither
+/// input can change through the result.
+fn merged(lua: &Lua, before: &Value, after: &Value) -> mlua::Result<Value> {
+    let keyed = |value: &Value| match value {
+        Value::Table(table) if table.raw_len() == 0 && table.metatable().is_none() => {
+            Some(table.clone())
+        }
+        _ => None,
+    };
+    let Some(after_table) = keyed(after) else {
+        return Ok(after.clone());
+    };
+    let out = lua.create_table()?;
+    let nothing = Value::Table(lua.create_table()?);
+    if let Some(before) = keyed(before) {
+        for pair in before.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            out.raw_set(key, merged(lua, &nothing, &value)?)?;
         }
     }
-    None
+    for pair in after_table.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let old = out.raw_get::<Value>(key.clone())?;
+        out.raw_set(key, merged(lua, &old, &value)?)?;
+    }
+    Ok(Value::Table(out))
 }
 
 /// Fresh environment for one inline spec entry: a shallow copy of the
@@ -5503,7 +6096,12 @@ fn process_spec_entry(
                 .to_str()
                 .map(|text| text.to_string())
                 .unwrap_or_default();
-            upsert_named_spec(specs, shared, &name, true, None, base_dir);
+            if plugins::is_shorthand(&name) {
+                let repo = shared.git_repo(&name, Pin::Default);
+                process_repo(lua, repo, None, true, None, shared, specs);
+                return;
+            }
+            upsert_named_spec(lua, specs, shared, &name, true, None, base_dir);
         }
         Value::Function(func) => {
             let owner = fresh_inline_owner(specs);
@@ -5514,7 +6112,8 @@ fn process_spec_entry(
                 source: None,
                 inline: Some((func, env)),
                 enabled: true,
-                opts: json!({}),
+                opts: None,
+                needs: Vec::new(),
             });
         }
         Value::Table(table) => {
@@ -5531,15 +6130,18 @@ fn process_spec_entry(
                 .or_else(|| table.get::<Option<Function>>("register").ok().flatten());
             let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
             let opts = table_opts(&table);
+            if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
+                let list = table.get::<Option<Table>>("plugins").ok().flatten();
+                process_repo(lua, repo, list, enabled, opts, shared, specs);
+                return;
+            }
             if let Some(func) = setup_fn {
                 let owner =
                     table_string_field(&table, "name").unwrap_or_else(|| fresh_inline_owner(specs));
                 let env = inline_env_for(lua, &func, init_env);
                 if let Some(index) = spec_index(specs, &owner) {
                     specs[index].enabled = enabled;
-                    if let Some(opts) = opts {
-                        specs[index].opts = opts;
-                    }
+                    add_opts(lua, shared, &mut specs[index], opts);
                     specs[index].inline = Some((func, env));
                 } else {
                     specs.push(Spec {
@@ -5548,7 +6150,8 @@ fn process_spec_entry(
                         source: None,
                         inline: Some((func, env)),
                         enabled,
-                        opts: opts.unwrap_or_else(|| json!({})),
+                        opts,
+                        needs: Vec::new(),
                     });
                 }
                 return;
@@ -5565,7 +6168,7 @@ fn process_spec_entry(
                     _ => None,
                 });
             match name {
-                Some(name) => upsert_named_spec(specs, shared, &name, enabled, opts, base_dir),
+                Some(name) => upsert_named_spec(lua, specs, shared, &name, enabled, opts, base_dir),
                 None => shared.diagnostic(
                     Some(INIT_OWNER),
                     "unrecognized extension spec entry in init.lua",
@@ -5579,6 +6182,248 @@ fn process_spec_entry(
             );
         }
     }
+}
+
+/// The repository an entry names: `dir`, `url`, or `owner/repo` first.
+fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<Result<Repo, String>> {
+    if let Some(written) = table_string_field(table, "dir") {
+        let path = user_path(&written, base_dir);
+        return Some(Ok(Repo::local(&written, path)));
+    }
+    let location = table_string_field(table, "url").or_else(|| {
+        table
+            .raw_get::<Option<String>>(1)
+            .ok()
+            .flatten()
+            .filter(|text| plugins::is_shorthand(text))
+    })?;
+    let mut pins = [
+        ("branch", Pin::Branch as fn(String) -> Pin),
+        ("tag", Pin::Tag),
+        ("commit", Pin::Commit),
+    ]
+    .into_iter()
+    .filter_map(|(field, pin)| table_string_field(table, field).map(pin));
+    let pin = pins.next().unwrap_or_default();
+    if pins.next().is_some() {
+        return Some(Err(format!(
+            "{location}: use only one of branch, tag and commit"
+        )));
+    }
+    Some(shared.git_repo(&location, pin))
+}
+
+/// Add the plugins an entry enables from its repository. `list` is the
+/// entry's `plugins`; without one the repository must hold a single plugin.
+fn process_repo(
+    lua: &Lua,
+    repo: Result<Repo, String>,
+    list: Option<Table>,
+    enabled: bool,
+    opts: Option<Value>,
+    shared: &Shared,
+    specs: &mut Vec<Spec>,
+) {
+    let report = |message: String| shared.diagnostic(Some(INIT_OWNER), message);
+    let repo = match repo {
+        Ok(repo) => repo,
+        Err(message) => return report(message),
+    };
+    {
+        let mut repos = shared.repos.lock().unwrap();
+        match repos.iter().find(|known| known.root == repo.root) {
+            Some(known) if known.source != repo.source => {
+                drop(repos);
+                return report(format!(
+                    "{} is listed twice with different settings; the first one is used",
+                    repo.name
+                ));
+            }
+            Some(_) => {}
+            None => repos.push(repo.clone()),
+        }
+    }
+    if !enabled {
+        return;
+    }
+    if !repo.is_installed() {
+        return report(match repo.source {
+            Source::Local => format!("there is no folder '{}'", repo.root.display()),
+            Source::Git { .. } => format!(
+                "{} is not installed; run `mote plugins install`, then /reload",
+                repo.name
+            ),
+        });
+    }
+    let manifest = match repo.manifest() {
+        Ok(manifest) => manifest,
+        Err(message) => return report(message),
+    };
+    let offered = || {
+        manifest
+            .plugins
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut wanted: Vec<(String, bool, Option<Value>)> = Vec::new();
+    match list {
+        Some(list) => {
+            for entry in list.sequence_values::<Value>() {
+                match entry {
+                    Ok(Value::String(name)) => {
+                        wanted.push((name.to_string_lossy().to_string(), true, None));
+                    }
+                    Ok(Value::Table(entry)) => {
+                        let name = table_string_field(&entry, "name")
+                            .or_else(|| entry.raw_get::<Option<String>>(1).ok().flatten());
+                        match name {
+                            Some(name) => wanted.push((
+                                name,
+                                table_bool_field(&entry, "enabled").unwrap_or(true),
+                                table_opts(&entry),
+                            )),
+                            None => report(format!("{}: a plugin entry has no name", repo.name)),
+                        }
+                    }
+                    _ => report(format!("{}: `plugins` holds names or tables", repo.name)),
+                }
+            }
+        }
+        None if manifest.plugins.len() == 1 => {
+            wanted.extend(
+                manifest
+                    .plugins
+                    .keys()
+                    .map(|name| (name.clone(), true, opts.clone())),
+            );
+        }
+        None => {
+            return report(format!(
+                "{} holds several plugins; list the ones you want in `plugins`: {}",
+                repo.name,
+                offered()
+            ));
+        }
+    }
+    for (name, enabled, opts) in wanted {
+        let Some(plugin) = manifest.plugins.get(&name) else {
+            report(format!(
+                "{} has no plugin '{name}'; it has: {}",
+                repo.name,
+                offered()
+            ));
+            continue;
+        };
+        let folder = repo.root.join(&plugin.path);
+        let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+        let path = folder.join("init.lua");
+        if let Some(index) = spec_index(specs, &name) {
+            if specs[index].path.as_ref() != Some(&path) {
+                report(format!(
+                    "{}: the name '{name}' is already used by another plugin",
+                    repo.name
+                ));
+                continue;
+            }
+            specs[index].enabled = enabled;
+            add_opts(lua, shared, &mut specs[index], opts);
+            continue;
+        }
+        if assets::is_reserved_owner(&name) {
+            report(format!(
+                "{}: the name '{name}' is reserved for Mote",
+                repo.name
+            ));
+            continue;
+        }
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                report(format!("cannot read '{}': {error}", path.display()));
+                continue;
+            }
+        };
+        shared
+            .plugin_folders
+            .lock()
+            .unwrap()
+            .insert(name.clone(), folder);
+        specs.push(Spec {
+            owner: name,
+            path: Some(path),
+            source: Some(source),
+            inline: None,
+            enabled,
+            opts: None,
+            needs: plugin.needs.clone(),
+        });
+        add_opts(lua, shared, specs.last_mut().expect("just added"), opts);
+    }
+}
+
+/// Order specs so that what a plugin needs is set up first, otherwise keeping
+/// the written order. A plugin whose needs cannot be met is switched off.
+fn order_by_needs(specs: Vec<Spec>, shared: &Shared) -> Vec<Spec> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Open,
+        Done,
+        Off,
+    }
+    fn visit(
+        index: usize,
+        specs: &[Spec],
+        marks: &mut [Mark],
+        order: &mut Vec<usize>,
+        shared: &Shared,
+    ) {
+        marks[index] = Mark::Open;
+        let spec = &specs[index];
+        let mut usable = spec.enabled;
+        for need in spec.needs.iter().filter(|_| spec.enabled) {
+            let problem = match spec_index(specs, need) {
+                None => Some("which is not enabled in init.lua"),
+                Some(other) => {
+                    if marks[other] == Mark::New {
+                        visit(other, specs, marks, order, shared);
+                    }
+                    match marks[other] {
+                        Mark::Open => Some("which needs it in turn"),
+                        Mark::Off => Some("which is off"),
+                        Mark::New | Mark::Done => None,
+                    }
+                }
+            };
+            if let Some(problem) = problem {
+                shared.diagnostic(
+                    Some(&spec.owner),
+                    format!("not loaded: it needs '{need}', {problem}"),
+                );
+                usable = false;
+            }
+        }
+        marks[index] = if usable { Mark::Done } else { Mark::Off };
+        order.push(index);
+    }
+    let mut marks = vec![Mark::New; specs.len()];
+    let mut order = Vec::with_capacity(specs.len());
+    for index in 0..specs.len() {
+        if marks[index] == Mark::New {
+            visit(index, &specs, &mut marks, &mut order, shared);
+        }
+    }
+    let mut slots: Vec<Option<Spec>> = specs.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|index| {
+            let mut spec = slots[index].take().expect("each spec is placed once");
+            spec.enabled = marks[index] == Mark::Done;
+            spec
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5730,6 +6575,17 @@ impl VmOwner for LuaHostOwner {
                 return Box::pin(async { Ok(JsonValue::Null) });
             }
             timers.callbacks.remove(&slot).map(|(_, callback)| callback)
+        } else if req.kind == CallbackKind::Process {
+            let processes = self.shared.processes.lock().unwrap();
+            let entry = processes.get(&(owner.clone(), export.clone()));
+            let name = req.args.first().and_then(JsonValue::as_str);
+            entry
+                .zip(name)
+                .and_then(|(entry, name)| entry.callbacks.get(name).cloned())
+        } else if req.kind == CallbackKind::Pick {
+            let name = req.args.first().and_then(JsonValue::as_str);
+            let picks = self.shared.picks.lock().unwrap();
+            name.and_then(|name| picks.function(&export, name))
         } else {
             self.shared
                 .functions
@@ -5752,10 +6608,10 @@ impl VmOwner for LuaHostOwner {
                 return lua_to_json(&stored).map_err(|err| Fault::extension(owner, err));
             };
             let mut args = Vec::new();
-            let passed = if kind == CallbackKind::Timer {
-                &[][..]
-            } else {
-                &req.args[..]
+            let passed = match kind {
+                CallbackKind::Timer => &[][..],
+                CallbackKind::Process | CallbackKind::Pick => &req.args[1..],
+                _ => &req.args[..],
             };
             for arg in passed {
                 args.push(
@@ -5793,23 +6649,83 @@ async fn call_lua_services(
     func: &Function,
     args: Vec<Value>,
 ) -> Result<Value, String> {
-    let thread = lua
-        .create_thread(func.clone())
-        .map_err(|err| err.to_string())?;
-    let key = thread.to_pointer() as usize;
-    shared
-        .services
-        .lock()
-        .unwrap()
-        .insert(key, services.clone());
-    let _guard = ServicesGuard {
-        shared: shared.clone(),
-        key,
-        services,
-    };
-    match thread.into_async::<Value>(MultiValue::from_vec(args)) {
-        Ok(future) => future.await.map_err(|err| err.to_string()),
-        Err(err) => Err(err.to_string()),
+    let call = LuaCall::start(lua, func, args, |key| {
+        shared
+            .services
+            .lock()
+            .unwrap()
+            .insert(key, services.clone());
+        ServicesGuard {
+            shared: shared.clone(),
+            key,
+            services: services.clone(),
+        }
+    });
+    let (call, _guard) = call.map_err(|err| err.to_string())?;
+    call.await.map_err(|err| err.to_string())
+}
+
+/// A Lua call that ends when it is dropped. What it holds, such as its turn
+/// at a database, would otherwise stay held until Lua collects garbage.
+struct LuaCall {
+    lua: Lua,
+    /// The thread that `current_thread` gives inside the call.
+    _thread: mlua::Thread,
+    running: Option<mlua::function::AsyncCallFuture<Value>>,
+}
+
+impl LuaCall {
+    /// `enter` gets the key of the call's thread before `func` runs.
+    fn start<T>(
+        lua: &Lua,
+        func: &Function,
+        args: Vec<Value>,
+        enter: impl FnOnce(usize) -> T,
+    ) -> mlua::Result<(Self, T)> {
+        // mlua closes only the threads it makes itself, in `call_async`, and
+        // files each under the thread that asked for it. So ask from a thread
+        // of this call's own.
+        let started = Arc::new(Mutex::new(None));
+        let (func, slot) = (func.clone(), started.clone());
+        let thread = lua.create_thread(lua.create_function(move |_, args: MultiValue| {
+            *slot.lock().unwrap() = Some(func.call_async::<Value>(args));
+            Ok(())
+        })?)?;
+        thread.resume::<()>(MultiValue::from_vec(args))?;
+        let entered = enter(thread.to_pointer() as usize);
+        let running = started.lock().unwrap().take();
+        let call = Self {
+            lua: lua.clone(),
+            _thread: thread,
+            running,
+        };
+        Ok((call, entered))
+    }
+}
+
+impl Future for LuaCall {
+    type Output = mlua::Result<Value>;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        match &mut self.running {
+            Some(running) => std::pin::Pin::new(running).poll(cx),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for LuaCall {
+    fn drop(&mut self) {
+        // mlua closes the thread only if no other thread is in Lua just now.
+        // Inside a Lua function that is certain.
+        let mut running = self.running.take();
+        let end = self.lua.create_function_mut(move |_, ()| {
+            running.take();
+            Ok(())
+        });
+        if let Ok(end) = end {
+            let _ = end.call::<()>(());
+        }
     }
 }
 
@@ -5829,7 +6745,7 @@ async fn call_lua_services(
 /// active (the session layer's guard), then bump the old generation so
 /// outstanding callbacks are cancelled and late results discarded.
 pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> ResultOf<Loaded> {
-    load_inner(init, bundled, None, None).await
+    load_inner(init, bundled, None, None, None).await
 }
 
 /// [`load`] with an explicit home directory for context discovery
@@ -5843,7 +6759,7 @@ pub async fn load_with_home(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), None).await
+    load_inner(init, bundled, Some(home), None, None).await
 }
 
 /// [`load_with_home`] with the directory `mote.settings` writes under.
@@ -5853,30 +6769,169 @@ pub async fn load_with_settings(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
     settings_root: Option<PathBuf>,
+    plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), settings_root).await
+    load_inner(init, bundled, Some(home), settings_root, plugin_paths).await
+}
+
+/// The plugin repositories `init` names, and what is wrong with its entries.
+/// Runs `init.lua` but sets up no plugin.
+pub async fn plugin_repos(
+    init: &Path,
+    bundled: Vec<(String, String)>,
+    plugin_paths: PluginPaths,
+) -> ResultOf<(Vec<Repo>, Vec<Diagnostic>)> {
+    let vm = LoadVm::new(&bundled, None, Some(plugin_paths))?;
+    vm.resolve_specs(Some(init), &bundled, None);
+    let repos = vm.shared.repos.lock().unwrap().clone();
+    let diagnostics = vm.shared.diagnostics.lock().unwrap().clone();
+    Ok((repos, diagnostics))
 }
 
 fn is_embedded_module(owner: &str) -> bool {
     assets::embedded_modules().any(|module| module.owner == owner)
 }
 
-/// Whether an embedded extension waits for `init.lua` to name it. The memory
-/// strategy always needs an explicit choice. Any other opt-in extension runs
-/// when it is supplied alone, but a full catalogue (every embedded extension,
-/// as a release build supplies) starts only the ones `init.lua` names.
-fn is_opt_in(owner: &str, supplied: &[(String, String)]) -> bool {
-    if assets::load_policy(owner) != Some(assets::Load::OptIn) {
-        return false;
+/// A fresh VM ready to read `init.lua`.
+struct LoadVm {
+    lua: Lua,
+    shared: Arc<Shared>,
+    bundled_map: Arc<BTreeMap<String, String>>,
+    services: Arc<HostServices>,
+    main_key: usize,
+}
+
+impl LoadVm {
+    fn new(
+        bundled: &[(String, String)],
+        settings_root: Option<PathBuf>,
+        plugin_paths: Option<PluginPaths>,
+    ) -> ResultOf<LoadVm> {
+        let lua = new_lua_vm();
+        let shared = Arc::new(Shared {
+            settings_root,
+            plugin_paths,
+            ..Shared::new()
+        });
+        let main_key = lua.current_thread().to_pointer() as usize;
+        let _ = shared.main_key.set(main_key);
+        let services = Arc::new(HostServices::new(
+            1,
+            CancelToken::new(),
+            Arc::new(CharEstimator),
+        ));
+        shared
+            .services
+            .lock()
+            .unwrap()
+            .insert(main_key, services.clone());
+        let bundled_map: Arc<BTreeMap<String, String>> =
+            Arc::new(bundled.iter().cloned().collect());
+        install_mote_searcher(&lua, bundled_map.clone(), shared.clone()).map_err(|err| {
+            Fault::extension(
+                INIT_OWNER,
+                format!("installing module searchers failed: {err}"),
+            )
+        })?;
+        Ok(LoadVm {
+            lua,
+            shared,
+            bundled_map,
+            services,
+            main_key,
+        })
     }
-    if owner == assets::ASSET_MEMORY.owner {
-        return true;
+
+    /// Embedded extensions plus what `init.lua` adds, in setup order.
+    fn resolve_specs(
+        &self,
+        init: Option<&Path>,
+        bundled: &[(String, String)],
+        install_home: Option<Option<PathBuf>>,
+    ) -> Vec<Spec> {
+        let LoadVm {
+            lua,
+            shared,
+            bundled_map,
+            ..
+        } = self;
+        let mut specs: Vec<Spec> = Vec::new();
+        for (owner, source) in bundled {
+            if is_embedded_module(owner) {
+                continue;
+            }
+            if spec_index(&specs, owner).is_none() {
+                specs.push(Spec {
+                    owner: owner.clone(),
+                    path: None,
+                    source: Some(source.clone()),
+                    inline: None,
+                    enabled: true,
+                    opts: None,
+                    needs: Vec::new(),
+                });
+            }
+        }
+
+        // --- init.lua: inline registrations + declarative specs ---
+        if let Some(init_path) = init {
+            let resolved_init = absolute_path(init_path);
+            let base_dir = resolved_init
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            match std::fs::read_to_string(init_path) {
+                Ok(source) => {
+                    let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
+                    let env_result = make_env(lua, &init_ctx, install_home.clone());
+                    match env_result {
+                        Ok(env) => {
+                            let chunk = lua
+                                .load(&source)
+                                .set_name(format!("@{}", resolved_init.display()))
+                                .set_environment(env.clone());
+                            match chunk.call::<Value>(()) {
+                                Ok(returned) => {
+                                    let mut visited = BTreeSet::new();
+                                    process_spec_value(
+                                        lua,
+                                        &returned,
+                                        &base_dir,
+                                        &env,
+                                        bundled_map,
+                                        shared,
+                                        &mut specs,
+                                        0,
+                                        &mut visited,
+                                    );
+                                    init_ctx.commit();
+                                }
+                                Err(err) => {
+                                    shared.diagnostic(
+                                        Some(INIT_OWNER),
+                                        format!("init.lua failed: {err}"),
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            shared.diagnostic(
+                                Some(INIT_OWNER),
+                                format!("creating init environment failed: {err}"),
+                            );
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    // No init file is a normal quiet default: bundled set only.
+                }
+                Err(err) => {
+                    shared.diagnostic(None, format!("cannot read {}: {err}", init_path.display()));
+                }
+            }
+        }
+        order_by_needs(specs, shared)
     }
-    supplied
-        .iter()
-        .filter(|(candidate, _)| assets::load_policy(candidate) == Some(assets::Load::OptIn))
-        .count()
-        > 1
 }
 
 async fn load_inner(
@@ -5884,117 +6939,25 @@ async fn load_inner(
     bundled: Vec<(String, String)>,
     install_home: Option<Option<PathBuf>>,
     settings_root: Option<PathBuf>,
+    plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
-    let lua = new_lua_vm();
-    let shared = Arc::new(Shared {
-        settings_root,
-        ..Shared::new()
-    });
-
-    let main_key = lua.current_thread().to_pointer() as usize;
-    let _ = shared.main_key.set(main_key);
-    let load_cancel = CancelToken::new();
-    let load_services = Arc::new(HostServices::new(
-        1,
-        load_cancel.clone(),
-        Arc::new(CharEstimator),
-    ));
-    shared
-        .services
-        .lock()
-        .unwrap()
-        .insert(main_key, load_services.clone());
-
-    let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
+    let vm = LoadVm::new(&bundled, settings_root, plugin_paths)?;
+    let specs = vm.resolve_specs(init, &bundled, install_home.clone());
+    let LoadVm {
+        lua,
+        shared,
+        bundled_map,
+        services: load_services,
+        main_key,
+    } = vm;
     let bundled_names: BTreeSet<String> = bundled
         .iter()
-        .filter(|(owner, _)| !is_embedded_module(owner) && !is_opt_in(owner, &bundled))
+        .filter(|(owner, _)| !is_embedded_module(owner))
         .map(|(owner, _)| owner.clone())
         .collect();
 
-    install_mote_searcher(&lua, bundled_map.clone()).map_err(|err| {
-        Fault::extension(
-            INIT_OWNER,
-            format!("installing module searchers failed: {err}"),
-        )
-    })?;
-
-    let mut specs: Vec<Spec> = Vec::new();
-    for (owner, source) in &bundled {
-        if is_embedded_module(owner) {
-            continue;
-        }
-        if spec_index(&specs, owner).is_none() {
-            specs.push(Spec {
-                owner: owner.clone(),
-                path: None,
-                source: Some(source.clone()),
-                inline: None,
-                enabled: !is_opt_in(owner, &bundled),
-                opts: json!({}),
-            });
-        }
-    }
-
-    // --- init.lua: inline registrations + declarative specs ---
-    if let Some(init_path) = init {
-        let resolved_init = absolute_path(init_path);
-        let base_dir = resolved_init
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        match std::fs::read_to_string(init_path) {
-            Ok(source) => {
-                let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
-                let env_result = make_env(&lua, &init_ctx, install_home.clone());
-                match env_result {
-                    Ok(env) => {
-                        let chunk = lua
-                            .load(&source)
-                            .set_name(format!("@{}", resolved_init.display()))
-                            .set_environment(env.clone());
-                        match chunk.call::<Value>(()) {
-                            Ok(returned) => {
-                                let mut visited = BTreeSet::new();
-                                process_spec_value(
-                                    &lua,
-                                    &returned,
-                                    &base_dir,
-                                    &env,
-                                    &bundled_map,
-                                    &shared,
-                                    &mut specs,
-                                    0,
-                                    &mut visited,
-                                );
-                                init_ctx.commit();
-                            }
-                            Err(err) => {
-                                shared.diagnostic(
-                                    Some(INIT_OWNER),
-                                    format!("init.lua failed: {err}"),
-                                );
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        shared.diagnostic(
-                            Some(INIT_OWNER),
-                            format!("creating init environment failed: {err}"),
-                        );
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // No init file is a normal quiet default: bundled set only.
-            }
-            Err(err) => {
-                shared.diagnostic(None, format!("cannot read {}: {err}", init_path.display()));
-            }
-        }
-    }
-
     // --- setup phase: each enabled spec exactly once, transactional ---
+    let mut failed: BTreeSet<String> = BTreeSet::new();
     for spec in &specs {
         if spec.owner == crate::contracts::MODEL_OWNER {
             shared.diagnostic(Some(&spec.owner), "reserved model selection namespace");
@@ -6005,6 +6968,14 @@ async fn load_inner(
             continue;
         }
         if !spec.enabled {
+            continue;
+        }
+        if let Some(need) = spec.needs.iter().find(|need| failed.contains(*need)) {
+            shared.diagnostic(
+                Some(&spec.owner),
+                format!("not loaded: it needs '{need}', which failed to load"),
+            );
+            failed.insert(spec.owner.clone());
             continue;
         }
         let ui_rank = if spec.inline.is_none() && bundled_map.contains_key(&spec.owner) {
@@ -6052,7 +7023,10 @@ async fn load_inner(
             };
             let _ = returned;
             if let Some(setup_fn) = setup_fn {
-                let opts = json_to_lua(&lua, &spec.opts).map_err(|err| err.to_string())?;
+                let opts = match &spec.opts {
+                    Some(opts) => opts.clone(),
+                    None => Value::Table(lua.create_table().map_err(|err| err.to_string())?),
+                };
                 call_lua_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
                     .await?;
             }
@@ -6063,6 +7037,7 @@ async fn load_inner(
             Ok(()) => ctx.commit(),
             Err(message) => {
                 shared.diagnostic(Some(&spec.owner), message);
+                failed.insert(spec.owner.clone());
             }
         }
     }
@@ -6268,6 +7243,7 @@ mote.register_export("api_probe", {
            and has(mote.discovery.discover) and has(mote.discovery.project_dirs)
            and has(mote.discovery.list_skills)
            and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
+           and has(mote.fs.list)
            and has(mote.register_export)
            and has(mote.extensions.get) and has(mote.extensions.exports)
            and has(mote.extensions.owners) and has(mote.extensions.use)
@@ -6462,6 +7438,7 @@ mote.register_export("api_probe", {
             );
             Box::pin(async move {
                 Ok(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     usage: None,
@@ -6813,6 +7790,7 @@ mote.register_export("probe", {
             bundled(&[(owner, SETTINGS_PROBE)]),
             None,
             root.map(Path::to_path_buf),
+            None,
         )
         .await
         .unwrap()
@@ -6938,13 +7916,28 @@ return { draw = draw, shared = require("../shared.lua") }
             r#"return require("./draw.lua")"#,
         );
         write_file(&plugin, "broken/draw.lua", r#"error({ code = 7 })"#);
+        // As in standard Lua, a module gets its name and its file, so it can
+        // find what lies next to it.
+        write_file(
+            &plugin,
+            "data/init.lua",
+            r#"
+local name, file = ...
+local entries = mote_fs.list(file:match("^(.*)/"))
+return { name = name, entries = entries, none = mote_fs.list(file) == nil }
+"#,
+        );
+        write_file(&plugin, "data/words/a.md", "");
         let entry = write_file(
             &plugin,
             "init.lua",
             r#"
 local alpha, beta = require("./alpha/init.lua"), require("./beta/init.lua")
 local ok, err = pcall(require, "./broken/init.lua")
+getmetatable(_G).__index.mote_fs = mote.fs
+local data = require("./data/init.lua")
 mote.register_export("probe", {
+    data = function() return data end,
     names = function()
         return { alpha.draw.name, beta.draw.name, alpha.shared == beta.shared, ok, err.code }
     end,
@@ -6961,6 +7954,16 @@ mote.register_export("probe", {
             json!(["alpha", "beta", true, false, 7]),
             "{:?}",
             loaded.live_diagnostics()
+        );
+        let data = call_ok(&loaded, &owner, "probe.data", CallbackKind::Export, vec![]).await;
+        let entry = |name: &str, folder: bool| json!({ "name": name, "folder": folder });
+        assert_eq!(
+            data,
+            json!({
+                "name": "./data/init.lua",
+                "entries": [entry("init.lua", false), entry("words", true)],
+                "none": true,
+            })
         );
     }
 
@@ -6980,6 +7983,295 @@ return {
     end,
 }
 "#;
+
+    /// Load `init` against a local plugin repository. `manifest` lists the
+    /// plugins; each file is `(path, source)`.
+    async fn load_repo(manifest: &str, files: &[(&str, &str)], init: &str) -> Loaded {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !manifest.is_empty() {
+            write_file(&repo, plugins::MANIFEST, manifest);
+        }
+        for (path, source) in files {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let init = write_file(dir.path(), "init.lua", init);
+        load(Some(&init), Vec::new()).await.unwrap()
+    }
+
+    fn messages(loaded: &Loaded) -> String {
+        let lines: Vec<&str> = loaded
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        lines.join("\n")
+    }
+
+    const PAIR: &str = r#"{ "api": 1, "plugins": {
+        "x.base": { "path": "base" },
+        "x.top": { "path": "top", "needs": ["x.base"] }
+    } }"#;
+    const BASE: (&str, &str) = (
+        "base/init.lua",
+        r#"return { setup = function(opts)
+            mote.register_export("name", { get = function() return opts.name or "base" end })
+        end }"#,
+    );
+    const TOP: (&str, &str) = (
+        "top/init.lua",
+        r#"local own = require("./part.lua")
+        return { setup = function()
+            local base = mote.extensions.get("x.base", "name")
+            local shared = require("x.base/shared.lua")
+            mote.register_export("all", { get = function()
+                return base.get() .. " " .. own .. " " .. shared
+            end })
+        end }"#,
+    );
+
+    #[tokio::test]
+    async fn a_repository_sets_up_needed_plugins_first_and_shares_modules() {
+        let loaded = load_repo(
+            PAIR,
+            &[
+                BASE,
+                TOP,
+                ("top/part.lua", "return 'part'"),
+                ("base/shared.lua", "return 'shared'"),
+            ],
+            r#"return { { dir = "repo", plugins = {
+                "x.top", { "x.base", opts = { name = "renamed" } },
+            } } }"#,
+        )
+        .await;
+        assert_eq!(messages(&loaded), "");
+        assert_eq!(
+            call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
+            json!("renamed part shared")
+        );
+    }
+
+    #[tokio::test]
+    async fn unmet_needs_switch_a_plugin_off_and_name_the_cause() {
+        let files = [BASE, TOP, ("top/part.lua", "return 1")];
+        for (init, expected) in [
+            (
+                r#"return { { dir = "repo", plugins = { "x.top" } } }"#,
+                "it needs 'x.base', which is not enabled in init.lua",
+            ),
+            (
+                r#"return { { dir = "repo", plugins = {
+                    { "x.base", enabled = false }, "x.top" } } }"#,
+                "it needs 'x.base', which is off",
+            ),
+        ] {
+            let loaded = load_repo(PAIR, &files, init).await;
+            assert!(
+                messages(&loaded).contains(expected),
+                "{}",
+                messages(&loaded)
+            );
+            assert!(!loaded.owners().contains(&"x.top".to_string()));
+        }
+        let failing = ("base/init.lua", "error('broken')");
+        let all = r#"return { { dir = "repo", plugins = { "x.top", "x.base" } } }"#;
+        let loaded = load_repo(PAIR, &[failing, TOP], all).await;
+        assert!(messages(&loaded).contains("it needs 'x.base', which failed to load"));
+
+        let cycle = r#"{ "api": 1, "plugins": {
+            "x.base": { "path": "base", "needs": ["x.top"] },
+            "x.top": { "path": "top", "needs": ["x.base"] } } }"#;
+        let loaded = load_repo(cycle, &files, all).await;
+        assert!(messages(&loaded).contains("which needs it in turn"));
+        assert!(loaded.owners().iter().all(|owner| !owner.starts_with("x.")));
+    }
+
+    /// Files, folders and functions in `init.lua` need no manifest, no
+    /// lockfile and no plugin manager.
+    #[tokio::test]
+    async fn local_plugins_work_without_the_plugin_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mine")).unwrap();
+        let plugin = |name: &str| {
+            format!(
+                r#"return {{ setup = function(opts) mote.register_command("{name}", function() end) end }}"#
+            )
+        };
+        write_file(dir.path(), "one.lua", &plugin("one"));
+        write_file(&dir.path().join("mine"), "init.lua", &plugin("two"));
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+mote.register_command("three", function() end)
+return { "./one.lua", { "./mine", opts = {} },
+    function() mote.register_command("four", function() end) end }"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        assert_eq!(messages(&loaded), "");
+        let mut names: Vec<_> = loaded
+            .command_registrations()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["four", "one", "three", "two"]);
+    }
+
+    #[tokio::test]
+    async fn repository_mistakes_are_explained() {
+        let one = &[BASE][..];
+        let single = r#"{ "api": 1, "plugins": { "x.base": { "path": "base" } } }"#;
+        for (manifest, init, expected) in [
+            (
+                PAIR,
+                r#"return { { dir = "repo" } }"#,
+                "list the ones you want",
+            ),
+            (
+                PAIR,
+                r#"return { { dir = "repo", plugins = { "x.typo" } } }"#,
+                "has no plugin 'x.typo'; it has: x.base, x.top",
+            ),
+            (
+                r#"{ "api": 999, "plugins": {} }"#,
+                r#"return { { dir = "repo", plugins = {} } }"#,
+                "update Mote",
+            ),
+            (
+                r#"{ "api": 1, "plugins": { "bundled.store": { "path": "base" } } }"#,
+                r#"return { { dir = "repo" } }"#,
+                "reserved for Mote",
+            ),
+            (
+                single,
+                r#"return { { dir = "gone" } }"#,
+                "there is no folder",
+            ),
+            (
+                single,
+                r#"return { "owner/repo" }"#,
+                "cannot use git plugins",
+            ),
+            (single, r#"return { { dir = "repo" } }"#, ""),
+        ] {
+            let loaded = load_repo(manifest, one, init).await;
+            let found = messages(&loaded);
+            assert!(found.contains(expected), "{init}: {found}");
+            assert_eq!(expected.is_empty(), found.is_empty(), "{init}: {found}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_git_plugin_never_blocks_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return { "owner/repo", { "owner/pinned", tag = "v1", commit = "abcdef0" } }"#,
+        );
+        let paths = PluginPaths {
+            checkouts: dir.path().join("plugins"),
+            lockfile: dir.path().join(plugins::LOCKFILE),
+        };
+        let loaded = load_with_settings(Some(&init), Vec::new(), None, None, Some(paths.clone()))
+            .await
+            .unwrap();
+        assert!(messages(&loaded).contains("github.com/owner/repo is not installed"));
+        assert!(messages(&loaded).contains("use only one of branch, tag and commit"));
+        let (repos, _) = plugin_repos(&init, Vec::new(), paths).await.unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].name, "github.com/owner/repo");
+    }
+
+    /// A preset is a file of entries whose options may replace how a plugin
+    /// draws, so functions must survive, also through an import.
+    #[tokio::test]
+    async fn options_keep_functions_and_imported_entries() {
+        let plugin = r#"return { setup = function(opts)
+            mote.register_export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
+        end }"#;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "look.lua",
+            r#"return { { "imported", opts = {
+                icon = "!", render = function(n) return "look " .. n end,
+            } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"local prefix = "init "
+            return {
+                { "direct", opts = { icon = "?", render = function(n) return prefix .. n end } },
+                { import = "look.lua" },
+            }"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[("direct", plugin), ("imported", plugin)]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        for (owner, expected) in [("direct", "init 7?"), ("imported", "look 7!")] {
+            assert_eq!(
+                call_ok(
+                    &loaded,
+                    owner,
+                    "row.draw",
+                    CallbackKind::Export,
+                    vec![json!(7)]
+                )
+                .await,
+                json!(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_entries_merge_their_options() {
+        let plugin = r#"return { setup = function(opts)
+            mote.register_export("opts", { read = function() return opts end })
+        end }"#;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "plugin.lua", plugin);
+        write_file(
+            dir.path(),
+            "look.lua",
+            r#"return { { "./plugin.lua", opts = { rows = 4, icons = { ok = "a", bad = "b" }, frames = { 1, 2, 3 } } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return {
+                { import = "look.lua" },
+                { "./plugin.lua", opts = { icons = { ok = "c" }, frames = { 9 } } },
+                { "./plugin.lua", opts = function(opts) opts.rows = opts.rows + 1 end },
+                { "./plugin.lua", opts = function() error("broken") end },
+            }"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        assert!(messages(&loaded).contains("broken"));
+        assert_eq!(loaded.diagnostics.len(), 1);
+        let opts = call_ok(
+            &loaded,
+            "./plugin.lua",
+            "opts.read",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            opts,
+            json!({ "rows": 5, "icons": { "ok": "c", "bad": "b" }, "frames": [9] })
+        );
+    }
 
     #[tokio::test]
     async fn options_disabled_and_unlisted_files() {
@@ -10740,6 +12032,78 @@ return {
             "pending render across bump: {stale:?}"
         );
         assert!(loaded.drain_refresh_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_promise_gives_one_callback_what_another_has() {
+        let source = r#"return { setup = function()
+            local promise = mote.promise()
+            assert(not pcall(function() promise:wait() end))
+            mote.register_export("p", {
+                wait = function() return promise:wait() end,
+                short = function() return { promise:wait(1) == nil, promise:value() == nil } end,
+                resolve = function() return { promise:resolve({ n = 7 }), promise:resolve("late") } end,
+                value = function() return promise:value() end,
+                bare = function() local p = mote.promise() p:resolve() return p:wait() end,
+            })
+        end }"#;
+        let loaded = load(None, bundled(&[("user", source)])).await.unwrap();
+        let call = |name: &str| {
+            let (loaded, export) = (&loaded, format!("p.{name}"));
+            async move { call_ok(loaded, "user", &export, CallbackKind::Export, vec![]).await }
+        };
+        assert_eq!(call("short").await, json!([true, true]));
+        let both = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            call("resolve").await
+        };
+        let (first, second, given) = tokio::join!(call("wait"), call("wait"), both);
+        assert_eq!(given, json!([true, false]));
+        assert_eq!((first, second), (json!({"n": 7}), json!({"n": 7})));
+        assert_eq!(call("value").await, json!({"n": 7}));
+        assert_eq!(call("bare").await, json!(true));
+    }
+
+    /// A call that nobody waits for any more gives back its turn at the
+    /// database. Without that, the next save of a session could wait forever.
+    #[tokio::test]
+    async fn a_dropped_call_ends_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = r#"return { setup = function()
+            local db
+            local started, closed = 0, 0
+            mote.register_export("db", {
+                open = function() db = mote.sqlite.open("PATH") end,
+                query = function()
+                    started = started + 1
+                    local mark <close> = setmetatable({}, { __close = function() closed = closed + 1 end })
+                    return db:query_one("SELECT 1 AS one").one
+                end,
+                started = function() return started end,
+                closed = function() return closed end,
+            })
+        end }"#
+            .replace("PATH", folder.path().join("x.sqlite3").to_str().unwrap());
+        let loaded = load(None, bundled(&[("user", &source)])).await.unwrap();
+        let call = |name: &'static str| {
+            let export = format!("db.{name}");
+            let loaded = &loaded;
+            Box::pin(
+                async move { call_ok(loaded, "user", &export, CallbackKind::Export, vec![]).await },
+            )
+        };
+        call("open").await;
+        for dropped in 1..=20 {
+            // One has the database, the other waits for it.
+            let (mut first, mut second) = (call("query"), call("query"));
+            assert!(futures_util::poll!(&mut first).is_pending());
+            assert!(futures_util::poll!(&mut second).is_pending());
+            assert_eq!(call("started").await, json!(3 * dropped - 1));
+            drop((first, second));
+            let next = tokio::time::timeout(Duration::from_secs(5), call("query")).await;
+            assert_eq!(next.expect("the database is free"), json!(1));
+            assert_eq!(call("closed").await, json!(3 * dropped));
+        }
     }
 
     #[tokio::test]

@@ -255,6 +255,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         name,
         label,
         status,
+        verb,
         argument,
         summary,
         exit,
@@ -272,10 +273,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
     } else {
         "none"
     };
-    let arguments = match tool.kind {
-        ToolKind::Generic | ToolKind::Mcp => tool.display_arguments(limits.max_argument_bytes).rest,
-        _ => String::new(),
-    };
+    let arguments = tool.header_rest(limits);
     let server = match &tool.input {
         ToolInput::Mcp { server, .. } => server.as_str(),
         _ => "",
@@ -288,6 +286,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         "arguments": arguments,
         "body": body,
         "status": status,
+        "verb": verb,
         "argument": argument,
         "summary": summary,
         "nested": nested,

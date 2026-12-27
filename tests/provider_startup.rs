@@ -250,6 +250,7 @@ fn scripted_reply(input: &[Message]) -> Reply {
         }
     };
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

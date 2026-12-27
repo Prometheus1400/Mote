@@ -1,0 +1,73 @@
+{
+  "api": 1,
+  "plugins": {
+    "mote.activity": {
+      "path": "plugins/activity",
+      "description": "A working row while a turn runs, then a summary of tokens and time"
+    },
+    "mote.ask": {
+      "path": "plugins/ask",
+      "description": "The model asks you something while it works, and goes on with your answer"
+    },
+    "mote.dock": {
+      "path": "plugins/dock",
+      "description": "Rows for running work from any plugin, with look and stop"
+    },
+    "mote.examples.notice-footer": {
+      "path": "plugins/examples/notice-footer",
+      "description": "Example: show notices in the footer for a few seconds"
+    },
+    "mote.history": {
+      "path": "plugins/history",
+      "description": "Searches what you wrote before, with a preview, from an empty composer"
+    },
+    "mote.line": {
+      "path": "plugins/line",
+      "description": "The footer, with items from any plugin, in the rows and order you choose"
+    },
+    "mote.memory": {
+      "path": "plugins/memory",
+      "description": "The model folds finished work into summaries and can read the originals back"
+    },
+    "mote.processes": {
+      "path": "plugins/processes",
+      "description": "Background commands that tell the agent when they end or print a text"
+    },
+    "mote.queue": {
+      "path": "plugins/queue",
+      "description": "Queues what you send while a turn runs, to steer, edit, remove or send now"
+    },
+    "mote.stash": {
+      "path": "plugins/stash",
+      "description": "Puts the text in the composer aside and takes it back"
+    },
+    "mote.subagents": {
+      "path": "plugins/subagents",
+      "description": "Give tasks to other agents, defined in Markdown, and get their answers as messages"
+    },
+    "mote.todo": {
+      "path": "plugins/todo",
+      "description": "A list of what is left to do, kept by the model and shown above the composer"
+    },
+    "mote.tools": {
+      "path": "plugins/tools",
+      "description": "How tool calls and notices look in the transcript"
+    },
+    "mote.ui.presets": {
+      "path": "plugins/presets",
+      "description": "Complete looks, switched with /preset"
+    },
+    "mote.vim": {
+      "path": "plugins/vim",
+      "description": "Vim editing for the composer"
+    },
+    "mote.web-search": {
+      "path": "plugins/web-search",
+      "description": "The model searches the web, with its provider's own search or a service you choose"
+    },
+    "mote.widgets": {
+      "path": "plugins/widgets",
+      "description": "The order of what plugins show above the composer"
+    }
+  }
+}

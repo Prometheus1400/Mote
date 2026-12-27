@@ -751,6 +751,7 @@ impl GatedModel {
             .lock()
             .unwrap()
             .push_back(GatedScript::Ready(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -763,6 +764,7 @@ impl GatedModel {
     fn gated_reply(&self, gate: Arc<Gate>, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(GatedScript::Gated(
             Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

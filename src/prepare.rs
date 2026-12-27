@@ -96,6 +96,7 @@ impl StepBuilder {
         })
         .await?;
         Ok(Request {
+            web_search: false,
             effort,
             model: self.model.clone(),
             connection: self.connection.clone(),
@@ -164,6 +165,7 @@ impl Estimator {
     fn entry(&self, entry: &Entry) -> usize {
         match entry {
             Entry::User(text) => self.text(text),
+            Entry::Message(message) => self.text(&message.for_model()),
             Entry::Assistant(reply) => self.reply(reply),
             Entry::Tool(outcome) => self.outcome(outcome),
             Entry::Extension(ext) => {
@@ -285,6 +287,7 @@ async fn resolve_items(
             if let Some(prefix) = &prefix {
                 match &mut entry {
                     Entry::User(text) => text.insert_str(0, prefix),
+                    Entry::Message(message) => message.text.insert_str(0, prefix),
                     Entry::Assistant(reply) => reply.text.insert_str(0, prefix),
                     Entry::Tool(outcome) => outcome.content.insert_str(0, prefix),
                     Entry::Extension(_) => {
@@ -895,6 +898,7 @@ impl ContextAdapter {
         })
         .await?;
         Ok(Request {
+            web_search: false,
             effort,
             model: self.model.clone(),
             connection: self.connection.clone(),
@@ -1603,6 +1607,7 @@ return {
         .await
         .unwrap();
         let direct = ScriptedDirect::new(vec![Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -1664,6 +1669,7 @@ return {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -1766,6 +1772,7 @@ return {
             vec![
                 Message::Instruction("retrieved note".into()),
                 Message::Conversation(Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 

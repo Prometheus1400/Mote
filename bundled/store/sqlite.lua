@@ -66,7 +66,8 @@ local function descriptor(row)
 end
 
 -- Newest use first; a session with no times comes last. The preview is cut
--- here only to keep the reply small. Mote takes its first line.
+-- here only to keep the reply small. Mote takes its first line. A message
+-- from a plugin (`from`) is not the user's prompt.
 local LIST = [[
 SELECT s.*,
 	(SELECT json_extract(r.encoded, '$.entry.payload.title')
@@ -76,6 +77,7 @@ SELECT s.*,
 	COALESCE((SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
 		FROM records r
 		WHERE r.session_id=s.id AND json_extract(r.metadata, '$.kind')='user'
+			AND json_extract(r.encoded, '$.entry.from') IS NULL
 		ORDER BY r.pos LIMIT 1),
 	(SELECT '!' || substr(json_extract(r.encoded, '$.entry.payload.command'), 1, 2000)
 		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos

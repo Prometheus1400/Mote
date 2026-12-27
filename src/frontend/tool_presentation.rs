@@ -32,7 +32,9 @@ use crate::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status, ToolPre
 use crate::extensions::host::{Loaded, ToolDisplay};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
-use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens, wrap_styled_line};
+use crate::terminal::frontend::styled::{
+    Span, StyledLine, Token, strip_escape_sequences, tokens, wrap_styled_line,
+};
 use crate::terminal::frontend::views::parse_ui_lines;
 
 /// Tab replacement used when presenting code rows, matching the visible
@@ -289,6 +291,118 @@ pub struct ToolPresentation {
     pub children: Vec<ToolChild>,
     /// Hint the tool or the user registered for this name, if any.
     pub display: ToolDisplay,
+    /// What the tool says this call does, if it said anything.
+    pub described: Option<ToolDescription>,
+}
+
+/// A call in the tool's own words, from the `describe` function of its
+/// display hint. It replaces the arguments wherever a call is shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolDescription {
+    /// Such as "Started". Stands in for the tool's name in most looks. Empty
+    /// for a cancelled or unresolved call, whose state says more.
+    pub verb: String,
+    /// What the call acts on.
+    pub subject: String,
+    /// Anything else worth a place in the same row.
+    pub detail: String,
+}
+
+/// Most bytes of a call's output handed to `describe`.
+const MAX_DESCRIBE_OUTPUT_BYTES: usize = 16 * 1024;
+
+/// A call as every renderer should show it: with the tool's display hint and
+/// description applied. When collapsed, the tool may also replace the output
+/// by something shorter. Expanded, the recorded output always stays.
+pub(crate) async fn present(
+    loaded: &Loaded,
+    tool: &ToolPresentation,
+    expanded: bool,
+) -> ToolPresentation {
+    let mut tool = tool.with_display(loaded.tool_display(&tool.name));
+    let Some(describe) = tool.display.describe.clone() else {
+        return tool;
+    };
+    // Arguments the model has not finished writing describe nothing yet.
+    let Ok(args @ Value::Object(_)) = serde_json::from_str::<Value>(&tool.raw_args) else {
+        return tool;
+    };
+    let output = tool.result.as_ref().map(|result| {
+        let text = strip_escape_sequences(&result.content);
+        let mut end = text.len().min(MAX_DESCRIBE_OUTPUT_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_string()
+    });
+    let mut context = serde_json::json!({
+        "name": tool.name,
+        "args": args,
+        "status": tool.state.style_status(),
+    });
+    if let Some(output) = output {
+        context["output"] = Value::String(output);
+    }
+    let answer = loaded
+        .invoke_ui_component(&describe, vec![context], None)
+        .await
+        .map_err(|error| format!("failed: {error:?}"))
+        .and_then(|value| parse_description(&value));
+    match answer {
+        Ok(None) => {}
+        Ok(Some((mut description, body))) => {
+            if !matches!(
+                tool.state,
+                ToolState::Running | ToolState::Succeeded | ToolState::Failed | ToolState::Rejected
+            ) {
+                description.verb.clear();
+            }
+            tool.described = Some(description);
+            if let (Some(body), Some(result), false) = (body, &mut tool.result, expanded) {
+                result.content = body;
+            }
+        }
+        Err(problem) => loaded.report_diagnostic(
+            describe.owner(),
+            format!("display.describe of tool {} {problem}", tool.name),
+        ),
+    }
+    tool
+}
+
+/// `{ verb, subject, detail, body }`, all optional. `body = false` shows none.
+fn parse_description(value: &Value) -> Result<Option<(ToolDescription, Option<String>)>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(fields) = value.as_object() else {
+        return Err("must return a table or nil".into());
+    };
+    if let Some(unknown) = fields
+        .keys()
+        .find(|key| !["verb", "subject", "detail", "body"].contains(&key.as_str()))
+    {
+        return Err(format!(
+            "returned the unknown field {unknown}; it may return verb, subject, detail and body"
+        ));
+    }
+    let text = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(strip_escape_sequences(text).into_owned()),
+        Some(_) => Err(format!("must return a string as {name}")),
+    };
+    let description = ToolDescription {
+        verb: text("verb")?,
+        subject: text("subject")?,
+        detail: text("detail")?,
+    };
+    let body = match fields.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(false)) => Some(String::new()),
+        Some(Value::String(text)) => Some(strip_escape_sequences(text).into_owned()),
+        Some(_) => return Err("must return a string or false as body".into()),
+    };
+    Ok(Some((description, body)))
 }
 
 impl ToolPresentation {
@@ -373,6 +487,19 @@ impl ToolPresentation {
             result,
             children,
             display: ToolDisplay::default(),
+            described: None,
+        }
+    }
+
+    /// What follows the identifying argument in a row: the tool's own words,
+    /// or the remaining arguments of a tool Mote knows nothing about.
+    pub fn header_rest(&self, limits: &PresentationLimits) -> String {
+        match (&self.described, self.kind) {
+            (Some(described), _) => truncate_inline(&described.detail, limits.max_argument_bytes),
+            (None, ToolKind::Generic | ToolKind::Mcp) => {
+                self.display_arguments(limits.max_argument_bytes).rest
+            }
+            (None, _) => String::new(),
         }
     }
 
@@ -530,7 +657,10 @@ impl ToolPresentation {
     pub fn header_context_with(&self, limits: &PresentationLimits) -> ToolHeaderContext {
         let summary = self.summary_with(limits);
         let argument = self.header_argument(limits);
-        let summary_text = summary.header_summary(limits);
+        let summary_text = match &self.described {
+            Some(described) => truncate_inline(&described.detail, limits.max_argument_bytes),
+            None => summary.header_summary(limits),
+        };
         let exit = match summary.detail {
             ToolSummaryDetail::Shell {
                 exit: Some(exit), ..
@@ -541,6 +671,12 @@ impl ToolPresentation {
             name: truncate_inline(&self.name, limits.max_argument_bytes),
             label: truncate_inline(self.label(), limits.max_argument_bytes),
             status: self.state.style_status().to_string(),
+            verb: self
+                .described
+                .as_ref()
+                .map_or_else(String::new, |described| {
+                    truncate_inline(&described.verb, limits.max_argument_bytes)
+                }),
             argument,
             summary: summary_text,
             exit,
@@ -549,6 +685,9 @@ impl ToolPresentation {
     }
 
     fn header_argument(&self, limits: &PresentationLimits) -> String {
+        if let Some(described) = &self.described {
+            return truncate_inline(&described.subject, limits.max_argument_bytes);
+        }
         let known = match &self.input {
             ToolInput::Read { path, .. }
             | ToolInput::Edit { path, .. }
@@ -586,7 +725,7 @@ pub fn pair_recorded_tools(records: &[Record]) -> RecordedTools {
     let mut segments: Vec<(Vec<Call>, Vec<Outcome>)> = vec![(Vec::new(), Vec::new())];
     for record in records {
         match &record.entry {
-            Entry::User(_) => segments.push((Vec::new(), Vec::new())),
+            Entry::User(_) | Entry::Message(_) => segments.push((Vec::new(), Vec::new())),
             Entry::Assistant(reply) => {
                 segments
                     .last_mut()
@@ -791,6 +930,9 @@ pub struct ToolHeaderContext {
     #[serde(default)]
     pub label: String,
     pub status: String,
+    /// What the call does, when its tool describes it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verb: String,
     pub argument: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1520,7 +1662,11 @@ pub fn presentation_detail_lines(
 }
 
 fn fallback_header(tool: &ToolPresentation, context: &ToolHeaderContext) -> StyledLine {
-    let mut spans = vec![Span::new(context.label.clone(), tool.state.text_token())];
+    let name = match context.verb.is_empty() {
+        true => &context.label,
+        false => &context.verb,
+    };
+    let mut spans = vec![Span::new(name.clone(), tool.state.text_token())];
     if !context.argument.is_empty() {
         spans.push(Span::new(" ", Token::new(tokens::TEXT_MUTED)));
         spans.push(Span::new(
@@ -1608,14 +1754,25 @@ pub(crate) fn tools_hook_registered(loaded: &Loaded) -> bool {
     loaded.ui_component("tools").is_some()
 }
 
+/// What the `tool_group` hook gave for one group.
+pub(crate) enum GroupRows {
+    Drawn(Vec<StyledLine>),
+    /// It returned `nil`, which asks for the native look.
+    Native,
+    /// There is no hook, or it failed. The `tools` hook is next.
+    Failed,
+}
+
 pub(crate) async fn render_timed_tool_group(
     loaded: &Loaded,
     calls: &[&ToolPresentation],
     width: usize,
     elapsed_ms: &HashMap<String, u64>,
     expanded: bool,
-) -> Option<Vec<StyledLine>> {
-    let component = loaded.ui_component("tool_group")?;
+) -> GroupRows {
+    let Some(component) = loaded.ui_component("tool_group") else {
+        return GroupRows::Failed;
+    };
     let width = width.max(1);
     let limits = if expanded {
         PresentationLimits::expanded()
@@ -1624,7 +1781,7 @@ pub(crate) async fn render_timed_tool_group(
     };
     let mut call_contexts = Vec::with_capacity(calls.len());
     for tool in calls {
-        let tool = tool.with_display(loaded.tool_display(&tool.name));
+        let tool = present(loaded, tool, expanded).await;
         let mut context = group_call_context(&tool, &limits);
         if let Some(object) = context.as_object_mut() {
             if let Some(elapsed) = elapsed_ms.get(&tool.call_id) {
@@ -1659,9 +1816,12 @@ pub(crate) async fn render_timed_tool_group(
                 component.owner(),
                 format!("ui.tool_group callback failed: {error:?}"),
             );
-            return None;
+            return GroupRows::Failed;
         }
     };
+    if value.is_null() {
+        return GroupRows::Native;
+    }
     let lines = match parse_ui_lines(&value) {
         Ok(lines) => lines,
         Err(error) => {
@@ -1669,7 +1829,7 @@ pub(crate) async fn render_timed_tool_group(
                 component.owner(),
                 format!("ui.tool_group callback returned invalid data: {error}"),
             );
-            return None;
+            return GroupRows::Failed;
         }
     };
     let text_bytes: usize = lines
@@ -1684,9 +1844,9 @@ pub(crate) async fn render_timed_tool_group(
                 lines.len()
             ),
         );
-        return None;
+        return GroupRows::Failed;
     }
-    Some(
+    GroupRows::Drawn(
         lines
             .iter()
             .flat_map(|line| wrap_styled_line(line, width))
@@ -1699,7 +1859,7 @@ pub(crate) async fn render_tool_group(
     calls: &[&ToolPresentation],
     width: usize,
     expanded: bool,
-) -> Option<Vec<StyledLine>> {
+) -> GroupRows {
     render_timed_tool_group(loaded, calls, width, &HashMap::new(), expanded).await
 }
 
@@ -1743,7 +1903,6 @@ impl ToolStyleCache {
 
     async fn header_lines(&mut self, loaded: &Loaded, tool: &ToolPresentation) -> Vec<StyledLine> {
         self.ensure_source(loaded);
-        let tool = &tool.with_display(loaded.tool_display(&tool.name));
         let context = tool.header_context();
         if let Some(cached) = self.headers.get(&tool.call_id) {
             if cached.context == context {
@@ -1762,6 +1921,8 @@ impl ToolStyleCache {
                 .invoke_ui_component(&component, vec![value], None)
                 .await
             {
+                // `nil` asks for the native look.
+                Ok(value) if value.is_null() => Ok(vec![fallback_header(tool, &context)]),
                 Ok(value) => parse_ui_lines(&value)
                     .map_err(|error| format!("ui.tools callback returned invalid data: {error}")),
                 Err(error) => Err(format!("ui.tools callback failed: {error:?}")),
@@ -1811,6 +1972,11 @@ impl ToolStyleCache {
         raw: bool,
     ) -> Vec<StyledLine> {
         let width = width.max(1);
+        let shown = match raw {
+            true => tool.clone(),
+            false => present(loaded, tool, level == ToolDetailLevel::Full).await,
+        };
+        let tool = &shown;
         let header = if raw {
             let context = tool.header_context();
             vec![fallback_header(tool, &context)]
@@ -1998,6 +2164,7 @@ fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     Some(Record {
         pos: record.pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: reply.text.clone(),
@@ -2045,7 +2212,7 @@ fn pair_page_records(records: &[Record]) -> PagePairing {
         let is_boundary = index == records.len()
             || matches!(
                 records.get(index).map(|record| &record.entry),
-                Some(Entry::User(_))
+                Some(Entry::User(_) | Entry::Message(_))
             );
         if !is_boundary {
             continue;
@@ -2153,7 +2320,7 @@ async fn render_tool_history_page(
                 rows.extend(orphan_outcome_rows(outcome, width, None));
             }
             Entry::Tool(_) => {}
-            Entry::User(_) | Entry::Extension(_) => {
+            Entry::User(_) | Entry::Message(_) | Entry::Extension(_) => {
                 rows.extend(render_record_without_calls(
                     record,
                     width,
@@ -2304,14 +2471,15 @@ impl ToolHistorySummaryState {
             return rows;
         }
         let refs: Vec<&ToolPresentation> = tools.iter().collect();
-        if let Some(rows) = render_tool_group(loaded, &refs, width, self.expanded).await {
+        let drawn = render_tool_group(loaded, &refs, width, self.expanded).await;
+        if let GroupRows::Drawn(rows) = drawn {
             return rows;
         }
-        if !tools_hook_registered(loaded) {
-            let presentations: Vec<ToolPresentation> = tools
-                .iter()
-                .map(|tool| tool.with_display(loaded.tool_display(&tool.name)))
-                .collect();
+        if matches!(drawn, GroupRows::Native) || !tools_hook_registered(loaded) {
+            let mut presentations = Vec::with_capacity(tools.len());
+            for tool in &tools {
+                presentations.push(present(loaded, tool, self.expanded).await);
+            }
             return native::render_tool_group_with_gap(
                 &presentations,
                 &HashMap::new(),
@@ -2541,7 +2709,7 @@ impl ToolHistorySummaryState {
                         ));
                     }
                 }
-                Entry::User(_) => {
+                Entry::User(_) | Entry::Message(_) => {
                     self.flush_completed_group(
                         loaded,
                         &mut blocks,
@@ -2658,6 +2826,7 @@ mod tests {
         recorded_record(
             pos,
             Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -2761,6 +2930,52 @@ mod tests {
         assert_eq!(all.matches(" • read after-notice.rs").count(), 1, "{all:?}");
         assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
         assert!(!all.contains("pending-call"), "orphan outcome: {all:?}");
+    }
+
+    /// Hooks that return nil leave the calls to the native look, folded and
+    /// in full, with no diagnostic.
+    #[tokio::test]
+    async fn tool_hooks_that_return_nil_leave_calls_to_the_native_look() {
+        let hooks = "return { setup = function()
+            mote.register_ui_tool_group(function() return nil end)
+            mote.register_ui_tools(function() return nil end)
+        end }";
+        let records = vec![
+            assistant_calls(
+                1,
+                vec![
+                    recorded_call("a", "read", json!({"path": "one.rs"})),
+                    recorded_call("b", "shell", json!({"command": "make check"})),
+                ],
+            ),
+            outcome_record(2, "a", "first"),
+            outcome_record(3, "b", "second"),
+        ];
+        for expanded in [false, true] {
+            let mut drawn = Vec::new();
+            for specs in [vec![], vec![("test.nil".to_string(), hooks.to_string())]] {
+                let loaded = host::load_with_home(None, specs, None).await.unwrap();
+                let mut state = ToolHistorySummaryState::new().with_expanded(expanded);
+                let blocks = state
+                    .render_page_styled(
+                        &loaded,
+                        &records,
+                        80,
+                        &MarkdownStyle::default(),
+                        &MessagePrefixes::default(),
+                    )
+                    .await;
+                assert!(loaded.live_diagnostics().is_empty());
+                drawn.push(blocks.into_iter().map(|b| b.rows).collect::<Vec<_>>());
+            }
+            assert!(
+                drawn[0]
+                    .iter()
+                    .flatten()
+                    .any(|row| row.plain_text().contains("make check"))
+            );
+            assert_eq!(drawn[0], drawn[1], "expanded: {expanded}");
+        }
     }
 
     #[tokio::test]

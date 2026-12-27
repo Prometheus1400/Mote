@@ -38,6 +38,7 @@
 //! untouched.
 
 mod menu;
+mod recall;
 
 use std::cell::Cell;
 
@@ -48,7 +49,7 @@ use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
-use crate::contracts::{ActionScope, JsonValue, ViewActionRegistration};
+use crate::contracts::{ActionScope, ActionState, JsonValue, ViewActionRegistration};
 use crate::extensions::host::Loaded;
 use crate::runtime::HostServices;
 
@@ -164,6 +165,9 @@ fn key_alias(token: &str) -> &str {
 /// common aliases resolved (`ESC` -> `escape`, `return` -> `enter`).
 /// A bare printable character keeps its case (`X` stays `X`).
 pub fn normalize_key(raw: &str) -> String {
+    if raw == " " {
+        return "space".to_string();
+    }
     let raw = raw.trim();
     if raw.is_empty() {
         return String::new();
@@ -267,6 +271,10 @@ pub enum EditOp {
     ClearSelection,
     Undo,
     Redo,
+    /// Recall the next older submitted prompt.
+    HistoryPrevious,
+    /// Recall the next newer one, then the draft the recall started from.
+    HistoryNext,
 }
 
 /// How an editor call's edits join the undo history.
@@ -340,6 +348,7 @@ pub struct Composer {
     /// submitted, cleared, restored, loaded or edited externally.
     draft_epoch: u64,
     editor_presentation: EditorPresentation,
+    recall: recall::Recall,
 }
 
 impl Composer {
@@ -429,6 +438,7 @@ impl Composer {
         self.open_group = None;
         self.typing_run = false;
         self.menu.close();
+        self.end_browsing();
         self.new_draft_epoch();
     }
 
@@ -492,6 +502,7 @@ impl Composer {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
         };
+        self.end_browsing();
         self.redo_stack.push(self.snapshot());
         self.restore(snapshot);
         self.typing_run = false;
@@ -503,6 +514,7 @@ impl Composer {
         let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
+        self.end_browsing();
         self.undo_stack.push(self.snapshot());
         self.restore(snapshot);
         self.typing_run = false;
@@ -542,6 +554,7 @@ impl Composer {
         let before_text = self.draft.clone();
         let changing = ops.iter().any(|op| self.op_changes_text(op));
         if changing {
+            self.end_browsing();
             self.redo_stack.clear();
             match directive {
                 UndoGroupDirective::Begin => {
@@ -633,6 +646,8 @@ impl Composer {
                 EditOp::Redo => {
                     self.redo();
                 }
+                EditOp::HistoryPrevious => self.history_previous(),
+                EditOp::HistoryNext => self.history_next(),
             }
         }
         if directive == UndoGroupDirective::End {
@@ -862,12 +877,17 @@ impl Composer {
                 self.set_cursor(target);
                 DefaultAction::Edited
             }
+            // Past the first or last row, Up and Down walk earlier prompts.
             "up" => {
-                self.move_vertical(-1);
+                if !self.move_vertical(-1) {
+                    self.history_previous();
+                }
                 DefaultAction::Edited
             }
             "down" => {
-                self.move_vertical(1);
+                if !self.move_vertical(1) {
+                    self.history_next();
+                }
                 DefaultAction::Edited
             }
             "enter" if self.continue_line() => DefaultAction::Edited,
@@ -1046,7 +1066,16 @@ impl Composer {
             key: key.clone(),
             text: stroke.text.clone(),
         };
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(
+            loaded,
+            &ActionState {
+                turn_active: ctx.turn_active,
+                draft_present: !self.draft().is_empty(),
+                queue_present: ctx.queue_present,
+                shown: ctx.shown,
+                visible_views: ctx.visible_views.clone(),
+            },
+        );
         if let Some(focused) = &ctx.focused_view {
             return match resolve_local_shortcut(&actions, &key, focused) {
                 ShortcutResolution::Action(registration) => RouteOutcome::ViewAction(registration),
@@ -1374,6 +1403,12 @@ pub struct RouteContext {
     pub composer_focused: bool,
     /// Whether a turn is running, for the selected editor.
     pub turn_active: bool,
+    /// Whether messages wait, for shortcuts that depend on it.
+    pub queue_present: bool,
+    /// Whether another session is shown, for the same.
+    pub shown: bool,
+    /// Owner and id of the views with rows on screen, for the same.
+    pub visible_views: Vec<(String, String)>,
 }
 impl Default for RouteContext {
     fn default() -> RouteContext {
@@ -1381,6 +1416,9 @@ impl Default for RouteContext {
             focused_view: None,
             composer_focused: true,
             turn_active: false,
+            queue_present: false,
+            shown: false,
+            visible_views: Vec::new(),
         }
     }
 }
@@ -1393,6 +1431,9 @@ impl RouteContext {
             focused_view: Some(focus),
             composer_focused: false,
             turn_active: false,
+            queue_present: false,
+            shown: false,
+            visible_views: Vec::new(),
         }
     }
 }
@@ -1491,6 +1532,13 @@ fn resolve_stage(
         key,
         candidates: winners,
     }
+}
+
+/// The actions whose conditions hold now.
+pub fn applicable_actions(loaded: &Loaded, state: &ActionState) -> Vec<ViewActionRegistration> {
+    let mut actions = loaded.action_registrations();
+    actions.retain(|action| state.allows(action));
+    actions
 }
 
 pub fn resolve_local_shortcut(
@@ -1797,6 +1845,8 @@ pub fn parse_edit_ops(value: &JsonValue) -> (Vec<EditOp>, Vec<String>) {
             "clear_selection" => ops.push(EditOp::ClearSelection),
             "undo" => ops.push(EditOp::Undo),
             "redo" => ops.push(EditOp::Redo),
+            "history_previous" => ops.push(EditOp::HistoryPrevious),
+            "history_next" => ops.push(EditOp::HistoryNext),
             other => warnings.push(format!("unknown editor op '{other}'; skipped")),
         }
     }
@@ -3500,6 +3550,7 @@ mod tests {
         assert_eq!(normalize_key("alt-enter"), "alt+enter");
         assert_eq!(normalize_key("SHIFT+TAB"), "shift+tab");
         assert_eq!(normalize_key("X"), "X");
+        assert_eq!(normalize_key(" "), "space");
         assert_eq!(normalize_key("x"), "x");
         assert_ne!(normalize_key("X"), normalize_key("x"));
         assert_eq!(KeyStroke::new("Ctrl+F").key, "ctrl+f");
@@ -3663,6 +3714,7 @@ mod tests {
                       scope: ActionScope,
                       shortcut: &str,
                       priority: i64| ViewActionRegistration {
+            when: Vec::new(),
             owner: owner.to_string(),
             action_name: name.to_string(),
             view_id: view.map(str::to_string),
@@ -4076,8 +4128,8 @@ end }
     #[tokio::test]
     async fn shift_tab_routes_once_to_the_bundled_effort_action_and_keeps_the_draft() {
         let loaded = load_plugins(&[(
-            "mote.keys.effort",
-            include_str!("../../plugins/effort/init.lua"),
+            "bundled.effort",
+            include_str!("../../bundled/effort/init.lua"),
         )])
         .await;
         let mut c = Composer::new();
@@ -4094,7 +4146,7 @@ end }
             .await;
         match out {
             RouteOutcome::ViewAction(action) => {
-                assert_eq!(action.owner, "mote.keys.effort");
+                assert_eq!(action.owner, "bundled.effort");
                 assert_eq!(action.action_name, "cycle-effort");
                 assert_eq!(action.scope, ActionScope::Global);
             }
@@ -4116,7 +4168,7 @@ end }}"#
 
     #[tokio::test]
     async fn user_shift_tab_action_follows_the_global_priority_rules() {
-        let bundled = include_str!("../../plugins/effort/init.lua");
+        let bundled = include_str!("../../bundled/effort/init.lua");
         let press = |loaded: Loaded| async move {
             let mut c = Composer::new();
             let ctx = RouteContext::composer();
@@ -4132,7 +4184,7 @@ end }}"#
 
         // Equal priority: a tie invokes neither action and reports the owners.
         let tied = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(0).as_str()),
         ])
         .await;
@@ -4143,7 +4195,7 @@ end }}"#
                     panic!("expected a tie resolution");
                 };
                 assert!(
-                    warning.contains("mote.keys.effort") && warning.contains("user.keys"),
+                    warning.contains("bundled.effort") && warning.contains("user.keys"),
                     "{warning}"
                 );
             }
@@ -4152,7 +4204,7 @@ end }}"#
 
         // Higher priority: the user action overrides the bundled binding.
         let overriding = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(1).as_str()),
         ])
         .await;
@@ -4166,12 +4218,12 @@ end }}"#
 
         // Lower priority: the bundled action keeps shift+tab.
         let losing = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(-1).as_str()),
         ])
         .await;
         match press(losing).await {
-            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "mote.keys.effort"),
+            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "bundled.effort"),
             other => panic!("expected the bundled action, got {other:?}"),
         }
     }

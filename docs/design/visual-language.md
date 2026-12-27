@@ -93,6 +93,9 @@ Header: `glyph label argument rest  meta`.
   it; otherwise it is inferred (`path`, `command`, `query`, `url`, …, then the
   first text argument).
 - **rest**: remaining arguments as `key=value`, muted, first to be cut.
+  A tool can [describe its calls](terminal-appearance.md#tools-that-describe-their-calls):
+  its verb, in lower case, then stands in for the label, its subject for the
+  argument, and its detail for the rest, after a `·`.
 - **meta**: line range, `+a -r`, `exit N`, elapsed time from 1 s, `denied`,
   `cancelled`. Never cut before `rest`.
 
@@ -107,6 +110,9 @@ name.
 | Any other text output | first 4 rows | every row up to the limits |
 | `read` output | none | every row up to the limits |
 | Failure of any kind | last 8 rows | every row up to the limits |
+
+A tool that describes its calls can give a shorter body, or none, for the
+collapsed column. Expanded always shows the recorded output.
 
 Diff line numbers count rows within the recorded snippet, not file lines.
 
@@ -157,10 +163,13 @@ selection and search keep working.
   exception is a reply with no text on quiet and codex, which gives back the
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
-  native look draws neither a working row nor a footer. The `mote-status` look of `mote.ui.presets`
-  (OptIn) adds the working indicator, the queue preview and the footer. The
-  other looks bring their own.
-- Queued messages are muted rows under the activity area: ` ↳ 1. text`.
+  native look draws neither a working row nor a footer. [`mote.activity`](../../plugins/activity/README.md)
+  draws the working row and a summary of the turn, in every look. [`mote.line`](../../plugins/line/README.md) draws the footer,
+  the way the look asks for. Its items share one row by default, so that the
+  composer does not move when one appears.
+- Queued messages are muted rows under the activity area: ` ↳ 1. text`. With
+  [`mote.queue`](../../plugins/queue/README.md) that plugin draws them, in the
+  words and colours the look offers.
 - While a failed request waits to be sent again, the native look draws one muted
   row above them ([0101](../decisions/0101-retry-with-backoff.md)).
 - **Command outcomes.** A command that succeeds with no message of its own posts
@@ -169,8 +178,9 @@ selection and search keep working.
   being cut. The list is in [0089](../decisions/0089-minimal-native-look-and-notices.md#command-feedback).
 - Notices are the one way Mote tells you about an outcome. They sit in the
   transcript and carry a level: ` ! ` for warnings and errors, ` · ` for
-  information. A notifier (`mote.register_ui_notice`) can draw them; without
+  information, which is muted. A notifier (`mote.register_ui_notice`) can draw them; without
   one they use this native look. Progress text is not shown.
 - **Escape** closes the topmost menu, picker or prompt first. Otherwise it
   stops an active turn and keeps your draft. When idle it clears the draft and
   never quits. The `esc to interrupt` hint is true only while a turn runs.
+  While another session is on screen, Escape goes back and Ctrl+C interrupts.

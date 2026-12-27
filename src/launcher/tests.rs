@@ -142,6 +142,7 @@ async fn anthropic_direct_model_rejects_unknown_alias_and_cancellation() {
     let outcome = direct
         .request(
             mote::contracts::DirectRequest {
+                web_search: false,
                 effort: None,
                 model: Some("bogus".to_string()),
                 input: vec![],
@@ -156,6 +157,7 @@ async fn anthropic_direct_model_rejects_unknown_alias_and_cancellation() {
     let outcome = direct
         .request(
             mote::contracts::DirectRequest {
+                web_search: false,
                 effort: None,
                 model: None,
                 input: vec![],

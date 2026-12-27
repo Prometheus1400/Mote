@@ -332,6 +332,8 @@ pub fn stable_prefix_len(text: &str) -> usize {
 pub struct MessagePrefixes {
     pub user: Vec<StyledLine>,
     pub assistant: Vec<StyledLine>,
+    /// Messages a plugin sent to the agent.
+    pub message: Vec<StyledLine>,
 }
 
 impl Default for MessagePrefixes {
@@ -339,8 +341,28 @@ impl Default for MessagePrefixes {
         MessagePrefixes {
             user: super::native::user_message_prefix(),
             assistant: Vec::new(),
+            message: agent_message_prefix(),
         }
     }
+}
+
+/// Bundled marker of a message that a plugin sent to the agent.
+pub fn agent_message_prefix() -> Vec<StyledLine> {
+    vec![StyledLine::new(vec![Span::new(
+        "◇ ",
+        Token::new(tokens::TEXT_MUTED),
+    )])]
+}
+
+/// A plugin's message to the agent: muted, so it reads as neither the user
+/// nor the answer.
+fn render_agent_message(text: &str, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
+    let body = wrap_styled_text(
+        text,
+        message_body_width(width, prefix),
+        &Token::new(tokens::TEXT_MUTED),
+    );
+    apply_message_prefix(prefix, body, false)
 }
 
 /// Columns occupied by the inline prefix on the first message row.
@@ -524,6 +546,7 @@ pub fn render_record_styled_with_style(
             lines
         }
         Entry::User(text) => render_user_message(text, width, &prefixes.user),
+        Entry::Message(message) => render_agent_message(&message.text, width, &prefixes.message),
         _ => render_record_styled(record, width),
     }
 }
@@ -542,6 +565,7 @@ pub fn render_record_styled_with_markdown(
 pub fn render_record(record: &Record, width: usize) -> Vec<String> {
     match &record.entry {
         Entry::User(text) => wrap_prefixed("›", text, width),
+        Entry::Message(message) => wrap_prefixed("◇", &message.text, width),
         Entry::Assistant(reply) => {
             let mut lines = wrap_text(&reply.text, width);
             for call in &reply.calls {
@@ -636,6 +660,9 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
     match &record.entry {
         Entry::User(text) => {
             wrap_styled_prefixed("›", text, width, tokens::MESSAGE_USER, tokens::MESSAGE_USER)
+        }
+        Entry::Message(message) => {
+            render_agent_message(&message.text, width, &agent_message_prefix())
         }
         Entry::Assistant(reply) => {
             let mut lines =
@@ -896,7 +923,7 @@ mod tests {
             (crate::contracts::EFFORT_OWNER, "selected"),
             (crate::contracts::MODEL_OWNER, "selected"),
             ("ext.plugin", "selected"),
-            ("bundled.memory", "policy"),
+            ("mote.memory", "policy"),
         ] {
             assert!(
                 render_record(&record(owner, kind), 40).is_empty(),

@@ -43,21 +43,24 @@ use crate::commands::{
 use crate::context::{fn_appender, turn_appender};
 use crate::context_usage::WindowSource;
 use crate::contracts::{
-    ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
-    DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
-    Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview,
-    Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools,
+    ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
+    ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
+    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
+    PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
+    SessionBackend, SessionDescriptor, Status, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    load_with_settings,
+    SessionLink, SessionRun, load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::images::{ImageModel, ImageStore};
 use crate::prepare::ContextAdapter;
+use crate::prompt_history::{PromptScope, SavedPrompt, saved_prompts};
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use crate::remote::client::Program;
 use crate::retry::RetryPolicy;
 use crate::rewind::{RewindTarget, Rewound};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
@@ -382,6 +385,7 @@ impl DirectModel for RoutedDirectModel {
             {
                 cancel.check()?;
                 let request = Arc::new(Request {
+                    web_search: req.web_search,
                     effort: resolved.clone(),
                     model: key.model,
                     connection: key.connection,
@@ -457,6 +461,10 @@ struct State {
     diagnostics: Vec<Diagnostic>,
     /// Where extensions' `mote.settings` are stored.
     settings_root: Option<PathBuf>,
+    /// Where git plugins are kept. Without it, only local folders load.
+    plugin_paths: Option<crate::plugins::PluginPaths>,
+    /// How to start this Mote again, for sessions of plugins.
+    program: Option<Program>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
     /// Selected command registry for the current VM generation,
@@ -532,6 +540,8 @@ impl PersistentHeadless {
                 unconnected: None,
                 diagnostics: Vec::new(),
                 settings_root: None,
+                plugin_paths: None,
+                program: None,
                 commands: None,
                 last_recovery: Vec::new(),
                 last_preparations: 0,
@@ -572,6 +582,20 @@ impl PersistentHeadless {
     /// with the caller's settings/auth implementation.
     pub fn with_provider_actions(self, actions: Arc<dyn ProviderActions>) -> PersistentHeadless {
         self.core.set_provider_actions(actions);
+        self
+    }
+
+    /// Load plugins from git repositories kept at `paths`. Without this, only
+    /// local folders load.
+    pub fn with_plugin_paths(self, paths: crate::plugins::PluginPaths) -> PersistentHeadless {
+        self.core.state.lock().unwrap().plugin_paths = Some(paths);
+        self
+    }
+
+    /// Let extensions run sessions of their own (`mote.session`) with
+    /// `program`. Its options are those that hold for every session.
+    pub fn with_program(self, program: Program) -> PersistentHeadless {
+        self.core.state.lock().unwrap().program = Some(program);
         self
     }
 
@@ -793,7 +817,56 @@ impl HeadlessCore {
                 Ok(InvokeOutcome::Handled)
             })
         });
-        BuiltinHandlers::new(Some(fork), Some(compact), Some(reload))
+        let plugins_weak = self.weak_self();
+        let plugins: LifecycleFn = Arc::new(move |args: Vec<String>| {
+            let weak = plugins_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                core.plugins(args).await?;
+                Ok(InvokeOutcome::Handled)
+            })
+        });
+        BuiltinHandlers {
+            fork: Some(fork),
+            compact: Some(compact),
+            reload: Some(reload),
+            plugins: Some(plugins),
+        }
+    }
+
+    /// `/plugins`: the same work as `mote plugins`, reported as a notice. It
+    /// changes files only; the running plugins change on `/reload`.
+    async fn plugins(&self, args: Vec<String>) -> ResultOf<()> {
+        let (loaded, paths) = {
+            let state = self.state.lock().unwrap();
+            (state.loaded.clone(), state.plugin_paths.clone())
+        };
+        let init = self.cfg.init.as_deref().ok_or_else(|| {
+            Fault::Invalid("there is no init.lua, so no plugins to manage".to_string())
+        })?;
+        let (Some(loaded), Some(paths)) = (loaded, paths) else {
+            return Err(Fault::Invalid(
+                "this session cannot manage plugins".to_string(),
+            ));
+        };
+        let outcome = crate::plugins::command(&args, init, paths)
+            .await
+            .map_err(Fault::Invalid)?;
+        let mut text = outcome.text;
+        if outcome.changed {
+            text.push_str("\nRun /reload to use the new versions.");
+        }
+        loaded.notice(
+            text,
+            if outcome.failed > 0 {
+                "warning"
+            } else {
+                "info"
+            },
+        );
+        Ok(())
     }
 
     /// The current generation's registry, if a VM is open. Cloned
@@ -948,12 +1021,16 @@ impl HeadlessCore {
         // release, disk on reload in debug; user plugins still load
         // from disk inside `load_with_home`.
         let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
-        let settings_root = self.state.lock().unwrap().settings_root.clone();
+        let (settings_root, plugin_paths) = {
+            let state = self.state.lock().unwrap();
+            (state.settings_root.clone(), state.plugin_paths.clone())
+        };
         let loaded = load_with_settings(
             self.cfg.init.as_deref(),
             bundled,
             self.cfg.home.clone(),
             settings_root,
+            plugin_paths,
         )
         .await?;
         // Required services only — never silently substitute a
@@ -1013,6 +1090,16 @@ impl HeadlessCore {
         state.unconnected = None;
         state.loaded = Some(Arc::new(loaded));
         Ok(())
+    }
+
+    /// Retire the current VM and wait until the processes its plugins
+    /// started have ended, so a reloaded plugin can use the same port.
+    async fn retire_vm_and_wait(&self) {
+        let loaded = self.state.lock().unwrap().loaded.clone();
+        self.retire_vm();
+        if let Some(loaded) = loaded {
+            loaded.processes_ended().await;
+        }
     }
 
     /// Retire the current VM: bump its generation (cancelling every
@@ -1147,6 +1234,7 @@ impl HeadlessCore {
             id.to_string(),
             opened,
             Arc::clone(&self.cfg.observe),
+            Some(crate::session_events::hook(&loaded)),
         ));
         let recovery = match session.recover_tail().await {
             Ok(recovery) => recovery,
@@ -1215,6 +1303,7 @@ impl HeadlessCore {
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
         // alive past shutdown.
+        self.link_session(&loaded, epoch, descriptor.directory.clone());
         if let Some(registry) = self.command_registry() {
             session.set_command_handler(registry as Arc<dyn CommandHandler>);
         }
@@ -1225,7 +1314,7 @@ impl HeadlessCore {
     /// hold the operation guard; never calls another public operation.
     async fn enter(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
         self.open_vm().await?;
         self.open_session(id, fresh, true).await
     }
@@ -1245,7 +1334,7 @@ impl HeadlessCore {
         directory: &std::path::Path,
     ) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
         self.open_vm().await?;
         let descriptor = self.backend().create(id, directory).await?;
         self.open_session(&descriptor.id, true, false).await
@@ -1353,6 +1442,26 @@ impl HeadlessCore {
         }
         sort_newest_first(&mut rows);
         Ok(rows)
+    }
+
+    /// Earlier prompts of the current directory, or of every directory in
+    /// the store, newest first. This does not hold the operation lock: it can
+    /// take a while, and must not refuse `/resume` or `/new` meanwhile.
+    pub async fn saved_prompts(&self, all_directories: bool) -> ResultOf<Vec<SavedPrompt>> {
+        let scope = if all_directories {
+            PromptScope::All
+        } else {
+            PromptScope::Directory(self.directory())
+        };
+        self.prompts_in(scope).await
+    }
+
+    async fn prompts_in(&self, scope: PromptScope) -> ResultOf<Vec<SavedPrompt>> {
+        let Some(backend) = self.state.lock().unwrap().backend.clone() else {
+            return Ok(Vec::new());
+        };
+        let current = self.session_id();
+        saved_prompts(backend.as_ref(), current.as_deref(), &scope).await
     }
 
     /// The most recently used session of the current directory.
@@ -1624,7 +1733,7 @@ impl HeadlessCore {
         }
         let _op = Arc::clone(&self.op_lock).lock_owned().await;
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
     }
 
     // -- turns --------------------------------------------------------
@@ -2046,18 +2155,18 @@ impl HeadlessCore {
     }
 
     /// Drive `first` and then every follow-up turn the session
-    /// hands over, until no accepted turn is waiting, returning
-    /// the first error (a save fault has already retired the
+    /// hands over, until no accepted turn is waiting, returning how
+    /// the last one ended (a save fault has already retired the
     /// VM/session inside `run_driven_turn`; an interruption
     /// returns `Fault::Cancelled`). The session identity is
     /// re-checked per turn: if a switch replaced the session,
     /// the pending turn belongs to the old one and driving stops
-    /// successfully. On error the turn ended paused: a failed or
-    /// interrupted turn leaves queued follow-ups held in the session
-    /// until resumed, and a save fault starts nothing. `take_next_turn`
-    /// is not called on error, so nothing is started. Shared by `turn()` (which
-    /// surfaces the error) and the spawned port driver (which
-    /// ignores it: the failure was already published live).
+    /// successfully. A failed or interrupted turn leaves queued
+    /// follow-ups held in the session, so nothing follows it unless the
+    /// queue was resumed meanwhile, and a save fault starts nothing.
+    /// Shared by `turn()` (which surfaces the error) and the spawned
+    /// port driver (which ignores it: the failure was already published
+    /// live).
     async fn drive_loop(
         &self,
         _op: tokio::sync::OwnedMutexGuard<()>,
@@ -2091,15 +2200,16 @@ impl HeadlessCore {
             }
             first = false;
             let handle = Arc::clone(&pending.handle);
-            self.run_driven_turn(&loaded, &session, &tools, handle, pending.through)
-                .await?;
+            let ended = self
+                .run_driven_turn(&loaded, &session, &tools, handle, pending.through)
+                .await;
             if self.state.lock().unwrap().shutting_down {
-                return Ok(());
+                return ended;
             }
-            match session.take_next_turn().await {
-                Ok(Some(next)) => pending = next,
-                Ok(None) => return Ok(()),
-                Err(fault) => return Err(fault),
+            match (session.take_next_turn().await, ended) {
+                (Ok(Some(next)), _) => pending = next,
+                (_, Err(fault)) | (Err(fault), Ok(())) => return Err(fault),
+                (Ok(None), Ok(())) => return Ok(()),
             }
         }
     }
@@ -2178,6 +2288,126 @@ impl HeadlessCore {
         Ok(reply)
     }
 
+    /// Give the plugins of `loaded` the session opened as `epoch`: its folder
+    /// a way to message its agent, and how to run others like it.
+    fn link_session(&self, loaded: &Loaded, epoch: u64, directory: PathBuf) {
+        let weak = self.weak_self();
+        let send = move |message: AgentMessage, wake: bool| {
+            let Some(core) = weak.as_ref().and_then(Weak::upgrade) else {
+                return;
+            };
+            let session = match core.session_cell.lock().unwrap().as_ref() {
+                Some((current, session)) if *current == epoch => Arc::clone(session),
+                _ => return,
+            };
+            tokio::spawn(async move {
+                if session.message(message, wake).await.is_ok()
+                    && wake
+                    && !session.is_busy()
+                    && !core.state.lock().unwrap().shutting_down
+                    && let Ok(Some(pending)) = session.take_next_turn().await
+                {
+                    core.kick_driver(session, pending);
+                }
+            });
+        };
+        let weak = self.weak_self();
+        let programs = move |run: SessionRun| -> Pending<'static, ResultOf<Program>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move { core.ok_or(Fault::Cancelled)?.session_program(run).await })
+        };
+        let weak = self.weak_self();
+        let queue = move || {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            core.map(|core| core.port_queue()).unwrap_or_default()
+        };
+        let weak = self.weak_self();
+        let prompts = move |scope: PromptScope| -> Pending<'static, ResultOf<Vec<SavedPrompt>>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move { core.ok_or(Fault::Cancelled)?.prompts_in(scope).await })
+        };
+        let weak = self.weak_self();
+        let change_queue = move |change: QueueChange| -> Pending<'static, ResultOf<Vec<String>>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move {
+                core.ok_or(Fault::Cancelled)?
+                    .port_change_queue(change)
+                    .await
+            })
+        };
+        loaded.set_session_link(SessionLink {
+            directory,
+            queue: Arc::new(queue),
+            change_queue: Arc::new(change_queue),
+            prompts: Arc::new(prompts),
+            send: Arc::new(send),
+            programs: Arc::new(programs),
+        });
+    }
+
+    /// The command line of a session another program drives. Unless `run` says
+    /// otherwise, it uses the model, account and effort of the open session.
+    async fn session_program(&self, run: SessionRun) -> ResultOf<Program> {
+        let invalid = |message: &str| Fault::Invalid(message.to_string());
+        let program = self.state.lock().unwrap().program.clone();
+        let mut program = program.ok_or_else(|| invalid("this Mote cannot start another one"))?;
+        let mut add = |name: &str, value: String| program.args.extend([name.to_string(), value]);
+        let text = |path: PathBuf| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|path| Fault::Invalid(format!("the path is not text: {path:?}")))
+        };
+        add("--dir", text(run.directory)?);
+        let store = run.store.unwrap_or_else(|| self.cfg.store_root.clone());
+        add("--store", text(store)?);
+        if let Some(session) = run.session {
+            add("--session", session);
+        }
+
+        let active = self.active_model_key();
+        let same_model = run.model.is_none();
+        let key = match (run.connection, run.model) {
+            (None, None) => active,
+            (Some(_), None) => return Err(invalid("`connection` needs a `model`")),
+            (connection, Some(model)) => {
+                let connection = connection
+                    .or_else(|| active.as_ref().map(|key| key.connection.clone()))
+                    .ok_or_else(|| invalid("`model` needs a `connection`: none is in use"))?;
+                let account = active
+                    .filter(|key| key.connection == connection)
+                    .and_then(|key| key.account);
+                Some(ModelKey::new(connection, account, model))
+            }
+        };
+        let effort = match run.effort {
+            Some(effort) => Some(
+                crate::commands::parse_effort_choice(&effort)
+                    .map_err(|error| Fault::Invalid(format!("`effort`: {error}")))?,
+            ),
+            // What the next request here would use. Another model may not have
+            // that level, and has a default of its own.
+            None if same_model && key.is_some() => {
+                let effective = self.effort_status().await?.next.effective;
+                Some(effective.map_or(EffortChoice::ProviderDefault, EffortChoice::Level))
+            }
+            None => None,
+        };
+        if let Some(key) = key {
+            add("--connection", key.connection);
+            add("--model", key.model);
+            if let Some(account) = key.account {
+                add("--account", account);
+            }
+        }
+        if let Some(effort) = effort {
+            add("--effort", effort.to_string());
+        }
+        program
+            .args
+            .extend(["--headless".to_string(), "--json".to_string()]);
+        Ok(program)
+    }
+
     /// Port `resume_followups`: unpause in the session; if that
     /// accepted a turn immediately, drive it.
     async fn port_resume_follow_ups(&self) -> ResultOf<()> {
@@ -2190,6 +2420,29 @@ impl HeadlessCore {
             self.kick_driver(Arc::clone(&session), pending);
         }
         Ok(())
+    }
+
+    fn port_queue(&self) -> Vec<PendingInput> {
+        self.session()
+            .map(|session| session.queue())
+            .unwrap_or_default()
+    }
+
+    /// Port `change_queue`. Only sending needs what a prompt needs.
+    async fn port_change_queue(&self, change: QueueChange) -> ResultOf<Vec<String>> {
+        let session = self.open_session_arc()?;
+        if matches!(change, QueueChange::Send { .. }) {
+            self.refuse_during_shell()?;
+            if !session.is_busy() {
+                self.require_model().await?;
+                self.record_choices(&session).await?;
+            }
+        }
+        let (texts, turn) = session.change_queue(change).await?;
+        if let Some(turn) = turn {
+            self.kick_driver(session, turn);
+        }
+        Ok(texts)
     }
 
     /// Manual compaction at idle: the selected manager summarizes
@@ -3453,12 +3706,13 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
+    fn queue(&self) -> Vec<PendingInput> {
+        self.core.port_queue()
+    }
+
+    fn change_queue(&self, change: QueueChange) -> Pending<'_, ResultOf<Vec<String>>> {
         let core = Arc::clone(&self.core);
-        Box::pin(async move {
-            let session = core.open_session_arc()?;
-            session.remove_follow_up(index, text).await
-        })
+        Box::pin(async move { core.port_change_queue(change).await })
     }
 
     fn provider_overview(&self, refresh: bool) -> Pending<'_, ResultOf<ProviderOverview>> {
@@ -3539,6 +3793,11 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         Box::pin(async move { core.session_rows(all_directories).await })
     }
 
+    fn saved_prompts(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SavedPrompt>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.saved_prompts(all_directories).await })
+    }
+
     fn session_switch(&self, id: crate::contracts::SessionId) -> Pending<'_, ResultOf<()>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.switch_session(&id).await.map(|_| ()) })
@@ -3607,6 +3866,7 @@ mod tests {
             *self.seen.lock().unwrap() = Some(req.model.clone());
             Box::pin(async {
                 Ok(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -3621,6 +3881,7 @@ mod tests {
 
     fn direct_request() -> DirectRequest {
         DirectRequest {
+            web_search: false,
             effort: None,
             model: None,
             input: Vec::new(),
@@ -3677,6 +3938,7 @@ mod tests {
             self.seen.lock().unwrap().push(format!("{:?}", req.input));
             Box::pin(async move {
                 Ok(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     usage: None,

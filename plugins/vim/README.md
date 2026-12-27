@@ -1,32 +1,32 @@
 # Vim editing for the composer
 
-Vim keys for writing prompts. It uses only Mote's public Lua API and is not built into the binary, so load it by path from `init.lua`:
+Vim keys for writing prompts. It uses only Mote's public Lua API. Add it to `init.lua`, then run `mote plugins install` and `/reload`:
 
 ```lua
 return {
-    { "/path/to/mote/plugins/vim/init.lua" },
+    { "Prometheus1400/Mote", plugins = { "mote.vim" } },
 }
 ```
 
-A path that starts with `./` is relative to `init.lua`. Copy or link the whole folder, since `init.lua` needs the files beside it.
+To use your own copy, name the folder instead: `"~/path/to/vim"`. Copy the whole folder, since `init.lua` needs the files beside it.
 
 ## Options
 
 Bind two typed characters to an action, by mode:
 
 ```lua
-{
-    "/path/to/mote/plugins/vim/init.lua",
-    opts = { keys = { insert = { jj = "normal_mode" } } },
-}
+{ "Prometheus1400/Mote", plugins = {
+    { "mote.vim", opts = { keys = { insert = { jj = "normal_mode" } } } },
+} }
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `keys` | none | Bindings by mode. Only `insert` can be bound, and its only action is `normal_mode`, which does what Escape does |
-| `key_timeout_ms` | `250` | How quickly the second character must follow. It can run up to about 120 ms longer, because Mote checks timers that often |
+| `key_timeout_ms` | `250` | How quickly the second character must follow. |
+| `labels` | `{ normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }` | What the composer shows in each mode. `false` shows nothing |
 
-A wrong mode, key pair or action is reported at startup, and the plugin does not load.
+A wrong mode, key pair, action or label is reported at startup, and the plugin does not load.
 
 ## Keys
 
@@ -41,7 +41,7 @@ A new prompt starts in Insert mode. The other modes show a block cursor and thei
 | History | `u`, `Ctrl+R`, `.` |
 | Visual | motions and text objects, `d c y p r ~ u U J`, `o` |
 
-Counts work on motions, operators and inserts. `j` and `k` move by row as drawn on screen; `dj` and `dk` take whole lines.
+Counts work on motions, operators and inserts. `j` and `k` move by row as drawn on screen; `dj` and `dk` take whole lines. In Normal mode, `k` on the first row recalls the previous prompt and `j` on the last row comes back toward your draft. Ctrl+R searches earlier prompts from Insert mode; in Normal mode it is redo.
 
 **Escape** leaves Insert or Visual mode, or cancels a half-typed command. In Normal mode it stops a running turn. While idle it does nothing to a draft with text in it. Ctrl+C still stops a turn in one press from any mode.
 

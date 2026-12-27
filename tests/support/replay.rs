@@ -52,6 +52,7 @@ pub fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record 
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -215,13 +216,5 @@ impl SessionPort for ReplayPort {
 
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         panic!("replay must not resume follow-ups")
-    }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        panic!("replay must not mutate follow-ups")
     }
 }

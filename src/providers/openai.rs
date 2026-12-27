@@ -17,7 +17,8 @@
 //!   carry a top-level `tools` array; subscription requests carry no
 //!   top-level tools but one grouped `additional_tools` input item
 //!   (the plan preview requires namespaces or `additional_tools`
-//!   grouping for function tools). Schemas are parsed as JSON and
+//!   grouping for function tools). Web search is a top-level tool that
+//!   the provider runs. Schemas are parsed as JSON and
 //!   embedded verbatim as `parameters`; an unparseable schema fails
 //!   encoding before anything is sent.
 //! * A reply becomes executable only on an explicit
@@ -59,7 +60,7 @@ use serde_json::{Map, Value, json};
 
 use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
-    Request, Stop, ToolPreview, Usage,
+    Request, Source, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort};
 use crate::images;
@@ -145,7 +146,7 @@ pub(super) fn encode_body(
         ));
     }
 
-    let tools = encode_tools(&req.tools)?;
+    let mut tools = encode_tools(&req.tools)?;
     let reasoning_effort = reasoning_effort_value(&req.effort.native)?;
     let (instructions, mut input) = encode_input(&req.input, resolved, &model)?;
 
@@ -176,8 +177,14 @@ pub(super) fn encode_body(
                 "tools": tools,
             });
             input.insert(0, grouped);
+            tools.clear();
         }
-    } else if !tools.is_empty() {
+    }
+    if req.web_search {
+        // The provider runs this one itself, on both connections.
+        tools.push(json!({ "type": "web_search" }));
+    }
+    if !tools.is_empty() {
         body.insert("tools".to_string(), Value::Array(tools));
         body.insert("tool_choice".to_string(), Value::String("auto".to_string()));
     }
@@ -313,6 +320,9 @@ fn encode_input(
             Message::Conversation(entry) => match entry {
                 Entry::User(text) => {
                     items.push(json!({ "role": "user", "content": text }));
+                }
+                Entry::Message(message) => {
+                    items.push(json!({ "role": "user", "content": message.for_model() }));
                 }
                 Entry::Assistant(reply) => {
                     // Reasoning items precede the turn's text and calls,
@@ -1133,6 +1143,7 @@ impl OpenAiSession {
             index: usize,
         }
         let mut text = String::new();
+        let mut sources = Vec::new();
         let mut final_calls: Vec<FinalCall> = Vec::new();
         // Reasoning items are continuation material, not reply content.
         // They replay only when complete and when every one precedes the
@@ -1199,6 +1210,14 @@ impl OpenAiSession {
                                     )));
                                 };
                                 text.push_str(part_text);
+                                let cited = part.get("annotations").and_then(Value::as_array);
+                                for citation in cited.into_iter().flatten() {
+                                    if citation.get("type").and_then(Value::as_str)
+                                        == Some("url_citation")
+                                    {
+                                        Source::collect(&mut sources, citation);
+                                    }
+                                }
                             }
                             Some("refusal") => {
                                 return Some(self.stop(malformed(
@@ -1430,6 +1449,7 @@ impl OpenAiSession {
         });
 
         Some(self.complete(Reply {
+            sources,
             text,
             effort: None,
             replay,
@@ -1649,6 +1669,7 @@ mod tests {
 
     fn request() -> Request {
         let assistant = Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: "looking".to_string(),
@@ -1661,6 +1682,7 @@ mod tests {
             metadata: None,
         };
         Request {
+            web_search: false,
             effort: Default::default(),
             model: "gpt-fake".to_string(),
             connection: "conn-1".to_string(),
@@ -1773,6 +1795,40 @@ mod tests {
             input.iter().all(|item| item["type"] != "additional_tools"),
             "api-key requests do not group tools"
         );
+    }
+
+    #[test]
+    fn a_web_search_is_a_top_level_tool_and_its_citations_are_the_sources() {
+        for kind in [ConnectionKind::ApiKey, ConnectionKind::ChatGptSubscription] {
+            let mut searching = request();
+            searching.web_search = true;
+            let encoded = OpenAiDecoder::new()
+                .encode(&resolved(kind), &searching)
+                .expect("encode");
+            let body: Value = serde_json::from_slice(&encoded.body).expect("body json");
+            let tools = body["tools"].as_array().expect("tools");
+            assert_eq!(tools.last(), Some(&json!({ "type": "web_search" })));
+        }
+        let cite = |url: &str| json!({ "type": "url_citation", "url": url, "title": "A page" });
+        let output = json!([
+            { "type": "web_search_call", "id": "ws_1", "status": "completed",
+              "action": { "type": "search", "query": "x" } },
+            { "type": "message", "status": "completed", "content": [{
+                "type": "output_text", "text": "Yes.",
+                "annotations": [cite("https://a"), cite("https://b"), cite("https://a")],
+            }] },
+        ]);
+        let stream = format!(
+            "event: response.completed\ndata: {}\n\n",
+            json!({ "type": "response.completed", "response": {
+                "id": "resp_1", "status": "completed", "model": "gpt-fake", "output": output,
+            } })
+        );
+        let reply = completed(run_stream(&stream, ConnectionKind::ApiKey));
+        assert_eq!(reply.text, "Yes.");
+        let urls: Vec<&str> = reply.sources.iter().map(|page| page.url.as_str()).collect();
+        assert_eq!(urls, ["https://a", "https://b"]);
+        assert_eq!(reply.sources[0].title, "A page");
     }
 
     #[test]

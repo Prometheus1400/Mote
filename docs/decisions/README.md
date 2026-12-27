@@ -105,9 +105,11 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0095. Contain MCP server failures](0095-mcp-failures.md) | Accepted |
 | [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Accepted |
 | [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Accepted |
+| [0098. Install plugins from git with a built-in manager](0098-git-plugin-manager.md) | Accepted; partly supersedes [0057](0057-embedded-luau-defaults.md), [0071](0071-plugin-specs.md) and [0086](0086-required-components-and-plugins.md) |
 | [0099. Configure compatible endpoints in a file the user owns](0099-configured-endpoints.md) | Accepted |
 | [0100. Require a connected model](0100-require-a-connected-model.md) | Accepted |
 | [0101. Retry model failures with backoff, and show the wait](0101-retry-with-backoff.md) | Accepted |
+| [0102. Read earlier prompts from saved sessions](0102-prompt-history-from-sessions.md) | Accepted |
 | [0103. Save a rewound session with its first record](0103-rewind-saves-on-first-record.md) | Accepted |
 | [0106. Mention files by path, found by an index of Mote's own](0106-file-mentions.md) | Accepted |
 | [0107. Say once that the context is filling up](0107-context-notice.md) | Accepted; adds one notice to [0089](0089-minimal-native-look-and-notices.md) |

@@ -111,7 +111,9 @@ pub(crate) struct CallTracker {
 impl CallTracker {
     pub(crate) fn observe_entry(&mut self, entry: &crate::contracts::Entry) {
         match entry {
-            crate::contracts::Entry::User(_) => self.observe_user(),
+            crate::contracts::Entry::User(_) | crate::contracts::Entry::Message(_) => {
+                self.observe_user()
+            }
             crate::contracts::Entry::Assistant(reply) => {
                 self.observe_assistant(reply.calls.iter().map(|call| call.id.as_str()));
             }
@@ -1189,6 +1191,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -2405,6 +2408,7 @@ mote.register_store({
         ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
             Box::pin(async {
                 Ok(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 

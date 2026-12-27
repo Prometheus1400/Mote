@@ -532,94 +532,105 @@ pub fn parse_picker_style(value: &JsonValue) -> Result<PickerStyle, String> {
     if !structured {
         return super::views::parse_ui_lines(value).map(PickerStyle::Legacy);
     }
-    let object = value
-        .as_object()
-        .ok_or_else(|| "picker UI component must be an object".to_string())?;
-    let mut config = PickerPresentation::default();
-    for (field, target) in [
-        ("title", &mut config.title),
-        ("query_prefix", &mut config.query_prefix),
-        ("query_cursor", &mut config.query_cursor),
-        ("hint", &mut config.hint),
-        ("empty_filtered", &mut config.empty_filtered),
-    ] {
-        if let Some(value) = object.get(field) {
-            *target = value
-                .as_str()
-                .ok_or_else(|| format!("picker field '{field}' must be a string"))?
-                .to_string();
-        }
-    }
-    if let Some(value) = object.get("empty") {
-        config.empty_configured = value
-            .as_str()
-            .ok_or_else(|| "picker field 'empty' must be a string".to_string())?
-            .to_string();
-    }
-    if let Some(value) = object.get("max_rows") {
-        config.max_rows = value
-            .as_u64()
-            .ok_or_else(|| "picker field 'max_rows' must be a non-negative integer".to_string())?
-            .max(1) as usize;
-    }
-    if let Some(value) = object.get("markers") {
-        let markers = value
+    PickerPresentation::default()
+        .restyled(value)
+        .map(PickerStyle::Structured)
+}
+
+impl PickerPresentation {
+    /// This look with the fields of `value` in place of its own.
+    pub fn restyled(self, value: &JsonValue) -> Result<PickerPresentation, String> {
+        let object = value
             .as_object()
-            .ok_or_else(|| "picker field 'markers' must be an object".to_string())?;
-        for (key, target) in [
-            ("selected", &mut config.marker_selected),
-            ("unselected", &mut config.marker_unselected),
-            ("current", &mut config.marker_current),
-            ("default", &mut config.marker_default),
-            ("unavailable", &mut config.marker_unavailable),
+            .ok_or_else(|| "picker UI component must be an object".to_string())?;
+        let mut config = self;
+        for (field, target) in [
+            ("title", &mut config.title),
+            ("query_prefix", &mut config.query_prefix),
+            ("query_cursor", &mut config.query_cursor),
+            ("hint", &mut config.hint),
+            ("empty_filtered", &mut config.empty_filtered),
         ] {
-            if let Some(value) = markers.get(key) {
+            if let Some(value) = object.get(field) {
                 *target = value
                     .as_str()
-                    .ok_or_else(|| format!("picker marker '{key}' must be a string"))?
+                    .ok_or_else(|| format!("picker field '{field}' must be a string"))?
                     .to_string();
             }
         }
-    }
-    if let Some(value) = object.get("tokens") {
-        let tokens = value
-            .as_object()
-            .ok_or_else(|| "picker field 'tokens' must be an object".to_string())?;
-        for (key, value) in tokens {
-            let token = value
+        if let Some(value) = object.get("empty") {
+            config.empty_configured = value
                 .as_str()
-                .ok_or_else(|| format!("picker token '{key}' must be a string"))?;
-            if !super::ui::valid_semantic_token(token) {
-                return Err(format!(
-                    "picker token '{key}' references unknown token '{token}'"
-                ));
-            }
-            let slot = match key.as_str() {
-                "title" => &mut config.tokens.title,
-                "query_prefix" => &mut config.tokens.query_prefix,
-                "query_text" => &mut config.tokens.query_text,
-                "cursor" => &mut config.tokens.cursor,
-                "marker_selected" => &mut config.tokens.marker_selected,
-                "marker_unselected" => &mut config.tokens.marker_unselected,
-                "group" => &mut config.tokens.group,
-                "model" => &mut config.tokens.model,
-                "provider" => &mut config.tokens.provider,
-                "account" => &mut config.tokens.account,
-                "connection" => &mut config.tokens.connection,
-                "state" => &mut config.tokens.state,
-                "unavailable" => &mut config.tokens.unavailable,
-                "badge_current" => &mut config.tokens.badge_current,
-                "badge_default" => &mut config.tokens.badge_default,
-                "badge_unavailable" => &mut config.tokens.badge_unavailable,
-                "highlight" => &mut config.tokens.highlight,
-                "empty" => &mut config.tokens.empty,
-                "hint" => &mut config.tokens.hint,
-                other => return Err(format!("picker unknown token role '{other}'")),
-            };
-            *slot = token.to_string();
+                .ok_or_else(|| "picker field 'empty' must be a string".to_string())?
+                .to_string();
         }
+        if let Some(value) = object.get("max_rows") {
+            config.max_rows = value
+                .as_u64()
+                .ok_or_else(|| {
+                    "picker field 'max_rows' must be a non-negative integer".to_string()
+                })?
+                .max(1) as usize;
+        }
+        if let Some(value) = object.get("markers") {
+            let markers = value
+                .as_object()
+                .ok_or_else(|| "picker field 'markers' must be an object".to_string())?;
+            for (key, target) in [
+                ("selected", &mut config.marker_selected),
+                ("unselected", &mut config.marker_unselected),
+                ("current", &mut config.marker_current),
+                ("default", &mut config.marker_default),
+                ("unavailable", &mut config.marker_unavailable),
+            ] {
+                if let Some(value) = markers.get(key) {
+                    *target = value
+                        .as_str()
+                        .ok_or_else(|| format!("picker marker '{key}' must be a string"))?
+                        .to_string();
+                }
+            }
+        }
+        if let Some(value) = object.get("tokens") {
+            let tokens = value
+                .as_object()
+                .ok_or_else(|| "picker field 'tokens' must be an object".to_string())?;
+            for (key, value) in tokens {
+                let token = value
+                    .as_str()
+                    .ok_or_else(|| format!("picker token '{key}' must be a string"))?;
+                if !super::ui::valid_semantic_token(token) {
+                    return Err(format!(
+                        "picker token '{key}' references unknown token '{token}'"
+                    ));
+                }
+                let slot = match key.as_str() {
+                    "title" => &mut config.tokens.title,
+                    "query_prefix" => &mut config.tokens.query_prefix,
+                    "query_text" => &mut config.tokens.query_text,
+                    "cursor" => &mut config.tokens.cursor,
+                    "marker_selected" => &mut config.tokens.marker_selected,
+                    "marker_unselected" => &mut config.tokens.marker_unselected,
+                    "group" => &mut config.tokens.group,
+                    "model" => &mut config.tokens.model,
+                    "provider" => &mut config.tokens.provider,
+                    "account" => &mut config.tokens.account,
+                    "connection" => &mut config.tokens.connection,
+                    "state" => &mut config.tokens.state,
+                    "unavailable" => &mut config.tokens.unavailable,
+                    "badge_current" => &mut config.tokens.badge_current,
+                    "badge_default" => &mut config.tokens.badge_default,
+                    "badge_unavailable" => &mut config.tokens.badge_unavailable,
+                    "highlight" => &mut config.tokens.highlight,
+                    "empty" => &mut config.tokens.empty,
+                    "hint" => &mut config.tokens.hint,
+                    other => return Err(format!("picker unknown token role '{other}'")),
+                };
+                *slot = token.to_string();
+            }
+        }
+        Ok(config)
     }
-    Ok(PickerStyle::Structured(config))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

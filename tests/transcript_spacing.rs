@@ -59,17 +59,23 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         name: "quiet",
-        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'quiet' } }"],
+        entries: &[
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
+        ],
         composer_gap: 1,
     },
     Preset {
         name: "codex",
-        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'codex' } }"],
+        entries: &[
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }",
+        ],
         composer_gap: 1,
     },
     Preset {
         name: "claude-code",
-        entries: &["{ name = 'mote.ui.presets', opts = { preset = 'claude-code' } }"],
+        entries: &[
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }",
+        ],
         // Its idle activity row is one blank line, which is the gap.
         composer_gap: 1,
     },
@@ -117,6 +123,7 @@ fn scripted_call(id: &str, name: &str, args: serde_json::Value) -> Call {
 
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

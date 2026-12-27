@@ -66,6 +66,7 @@ mod tests {
 
     fn answer(calls: &[&str]) -> Entry {
         Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -120,7 +121,7 @@ mod tests {
         records
             .iter()
             .map(|record| match &record.entry {
-                Entry::User(_) => ForkEntry::User,
+                Entry::User(_) | Entry::Message(_) => ForkEntry::User,
                 Entry::Assistant(reply) => ForkEntry::Assistant {
                     calls: reply.calls.iter().map(|call| call.id.clone()).collect(),
                 },

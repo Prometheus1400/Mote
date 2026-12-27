@@ -277,14 +277,14 @@ fn spawn_streaming(
 }
 
 #[cfg(unix)]
-fn shell_command(command: &str) -> Command {
+pub(crate) fn shell_command(command: &str) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command);
     cmd
 }
 
 #[cfg(not(unix))]
-fn shell_command(command: &str) -> Command {
+pub(crate) fn shell_command(command: &str) -> Command {
     let mut cmd = Command::new("cmd.exe");
     cmd.arg("/C").arg(command);
     cmd
@@ -433,7 +433,7 @@ async fn reap(child: &mut OwnedChild) -> std::io::Result<std::process::ExitStatu
 
 /// Owns the child so that dropping it (future drop included) kills the
 /// process group synchronously and reaps the leader from a spawned task.
-struct OwnedChild {
+pub(crate) struct OwnedChild {
     child: Option<Child>,
     #[cfg(unix)]
     pgid: Option<i32>,
@@ -445,7 +445,7 @@ struct OwnedChild {
 }
 
 impl OwnedChild {
-    fn new(child: Child) -> OwnedChild {
+    pub(crate) fn new(child: Child) -> OwnedChild {
         #[cfg(unix)]
         let pgid = child.id().map(|id| id as i32);
         #[cfg(not(unix))]
@@ -460,7 +460,30 @@ impl OwnedChild {
         }
     }
 
-    fn kill_group(&mut self) {
+    /// Wait for the leader, once.
+    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        reap(self).await
+    }
+
+    /// Ask the process group to exit. Returns the leader's descendants as
+    /// they are now, to be killed if they outlive it: once it is gone,
+    /// those that left the group can no longer be found.
+    pub(crate) fn terminate(&self) -> Descendants {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid
+            && !self.exited
+        {
+            let tree = Descendants(descendants(pgid));
+            // SAFETY: numeric group id of an unreaped leader; ESRCH is ignored.
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            return tree;
+        }
+        Descendants::default()
+    }
+
+    pub(crate) fn kill_group(&mut self) {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
             if self.exited {
@@ -480,7 +503,7 @@ impl OwnedChild {
     }
 
     /// The leader has been waited on: drop the handle and signal reapers.
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.armed = false;
         self.child = None;
         self.reaped.notify_one();
@@ -578,6 +601,42 @@ fn kill_tree(pgid: i32) {
     for proc in &known {
         signal_if_same(*proc, libc::SIGKILL);
     }
+}
+
+/// Processes started by a leader, for [`OwnedChild::terminate`].
+#[derive(Default)]
+pub(crate) struct Descendants(#[cfg(unix)] Vec<ProcId>);
+
+impl Descendants {
+    pub(crate) fn kill(&self) {
+        #[cfg(unix)]
+        for proc in &self.0 {
+            signal_if_same(*proc, libc::SIGKILL);
+        }
+    }
+}
+
+/// The processes below `root` in one look at the process table.
+#[cfg(unix)]
+fn descendants(root: i32) -> Vec<ProcId> {
+    let all: Vec<(i32, ProcInfo)> = list_pids()
+        .into_iter()
+        .filter_map(|pid| Some((pid, proc_info(pid)?)))
+        .collect();
+    let mut found: Vec<ProcId> = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for (pid, info) in &all {
+            if info.ppid == parent && *pid > 1 && !found.iter().any(|proc| proc.pid == *pid) {
+                found.push(ProcId {
+                    pid: *pid,
+                    started: info.started,
+                });
+                parents.push(*pid);
+            }
+        }
+    }
+    found
 }
 
 /// A process identified by pid and start time, so a reused pid does not
@@ -866,12 +925,12 @@ impl HeadTailBuffer {
 /// Incremental UTF-8 decoding: bytes of an incomplete trailing sequence
 /// are held until the next chunk; invalid bytes become U+FFFD.
 #[derive(Default)]
-struct Utf8Decoder {
+pub(crate) struct Utf8Decoder {
     pending: Vec<u8>,
 }
 
 impl Utf8Decoder {
-    fn push(&mut self, bytes: &[u8]) -> String {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
         let mut data = std::mem::take(&mut self.pending);
         data.extend_from_slice(bytes);
         let mut out = String::new();
@@ -905,7 +964,7 @@ impl Utf8Decoder {
         out
     }
 
-    fn flush(&mut self) -> String {
+    pub(crate) fn flush(&mut self) -> String {
         let pending = std::mem::take(&mut self.pending);
         String::from_utf8_lossy(&pending).into_owned()
     }

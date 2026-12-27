@@ -101,6 +101,7 @@ fn replay_round_trips_through_reply_data_and_rejects_invalid_envelopes() {
     };
     replay.validate_for("openai", "api-key", "model-a").unwrap();
     let reply = Reply {
+        sources: Vec::new(),
         text: "answer".into(),
         effort: None,
         replay: Some(replay.clone()),

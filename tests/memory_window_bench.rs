@@ -32,6 +32,7 @@ struct ScriptedModel {
 
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         text: text.into(),
@@ -176,7 +177,7 @@ async fn window_latency() {
     std::fs::write(work.join("small.txt"), "hello\n").unwrap();
     let init = work.join("init.lua");
     let memory = if manager == "memory" {
-        "{name='bundled.memory'},"
+        "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory'} } },"
     } else {
         ""
     };

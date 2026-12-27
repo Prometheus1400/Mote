@@ -191,6 +191,7 @@ impl QueueModel {
             previews,
             gate,
             reply: Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

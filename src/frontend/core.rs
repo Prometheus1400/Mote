@@ -19,26 +19,36 @@ use std::time::{Duration, Instant};
 
 mod connect;
 mod context;
+mod pick;
+mod recall;
 mod reflow;
 mod retry;
 mod rewind;
 mod sessions;
 mod shell;
 
+pub use pick::PickChoice;
+
 use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
-    PendingKind, Phase, Pos, Preview, Record, ResultOf, SessionId, Snapshot, TurnId, Undelivered,
+    PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot, TurnId,
+    Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
-use crate::terminal::frontend::composer::{Composer, ComposerStyle, DefaultAction, KeyStroke};
-use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, InputEvent, TOGGLE_EXPANDED_KEYS};
+use crate::terminal::frontend::composer::{
+    Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke,
+};
+use crate::terminal::frontend::input::{
+    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS,
+};
 use crate::terminal::frontend::native;
 use crate::terminal::frontend::picker::{
     MaskedPrompt, ModelPicker, PickerPresentation, PickerStyle, ProviderActionReply,
     ProviderOverview, SecretInput, masked_prompt_frame, model_label,
 };
+use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::report::fault_report;
 use crate::terminal::frontend::render::{
@@ -52,6 +62,7 @@ use crate::terminal::frontend::spacing::{
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
+use crate::terminal::frontend::views::ViewInput;
 
 /// Longest wait for a submitted prompt's record before a frame is drawn
 /// without it.
@@ -80,6 +91,8 @@ pub struct PageToken {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Attach,
+    /// Stop showing another session in place of the open one.
+    ShowMain,
     Page(PageToken),
     Prompt(String),
     Steer(TurnId, String),
@@ -88,9 +101,11 @@ pub enum Effect {
     /// Ask the model again for the unanswered end of history (`/retry`).
     RetryTurn,
     ResumeFollowUps,
-    /// Remove the follow-up at this 0-based index; `text` is the text the
-    /// user saw there (the session refuses if it has changed).
-    RemoveFollowUp(usize, String),
+    /// Take back the follow-up the user saw at `number`.
+    RemoveFollowUp {
+        number: usize,
+        id: QueueId,
+    },
     Invoke {
         name: String,
         args: Vec<String>,
@@ -194,6 +209,8 @@ pub enum Effect {
     Rewind {
         prompt: Pos,
     },
+    /// Read the saved prompts in the background.
+    LoadPrompts(Load),
     Quit,
     /// Terminal failure (a `Fault::Save` from the session): the
     /// loop finishes the sink and returns this error instead of
@@ -368,7 +385,7 @@ fn record_block_kind(record: &Record) -> BlockKind {
         return BlockKind::Shell;
     }
     match &record.entry {
-        Entry::User(_) => BlockKind::User,
+        Entry::User(_) | Entry::Message(_) => BlockKind::User,
         Entry::Assistant(reply) if !reply.text.trim().is_empty() => BlockKind::Prose,
         Entry::Assistant(_) | Entry::Tool(_) => BlockKind::ToolGroup,
         Entry::Extension(_) => BlockKind::Extension,
@@ -388,7 +405,6 @@ pub(super) fn bounded_suffix(text: &str, max_bytes: usize) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplayNoticeTone {
-    Plain,
     Muted,
     Warning,
     Error,
@@ -474,7 +490,7 @@ impl ReplayNotice {
     /// The public level of this notice, for the notifier.
     pub fn level(&self) -> NoticeLevel {
         match self.tone {
-            ReplayNoticeTone::Plain | ReplayNoticeTone::Muted => NoticeLevel::Info,
+            ReplayNoticeTone::Muted => NoticeLevel::Info,
             ReplayNoticeTone::Warning => NoticeLevel::Warning,
             ReplayNoticeTone::Error => NoticeLevel::Error,
         }
@@ -601,10 +617,12 @@ pub struct TerminalCore {
     /// rows. The loop drains them when the matching effect runs.
     styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
     styled_live: std::cell::RefCell<Option<Vec<StyledLine>>>,
-    /// True while the bridge's mote-status views own the
+    /// True while the views of a look own the
     /// working and queue rows: the core suppresses its own copies
     /// so no widget is ever drawn twice (decision 0025).
     external_widgets: bool,
+    /// A plugin draws the queue.
+    external_queue: bool,
     /// Rows reserved below the composer by the UI bridge's styled footer.
     footer_height: usize,
     /// True while the bridge's tool-group tracker owns call rows
@@ -635,6 +653,10 @@ pub struct TerminalCore {
     session_picker: Option<sessions::SessionPicker>,
     /// The `/login` list; while open it owns keyboard input.
     login_picker: Option<connect::LoginPicker>,
+    /// The open list of a plugin.
+    plugin_picker: Option<pick::PluginPicker>,
+    /// The row chosen from it, until the plugin is told.
+    pick_choice: Option<PickChoice>,
     /// Why a prompt cannot be sent for lack of a model.
     model_missing: Option<String>,
     /// A prompt was held back until a model is connected.
@@ -642,6 +664,7 @@ pub struct TerminalCore {
     /// The double Escape and the notice of a rewind in progress.
     rewind: rewind::RewindState,
     context_notice: context::ContextNotice,
+    prompt_search: Option<recall::PromptSearch>,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -673,7 +696,18 @@ pub struct TerminalCore {
     undrawn_notices: BTreeSet<u64>,
     /// Ids of the undelivered batches already restored to the composer (see
     /// `restore_batch`).
-    restored_undelivered: BTreeSet<u64>,
+    restored_undelivered: BTreeSet<(Option<SessionId>, u64)>,
+    /// What the session shown in place of the open one is called.
+    shown: Option<String>,
+    /// The next attach changes only which session is shown, so what belongs
+    /// to the last one is kept for when it comes back.
+    turning: bool,
+    /// Drafts of the sessions that are not on screen, with the cursor.
+    drafts: BTreeMap<Option<SessionId>, (String, usize)>,
+    /// A view drawn in place of the composer, and where its text field is.
+    replacement: Option<(Vec<StyledLine>, Option<ViewInput>)>,
+    /// The draft from before that view came, and its session.
+    set_aside: Option<(Option<SessionId>, String, usize)>,
     /// Live rows of the last drawn frame above the composer, and how many
     /// of its natural rows were content rather than gap.
     composer_hold: usize,
@@ -751,6 +785,7 @@ impl TerminalCore {
             styled_commits: std::cell::RefCell::new(Vec::new()),
             styled_live: std::cell::RefCell::new(None),
             external_widgets: false,
+            external_queue: false,
             footer_height: 0,
             external_tools: false,
             tracker_active: false,
@@ -763,11 +798,14 @@ impl TerminalCore {
             theme_picker: None,
             session_picker: None,
             login_picker: None,
+            plugin_picker: None,
+            pick_choice: None,
             model_missing: None,
             awaiting_model: false,
             rewind: rewind::RewindState::default(),
             countdown: None,
             context_notice: Default::default(),
+            prompt_search: None,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -781,6 +819,11 @@ impl TerminalCore {
             persist_queue: Vec::new(),
             undrawn_notices: BTreeSet::new(),
             restored_undelivered: BTreeSet::new(),
+            shown: None,
+            turning: false,
+            drafts: BTreeMap::new(),
+            replacement: None,
+            set_aside: None,
             composer_hold: 0,
             composer_hold_content: 0,
             composer_hold_gap: 0,
@@ -1092,6 +1135,8 @@ impl TerminalCore {
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
             || self.login_picker.is_some()
+            || self.plugin_picker.is_some()
+            || self.prompt_search.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -1255,7 +1300,7 @@ impl TerminalCore {
             return None;
         }
         let tone = match notice.level {
-            NoticeLevel::Info => ReplayNoticeTone::Plain,
+            NoticeLevel::Info => ReplayNoticeTone::Muted,
             NoticeLevel::Warning => ReplayNoticeTone::Warning,
             NoticeLevel::Error => ReplayNoticeTone::Error,
         };
@@ -1306,6 +1351,20 @@ impl TerminalCore {
             .find(|record| record.order == order)
         {
             record.saved = true;
+        }
+    }
+
+    /// The notice was saved with the open session while another one is shown,
+    /// so it is not drawn here. The open session's transcript has it.
+    pub fn notice_saved_elsewhere(&mut self, order: u64) {
+        self.undrawn_notices.remove(&order);
+        if let Some(index) = self
+            .replay_notices
+            .iter()
+            .position(|record| record.order == order)
+        {
+            let record = self.replay_notices.remove(index);
+            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(record.text.len());
         }
     }
 
@@ -1602,6 +1661,7 @@ impl TerminalCore {
         self.above_composer_styled.clear();
         self.above_composer_tool_rows = 0;
         self.external_widgets = false;
+        self.external_queue = false;
         self.external_tools = false;
         self.tracker_active = false;
         self.last_above_start.set(None);
@@ -1620,15 +1680,32 @@ impl TerminalCore {
         self.above_composer_styled = rows;
     }
 
+    /// The native row that names the session shown in place of the open one.
+    pub(super) fn shown_row(&self) -> Option<StyledLine> {
+        let title = self.shown.as_ref()?;
+        let hint = " · esc to go back";
+        let room = self.width().saturating_sub(hint.chars().count());
+        let title = styled::sanitize_text(title);
+        let title = styled::truncate_text(&title, room.max(1), true);
+        Some(StyledLine::new(vec![
+            Span::new(title, Token::new(tokens::ACCENT)),
+            Span::new(hint, Token::new(tokens::TEXT_MUTED)),
+        ]))
+    }
+
     /// Say how many of the above-composer rows belong to open tool groups.
     pub fn set_above_composer_tool_rows(&mut self, rows: usize) {
         self.above_composer_tool_rows = rows;
     }
 
-    /// Toggle status-widget row ownership: with mote-status
-    /// live, the core stops drawing its own spinner/queue rows.
+    /// Toggle status-widget row ownership: with a look
+    /// that has its own, the core stops drawing its own spinner/queue rows.
     pub fn set_external_widgets(&mut self, external: bool) {
         self.external_widgets = external;
+    }
+
+    pub fn set_external_queue(&mut self, external: bool) {
+        self.external_queue = external;
     }
 
     /// Reserve rows below the live input for the UI bridge's styled footer.
@@ -1709,6 +1786,60 @@ impl TerminalCore {
 
     // -- attach / snapshot -------------------------------------------------
 
+    /// The next attach shows another session under this title, or the open
+    /// one again.
+    pub fn show(&mut self, title: Option<String>) {
+        self.shown = title;
+        self.turning = true;
+    }
+
+    /// The title of the session shown in place of the open one.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
+    }
+
+    /// Draw these rows in place of the composer, or the composer again. What is
+    /// typed meanwhile is for the view, so the draft is set aside and comes
+    /// back after it.
+    pub fn replace_composer(&mut self, view: Option<(Vec<StyledLine>, Option<ViewInput>)>) {
+        if view.is_some() && self.set_aside.is_none() {
+            let (draft, cursor) = (self.composer.draft().to_string(), self.composer.cursor());
+            self.set_aside = Some((self.session.clone(), draft, cursor));
+            self.composer.load_draft("", 0);
+        } else if view.is_none()
+            && let Some((session, draft, cursor)) = self.set_aside.take()
+        {
+            if session == self.session {
+                self.composer.load_draft(&draft, cursor);
+            } else {
+                self.drafts.insert(session, (draft, cursor));
+            }
+        }
+        self.replacement = view;
+    }
+
+    /// Whether a view is drawn in place of the composer.
+    pub fn is_replaced(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    /// Rows of the composer in the last frame, or of what replaces it.
+    pub fn composer_rows(&self) -> usize {
+        self.last_composer_rows.get()
+    }
+
+    /// Text that was not sent stays with the session it was written in.
+    fn swap_draft(&mut self, next: &Option<SessionId>) {
+        self.collecting = None;
+        self.completion = None;
+        self.pending_completion = None;
+        let cursor = self.composer.cursor();
+        let draft = self.composer.draft().to_string();
+        self.drafts.insert(self.session.clone(), (draft, cursor));
+        let (draft, cursor) = self.drafts.remove(next).unwrap_or_default();
+        self.composer.load_draft(&draft, cursor);
+    }
+
     pub fn on_attached(&mut self, snapshot: Snapshot) -> Vec<Effect> {
         self.attach_with(snapshot, true)
     }
@@ -1726,12 +1857,14 @@ impl TerminalCore {
         self.countdown = None;
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
+        let turning = std::mem::take(&mut self.turning);
         if !self.started || switched {
             self.startup_dismissed = false;
         }
         self.startup_empty =
             snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
         if switched {
+            self.composer.prompts_mut().forget_saved();
             self.partial.clear();
             self.provisional_tool = None;
             self.calls.clear();
@@ -1742,10 +1875,18 @@ impl TerminalCore {
             self.active_turn = None;
         }
         self.started = true;
+        if switched && turning {
+            self.swap_draft(&snapshot.session);
+        }
         self.session = snapshot.session.clone();
         self.restore_batch(&snapshot.ended_undelivered);
         self.effort = snapshot.effort.clone();
         if switched {
+            // `/history` depth lasts until the session changes; the
+            // expanded mode is the user's display choice and stays.
+            self.replay_view.history = HistoryDepth::Newest;
+        }
+        if switched && !turning {
             self.replay_notices
                 .retain(|notice| notice.session == self.session);
             self.replay_notice_bytes = self
@@ -1756,9 +1897,6 @@ impl TerminalCore {
             self.replay_streams
                 .retain(|stream| stream.session == self.session);
             self.replay_truncated = false;
-            // `/history` depth lasts until the session changes; the
-            // expanded mode is the user's display choice and stays.
-            self.replay_view.history = HistoryDepth::Newest;
             // The banner is posted once the new session is current, so its
             // replay record belongs to that session and sits at its start.
             let id = snapshot
@@ -2252,7 +2390,9 @@ impl TerminalCore {
     /// turn number is a different batch.
     fn restore_batch(&mut self, batch: &Option<Undelivered>) {
         let Some(batch) = batch else { return };
-        if !self.restored_undelivered.insert(batch.id) {
+        // Sessions of other processes count their batches themselves.
+        let id = (self.session.clone(), batch.id);
+        if !self.restored_undelivered.insert(id) {
             return;
         }
         self.restore_before_draft(&batch.texts.join("\n"));
@@ -2696,6 +2836,18 @@ impl TerminalCore {
                 input => self.on_login_list_input(input),
             };
         }
+        if self.plugin_picker.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_plugin_picker_input(input),
+            };
+        }
+        if self.prompt_search.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_prompt_search_input(input),
+            };
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -2744,17 +2896,28 @@ impl TerminalCore {
                     .apply_default_key(&KeyStroke::named("end", None));
                 vec![self.live()]
             }
-            InputEvent::Up | InputEvent::Down | InputEvent::PageUp | InputEvent::PageDown => {
-                Vec::new()
+            InputEvent::Up => {
+                self.composer
+                    .apply_default_key(&KeyStroke::named("up", None));
+                vec![self.live()]
             }
+            InputEvent::Down => {
+                self.composer
+                    .apply_default_key(&KeyStroke::named("down", None));
+                vec![self.live()]
+            }
+            InputEvent::PageUp | InputEvent::PageDown => Vec::new(),
             InputEvent::Escape => {
                 // Escape closes a collecting prompt first, then stops an
                 // active turn and keeps the draft. When idle it clears the
                 // draft, and twice on an empty one opens /rewind. It never
-                // quits.
+                // quits. In a session shown in place of the open one it goes
+                // back, and stops nothing.
                 if self.collecting.take().is_some() {
                     self.clear_draft();
                     vec![self.live()]
+                } else if self.shown.is_some() {
+                    vec![Effect::ShowMain]
                 } else if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
                 } else if self.shell_running() {
@@ -2774,6 +2937,8 @@ impl TerminalCore {
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
+                } else if self.shown.is_some() {
+                    vec![Effect::ShowMain]
                 } else {
                     self.quit = true;
                     vec![Effect::Quit]
@@ -2820,6 +2985,9 @@ impl TerminalCore {
             InputEvent::Key(stroke) => match self.composer.apply_default_key(&stroke) {
                 DefaultAction::Edited => vec![self.live()],
                 DefaultAction::Submit => self.submit_draft(false),
+                DefaultAction::Unhandled if stroke.key == PROMPT_SEARCH_KEY => {
+                    self.open_prompt_search()
+                }
                 DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
                     self.open_external_editor()
                 }
@@ -2829,6 +2997,9 @@ impl TerminalCore {
                         && self.active_turn.is_none()
                         && !self.shell_running() =>
                 {
+                    if self.shown.is_some() {
+                        return vec![Effect::ShowMain];
+                    }
                     self.quit = true;
                     vec![Effect::Quit]
                 }
@@ -3421,6 +3592,7 @@ impl TerminalCore {
         // Literal prompt: never treated as a command.
         let text = self.take_draft();
         self.submitted_text = Some(text.clone());
+        self.record_prompt(&text);
         if followup {
             return vec![Effect::FollowUp(text), self.live()];
         }
@@ -3442,6 +3614,7 @@ impl TerminalCore {
         let mut parts = command.split_whitespace();
         let name = parts.next().unwrap_or_default().to_string();
         let args: Vec<String> = parts.map(str::to_string).collect();
+        self.record_command(&name, original);
         // `/theme` opens the native picker without touching the active
         // turn, focus, or session. A non-builtin registration with the same
         // name below still wins through the shared registry.
@@ -3457,6 +3630,13 @@ impl TerminalCore {
         // the same name: route by its target, and prompt locally
         // for missing required arguments instead of a round-trip.
         if let Some(definition) = self.definition(&name).cloned() {
+            if definition.builtin && self.shown.is_some() && is_for_open_session(&name) {
+                self.post_notice(
+                    format!("/{name} belongs to the main conversation; esc goes back to it"),
+                    NoticeLevel::Warning,
+                );
+                return vec![self.live()];
+            }
             if args.len() < definition.required_args {
                 self.take_draft();
                 self.collecting = Some(Collecting {
@@ -3610,11 +3790,11 @@ impl TerminalCore {
                         .iter()
                         .filter(|item| item.kind == PendingKind::FollowUp)
                         .nth(number - 1)
-                        .map(|item| item.text.clone());
+                        .map(|item| item.id);
                     match shown {
-                        Some(text) => {
+                        Some(id) => {
                             self.take_draft();
-                            vec![Effect::RemoveFollowUp(number - 1, text), self.live()]
+                            vec![Effect::RemoveFollowUp { number, id }, self.live()]
                         }
                         None => {
                             self.post_notice(
@@ -3694,13 +3874,18 @@ impl TerminalCore {
 
     /// Reply to `/remove-followup`: the notice names the message removed,
     /// shortened to one line. `index` is the 0-based follow-up index.
-    pub fn on_removed_followup(&mut self, index: usize, reply: ResultOf<String>) -> Vec<Effect> {
+    pub fn on_removed_followup(
+        &mut self,
+        number: usize,
+        reply: ResultOf<Vec<String>>,
+    ) -> Vec<Effect> {
         match reply {
-            Ok(text) => {
+            Ok(texts) => {
+                let text = texts.concat();
                 let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let shown = styled::truncate_text(&one_line, 60, true);
                 self.post_notice(
-                    format!("removed follow-up {}: {shown}", index + 1),
+                    format!("removed follow-up {number}: {shown}"),
                     NoticeLevel::Info,
                 );
             }
@@ -4036,13 +4221,18 @@ impl TerminalCore {
             true,
             true,
         ));
-        if !self.external_widgets {
-            let mut queue = self.countdown_rows(width);
-            queue.extend(native::queue_lines(
-                &self.pending_input,
-                width,
-                self.transcript_style.gutter,
-            ));
+        if !(self.external_widgets && self.external_queue) {
+            let mut queue = Vec::new();
+            if !self.external_widgets {
+                queue = self.countdown_rows(width);
+            }
+            if !self.external_queue {
+                queue.extend(native::queue_lines(
+                    &self.pending_input,
+                    width,
+                    self.transcript_style.gutter,
+                ));
+            }
             if !queue.is_empty() && newest.is_some() {
                 live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
             }
@@ -4128,14 +4318,21 @@ impl TerminalCore {
             lines.extend(legacy_menu(menu_lines, true));
             lines
         } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
+            .or(self.prompt_search())
             .or(self.login_picker.as_ref().map(|picker| &picker.list))
+            .or(self.plugin_picker.as_ref().map(|picker| &picker.list))
         {
             let default_look = PickerPresentation::default();
             let look = match &self.picker_style {
                 Some(PickerStyle::Structured(look)) => look,
                 _ => &default_look,
             };
-            list.styled_frame(width, input_budget, look)
+            let own = self
+                .plugin_picker
+                .as_ref()
+                .and_then(|picker| picker.style());
+            let restyled = own.and_then(|style| look.clone().restyled(style).ok());
+            list.styled_frame(width, input_budget, restyled.as_ref().unwrap_or(look))
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker
@@ -4164,6 +4361,7 @@ impl TerminalCore {
             let default_presentation = native::default_composer_presentation(width);
             let structured = match &self.composer_style {
                 Some(ComposerStyle::Structured(presentation)) => Some(presentation),
+                _ if self.replacement.is_some() => Some(&default_presentation),
                 Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => None,
                 _ if self.collecting.is_none() => Some(&default_presentation),
                 _ => None,
@@ -4171,12 +4369,14 @@ impl TerminalCore {
             match structured {
                 Some(presentation) => {
                     let transcript_gap = self.transcript_style.gap;
-                    let configured_gap = if presentation.gap_above_from_transcript {
-                        transcript_gap
-                    } else {
-                        presentation.gap_above
-                    }
-                    .min(input_budget.saturating_sub(1));
+                    let replacement = self.replacement.as_ref();
+                    let configured_gap =
+                        if presentation.gap_above_from_transcript || replacement.is_some() {
+                            transcript_gap
+                        } else {
+                            presentation.gap_above
+                        }
+                        .min(input_budget.saturating_sub(1));
                     let mut gap = 0usize;
                     if !self.has_visible_transcript() {
                         // Nothing to separate the composer from.
@@ -4214,16 +4414,25 @@ impl TerminalCore {
                     }
                     composer_gap = gap;
                     let mut lines = vec![StyledLine::default(); gap];
-                    lines.extend(
+                    let room = input_budget.saturating_sub(gap);
+                    let editor = |look: &ComposerPresentation, taken: usize| {
+                        let room = room.saturating_sub(taken).max(1);
                         self.composer
-                            .styled_frame_with_cursor(
-                                width,
-                                input_budget.saturating_sub(gap).max(1),
-                                presentation,
-                                cursor_visible,
-                            )
-                            .lines(),
-                    );
+                            .styled_frame_with_cursor(width, room, look, cursor_visible)
+                            .lines()
+                    };
+                    match replacement {
+                        None => lines.extend(editor(presentation, 0)),
+                        Some((rows, input)) => {
+                            let after = input.as_ref().map_or(0, |input| input.after);
+                            let (before, rest) = rows.split_at(after.min(rows.len()));
+                            lines.extend(before.iter().cloned());
+                            if let Some(input) = input {
+                                lines.extend(editor(&input.look, rows.len()));
+                            }
+                            lines.extend(rest.iter().cloned());
+                        }
+                    }
                     lines
                 }
                 None => match &self.composer_style {
@@ -4243,7 +4452,10 @@ impl TerminalCore {
         if self.masked.is_none()
             && self.theme_picker.is_none()
             && self.session_picker.is_none()
+            && self.plugin_picker.is_none()
+            && self.prompt_search.is_none()
             && self.picker.is_none()
+            && self.replacement.is_none()
         {
             input_styled.extend(self.shell_hint_rows());
         }
@@ -4346,6 +4558,16 @@ impl TerminalCore {
     }
 }
 
+/// Builtin commands that act on the open session, so they are refused while
+/// another one is shown. The others only change the screen.
+fn is_for_open_session(name: &str) -> bool {
+    is_provider_command(name)
+        || matches!(
+            name,
+            "fork" | "compact" | "reload" | "resume" | "new" | "name" | "session"
+        )
+}
+
 fn is_provider_command(name: &str) -> bool {
     matches!(name, "models" | "model" | "login" | "logout" | "effort")
 }
@@ -4394,6 +4616,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -4564,6 +4787,57 @@ mod tests {
     }
 
     #[test]
+    fn keys_that_stop_or_quit_go_back_from_a_shown_session() {
+        let shown = |turn| {
+            let mut core = TerminalCore::new(60, 12);
+            let _ = core.on_attached(idle_snapshot(0));
+            core.show(Some("helper".into()));
+            let mut snapshot = idle_snapshot(0);
+            snapshot.session = Some("other".into());
+            snapshot.turn = turn;
+            let _ = core.on_attached(snapshot);
+            core
+        };
+        let ctrl_d = InputEvent::Key(KeyStroke::named("ctrl+d", None));
+        for key in [InputEvent::Escape, InputEvent::InterruptKey, ctrl_d] {
+            let mut core = shown(None);
+            assert_eq!(core.on_input(key), [Effect::ShowMain]);
+            assert!(!core.is_quit());
+        }
+        let mut core = shown(Some(3));
+        assert_eq!(core.on_input(InputEvent::Escape), [Effect::ShowMain]);
+        let stopped = core.on_input(InputEvent::InterruptKey);
+        assert!(stopped.contains(&Effect::Interrupt(3)), "{stopped:?}");
+    }
+
+    #[test]
+    fn notices_and_drafts_stay_with_their_session_while_another_is_shown() {
+        let other = || Snapshot {
+            session: Some("other".into()),
+            ..idle_snapshot(0)
+        };
+        let of = |core: &TerminalCore, session: &Option<SessionId>| {
+            let mine = |notice: &&ReplayNotice| &notice.session == session;
+            core.replay_notices.iter().filter(mine).count()
+        };
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let main = core.session.clone();
+        let _ = core.notify_text(NoticeLevel::Info, "kept");
+        let _ = core.on_input(InputEvent::Char('m'));
+        core.show(Some("helper".into()));
+        let _ = core.on_attached(other());
+        assert_eq!((core.draft(), of(&core, &main)), ("", 1));
+        let _ = core.on_input(InputEvent::Char('h'));
+        core.show(None);
+        let _ = core.on_attached(idle_snapshot(0));
+        assert_eq!((core.draft(), core.shown()), ("m", None));
+        // Changing the open session keeps the draft and drops the notices.
+        let _ = core.on_attached(other());
+        assert_eq!((core.draft(), of(&core, &main)), ("m", 0));
+    }
+
+    #[test]
     fn attach_requests_initial_page_then_prints_once() {
         let mut core = TerminalCore::new(40, 10);
         let effects = core.on_attached(idle_snapshot(2));
@@ -4650,6 +4924,7 @@ mod tests {
             record: Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -4864,6 +5139,7 @@ mod tests {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
         let effects = core.on_pending_input(vec![PendingInput {
+            id: 1,
             kind: PendingKind::FollowUp,
             text: "run the tests".to_string(),
             held: false,
@@ -4960,6 +5236,7 @@ mod tests {
 
     fn queued(kind: PendingKind, text: &str, held: bool) -> PendingInput {
         PendingInput {
+            id: 1,
             kind,
             text: text.to_string(),
             held,
@@ -5143,7 +5420,10 @@ mod tests {
         let _ = core.on_pending_input(vec![
             queued(PendingKind::Steering, "next step", false),
             queued(PendingKind::FollowUp, "first", false),
-            queued(PendingKind::FollowUp, "second\n  with a long tail", false),
+            PendingInput {
+                id: 13,
+                ..queued(PendingKind::FollowUp, "second\n  with a long tail", false)
+            },
         ]);
         let rows = core.live_frame();
         assert!(rows.iter().any(|l| l.contains("↳ next step")), "{rows:?}");
@@ -5153,11 +5433,8 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::RemoveFollowUp(
-            1,
-            "second\n  with a long tail".to_string()
-        )));
-        let _ = core.on_removed_followup(1, Ok("second\n  with a long tail".to_string()));
+        assert!(effects.contains(&Effect::RemoveFollowUp { number: 2, id: 13 }));
+        let _ = core.on_removed_followup(2, Ok(vec!["second\n  with a long tail".to_string()]));
         let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
         assert_eq!(
             posted,
@@ -5177,7 +5454,7 @@ mod tests {
         assert!(
             !effects
                 .iter()
-                .any(|e| matches!(e, Effect::RemoveFollowUp(..))),
+                .any(|e| matches!(e, Effect::RemoveFollowUp { .. })),
             "steering is not a follow-up: {effects:?}"
         );
         let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
@@ -5280,16 +5557,19 @@ mod tests {
         // Follow-up queue management builtins.
         let _ = core.on_pending_input(vec![
             PendingInput {
+                id: 1,
                 kind: PendingKind::Steering,
                 text: "steer".to_string(),
                 held: false,
             },
             PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "first".to_string(),
                 held: false,
             },
             PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "second".to_string(),
                 held: false,
@@ -5299,7 +5579,7 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::RemoveFollowUp(1, "second".to_string())));
+        assert!(effects.contains(&Effect::RemoveFollowUp { number: 2, id: 1 }));
     }
 
     #[test]
@@ -5396,6 +5676,7 @@ mod tests {
         });
         let _ = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "after this".to_string(),
                 held: false,
@@ -5465,6 +5746,33 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         core.on_input(InputEvent::Enter)
+    }
+
+    #[test]
+    fn credentials_never_reach_prompt_history() {
+        let mut core = TerminalCore::new(60, 20);
+        let _ = core.on_attached(idle_snapshot(0));
+        type_text(&mut core, "a prompt");
+        type_text(&mut core, "/logout openai");
+        type_text(&mut core, "/login openai typed-after-the-command");
+        let _ = core.on_provider_login(Ok(ProviderActionReply::Secret {
+            prompt: "API key".to_string(),
+        }));
+        type_text(&mut core, "sk-masked-secret");
+        assert!(core.masked_prompt().is_none(), "the secret was submitted");
+
+        let _ = core.open_prompt_search();
+        let frame = core.live_frame().join("\n");
+        assert!(frame.contains("a prompt"), "{frame}");
+        assert!(
+            !frame.contains("secret") && !frame.contains("log"),
+            "{frame}"
+        );
+        let _ = core.on_input(InputEvent::Escape);
+        for _ in 0..3 {
+            let _ = core.on_input(InputEvent::Up);
+            assert_eq!(core.draft(), "a prompt");
+        }
     }
 
     #[test]
@@ -5591,11 +5899,13 @@ mod tests {
         let effects = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![
                 PendingInput {
+                    id: 1,
                     kind: PendingKind::Steering,
                     text: "steer this".to_string(),
                     held: false,
                 },
                 PendingInput {
+                    id: 1,
                     kind: PendingKind::FollowUp,
                     text: "later".to_string(),
                     held: true,
@@ -6264,6 +6574,7 @@ mod tests {
         let record = Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -6576,6 +6887,7 @@ mod tests {
         let accepted = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 

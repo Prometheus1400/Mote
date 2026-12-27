@@ -39,6 +39,7 @@ struct QueueModel {
 impl QueueModel {
     fn push(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -99,7 +100,7 @@ impl Fixture {
     }
 
     /// A headless session. `plugin` is an init entry list such as
-    /// `{ name = 'mote.ui.presets', opts = { preset = 'quiet' } }`.
+    /// `{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }`.
     async fn open(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
         let store_root = self.path("store");
         let init = plugin.map(|entry| {
@@ -370,7 +371,7 @@ async fn a_preset_that_draws_its_own_groups_shows_one_row() {
     let fixture = Fixture::new();
     let hl = fixture
         .open(Some(
-            "{ name = 'mote.ui.presets', opts = { preset = 'quiet' } }",
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
         ))
         .await;
     fixture
@@ -458,7 +459,11 @@ async fn a_resize_mid_call_redraws_the_same_running_row() {
 #[tokio::test]
 async fn a_preset_switch_mid_call_keeps_one_row() {
     let fixture = Fixture::new();
-    let hl = fixture.open(Some("{ name = 'mote.ui.presets' }")).await;
+    let hl = fixture
+        .open(Some(
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets' } } }",
+        ))
+        .await;
     fixture
         .model
         .push("", vec![shell("s1", &waits_for("SWITCHED", "go"))]);

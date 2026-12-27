@@ -24,11 +24,10 @@ use mote::terminal::frontend::session_port::SessionPort;
 use mote::terminal::frontend::styled::StyledLine;
 use mote::terminal::{Effect, PagePurpose};
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -74,6 +73,7 @@ fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -266,14 +266,6 @@ impl SessionPort for ReplayPort {
 
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         panic!("replay must not resume follow-ups")
-    }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        panic!("replay must not mutate follow-ups")
     }
 }
 

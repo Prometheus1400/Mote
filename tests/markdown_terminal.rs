@@ -27,11 +27,10 @@ use serde_json::json;
 mod port;
 use port::ScriptPort;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -43,7 +42,7 @@ fn bundled_ui() -> Vec<(String, String)> {
 async fn load_probe_host(init: &Path) -> Arc<Loaded> {
     let source = std::fs::read_to_string(init).unwrap();
     let enabled = format!(
-        "{source}\nreturn {{ {{ name = 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }}\n"
+        "{source}\nreturn {{ {{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = {{ 'mote.queue', 'mote.activity', 'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }} }} }}\n"
     );
     let dir = tempfile::tempdir().unwrap();
     let with_look = dir.path().join("init.lua");
@@ -189,6 +188,7 @@ end)
                 record: Record {
                     pos: 1,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -300,6 +300,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
 
     let text = "# Viewer heading\n\nParagraph **bold**.".to_string();
     let accepted = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -334,6 +335,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
     let (port, _) = replay::ReplayPort::new(vec![Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -381,6 +383,7 @@ fn accepted_corrected_tail_consumes_its_preview_by_identity_once() {
         record: Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -421,6 +424,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
             "A> ",
             Token::new(tokens::ACCENT),
         )])],
+        ..MessagePrefixes::default()
     }));
     let _ = core.on_attached(idle_snapshot(0));
     let _ = core.on_live(LiveEvent::Accepted {
@@ -457,6 +461,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -523,6 +528,7 @@ end)
                 record: Record {
                     pos: 2,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -638,11 +644,12 @@ fn styled_user_message_tints_padded_wrapped_rows_without_truncating() {
 fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     let prefixes = MessagePrefixes {
         user: tinted_user_prefix(),
-        assistant: Vec::new(),
+        ..MessagePrefixes::default()
     };
     let assistant = Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

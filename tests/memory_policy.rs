@@ -2,7 +2,7 @@
 
 use mlua::Lua;
 
-const POLICY: &str = include_str!("../bundled/memory/policy.lua");
+const POLICY: &str = include_str!("../plugins/memory/policy.lua");
 
 fn lua() -> Lua {
     let lua = Lua::new();

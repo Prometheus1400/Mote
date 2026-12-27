@@ -35,6 +35,8 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::remote::client::Program;
+use mote::remote::{self, Work};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
 use mote::terminal::frontend::render::report::{countdown_seconds, fault_report, retry_line};
@@ -43,7 +45,7 @@ use mote::tools::mcp::{
     CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
 };
 use mote::tools::{McpServerEntry, ToolOptions};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 mod launcher;
 #[cfg(test)]
@@ -56,11 +58,13 @@ mote — persistent session client
 Usage:
   mote [options]
   mote --headless [--prompt TEXT]
+  mote --headless --json [--prompt TEXT]
   mote --headless --invoke NAME [--arg ARG ...]
   mote --connection api-key --model ID [options]
   mote --connection chatgpt --model ID [--account ID] [options]
   mote --connection anthropic --model ID [options]
   mote --connection opencode-go --model ID [options]
+  mote plugins [list|check|install|update [REPO]|restore|clean]
   mote --list-models
   mote --models
   mote --login chatgpt [--account ID]
@@ -71,6 +75,9 @@ Options:
                        non-empty line; '/quit' exits. With --prompt,
                        run a single turn and exit.
   --prompt TEXT        Headless only: run TEXT as one turn, then exit.
+  --json               Headless only: read requests from stdin and write
+                       answers and live events to stdout, one JSON object
+                       per line. With --prompt, only write the events.
   --invoke NAME        Headless only: invoke command NAME through the
                        registry (separate from literal --prompt turns)
                        and exit. NAME may be given with or without
@@ -188,6 +195,7 @@ struct Cli {
     /// `Some("")` when `--resume` was given without a value.
     resume: Option<String>,
     headless: bool,
+    json: bool,
     connection: Option<ConnectionArg>,
     model: Option<String>,
     login: Option<String>,
@@ -244,6 +252,39 @@ fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> Result<McpServer
     })
 }
 
+/// The `--mcp` value that gives `config`.
+fn mcp_spec(config: &McpServerConfig) -> Option<String> {
+    let McpTransport::Stdio { command, args } = &config.transport else {
+        return None;
+    };
+    let argv: Vec<&String> = std::iter::once(command).chain(args).collect();
+    Some(format!("{}={}", config.name, serde_json::json!(argv)))
+}
+
+/// How a plugin starts another Mote like this one: the same plugins and tools,
+/// but not the session, its model or where it is kept.
+fn same_program(cli: &Cli) -> Result<Program, String> {
+    let path = std::env::current_exe()
+        .map_err(|error| format!("cannot find the running program: {error}"))?;
+    let mut args = Vec::new();
+    let mut add = |name: &str, value: String| args.extend([name.to_string(), value]);
+    for (name, path) in [("--init", &cli.init), ("--home", &cli.home)] {
+        if let Some(path) = path {
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("{name} is not valid text: {}", path.display()))?;
+            add(name, path.to_string());
+        }
+    }
+    for spec in cli.mcp_servers.iter().filter_map(mcp_spec) {
+        add("--mcp", spec);
+    }
+    for name in &cli.hide_tools {
+        add("--hide-tool", name.clone());
+    }
+    Ok(Program { path, args })
+}
+
 fn parse_cli() -> Result<Option<Cli>, String> {
     parse_cli_from(std::env::args().skip(1))
 }
@@ -255,6 +296,8 @@ struct CliArgs {
     interactive: bool,
     #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "interactive")]
     headless: bool,
+    #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with = "invoke")]
+    json: bool,
     #[arg(long, allow_hyphen_values = true)]
     store: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true)]
@@ -332,6 +375,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         continue_latest: parsed.continue_latest,
         resume: parsed.resume,
         headless: parsed.headless,
+        json: parsed.json,
         connection: parsed.connection.as_deref().map(ConnectionArg::parse),
         model: parsed.model,
         login: parsed.login,
@@ -360,6 +404,9 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
     }
     if cli.prompt.is_some() && !cli.headless {
         return Err(format!("--prompt is only valid with --headless\n\n{USAGE}"));
+    }
+    if cli.json && !cli.headless {
+        return Err(format!("--json is only valid with --headless\n\n{USAGE}"));
     }
     if cli.invoke.is_some() && !cli.headless {
         return Err(format!("--invoke is only valid with --headless\n\n{USAGE}"));
@@ -622,12 +669,89 @@ async fn run_headless(
     Ok(())
 }
 
-/// Signals that interrupt startup while MCP servers are discovered.
-const STARTUP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+/// Keep stdout for this program alone. Whatever else prints from now on,
+/// child processes included, goes to stderr.
+fn take_stdout() -> Result<std::fs::File, String> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: both calls only take descriptor numbers, and the new descriptor
+    // has no other owner.
+    unsafe {
+        let own = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if own < 0 || libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            return Err(format!("cannot use stdout: {}", io::Error::last_os_error()));
+        }
+        Ok(std::fs::File::from_raw_fd(own))
+    }
+}
 
-/// The current actions for [`STARTUP_SIGNALS`].
+/// Resolves once nothing can read `output` any more. A program that crashed
+/// leaves its pipe like this, and a long tool call writes nothing that would
+/// notice.
+async fn reader_gone(output: std::os::fd::RawFd) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut pipe = libc::pollfd {
+            fd: output,
+            // macOS reports a closed reader only when asked to.
+            events: libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: one valid entry, and a zero timeout returns at once.
+        let ready = unsafe { libc::poll(&mut pipe, 1, 0) };
+        if ready > 0 && pipe.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            return;
+        }
+    }
+}
+
+/// `--json`: another program drives the session. See [`mote::remote`].
+async fn run_json(
+    headless: Arc<PersistentHeadless>,
+    prompt: Option<String>,
+    output: std::fs::File,
+) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let watched = output.try_clone().map_err(|error| error.to_string())?;
+    let (mut interrupt, mut terminate, saved) = catch_signals()?;
+    let stop = async {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            () = reader_gone(watched.as_raw_fd()) => {}
+        }
+    };
+    let work = match prompt {
+        Some(text) => Work::Prompt(text),
+        None => {
+            let (send, requests) = tokio::sync::mpsc::channel(16);
+            // A thread, because a read of stdin cannot be cancelled and would
+            // keep the runtime from closing.
+            std::thread::spawn(move || {
+                for line in io::stdin().lock().lines() {
+                    let Ok(line) = line else { break };
+                    if send.blocking_send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Work::Requests(requests)
+        }
+    };
+    let outcome = remote::serve(headless, work, output, stop).await;
+    // A second Ctrl+C now ends the process at once.
+    restore_signal_actions(&saved);
+    outcome.map_err(|fault| match fault {
+        Fault::Cancelled => "stopped".to_string(),
+        fault => fault_line(&fault),
+    })
+}
+
+/// Signals that ask Mote to stop.
+const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+
+/// The current actions for [`STOP_SIGNALS`].
 fn signal_actions() -> Vec<libc::sigaction> {
-    STARTUP_SIGNALS
+    STOP_SIGNALS
         .iter()
         .map(|&signal| {
             // SAFETY: a null new action only reads the current disposition.
@@ -640,12 +764,27 @@ fn signal_actions() -> Vec<libc::sigaction> {
 
 /// Put back the actions read by [`signal_actions`]. tokio keeps its
 /// handlers installed for the life of the process once a signal
-/// stream exists, so startup must hand the defaults back afterwards.
+/// stream exists, so whoever caught them must hand the defaults back.
 fn restore_signal_actions(saved: &[libc::sigaction]) {
-    for (signal, action) in STARTUP_SIGNALS.iter().zip(saved) {
+    for (signal, action) in STOP_SIGNALS.iter().zip(saved) {
         // SAFETY: restores an action read earlier from this process.
         unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
     }
+}
+
+/// Catch [`STOP_SIGNALS`]. Returns the actions to put back afterwards.
+fn catch_signals() -> Result<(Signal, Signal, Vec<libc::sigaction>), String> {
+    static CAUGHT: std::sync::OnceLock<Vec<libc::sigaction>> = std::sync::OnceLock::new();
+    let saved = signal_actions();
+    let listen = |kind| signal(kind).map_err(|error| error.to_string());
+    let streams = (
+        listen(SignalKind::interrupt())?,
+        listen(SignalKind::terminate())?,
+    );
+    // tokio installs its handlers only the first time it is asked, so catching
+    // the signals again needs them put back.
+    restore_signal_actions(CAUGHT.get_or_init(signal_actions));
+    Ok((streams.0, streams.1, saved))
 }
 
 /// One readable line for a startup fault, without a debug dump.
@@ -681,9 +820,7 @@ async fn discover_mcp_servers(
         .iter()
         .map(|_| Arc::new(NativeMcpClient::new().with_timeout(timeout)))
         .collect();
-    let saved = signal_actions();
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| error.to_string())?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(|error| error.to_string())?;
+    let (mut interrupt, mut terminate, saved) = catch_signals()?;
     let discovery = futures_util::future::join_all(configs.iter().zip(&clients).map(
         |(config, client)| async move {
             match client.discover(config).await {
@@ -867,7 +1004,57 @@ impl PlannedSession {
     }
 }
 
+const PLUGINS_USAGE: &str = "\
+usage: mote plugins [list|check|install|update [REPO]|restore|clean] [--init PATH]
+
+  list      Show each repository in init.lua and its commit (default).
+  check     Fetch and show the commits an update would bring.
+  install   Clone what is missing, at the locked commit if there is one.
+  update    Move to the newest commits and rewrite plugins.lock.json.
+  restore   Return every checkout to the commit in plugins.lock.json.
+  clean     Delete checkouts that init.lua no longer names.
+";
+
+/// `mote plugins ...`: manage plugin repositories without opening a session.
+async fn run_plugins(mut args: Vec<String>) -> Result<(), String> {
+    let usage = || PLUGINS_USAGE.to_string();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{PLUGINS_USAGE}");
+        return Ok(());
+    }
+    let mut explicit = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--init") {
+        if at + 1 >= args.len() {
+            return Err(usage());
+        }
+        explicit = Some(PathBuf::from(args.remove(at + 1)));
+        args.remove(at);
+    }
+    let known = |word: &String| mote::plugins::ACTIONS.contains(&word.as_str());
+    if args.len() > 2 || !args.first().is_none_or(known) {
+        return Err(usage());
+    }
+    let app = AppPaths::resolve()?;
+    let paths = app.plugins(explicit.as_deref());
+    let init = app
+        .resolve_init(explicit.as_deref())
+        .ok_or_else(|| format!("there is no {}", app.config.join("init.lua").display()))?;
+    let listing = args.first().is_none_or(|action| action == "list");
+    let outcome = mote::plugins::command(&args, &init, paths).await?;
+    println!("{}", outcome.text);
+    match outcome.failed {
+        _ if listing => Ok(()),
+        0 => Ok(()),
+        1 => Err("1 repository failed".to_string()),
+        n => Err(format!("{n} repositories failed")),
+    }
+}
+
 async fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("plugins") {
+        return run_plugins(args.collect()).await;
+    }
     let cli = match parse_cli()? {
         Some(cli) => cli,
         None => {
@@ -926,7 +1113,10 @@ async fn run() -> Result<(), String> {
     std::fs::create_dir_all(&cli.store)
         .map_err(|error| format!("cannot create store {}: {error}", cli.store.display()))?;
     let directory = absolute_dir(&cli.dir)?;
-    let observe: Observe = if cli.headless {
+    // Before anything can print: plugins and the programs they start must not
+    // write between the JSON lines.
+    let json_output = cli.json.then(take_stdout).transpose()?;
+    let observe: Observe = if cli.headless && !cli.json {
         headless_observe()
     } else {
         Arc::new(|_, _| {})
@@ -998,7 +1188,13 @@ async fn run() -> Result<(), String> {
         options,
     )
     .with_provider_actions(runtime.clone())
-    .with_settings_root(paths.config.clone());
+    .with_settings_root(paths.config.clone())
+    .with_plugin_paths(paths.plugins(cli.init.as_deref()));
+    match same_program(&cli) {
+        Ok(program) => headless = headless.with_program(program),
+        // Only plugins that run sessions miss it, and they say so.
+        Err(error) => eprintln!("mote: {error}"),
+    }
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }
@@ -1023,6 +1219,7 @@ async fn run() -> Result<(), String> {
         &planned,
         &mcp_skipped,
         terminal_settings_root,
+        json_output,
     )
     .await;
     runtime.shutdown();
@@ -1079,6 +1276,7 @@ async fn open_and_run(
     planned: &PlannedSession,
     mcp_skipped: &[String],
     settings_root: PathBuf,
+    json_output: Option<std::fs::File>,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
     planned.open(headless, !cli.headless).await?;
@@ -1094,7 +1292,8 @@ async fn open_and_run(
         .map(|key| format!("provider {}", model_label(&key)))
         .unwrap_or_default();
     let startup_lines = startup_lines(
-        cli.headless,
+        // With --json, the first line of output has the same facts.
+        cli.headless && !cli.json,
         missing.as_deref().map_or(Ok(active.as_str()), Err),
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
@@ -1104,6 +1303,9 @@ async fn open_and_run(
     if cli.headless {
         for line in &startup_lines {
             eprintln!("{line}");
+        }
+        if let Some(output) = json_output {
+            return run_json(Arc::clone(headless), cli.prompt.clone(), output).await;
         }
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
         run_headless(headless, cli.prompt.clone(), invoke).await?;
@@ -1144,6 +1346,39 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Cli, String> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
         cli.ok_or_else(|| "help requested".to_string())
+    }
+
+    /// A session of a plugin gets this Mote's plugins and tools, whatever the
+    /// values contain.
+    #[test]
+    fn another_program_is_started_with_the_same_plugins_and_tools() {
+        let shared = [
+            "--init",
+            "my init.lua",
+            "--home",
+            "-home",
+            "--mcp",
+            r#"docs=["npx","a b","\"c\""]"#,
+            "--hide-tool",
+            "read",
+            "--hide-tool",
+            "docs__find",
+        ];
+        let mine = ["--headless", "--prompt", "hi", "--store", "s", "--new", "n"];
+        let cli = parse(&[&mine[..], &shared[..]].concat()).unwrap();
+        let program = same_program(&cli).unwrap();
+        assert_eq!(program.path, std::env::current_exe().unwrap());
+        assert_eq!(program.args, shared);
+        assert_eq!(same_program(&parse(&[]).unwrap()).unwrap().args, [""; 0]);
+    }
+
+    #[test]
+    fn json_needs_headless_and_excludes_invoke() {
+        assert!(parse(&["--headless", "--json"]).unwrap().json);
+        assert!(parse(&["--headless", "--json", "--prompt", "a"]).is_ok());
+        let error = parse(&["--json"]).unwrap_err();
+        assert!(error.contains("only valid with --headless"), "{error}");
+        assert!(parse(&["--headless", "--json", "--invoke", "fork"]).is_err());
     }
 
     /// A stdio server running the shared fake in `mode`, in `dir`.
@@ -1814,7 +2049,7 @@ mod tests {
             let init = tmp.path().join("init.lua");
             std::fs::write(
                 &init,
-                "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+                "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
             )
             .unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {

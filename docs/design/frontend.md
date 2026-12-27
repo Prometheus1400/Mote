@@ -64,6 +64,18 @@ It appears in three places:
 
 Mote shows no prices.
 
+## Another session on screen
+
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.register_ui_shown` draws that row in another way.
+
+- **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
+- **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
+- **Refused:** builtin commands that act on the open session, such as `/compact`, `/model` or `/reload`. Those that only change the screen work, and so do commands of plugins.
+- **Back:** Escape. It stops nothing. `mote.session.show_main()` and the end of the shown session go back too.
+- **Drafts:** each session keeps its unsent text until Mote quits.
+
+The terminal knows sessions only through [`SessionPort`](../../src/frontend/session_port.rs), and [`shown.rs`](../../src/frontend/shown.rs) sends each call to one of the two. The shown process stays up while it is on screen, so a resize can read its history again.
+
 ## Who gets a key press
 
 The first stage that handles a key ends the search ([0052](../decisions/0052-input-precedence.md)):
@@ -73,9 +85,28 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 3. Global shortcuts.
 4. Mote's defaults.
 
+A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main`, `shown` ([another session is on screen](#another-session-on-screen)) or `view_visible` (the `view` that the action names has rows on screen). All must hold, or the key goes on to the next stage.
+
+```lua
+mote.register_action("open", function() return { focus = "jobs" } end,
+    { scope = "global", shortcut = "down", when = { "draft_empty" } })
+```
+
+An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back. An action reads the composer's text as `ctx.draft`, and one that returns `draft` replaces it in one step that can be undone. With `submit = "send"` or `"follow_up"`, it then sends the composer's text as Enter or Alt+Enter would.
+
+A plugin asks the user to choose with `mote.ui.pick`, which opens the list that `/resume` uses, with an optional preview and tabs. It has the keys until it closes. `on_choose` returns what an action returns.
+
+```lua
+mote.ui.pick({
+    title = "Branches",
+    rows = function() return branches() end,   -- { { title = "main", detail = "2h ago" }, ... }
+    on_choose = function(row) return { draft = "Rebase onto " .. row.title } end,
+})
+```
+
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
-Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`.
+Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`. While another session is on screen it goes back instead.
 
 ## Composer
 
@@ -87,6 +118,8 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | --- | --- |
 | Enter, Alt+Enter | Send, or queue as a follow-up |
 | Shift+Enter, Ctrl+J, `\` then Enter | New line. Shift+Enter needs a terminal that reports it |
+| Up on the first row, Down on the last | Earlier prompts, then back to your draft |
+| Ctrl+R | Search earlier prompts |
 | Ctrl+A or Home, Ctrl+E or End | Start or end of the line |
 | Alt/Ctrl+Left or Alt+B, Alt/Ctrl+Right or Alt+F | Back or forward one word |
 | Ctrl+W or Alt+Backspace, Alt+D or Alt+Delete | Delete a word back or forward |
@@ -96,7 +129,7 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | Ctrl+- or Ctrl+_ | Undo |
 | Ctrl+G | Edit in `$VISUAL` or `$EDITOR`. Output is held until you return |
 
-Rebind the external editor by registering an action with its name. The same works for `interrupt` and `toggle-expanded`.
+Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded` and `search-history`.
 
 ```lua
 mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
@@ -112,7 +145,7 @@ Suggestions come from contributors, pass through filters and are ordered by one 
 
 ## File mentions
 
-Typing `@` at the start of a word suggests paths under the session directory. The `mote.mentions` plugin does this through the public API, so `{ name = "mote.mentions", enabled = false }` removes it and another plugin can take its place ([0106](../decisions/0106-file-mentions.md)).
+Typing `@` at the start of a word suggests paths under the session directory. The `bundled.mentions` plugin does this through the public API, so `{ name = "bundled.mentions", enabled = false }` removes it and another plugin can take its place ([0106](../decisions/0106-file-mentions.md)).
 
 | Action | Result |
 | --- | --- |
@@ -157,6 +190,21 @@ A command shows its newest output lines while it runs, then a block like a `shel
 
 `!!` blocks, and a `!` run that could not be saved, are redrawn on resize and `/reload` but end with the Mote process. The newest 20 are kept, up to 512 KiB of output. A resumed or forked session does not have them.
 
+## Earlier prompts
+
+Up on the first row shows the previous prompt, and Down on the last row comes back toward the draft you were writing, which returns with its cursor and undo history. An open menu takes Up and Down first, then an editor plugin, then a global shortcut, so recall is only what they leave. An editor can ask for it with the `history_previous` and `history_next` ops, as Vim does for `k` and `j`.
+
+A recalled prompt is an ordinary draft. Editing it ends the walk and leaves one undo step back to your draft. It opens no suggestion menu, or a recalled command would take the next Up. Going up leaves the cursor on the first row and going down at the end, so repeating a key passes prompts of several lines.
+
+Ctrl+R searches the same prompts in the list picker. Enter puts one in the composer without sending it, and Ctrl+A widens the list to every directory in the store. [`mote.history`](../../plugins/history/README.md) opens a richer search from an empty composer, with `mote.history.prompts` in the Lua API.
+
+**What is offered**, newest first and each text once:
+
+1. Whatever was submitted in this run, including slash commands. `/login` and `/logout` are left out, and a key typed at the masked prompt never passes through the composer.
+2. The user entries of saved sessions: the open session, then the others from the last used. Those include steering and follow-ups that were delivered.
+
+**Mote keeps no history file** ([0102](../decisions/0102-prompt-history-from-sessions.md)). Saved prompts are read from the [store](context-and-session-store.md#the-store) through its ordinary `list` and `read`, in the background, on the first Up or Ctrl+R of a session. Deleting a session forgets its prompts, and a store that saves nothing remembers nothing. So slash commands and cleared drafts last only as long as the process. A read stops at 500 prompts, 10,000 records or 100 sessions. A store that records no times, such as JSONL, offers the sessions other than the open one in the order it lists them.
+
 ## Views from plugins
 
 A view is a function that returns [a description of what to show](../decisions/0049-declarative-extension-views.md). Rust lays it out, clips it and caches it.
@@ -175,6 +223,16 @@ end
 ```
 
 Rust calls the function again when the view asks for it, or when its width, theme or focus changes. At other times it [reuses the last result](../decisions/0048-reuse-live-views.md). Fetch data outside the render function.
+
+A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Views are drawn in the order they were registered. `mote.register_ui_views` chooses another one: it gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden: it is not asked to draw and cannot have the keys. When the hook fails, all are drawn as registered. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
+
+With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so.
+
+- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view gets `ctx.data.draft_empty`, and Rust draws the text without asking the view again.
+- The draft from before is set aside with its session, and comes back with its cursor when the view has no rows. What was typed meanwhile is dropped, so take it with an action first.
+- `ctx.height` is the room there is. Rows beyond it are cut off.
+- One view can have the place. Others wait until it has no rows.
+- Lists, a masked prompt and the search still come before it.
 
 Give list rows stable keys. Mote passes the selected key to the action, so a row that moves while you press Enter still gets the right action, and one that has gone gets none.
 

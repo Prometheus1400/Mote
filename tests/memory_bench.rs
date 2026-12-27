@@ -57,6 +57,7 @@ impl Model for ScriptedModel {
         };
         Box::pin(async move {
             Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: "offline scripted probe response".into(),
@@ -113,7 +114,7 @@ fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u64, u64
     let checkpoint = Record {
         pos,
         entry: Entry::Extension(ExtensionEntry {
-            owner: "bundled.memory".into(),
+            owner: "mote.memory".into(),
             kind: "checkpoint".into(),
             payload: serde_json::json!({"version":1,"blocks":[{"id":"b1","first":1,"last":pos-1,"topic":"synthetic history","summary":"A bounded fixture summary.","children":[]}]}),
         }),
@@ -151,7 +152,7 @@ fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u64, u64
     );
     let index_check = Command::new("python3")
         .arg("-c")
-        .arg("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(\"select count(*) from extension_keys where owner='bundled.memory'\").fetchone()[0], [r[1] for r in c.execute(\"pragma index_list('extension_keys')\")])")
+        .arg("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(\"select count(*) from extension_keys where owner='mote.memory'\").fetchone()[0], [r[1] for r in c.execute(\"pragma index_list('extension_keys')\")])")
         .arg(&db)
         .output()
         .expect("verify SQLite extension index");
@@ -187,7 +188,7 @@ async fn benchmark_memory_resume_sizes() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let init = work.join("init.lua");
-    std::fs::write(&init, "return {{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},{name='bundled.store',opts={backend='sqlite'}}}\n").unwrap();
+    std::fs::write(&init, "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory', opts = {preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0} } } }, { name = 'bundled.store', opts = { backend = 'sqlite' } } }\n").unwrap();
     let model = Arc::new(ScriptedModel {
         turn_started: Mutex::new(None),
         attempt_ns: Mutex::new(vec![]),

@@ -93,6 +93,7 @@ fn resolved_model(
 
 fn request(model: &str, connection: &str, effort: ResolvedEffort) -> Request {
     Request {
+        web_search: false,
         effort,
         model: model.to_string(),
         connection: connection.to_string(),

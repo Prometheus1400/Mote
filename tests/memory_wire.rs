@@ -10,10 +10,10 @@ use mote::{
 };
 use serde_json::Value;
 
-const MANAGER: &str = include_str!("../bundled/memory/manager.lua");
-const PROJECTION: &str = include_str!("../bundled/memory/projection.lua");
-const POLICY: &str = include_str!("../bundled/memory/policy.lua");
-const LEDGER: &str = include_str!("../bundled/memory/ledger.lua");
+const MANAGER: &str = include_str!("../plugins/memory/manager.lua");
+const PROJECTION: &str = include_str!("../plugins/memory/projection.lua");
+const POLICY: &str = include_str!("../plugins/memory/policy.lua");
+const LEDGER: &str = include_str!("../plugins/memory/ledger.lua");
 
 fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedModel {
     ResolvedModel {
@@ -33,6 +33,7 @@ fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedMode
 
 fn request(input: Vec<Message>) -> Request {
     Request {
+        web_search: false,
         effort: Default::default(),
         model: "test-model".into(),
         connection: "test".into(),
@@ -85,7 +86,7 @@ impl ManagerFixture {
             if muted_fixture then
                 local pos=#records+1
                 local payload={policy_version=1,through=pos-1,route='test-connection'..string.char(0)..'test-model',state={by_tier={},ignored=5,muted_at=os.time()*1000,base=150,last_estimate=9,last_reported=150,last_sample_pos=pos-3,last_step=0}}
-                control_fixture.policy_record={pos=pos,entry={kind='extension',owner='bundled.memory',entry_kind='policy',payload=payload}}
+                control_fixture.policy_record={pos=pos,entry={kind='extension',owner='mote.memory',entry_kind='policy',payload=payload}}
                 records[pos]=control_fixture.policy_record
             end
             control_fixture.token_cost=1
@@ -103,7 +104,7 @@ impl ManagerFixture {
             mote.history.read=function(first,last) local out={}; for i=first,last do if records[i] then out[#out+1]=records[i] end end; return out end
             mote.history.record_extension=function(kind,payload)
                 local pos=#records+1
-                records[pos]={pos=pos,entry={kind='extension',owner='bundled.memory',entry_kind=kind,payload=payload}}
+                records[pos]={pos=pos,entry={kind='extension',owner='mote.memory',entry_kind=kind,payload=payload}}
                 return pos
             end
             mote.model.request=function(_) model_calls_fixture.count=model_calls_fixture.count+1; return {text='A concise historical summary.'} end
@@ -113,9 +114,9 @@ impl ManagerFixture {
                 token_cost=function(record) return mote.tokens.estimate_message({kind='conversation',entry=record.entry}) end,
                 active_and_recent=function() return nil,{} end,
                 summary_message=function(block) return {kind='conversation',entry={kind='user',text=block.summary}} end}
-            package.preload['bundled.memory.projection']=function() return assert(load(projection_source))() end
-            package.preload['bundled.memory.policy']=function() return assert(load(policy_source))() end
-            package.preload['bundled.memory.ledger']=function() return assert(load(ledger_source))() end
+            package.preload['./projection.lua']=function() return assert(load(projection_source))() end
+            package.preload['./policy.lua']=function() return assert(load(policy_source))() end
+            package.preload['./ledger.lua']=function() return assert(load(ledger_source))() end
             local registered={}; local runtime={snapshot=nil,report=nil,session_id=nil}
             mote.register_context=function(spec) registered=spec end
             assert(load(manager_source))().setup(mote,{preserve_recent_tokens=0},blocks,runtime)
@@ -134,7 +135,7 @@ impl ManagerFixture {
     }
 
     fn context_window(&self, through: usize, remaining: i64, window: i64) -> Table {
-        self.lua.load(format!("return {{session_id='s1',generation=1,owner='bundled.memory',through={through},guidance='Stable guidance prefix',remaining_tokens={remaining},tools={{{{name='memory_compress'}},{{name='memory_recall'}},{{name='memory_search'}}}},model={{model='test-model',connection='test-connection',limits={{window={window},reserve=0,framing=0}}}}}}"))
+        self.lua.load(format!("return {{session_id='s1',generation=1,owner='mote.memory',through={through},guidance='Stable guidance prefix',remaining_tokens={remaining},tools={{{{name='memory_compress'}},{{name='memory_recall'}},{{name='memory_search'}}}},model={{model='test-model',connection='test-connection',limits={{window={window},reserve=0,framing=0}}}}}}"))
             .eval().unwrap()
     }
 
@@ -175,6 +176,7 @@ impl ManagerFixture {
                             .collect::<mlua::Result<Vec<_>>>()
                             .unwrap();
                         Message::Conversation(Entry::Assistant(Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
                             text: r.get("text").unwrap_or_default(),
@@ -514,7 +516,7 @@ fn route_scale_resets_stamps_when_history_event_cursor_matches_through() {
         local p=#r+1
         local old_route='old-connection'..string.char(0)..'old-model'
         local payload={policy_version=1,through=p-1,route=old_route,state={by_tier={[2]=150},base=140,shown=150,failures=1,last_event=p,last_step=5}}
-        control_fixture.policy_record={pos=p,entry={kind='extension',owner='bundled.memory',entry_kind='policy',payload=payload}}
+        control_fixture.policy_record={pos=p,entry={kind='extension',owner='mote.memory',entry_kind='policy',payload=payload}}
         r[p]=control_fixture.policy_record
     "#);
     let _: Table = fx.select.call(fx.context(11, 200)).unwrap();
@@ -656,6 +658,7 @@ fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     let input = vec![
         Message::Conversation(Entry::User("first user entry".into())),
         Message::Conversation(Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: summary.into(),

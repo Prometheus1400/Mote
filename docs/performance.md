@@ -1,6 +1,6 @@
 # Performance
 
-**Updated 2026-12-26.** Numbers are from an Apple M3 Mac, release builds and an offline scripted model, unless noted. They measure terminal output, not when pixels change.
+**Updated 2026-12-27.** Numbers are from an Apple M3 Mac, release builds and an offline scripted model, unless noted. They measure terminal output, not when pixels change.
 
 | What | Target | Measured |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | Ctrl+O | | Under 10 ms, without tool groups or Lua hooks |
 | Key press in an `@` mention, 200,000 files | 50 ms | 7.6 ms at most once walked; 33 ms for the first `@` |
 | Resume a 10 MiB session: prompt, then transcript | | 13 ms, then 134 ms (medians). One cold run took 355 ms |
+| Start an [agent](../plugins/subagents/README.md) to its first model request, six plugins | | 16 ms median, 7 MiB. Up to 57 ms on a busy machine |
 
 ## Where the evidence is
 
@@ -19,6 +20,7 @@
 | SQLite against JSONL as sessions grow | [Session storage](../experiments/06-session-resume/README.md) |
 | Resume, as seen in the terminal | [Interactive resume](../experiments/06-session-resume/interactive/README.md) |
 | Memory search, recall and resume | [Memory probe](../experiments/06-session-resume/memory.md) |
+| Agents as processes: start and memory | [Agent processes](../experiments/09-agent-processes/README.md) |
 | Cost of a key press with the Vim plugin | [Vim editor contract](../experiments/07-vim-editor-contract/README.md) |
 | Indexing and typing in a large tree | [File mentions](../experiments/08-file-mentions/README.md) |
 

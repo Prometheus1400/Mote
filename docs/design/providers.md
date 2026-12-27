@@ -81,4 +81,4 @@ Two behaviours to know about. OpenAI returns replayable reasoning only when an e
 
 ## Requests from extensions
 
-`mote.model.request` [asks a model directly](../decisions/0064-direct-model-requests.md), with the caller's own input. It uses the conversation's route unless the caller names another configured one. The reply goes to the caller: no turn, no tools, no history. Cancelling the calling operation cancels the request.
+`mote.model.request` [asks a model directly](../decisions/0064-direct-model-requests.md), with the caller's own input. It uses the conversation's route unless the caller names another configured one. The reply goes to the caller: no turn, no tools, no history. With `web_search = true` the provider searches the web while it answers, and the reply lists the pages it cites in `sources`. Conversation turns never ask for this. Chat Completions connections and OpenCode Go refuse such a request before anything is sent. Cancelling the calling operation cancels the request.

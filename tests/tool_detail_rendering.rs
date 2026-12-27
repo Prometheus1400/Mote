@@ -12,11 +12,10 @@ use mote::terminal::frontend::tool_presentation::{
     ToolHistoryRecordRows, render_tool_history_styled,
 };
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 async fn load(extras: &[(&str, &str)]) -> Arc<Loaded> {
@@ -53,6 +52,7 @@ fn records_with(name: &str, content: &str) -> Vec<Record> {
         Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),

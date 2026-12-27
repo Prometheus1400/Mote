@@ -814,6 +814,7 @@ impl DirectModel for ProviderClient {
                 connection: resolved.connection_id.clone(),
                 input: req.input,
                 tools: req.tools,
+                web_search: req.web_search,
             };
             match self
                 .run(&resolved, &request, cancel, Arc::clone(&self.preview))
@@ -862,6 +863,7 @@ mod tests {
                 ))
             } else {
                 SessionUpdate::Completed(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     text: frame,
@@ -920,6 +922,7 @@ mod tests {
 
     fn step_request() -> Request {
         Request {
+            web_search: false,
             effort: Default::default(),
             model: "gpt-fake".to_string(),
             connection: "conn-1".to_string(),
@@ -1218,6 +1221,7 @@ mod tests {
         let reply = client
             .request(
                 DirectRequest {
+                    web_search: false,
                     effort: None,
                     model: Some("fast".to_string()),
                     input: vec![Message::Instruction("q".to_string())],
@@ -1234,6 +1238,7 @@ mod tests {
         let error = client
             .request(
                 DirectRequest {
+                    web_search: false,
                     effort: None,
                     model: Some("nope".to_string()),
                     input: vec![],

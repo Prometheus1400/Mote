@@ -12,6 +12,7 @@ use support::{ExpectedAttempt, ScriptedModel, gate};
 
 fn request(tag: &str) -> Request {
     Request {
+        web_search: false,
         effort: Default::default(),
         model: "scripted".to_owned(),
         connection: "scripted".to_owned(),
@@ -29,6 +30,7 @@ fn request(tag: &str) -> Request {
 
 fn reply(text: &str) -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

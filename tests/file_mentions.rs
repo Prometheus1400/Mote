@@ -1,4 +1,4 @@
-//! `@` mentions through the composer: the bundled `mote.mentions` plugin over
+//! `@` mentions through the composer: the bundled `bundled.mentions` plugin over
 //! `mote.fs.search`, with real keys and a temporary directory.
 
 #[path = "support/jsonl.rs"]
@@ -56,7 +56,7 @@ struct Terminal {
 
 impl Terminal {
     async fn new() -> Terminal {
-        let specs = BundledSources::embedded_only().specs_for(&["mote.mentions"]);
+        let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
         Terminal::with(host::load_with_home(None, specs, None).await.unwrap()).await
     }
 
@@ -309,9 +309,9 @@ async fn a_disabled_plugin_leaves_at_as_plain_text() {
     write(
         dir.path(),
         "init.lua",
-        "return { { name = 'mote.mentions', enabled = false } }",
+        "return { { name = 'bundled.mentions', enabled = false } }",
     );
-    let specs = BundledSources::embedded_only().specs_for(&["mote.mentions"]);
+    let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
     let loaded = host::load_with_home(Some(&dir.path().join("init.lua")), specs, None)
         .await
         .unwrap();
@@ -329,7 +329,7 @@ async fn vim_insert_mode_accepts_a_mention() {
         "init.lua",
         &format!("return {{ {{ {:?} }} }}", vim.to_str().unwrap()),
     );
-    let specs = BundledSources::embedded_only().specs_for(&["mote.mentions"]);
+    let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
     let loaded = host::load_with_home(Some(&dir.path().join("init.lua")), specs, None)
         .await
         .unwrap();
@@ -359,6 +359,7 @@ impl Model for Capture {
         self.0.lock().unwrap().push((*req).clone());
         Box::pin(async {
             Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

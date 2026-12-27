@@ -208,6 +208,7 @@ pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
+pub const COMMAND_PLUGINS: &str = "plugins";
 pub const COMMAND_RESUME: &str = "resume";
 pub const COMMAND_REWIND: &str = "rewind";
 pub const COMMAND_NEW: &str = "new";
@@ -474,6 +475,14 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
         builtin(COMMAND_QUIT, "Leave Mote", CommandTarget::Frontend, 0),
         builtin(COMMAND_EXIT, "Leave Mote", CommandTarget::Frontend, 0),
     ];
+    let mut plugins = builtin(
+        COMMAND_PLUGINS,
+        "Plugin repositories: /plugins [list|check|install|update [REPO]|restore|clean]",
+        CommandTarget::Session,
+        0,
+    );
+    plugins.completions = crate::plugins::ACTIONS.map(str::to_string).to_vec();
+    definitions.push(plugins);
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
 }
@@ -700,8 +709,18 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "edit the draft in $VISUAL or $EDITOR, unless a global external-editor action is registered",
             ),
             HelpControl::new("tab", "complete or move through an open menu"),
-            HelpControl::new("up", "move up one line, or previous item in an open menu"),
-            HelpControl::new("down", "move down one line, or next item in an open menu"),
+            HelpControl::new(
+                "up",
+                "move up one line, or previous item in an open menu; on the first line, recall the previous prompt",
+            ),
+            HelpControl::new(
+                "down",
+                "move down one line, or next item in an open menu; on the last line, return toward your draft",
+            ),
+            HelpControl::new(
+                "ctrl+r",
+                "search earlier prompts, unless a global search-history action is registered",
+            ),
             HelpControl::new(
                 "escape",
                 "dismiss an open menu, otherwise interrupt an active turn or stop a ! command and keep the draft, otherwise clear the draft; twice on an empty draft opens /rewind",
@@ -878,26 +897,16 @@ pub struct BuiltinHandlers {
     pub fork: Option<LifecycleFn>,
     pub compact: Option<LifecycleFn>,
     pub reload: Option<LifecycleFn>,
+    pub plugins: Option<LifecycleFn>,
 }
 
 impl BuiltinHandlers {
-    pub fn new(
-        fork: Option<LifecycleFn>,
-        compact: Option<LifecycleFn>,
-        reload: Option<LifecycleFn>,
-    ) -> BuiltinHandlers {
-        BuiltinHandlers {
-            fork,
-            compact,
-            reload,
-        }
-    }
-
     fn handler_for(&self, name: &str) -> Option<&LifecycleFn> {
         match name {
             COMMAND_FORK => self.fork.as_ref(),
             COMMAND_COMPACT => self.compact.as_ref(),
             COMMAND_RELOAD => self.reload.as_ref(),
+            COMMAND_PLUGINS => self.plugins.as_ref(),
             _ => None,
         }
     }
@@ -1475,8 +1484,8 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "quit", "reload", "resume", "retry", "rewind", "session",
-                "theme"
+                "models", "name", "new", "plugins", "quit", "reload", "resume", "retry", "rewind",
+                "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

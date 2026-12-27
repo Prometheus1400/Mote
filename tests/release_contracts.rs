@@ -19,7 +19,7 @@
 //! Every leg also carries a deliberately broken plugin (registers a
 //! view + tool, then errors in `setup`): its registrations must be
 //! rolled back, a setup diagnostic must name it, and the good
-//! plugin plus the bundled `mote-status` look (spinner +
+//! plugin plus the bundled `mote` look (spinner +
 //! queue views) must be unaffected.
 
 #[allow(dead_code)]
@@ -48,15 +48,9 @@ use mote::contracts::{
     CancelToken, Entry, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Observe,
     Outcome, Pending, Preview, Record, RecordData, Reply, Request, Status, Stop, TurnId,
 };
-use mote::extensions::assets::{BundledAsset, BundledSources, embedded_modules};
-
-/// The embedded working-indicator module the presets plugin shares.
-fn activity_asset() -> &'static BundledAsset {
-    embedded_modules()
-        .find(|module| module.owner == "mote.ui.presets/activity.lua")
-        .expect("activity module is embedded")
-}
+use mote::extensions::assets::BundledSources;
 use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::plugins::{MANIFEST, Repo};
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
 use mote::providers::{
@@ -171,7 +165,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { { name = "mote.ui.presets", opts = { preset = "mote-status" } }, "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { "mote.queue", "mote.activity", "mote.tools", { "mote.ui.presets", opts = { preset = "mote" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -235,13 +229,12 @@ impl Fx {
 fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
     let host = hl.ui_host().expect("VM opened by create");
     let views = host.view_registrations();
-    for id in ["spinner", "queue"] {
+    for (owner, id) in [("mote.activity", "activity"), ("mote.queue", "queue")] {
         let view = views
             .iter()
-            .find(|v| v.owner == "mote.ui.presets" && v.view_id == id)
-            .unwrap_or_else(|| panic!("mote-status view '{id}' registered: {views:?}"));
+            .find(|v| v.owner == owner && v.view_id == id)
+            .unwrap_or_else(|| panic!("mote view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
-        assert!(!view.focusable, "{view:?}");
     }
     let widget = views
         .iter()
@@ -943,125 +936,85 @@ async fn unexpected_fixture_request_fails_strictly() {
 // embedded in release).
 // ---------------------------------------------------------------------------
 
-#[test]
-fn bundled_memory_modules_are_present_in_embedded_and_selected_sources() {
-    let sources = BundledSources::embedded_only();
-    let modules = sources.specs_for(&["bundled.memory"]);
-    for owner in [
-        "bundled.memory.projection",
-        "bundled.memory.policy",
-        "bundled.memory.ledger",
-        "bundled.memory.echo",
-    ] {
-        let asset = embedded_modules()
-            .find(|asset| asset.owner == owner)
-            .unwrap_or_else(|| panic!("embedded asset exists: {owner}"));
-        assert_eq!(sources.source_for(owner).as_deref(), Some(asset.embedded));
+/// Every folder in `plugins/` is in the manifest, and every plugin there sets
+/// up from this checkout without a diagnostic.
+#[tokio::test]
+async fn every_first_party_plugin_loads_from_the_manifest() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = Repo::local("mote", root.to_path_buf()).manifest().unwrap();
+    let mut folders = Vec::new();
+    for parent in ["plugins", "plugins/examples"] {
+        for entry in std::fs::read_dir(root.join(parent)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.join("init.lua").is_file() {
+                let relative = path.strip_prefix(root).unwrap();
+                folders.push(relative.to_string_lossy().into_owned());
+            }
+        }
+    }
+    folders.sort();
+    let mut listed: Vec<String> = manifest
+        .plugins
+        .values()
+        .map(|plugin| plugin.path.clone())
+        .collect();
+    listed.sort();
+    assert_eq!(folders, listed, "{MANIFEST} lists every plugin folder");
+
+    let dir = TempDir::new().unwrap();
+    let init = dir.path().join("init.lua");
+    for (name, plugin) in &manifest.plugins {
+        assert!(!plugin.description.is_empty(), "{name} has a description");
+        std::fs::write(
+            &init,
+            format!("return {{ {{ dir = {root:?}, plugins = {{ {name:?} }} }} }}"),
+        )
+        .unwrap();
+        let sources = BundledSources::embedded_only().specs();
+        let loaded = mote::extensions::host::load_with_home(Some(&init), sources, None)
+            .await
+            .unwrap();
         assert!(
-            modules
-                .iter()
-                .any(|(selected, source)| selected == owner && source == asset.embedded)
+            loaded.diagnostics.is_empty(),
+            "{name}: {:?}",
+            loaded.diagnostics
         );
+        assert!(loaded.owners().contains(name), "{name} was set up");
     }
 }
 
 #[tokio::test]
-async fn bundled_status_disk_edit_vs_embedded_copy() {
+async fn bundled_disk_edit_vs_embedded_copy() {
     assert_eq!(
         BundledSources::default_mode().is_embedded_only(),
         !cfg!(debug_assertions),
         "default source selection follows the actual build mode"
     );
-
-    let dir = TempDir::new().unwrap();
-    let status_path = dir.path().join("plugins/presets/activity.lua");
-    std::fs::create_dir_all(status_path.parent().unwrap()).unwrap();
-
-    let write_edited = |label: &str| {
-        let edited = activity_asset()
-            .embedded
-            .replace("\"working\"", &format!("\"{label}\""));
-        assert_ne!(edited, activity_asset().embedded, "edit marker applied");
-        std::fs::write(&status_path, &edited).unwrap();
-    };
-
-    // Two successive disk edits: each fresh specs() call (the idle
-    // reload shape) and each fresh host load picks the edit up.
-    for label in ["edited-working", "edited-again"] {
-        write_edited(label);
-        let disk = BundledSources::with_disk_root(dir.path());
-        let source = disk.source_for("mote.ui.presets/activity.lua").unwrap();
-        assert!(
-            source.contains(&format!("\"{label}\"")),
-            "disk source edited"
-        );
-        assert!(
-            !source.contains("\"working\""),
-            "disk source no longer carries the embedded label"
-        );
-        let loaded = presets::load(disk.specs_for(&["mote.ui.presets"]), Some("mote-status"))
+    const OWNER: &str = "bundled.effort";
+    async fn shortcuts(sources: &BundledSources) -> Vec<String> {
+        mote::extensions::host::load(None, sources.specs_for(&[OWNER]))
             .await
-            .unwrap();
-        assert!(
-            loaded
-                .view_registrations()
-                .iter()
-                .any(|v| v.owner == "mote.ui.presets" && v.view_id == "spinner"),
-            "edited asset still registers its views"
-        );
-        let snapshot = loaded
-            .refresh_view(
-                "mote.ui.presets",
-                "spinner",
-                vec![json!({"data": {"active": true, "frame": 0}})],
-                None,
-            )
-            .await
-            .unwrap();
-        let lines: Vec<String> = snapshot.tree["lines"]
-            .as_array()
-            .expect("spinner snapshot lines")
-            .iter()
-            .map(|line| line.as_str().unwrap_or_default().to_string())
-            .collect();
-        assert_eq!(
-            lines,
-            vec![format!("\u{280b} {label}")],
-            "edited copy renders"
-        );
+            .unwrap()
+            .action_registrations()
+            .into_iter()
+            .filter_map(|action| action.shortcut)
+            .collect()
     }
-
-    // Embedded mode ignores the temp tree entirely, in either
-    // build profile: the baked copy renders.
     let embedded = BundledSources::embedded_only();
-    assert_eq!(
-        embedded.source_for("mote.ui.presets/activity.lua").unwrap(),
-        activity_asset().embedded
-    );
-    let loaded = presets::load(
-        embedded.specs_for(&["mote.ui.presets"]),
-        Some("mote-status"),
-    )
-    .await
-    .unwrap();
-    let snapshot = loaded
-        .refresh_view(
-            "mote.ui.presets",
-            "spinner",
-            vec![json!({"data": {"active": true, "frame": 0}})],
-            None,
-        )
-        .await
-        .unwrap();
-    let lines: Vec<String> = snapshot.tree["lines"]
-        .as_array()
-        .expect("spinner snapshot lines")
-        .iter()
-        .map(|line| line.as_str().unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(
-        lines,
-        vec!["\u{280b} working".to_string()],
-        "embedded copy renders"
-    );
+    let original = embedded.source_for(OWNER).unwrap();
+    assert_eq!(shortcuts(&embedded).await, ["shift+tab"]);
+
+    // Two successive disk edits: each fresh host load picks the edit up.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("bundled/effort/init.lua");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for key in ["ctrl+e", "ctrl+r"] {
+        let edited = original.replace("shift+tab", key);
+        assert_ne!(edited, original, "edit marker applied");
+        std::fs::write(&path, edited).unwrap();
+        let disk = BundledSources::with_disk_root(dir.path());
+        assert_eq!(shortcuts(&disk).await, [key]);
+    }
+    // Embedded mode ignores the temporary tree.
+    assert_eq!(shortcuts(&embedded).await, ["shift+tab"]);
 }

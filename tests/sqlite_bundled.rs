@@ -2,7 +2,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mote::contracts::{Entry, ExtensionEntry, ForkRequest, Record, Reply, SessionBackend};
+use mote::contracts::{
+    AgentMessage, Entry, ExtensionEntry, ForkRequest, Record, Reply, SessionBackend,
+};
 use mote::extensions::host::{self, ROLE_SESSION_STORE};
 use mote::store::{BUNDLED_OWNER, FileByteStore, LuaSessionBackend, bundled};
 use serde_json::json;
@@ -51,6 +53,7 @@ async fn run_policy(backend_name: &str, indexed_latest: bool) -> Vec<Record> {
         .append(Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -412,7 +415,17 @@ async fn sqlite_lists_names_previews_and_last_use() {
     mote.backend.append(user(3, "second prompt")).await.unwrap();
     mote.backend.append(named(4, "second name")).await.unwrap();
     mote.backend.open("b").await.unwrap();
-    mote.backend.append(user(1, "other")).await.unwrap();
+    // Text a plugin sent is not what the user asked for.
+    let sent = Entry::Message(AgentMessage {
+        from: "watcher".into(),
+        text: "a build ended".into(),
+    });
+    let sent = Record {
+        pos: 1,
+        entry: sent,
+    };
+    mote.backend.append(sent).await.unwrap();
+    mote.backend.append(user(2, "other")).await.unwrap();
 
     // Set the clock's part by hand: the order must follow the column.
     let connection =
@@ -434,11 +447,13 @@ async fn sqlite_lists_names_previews_and_last_use() {
     assert!(listed[0].created_at.unwrap() > 1000);
     assert!(listed[0].updated_at.unwrap() >= listed[0].created_at.unwrap());
     assert_eq!(listed[1].title, None);
+    assert_eq!(listed[1].preview.as_deref(), Some("other"));
     assert_eq!(listed[1].updated_at, Some(1000));
     assert_eq!((&listed[2].preview, listed[2].updated_at), (&None, None));
 
     // A fork takes the name along, with times of its own.
     let answer = Entry::Assistant(Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

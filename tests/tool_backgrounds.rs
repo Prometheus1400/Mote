@@ -25,11 +25,10 @@ const TOOL_PENDING_BACKGROUND: &str = "tool.pendingBackground";
 const TOOL_SUCCESS_BACKGROUND: &str = "tool.successBackground";
 const TOOL_ERROR_BACKGROUND: &str = "tool.errorBackground";
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -65,6 +64,7 @@ fn turn_records(call: &Call, outcome: &Outcome) -> Vec<Record> {
         record(
             1,
             Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -295,6 +295,7 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
         record(
             1,
             Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),

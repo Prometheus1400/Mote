@@ -19,11 +19,10 @@ use port::ScriptPort;
 mod writer;
 use writer::SharedWriter;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 const WIDTH: u16 = 40;
@@ -52,6 +51,7 @@ fn history_turn(prior_pairs: usize, start: Pos) -> Vec<Record> {
         records.push(Record {
             pos: pos + 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: format!("{HISTORY_MARKER} prior answer {index}"),
@@ -78,6 +78,7 @@ fn tool_group(start: Pos) -> Vec<Record> {
         Record {
             pos: start + 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -190,6 +191,7 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
         record: Record {
             pos: final_pos,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: preview,

@@ -16,9 +16,10 @@ use std::sync::Arc;
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     CancelToken, ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending,
-    Pos, ResultOf, SessionId, Snapshot, TurnId,
+    PendingInput, Pos, QueueChange, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
+use crate::prompt_history::SavedPrompt;
 use crate::providers::catalog::management::ModelKey;
 use crate::rewind::{RewindTarget, Rewound};
 use crate::session_list::SessionRow;
@@ -177,12 +178,18 @@ pub trait SessionPort: Send + Sync {
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>>;
     /// Resume queued follow-ups after a pause.
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>>;
-    /// Remove the queued follow-up at `index` (0-based among follow-ups
-    /// only: the number shown on screen minus one; steering is not
-    /// counted). `text` is the text the user saw at that number; if the
-    /// queue no longer holds it, nothing is removed. Returns the text
-    /// removed.
-    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>>;
+    /// The messages that wait to be sent.
+    fn queue(&self) -> Vec<PendingInput> {
+        Vec::new()
+    }
+    /// Change them. Returns the texts [`QueueChange::Take`] took out.
+    fn change_queue(&self, _change: QueueChange) -> Pending<'_, ResultOf<Vec<String>>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "the queue cannot be changed here".to_string(),
+            ))
+        })
+    }
     /// The session identity pages must be scoped to, if known without
     /// attaching first.
     fn session_id(&self) -> Option<SessionId> {
@@ -224,6 +231,11 @@ pub trait SessionPort: Send + Sync {
     /// of every directory in the store.
     fn session_rows(&self, _all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
         Box::pin(async { sessions_unavailable() })
+    }
+    /// Earlier prompts, newest first: those of the current directory, or of
+    /// every directory in the store. There are none without a store.
+    fn saved_prompts(&self, _all_directories: bool) -> Pending<'_, ResultOf<Vec<SavedPrompt>>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// Leave the open session for a saved one. The terminal attaches again
     /// afterwards. On failure the open session is still open, or open again.

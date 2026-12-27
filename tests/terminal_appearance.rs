@@ -208,14 +208,6 @@ impl SessionPort for ScriptPort {
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
     }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
-    }
 }
 
 async fn load_scene_host(scene: &SceneFixture) -> Arc<host::Loaded> {
@@ -304,6 +296,7 @@ fn sample_records() -> Vec<Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -607,6 +600,7 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
                 record: Record {
                     pos: 4,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -881,6 +875,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

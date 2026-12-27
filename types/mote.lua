@@ -8,7 +8,8 @@
 -- ---------------------------------------------------------------------------
 
 ---@alias MoteAvailability "everywhere"|"code_mode_only"|"outside_code_mode_only"
----@alias MoteRole "user"|"assistant"
+---`message` is a plugin's message to the agent.
+---@alias MoteRole "user"|"assistant"|"message"
 ---@alias MoteActionScope "local"|"global"
 ---@alias MoteTextAlignment "left"|"center"|"right"
 ---@alias MoteOutcomeStatus "succeeded"|"rejected"|"failed"|"cancelled"|"unresolved"
@@ -110,8 +111,13 @@
 ---@field connection string
 ---@field response_id? string
 
+---@class MoteSource
+---@field url string
+---@field title string may be empty
+
 ---@class MoteReplyData
 ---@field text string
+---@field sources? MoteSource[] the web pages the text cites, after a search
 ---@field calls MoteCall[]
 ---@field usage? MoteUsage
 ---@field metadata? MoteProviderMetadata
@@ -139,6 +145,7 @@
 ---@class MoteUserEntry
 ---@field kind "user"
 ---@field text string
+---@field from? string  the plugin that wrote it with `mote.agent.send`; absent when the user did
 
 ---@class MoteAssistantEntry
 ---@field kind "assistant"
@@ -255,6 +262,7 @@
 ---@field effort? string Explicit level (`default` or a level); an unsupported level raises an error. Omitted inherits the session choice for the active model and never changes it.
 ---@field input? MoteMessageData[]
 ---@field tools? MoteDefinition[]
+---@field web_search? boolean let the provider search the web while it answers. Raises an error with a connection that cannot (Chat Completions and OpenCode Go)
 
 -- ---------------------------------------------------------------------------
 -- Context, prompt, and store callbacks
@@ -395,10 +403,28 @@
 ---when the recorded arguments fit that kind, and otherwise the call stays
 ---`generic`. The label and argument hints still apply. Unknown fields are
 ---an error.
+---
+---`describe` says what one call does, and every look draws it its own way. It
+---runs whenever the call is drawn, so derive the answer from the call alone.
+---What it returns is shown as it is, secrets included.
+---Returning nil leaves the call to the other hints.
 ---@class MoteToolDisplay
 ---@field label? string Shown instead of the tool name.
 ---@field kind? MoteToolDisplayKind
 ---@field argument? string Argument name that identifies a call.
+---@field describe? fun(call: MoteDescribeCall): MoteToolDescription?
+
+---@class MoteDescribeCall
+---@field name string
+---@field args MoteJsonObject
+---@field status MoteToolStatus
+---@field output? string Up to 16 KiB of the recorded output; absent while the call runs.
+
+---@class MoteToolDescription
+---@field verb? string What the call does, such as "Started" or, for the status `running`, "Starting". Most looks show it instead of the tool's name. Not used for an interrupted or unresolved call.
+---@field subject? string What the call acts on.
+---@field detail? string Anything else worth a place in the same row.
+---@field body? string|false Shown instead of the output while collapsed; false shows none. Expanded, the recorded output always shows.
 
 ---@class MoteToolSpec
 ---@field name string
@@ -541,6 +567,7 @@
 ---@field label? string
 ---@field title? string
 ---@field heading? string
+---@field input? MoteViewInput  only in what a view of the area `"composer"` returns
 ---@field status? string
 ---@field type? MoteUiNodeType
 ---@field kind? MoteUiNodeType
@@ -581,29 +608,43 @@
 
 ---@class MoteViewContext
 ---@field width number
----@field height number
+---@field height number  the rows it may use, or 0 for no limit; what goes beyond is cut off
 ---@field theme string
+---@field now_ms integer  monotonic milliseconds from the frontend clock when this was drawn; a view is redrawn only when something changes or it asks
 ---@field focused boolean
 ---@field owner string
 ---@field view string
----@field data MoteJsonValue
+---@field data MoteJsonValue  for a view of the area `"composer"`: `draft_empty`, whether nothing is typed
+---@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
 
+---Above the composer by default. `"below-composer"` is between the composer and
+---the footer. A view of the area `"composer"` is drawn in place of the composer
+---while it has rows, and `input` of what it returns says where the typed text
+---goes.
+---@alias MoteViewArea "above-composer"|"composer"|"below-composer"
+
+---Where a view of the area `"composer"` shows the text the user types. Without
+---it the text does not show. The other fields are those of the composer, which
+---has no prompt, placeholder or border here unless they are given.
+---@class MoteViewInput: MoteComposerStyle
+---@field after? integer  after how many rows of the view; after all of them by default
+
 ---@class MoteViewOpts
----@field area? string
+---@field area? MoteViewArea
 ---@field focusable? boolean
 
 ---@class MoteViewTable
 ---@field id? string
 ---@field view_id? string
 ---@field name? string
----@field area? string
+---@field area? MoteViewArea
 ---@field focusable? boolean
 
 ---@class MoteViewSpec
 ---@field id string
----@field area? string
+---@field area? MoteViewArea
 ---@field focusable? boolean
 ---@field render MoteViewRenderer
 
@@ -614,8 +655,18 @@
 ---@field view string
 ---@field target_id string|nil
 ---@field selected string|nil
+---@field draft string  the text in the composer
 
----@alias MoteActionHandler fun(ctx: MoteActionContext): nil
+---`shown` holds while another session is on screen, and `main` while none is.
+---`view_visible` holds while the `view` of the action has rows on screen.
+---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"|"view_visible"
+
+---@class MoteActionResult
+---@field draft? string  put this in the composer instead of its text, as one step that can be undone
+---@field submit? "send"|"follow_up"  then send what is in the composer, as Enter or Alt+Enter would: commands run
+---@field focus? string  give the keys to one of your focusable views, or `"composer"`. A view that draws no rows gives them back
+
+---@alias MoteActionHandler fun(ctx: MoteActionContext): MoteActionResult|nil
 
 ---@class MoteActionOptions
 ---@field view? string
@@ -624,6 +675,7 @@
 ---@field shortcut? string
 ---@field key? string
 ---@field priority? number
+---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
 ---@class MoteActionSpec
 ---@field name? string
@@ -638,6 +690,7 @@
 ---@field shortcut? string
 ---@field key? string
 ---@field priority? number
+---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
 ---@class MoteEditorSelection
 ---@field anchor number
@@ -690,6 +743,8 @@
 ---| "clear_selection"
 ---| "undo"
 ---| "redo"
+---| "history_previous" recall the previous submitted prompt, as Up does on the first row
+---| "history_next" recall the next newer one, then the draft the recall started from
 
 ---@alias MoteMenuAction "open"|"dismiss"|"close"|"accept"|"next"|"previous"|"prev"
 ---@alias MoteUndoGroupDirective boolean|"begin"|"start"|"continue"|"join"|"end"|"stop"|"begin_end"|"atomic"|"group"
@@ -861,13 +916,16 @@
 
 ---@class MoteToolsContext
 ---@field name string
+---@field label string Name to show: the declared label, else as for `MoteToolGroupCall`.
 ---@field status MoteToolStatus
+---@field verb? string What the call does, when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
 ---@field argument string
 ---@field summary string
 ---@field nested boolean
 ---@field exit? string
 
----@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn
+--- `nil` leaves the call to the native look.
+---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn|nil
 ---@alias MoteToolsRegistration MoteToolsHandler|MoteUiValue
 
 ---@class MoteGroupSpan: MoteStyledSpan
@@ -884,6 +942,7 @@
 ---@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
 ---@field server string MCP server name; empty for every other tool.
 ---@field status MoteToolStatus
+---@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `arguments` are then the tool's own words. Empty otherwise.
 ---@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
 ---@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise.
 ---@field summary string
@@ -922,7 +981,8 @@
 ---@field expanded boolean True when the group is shown in full; every call then carries its whole output, diff and `detail`.
 ---@field calls MoteToolGroupCall[]
 
----@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn
+--- `nil` leaves the group to the native look.
+---@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn|nil
 ---@alias MoteToolGroupRegistration MoteToolGroupHandler|MoteUiValue
 
 ---@class MoteStartupContext
@@ -1159,6 +1219,15 @@ function mote.fs.search(query, opts) end
 ---@return string|nil
 function mote.fs.read_text(path) end
 
+---@class MoteFsEntry
+---@field name string
+---@field folder boolean  a link counts as what it leads to
+
+---What a folder holds, sorted by name. Nil if it cannot be read.
+---@param path string
+---@return MoteFsEntry[]|nil
+function mote.fs.list(path) end
+
 ---@class MoteHistoryApi
 mote.history = {}
 
@@ -1173,6 +1242,22 @@ function mote.history.boundaries(records) end
 ---@param last number
 ---@return MoteRecordData[]
 function mote.history.read(first, last) end
+
+---@class MoteSavedPrompt
+---@field text string
+---@field directory string  of its session
+---@field used_at? integer  Unix milliseconds when its session was last used. Prompts have no time of their own
+
+---@class MotePromptsOptions
+---@field session? boolean  only the open session
+---@field under? string  only sessions of this folder and those in it
+
+---What the user wrote in the saved sessions of this store, each text once: the
+---open session first, then the last used. At most 500. Commands are not saved.
+---Not during setup.
+---@param opts? MotePromptsOptions
+---@return MoteSavedPrompt[]
+function mote.history.prompts(opts) end
 
 ---@param owner string
 ---@param key string
@@ -1250,6 +1335,241 @@ function MoteSqliteDb:query_one(sql, params) end
 ---@return integer[] affected_rows
 function MoteSqliteDb:transaction(steps) end
 function MoteSqliteDb:close() end
+
+---@class MoteProcessSpec
+---@field command string|string[]  a command line for the shell, or a program and its arguments
+---@field cwd? string  default the session's folder, which a relative path starts from
+---@field env? table<string, string>  added to Mote's environment
+---@field input? boolean  keep standard input open for `write`; otherwise it is empty
+---@field on_lines? fun(lines: MoteProcessLine[], dropped: integer)  new lines in order; `dropped` counts lines lost before them because the callback was too slow. An error ends the deliveries
+---@field on_exit? fun(exit: MoteProcessExit)  called once, after the last line
+
+---@class MoteProcessLine
+---@field stream "stdout"|"stderr"
+---@field text string  without the line break
+
+---@class MoteProcessExit
+---@field code? integer
+---@field signal? integer
+---@field stopped boolean  it was told to stop, rather than ending by itself
+
+---A value that one callback waits for and another gives.
+---@class MotePromise
+local MotePromise = {}
+---Give the value, or `true` without one. Only the first call counts, and
+---returns true.
+---@param value? any
+---@return boolean
+function MotePromise:resolve(value) end
+---The value, or nil while there is none.
+function MotePromise:value() end
+---Wait for the value. Returns nil if that takes longer than `timeout_ms`, so
+---a promise that nobody resolves is a pause. Other callbacks run meanwhile.
+---When the turn of a waiting tool is stopped, its `<close>` variables close
+---and nothing after the wait runs. Not during setup.
+---@param timeout_ms? integer
+function MotePromise:wait(timeout_ms) end
+
+---@return MotePromise
+function mote.promise() end
+
+---@class MoteProcess
+---@field pid integer
+local MoteProcess = {}
+---The newest output of both streams as text. Mote keeps about 1 MiB.
+---@param max_bytes? integer
+---@return string
+function MoteProcess:output(max_bytes) end
+---How it ended, or nil while it runs.
+---@return MoteProcessExit|nil
+function MoteProcess:exit() end
+---Wait until it ends. Returns nil if that takes longer than `timeout_ms`.
+---@param timeout_ms? integer
+---@return MoteProcessExit|nil
+function MoteProcess:wait(timeout_ms) end
+---Ask it to end, kill what is left after 3 seconds, and wait for that.
+---@return MoteProcessExit
+function MoteProcess:stop() end
+---@param text string
+function MoteProcess:write(text) end
+function MoteProcess:close_input() end
+
+---Processes that run beside the session. Mote stops them on reload, when the
+---session changes and when it exits.
+---@class MoteProcessApi
+mote.process = {}
+---Start a process. Raises an error if it cannot start, or during setup.
+---@param spec MoteProcessSpec
+---@return MoteProcess
+function mote.process.spawn(spec) end
+
+---What a new session runs with. Without `model` it uses the connection, account,
+---model and effort of the open session.
+---@class MoteSessionSpec
+---@field cwd? string  its folder; default the open session's, which a relative path starts from
+---@field store? string  folder where it is saved, from the open session's folder; default the same store
+---@field session? string  id of a saved session to continue
+---@field connection? string  needs `model`; default the current one
+---@field model? string
+---@field effort? string  a level or `default`; with a `model` and no `effort`, that model's own default
+---@field env? table<string, string>  added to Mote's environment
+---@field on_event? fun(event: MoteSessionEvent)  one event at a time, in order; `exit` comes once, last. An error ends the deliveries, except `exit`
+
+---`ready` comes first, once the session is open. `exit` comes last, with the
+---fields of MoteSessionExit. The others are the live events of
+---`mote --headless --json`. While a reply is written, a busy listener gets
+---only the newest `preview`.
+---@class MoteSessionEvent
+---@field type "ready"|"accepted"|"confirmed"|"preview"|"retrying"|"call"|"completed"|"failed"|"interrupted"|"pending_input"|"effort"|"overflow"|"exit"
+---@field session? string  `ready`: its id
+---@field directory? string  `ready`
+---@field connection? string  `ready`
+---@field model? string  `ready`
+---@field context_window? integer  `ready`
+---@field turn? integer
+---@field through? integer  `confirmed`, `completed`, `interrupted`: the last saved position
+---@field record? MoteRecordData  `accepted`
+---@field step? integer  `preview`, `retrying`, `call`
+---@field attempt? integer  `preview`, `retrying`, `call`
+---@field preview? {text?: string, tool?: table}  `preview`: the whole reply so far, or the call being written
+---@field call? table  `call`: `id`, `name`, `state`, and a `preview` or an `outcome`
+---@field fault? {code: string, detail?: any}  `failed`
+---@field error? string  `failed`, `exit`: why, in words
+---@field undelivered? {id: integer, texts: string[]}  `failed`, `interrupted`: corrections the turn never saw
+---@field pending_input? MoteQueued[]  `pending_input`
+
+---How the last turn ended. `idle` means that there was none.
+---@class MoteSessionRest
+---@field state "completed"|"failed"|"interrupted"|"idle"
+---@field turn? integer
+---@field text? string  the turn's newest reply; the answer when `completed`
+---@field error? string  why it `failed`
+
+---@class MoteSessionExit
+---@field code? integer
+---@field signal? integer
+---@field stopped boolean  a plugin stopped it, or reload or exit did
+---@field error? string  why it ended, unless it was stopped or had finished
+
+---A session in another Mote process. A call that needs its answer raises an
+---error if it is refused or the process is gone.
+---@class MoteSession
+---@field pid integer
+---@field id? string  nil until it is ready
+local MoteSession = {}
+---Start a turn. Refused while one runs.
+---@param text string
+---@return integer turn
+function MoteSession:prompt(text) end
+---Queue a prompt for after the running turn, or start it now.
+---@param text string
+function MoteSession:follow_up(text) end
+---Give the running turn a correction. Refused if none runs.
+---@param text string
+function MoteSession:steer(text) end
+---Stop the running turn. The session stays open.
+---@return boolean interrupted  false if none was running
+function MoteSession:interrupt() end
+---Its records from position `first` to `last`.
+---@param first integer
+---@param last integer
+---@return MoteRecordData[]
+function MoteSession:read(first, last) end
+---Wait until it has nothing left to do. Returns nil if that takes longer than
+---`timeout_ms`. `on_event` may hear of the end a moment later.
+---@param timeout_ms? integer
+---@return MoteSessionRest|nil
+function MoteSession:wait(timeout_ms) end
+---Take no more requests. The process ends once its work is done. While it is
+---shown, both wait until something else is.
+function MoteSession:finish() end
+---Put it on screen in place of the open session, once it is ready. What the
+---user types goes to it. Escape goes back. Returns at once, and does nothing
+---without a terminal.
+---@param opts? { title?: string }  shown above the composer; default its id
+function MoteSession:show(opts) end
+---How the process ended, or nil while it runs.
+---@return MoteSessionExit|nil
+function MoteSession:exit() end
+---Interrupt what it does, let it save, and wait until the process is gone.
+---@return MoteSessionExit
+function MoteSession:stop() end
+
+---Sessions that run beside this one, each in its own Mote process with the same
+---plugins and tools. Mote stops them on reload, when the session changes and
+---when it exits. They stay saved.
+---@class MoteSessionApi
+mote.session = {}
+---The folder of the open session. Nil during setup, and while none is open.
+---@return string|nil
+function mote.session.directory() end
+---Put the open session back on screen.
+function mote.session.show_main() end
+---The id of the session on screen, when that is not the open one.
+---@return string|nil
+function mote.session.shown() end
+---Start a session. Returns before it is ready; `prompt` waits for that. Raises
+---an error if it cannot start, or during setup.
+---@param spec MoteSessionSpec
+---@return MoteSession
+function mote.session.start(spec) end
+
+---A message that waits to be sent.
+---@class MoteQueued
+---@field id integer  unique in the session while Mote runs
+---@field kind "steering"|"follow_up"  `steering` goes to the running turn at its next step, `follow_up` starts a turn after it
+---@field text string
+---@field held boolean  the queue is paused, because the turn before it was stopped or failed
+
+---A view with the id `queue` gets this as `ctx.data`, and Mote then stops
+---drawing the queue itself.
+---@class MoteQueueViewData
+---@field pending_input MoteQueueRow[]
+---@field active boolean  a turn runs in the session on screen
+---@field draft_empty boolean
+
+---@class MoteQueueRow : MoteQueued
+---@field number? integer  its place among the follow-ups
+
+---The queue of the session on screen. Steering comes first, then follow-ups.
+---A change that names a message which is no longer there raises an error and
+---does nothing. Without `ids`, a change is about all of them.
+---@class MoteQueueApi
+mote.queue = {}
+---@return MoteQueued[]
+function mote.queue.list() end
+---Remove messages.
+---@param ids? integer[]
+---@return string[] texts
+function mote.queue.take(ids) end
+---Give messages to the running turn at its next step. Raises an error if none
+---runs.
+---@param ids? integer[]
+---@return nil
+function mote.queue.steer(ids) end
+---Send messages now, as one message with blank lines between them. Stops the
+---running turn. The rest of the queue follows.
+---@param ids? integer[]
+---@return nil
+function mote.queue.send(ids) end
+---Change the order.
+---@param id integer  a follow-up
+---@param place integer  among the follow-ups, from 1
+---@return nil
+function mote.queue.move(id, place) end
+
+---@class MoteAgentSendOptions
+---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
+
+---@class MoteAgentApi
+mote.agent = {}
+---Give the agent a message. The model is told which plugin it came from, and
+---the transcript marks it. A running turn gets it at its next step. After the
+---user stops a turn, waiting messages stay for the next one.
+---@param text string  at most 32 KiB
+---@param opts? MoteAgentSendOptions
+---@return nil
+function mote.agent.send(text, opts) end
 
 ---@class MoteSqliteApi
 mote.sqlite = {}
@@ -1477,9 +1797,54 @@ function mote.ui.split_span_lines(spans) end
 -- Root API and event/callback registration
 -- ---------------------------------------------------------------------------
 
+--- Session events. Except for `tool_result_accepted`, the session does not wait
+--- for their listeners.
+
+---@class MoteTurnStarted
+---@field turn integer
+---@field pos integer  position of the message that started it
+---@field text string
+---@field from? string  the plugin that sent the message; absent when the user did
+
+---@class MoteReplyAccepted
+---@field turn integer
+---@field step integer  model replies in this turn so far
+---@field pos integer
+---@field calls {id: string, name: string}[]  tools the model asked for
+---@field usage? MoteUsage  this reply, when the provider reported it
+---@field turn_usage? MoteUsage  the turn so far
+---@field model? string
+
+---@class MoteStepRetrying
+---@field turn integer
+---@field step integer
+---@field attempt integer  the request about to be sent, counting the first as 1
+---@field reason? string  why, such as `openai overloaded`; missing with the two below when Mote does not wait
+---@field max_attempts? integer
+---@field delay_ms? integer  how long Mote waits before sending it
+
+---@class MoteTurnEnded
+---@field turn integer
+---@field status "completed"|"failed"|"interrupted"
+---@field elapsed_ms integer
+---@field steps integer
+---@field tools integer  top-level tool calls that finished
+---@field usage? MoteUsage  the whole turn
+---@field error? string
+
+---The queue of the open session, also while another one is on screen.
+---@class MoteQueueChanged
+---@field items MoteQueued[]
+
+---Listen for an event sent with `mote.emit`, or a session event.
 ---@param event string
 ---@param listener fun(payload: MoteJsonValue): nil
 ---@return nil
+---@overload fun(event: "turn_started", listener: fun(payload: MoteTurnStarted): nil)
+---@overload fun(event: "reply_accepted", listener: fun(payload: MoteReplyAccepted): nil)
+---@overload fun(event: "step_retrying", listener: fun(payload: MoteStepRetrying): nil)
+---@overload fun(event: "turn_ended", listener: fun(payload: MoteTurnEnded): nil)
+---@overload fun(event: "queue_changed", listener: fun(payload: MoteQueueChanged): nil)
 function mote.on(event, listener) end
 
 ---@param event string
@@ -1658,6 +2023,42 @@ function mote.ui.after(key, delay_ms, callback) end
 ---@return nil
 function mote.ui.notify(text, opts) end
 
+---One row of a list. Any other fields come back with it.
+---@class MotePickRow
+---@field title string
+---@field detail? string  muted, after the title
+---@field preview? string  the whole of it, under the list while the row is selected
+---@field disabled? string  why it cannot be chosen
+---@field value? MoteJsonValue
+
+---@alias MotePickRows MotePickRow[]|fun(): MotePickRow[]  a function is called when its tab is first shown. It may wait; the list says so and stays usable
+
+---@class MotePickTab
+---@field title string
+---@field rows MotePickRows
+
+---@class MotePickSpec
+---@field title? string
+---@field rows? MotePickRows
+---@field tabs? MotePickTab[]  instead of `rows`; Tab and Shift+Tab switch, and keep what was typed
+---@field tab? integer  the first one shown, from 1
+---@field query? string  what to filter by at first
+---@field query_prefix? string
+---@field empty? string  shown when there are no rows
+---@field empty_filtered? string  shown when none match
+---@field hint? string  the row that names the keys
+---@field preview_rows? integer  most rows of preview; default 8, 0 for none. A small terminal shows fewer
+---@field style? MotePickerStyle  changes to `max_rows`, `markers` and `tokens` of the look's lists
+---@field on_choose fun(row: MotePickRow, about: { tab: integer, query: string }): MoteActionResult|nil
+
+---Open a list over the composer. The user types to filter: a row matches when
+---its title, detail and preview together have every word. Escape closes it and
+---leaves the draft alone. Returns at once. A second call replaces the list, and
+---a list that Mote opened itself, such as `/resume`, stays. Not during setup.
+---@param spec MotePickSpec
+---@return nil
+function mote.ui.pick(spec) end
+
 ---@class MoteNotice
 ---@field text string
 ---@field level "info"|"warning"|"error"
@@ -1678,6 +2079,46 @@ function mote.ui.notify(text, opts) end
 ---@param callback MoteNoticeHook
 ---@return nil
 function mote.register_ui_notice(callback) end
+
+---@class MoteShownContext
+---@field title string  as given to `MoteSession:show`
+---@field active boolean  whether it works on a turn
+---@field phase string
+---@field width integer
+---@field theme string
+
+--- Draw the row above the composer that names another session on screen.
+--- Return rows, `nil` for the native look, or `false` for none.
+---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
+---@return nil
+function mote.register_ui_shown(callback) end
+
+---@class MotePlacedView
+---@field owner string
+---@field id string
+---@field focused boolean  whether it has the keys
+
+---@class MoteViewsContext
+---@field surface "views"
+---@field views MotePlacedView[]  every view, in the order they were registered
+---@field active boolean  whether a turn runs
+---@field width integer
+---@field height integer  of the terminal
+---@field theme string
+
+---@class MoteViewPlacement
+---@field owner string
+---@field id string
+---@field gap? integer  blank rows between it and the view drawn above it, at most 8
+---@field top? integer  blank rows between the text and it when it is the first one drawn above the composer, at most 8; those it starts with itself count
+---@field max_rows? integer  it gets this as `ctx.height`, and what it draws beyond is cut off
+
+--- Choose which views are drawn above the composer, and in what order. A view
+--- that is not in the list is hidden and not asked to draw. `nil` draws all of
+--- them in the order they were registered.
+---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
+---@return nil
+function mote.register_ui_views(callback) end
 
 ---@param role string
 ---@param owner string

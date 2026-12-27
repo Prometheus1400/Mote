@@ -150,7 +150,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return {{name='bundled.store',opts={backend='jsonl'}}, {name='mote.ui.presets',opts={preset='quiet'}}, \"./noop.lua\" }\n",
+            "return {{name='bundled.store',opts={backend='jsonl'}}, { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets',opts={preset='quiet'}} } }, \"./noop.lua\" }\n",
         )
         .unwrap();
         let mut text = String::new();
@@ -218,6 +218,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let fx = Fixture::new();
     let gate = Gate::new();
     let calls_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -233,6 +234,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         ],
     };
     let final_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

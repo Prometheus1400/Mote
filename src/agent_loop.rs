@@ -862,6 +862,7 @@ mod tests {
             let request = match planned {
                 Some(result) => result,
                 None => Ok(Request {
+                    web_search: false,
                     effort: Default::default(),
                     model: "scripted".to_owned(),
                     connection: "scripted".to_owned(),
@@ -941,6 +942,7 @@ mod tests {
 
     fn reply(text: &str, calls: Vec<Call>) -> Reply {
         Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -2004,6 +2006,7 @@ mod tests {
                     let _ = release.await;
                 }
                 Ok(Request {
+                    web_search: false,
                     effort: Default::default(),
                     model: "scripted".to_owned(),
                     connection: "scripted".to_owned(),
@@ -2067,6 +2070,7 @@ mod tests {
         assert_eq!(
             snapshot.pending_input,
             vec![crate::contracts::PendingInput {
+                id: 1,
                 kind: crate::contracts::PendingKind::Steering,
                 text: "steer now".to_string(),
                 held: false,

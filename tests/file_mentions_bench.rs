@@ -85,7 +85,7 @@ async fn mention_latency_on_a_large_tree() {
     generate(tree.path(), files);
     println!("{files} files generated in {:?}", generating.elapsed());
 
-    let specs = BundledSources::embedded_only().specs_for(&["mote.mentions"]);
+    let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
     let loaded = Arc::new(host::load_with_home(None, specs, None).await.unwrap());
     loaded.set_session_directory(tree.path().to_path_buf());
     let mut terminal = Terminal {

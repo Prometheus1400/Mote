@@ -1,0 +1,139 @@
+-- mote.stash: put the text in the composer aside, and take it back later. See
+-- README.md for the options and types.lua for the types.
+
+local OWNER = "mote.stash"
+local RETRY_MS = 1000
+
+local DEFAULTS = {
+	key = "ctrl+shift+s",
+	command = "stash",
+	line = {
+		label = "stash",
+		separator = " · ",
+		preview_columns = 96,
+		tokens = { label = "accent", separator = "text.muted", preview = "text.muted" },
+		render = nil,
+	},
+}
+
+-- The user's options over the defaults, one table level at a time.
+local function with_defaults(defaults, given)
+	if type(defaults) ~= "table" or type(given) ~= "table" then
+		if given == nil then return defaults end
+		return given
+	end
+	local out = {}
+	for key, value in pairs(given) do out[key] = value end
+	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
+	return out
+end
+
+local function blank(text) return text == nil or not text:find("%S") end
+
+return {
+	setup = function(opts)
+		opts = with_defaults(DEFAULTS, opts)
+		local style = opts.line
+		-- `stashed` is known once it was read or set.
+		local stashed, known, unsaved = nil, false, false
+
+		local function get()
+			if not known then
+				local record = mote.history.latest(OWNER, "draft")
+				-- It may have been set while the history was read.
+				if not known then
+					stashed, known = record and record.entry.payload.draft or nil, true
+				end
+			end
+			return stashed
+		end
+
+		-- The history takes nothing from here while a turn runs, so this tries
+		-- again until it does.
+		local function save()
+			if not unsaved then return end
+			unsaved = false
+			if not pcall(mote.history.record_extension, "stash", { draft = stashed or false }) then
+				unsaved = true
+				mote.ui.after("save", RETRY_MS, save)
+			end
+		end
+
+		local function set(text)
+			if blank(text) then text = nil end
+			if get() == text then return end
+			stashed, unsaved = text, true
+			save()
+			mote.emit("line.changed", {})
+			mote.emit("stash.changed", { present = stashed ~= nil })
+		end
+
+		-- Put `draft` aside and return what was there. Without either, nothing.
+		local function swap(draft)
+			local before = get()
+			if not before and blank(draft) then return nil end
+			set(draft)
+			return before or ""
+		end
+
+		mote.on("turn_ended", function()
+			if unsaved then mote.ui.after("save", 0, save) end
+		end)
+
+		-- The footer is drawn without the history, so it shows what is known by then.
+		if style then
+			mote.ui.after("load", 0, function()
+				if get() then mote.emit("line.changed", {}) end
+			end)
+		end
+
+		if opts.key then
+			mote.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
+		end
+
+		if opts.command then
+			local name = opts.command
+			mote.register_command({
+				name = name,
+				target = "frontend",
+				description = ("Take the stashed text back with /%s pop, or discard it with /%s clear."):format(name, name),
+				completions = function(ctx) return #ctx.preceding == 0 and { "pop", "clear" } or {} end,
+				handler = function(ctx)
+					if ctx.args == "pop" then
+						local before = get()
+						set(nil)
+						return before
+					elseif ctx.args == "clear" then
+						set(nil)
+						return nil
+					end
+					error(("use /%s pop or /%s clear"):format(name, name), 0)
+				end,
+			})
+		end
+
+		-- For whichever plugin draws the footer, such as mote.line.
+		if style then
+			mote.register_export("line_items", function(ctx)
+				if not stashed then return {} end
+				local tokens = style.tokens
+				local preview = mote.ui.truncate_text(stashed:gsub("%s+", " "):gsub("^ ", ""), style.preview_columns)
+				local item = { id = "draft", spans = {
+					{ text = style.label, token = tokens.label },
+					{ text = style.separator, token = tokens.separator },
+					{ text = preview, token = tokens.preview },
+				} }
+				if style.render then
+					item = style.render(stashed, ctx, item)
+					if not item then return {} end
+					if type(item) == "string" then item = { text = item } end
+					item.id = "draft"
+				end
+				return { item }
+			end)
+		end
+
+		mote.register_export("get", get)
+		mote.register_export("set", set)
+	end,
+}

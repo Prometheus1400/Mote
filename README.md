@@ -88,6 +88,8 @@ Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-
 | Ctrl+C | Stop the turn, then clear the draft, then quit |
 | Ctrl+D | Quit, when the composer is empty and nothing runs |
 | Ctrl+J or Shift+Enter | New line |
+| Up, Down | From the first or last line, walk earlier prompts and return to your draft |
+| Ctrl+R | Search earlier prompts |
 | Ctrl+G | Edit the draft in `$VISUAL` or `$EDITOR` |
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
@@ -104,6 +106,8 @@ For scripts, use headless mode:
 mote --headless --prompt "Fix the typo in README.md"
 ```
 
+Add `--json` to [follow and steer the session from another program](docs/design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program).
+
 Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` lists every option.
 
 ## Configure it
@@ -114,12 +118,15 @@ Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` l
 mote.ui.set_theme("tokyo-night")
 
 return {
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },
+    { "Prometheus1400/Mote", plugins = {
+        "mote.line", "mote.tools", "mote.activity",
+        { "mote.ui.presets", opts = { preset = "quiet" } },
+    } },
     { "./my-plugin.lua", opts = { answer = 42 } },
 }
 ```
 
-Run `/reload` to apply changes. The [plugin guide](plugins/README.md) covers looks, themes, Vim editing and writing your own. [`types/mote.lua`](types/mote.lua) describes the whole API and gives completion in editors that use LuaLS.
+`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to newer commits. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) covers looks, themes, Vim editing and writing your own. [`types/mote.lua`](types/mote.lua) describes the whole API and gives completion in editors that use LuaLS.
 
 | Files | Location |
 | --- | --- |

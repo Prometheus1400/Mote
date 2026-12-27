@@ -73,7 +73,11 @@ async fn a_look_with_a_footer_shows_the_number_and_posts_no_notice() {
     let fx = Fixture::new();
     let init = fx.write(
         "init.lua",
-        "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
+        concat!(
+            "return { { dir = '",
+            env!("CARGO_MANIFEST_DIR"),
+            "', plugins = { 'mote.line', { 'mote.ui.presets', opts = { preset = 'mote' } } } } }"
+        ),
     );
     let model = QueueModel::new();
     model.reply_using("first answer", 92_000);

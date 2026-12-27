@@ -29,9 +29,7 @@ const WIDTHS: [usize; 3] = [20, 40, 100];
 
 /// Loads the presets plugin on `preset`, through an init.lua as a user does.
 async fn load_with(preset: &str) -> Arc<Loaded> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.push(presets::OWNER);
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let specs = BundledSources::embedded_only().specs_for(&THEMES);
     Arc::new(
         presets::load(specs, Some(preset))
             .await
@@ -226,30 +224,6 @@ fn joined(lines: &[StyledLine]) -> String {
     text_of(lines).join("\n")
 }
 
-/// Rows of a view tree: `{ lines = { { spans = ... } | "text" } }`. An empty
-/// Lua table arrives as an object, so anything but an array has no rows.
-fn tree_rows(tree: &Value) -> Vec<String> {
-    let Some(Value::Array(lines)) = tree.get("lines") else {
-        return Vec::new();
-    };
-    lines
-        .iter()
-        .map(|line| match line {
-            Value::String(text) => text.clone(),
-            other => other
-                .get("spans")
-                .and_then(Value::as_array)
-                .map(|spans| {
-                    spans
-                        .iter()
-                        .filter_map(|span| span.get("text").and_then(Value::as_str))
-                        .collect::<String>()
-                })
-                .unwrap_or_default(),
-        })
-        .collect()
-}
-
 fn assert_no_diagnostics(loaded: &Loaded, context: &str) {
     let messages: Vec<String> = loaded
         .diagnostics
@@ -269,14 +243,14 @@ fn assert_no_diagnostics(loaded: &Loaded, context: &str) {
 }
 
 #[tokio::test]
-async fn every_preset_loads_by_name_and_owns_the_tool_group() {
+async fn every_preset_loads_by_name_and_leaves_tool_calls_to_the_plugin() {
     for preset in PRESETS {
         let loaded = load_with(preset).await;
         assert_no_diagnostics(&loaded, preset);
         let component = loaded
             .ui_component("tool_group")
             .unwrap_or_else(|| panic!("{preset}: no tool_group component"));
-        assert_eq!(component.owner(), Some(presets::OWNER), "{preset}");
+        assert_eq!(component.owner(), Some("mote.tools"), "{preset}");
     }
 }
 
@@ -520,50 +494,16 @@ async fn claude_code_group_rows_at_width_100() {
     assert_eq!(rows, EXPECTED_CLAUDE_100, "claude-code rows at width 100");
 }
 
-/// Marker, activity, queue and composer shapes for the two new presets.
+/// Marker and composer shapes for the two new presets.
 #[tokio::test]
-async fn codex_and_claude_code_markers_activity_and_composer_match_their_look() {
-    // (preset, user marker, assistant marker, active row, queued row, prompt, border)
+async fn codex_and_claude_code_markers_and_composer_match_their_look() {
+    // (preset, user marker, assistant marker, prompt, border)
     let cases = [
-        (
-            "codex",
-            "› ",
-            "• ",
-            "• Working (3s • esc to interrupt)",
-            "↳ 1. run the tests",
-            "›",
-            false,
-        ),
-        (
-            "claude-code",
-            "> ",
-            "⏺ ",
-            "✻ Working… (3s · esc to interrupt)",
-            "  ⎿  Queued 1: run the tests",
-            ">",
-            true,
-        ),
+        ("codex", "› ", "• ", "›", false),
+        ("claude-code", "> ", "⏺ ", ">", true),
     ];
-    for (preset, user, assistant, active, queued, prompt, border) in cases {
+    for (preset, user, assistant, prompt, border) in cases {
         let loaded = load_with(preset).await;
-        let view = |id: &str, data: Value| {
-            let loaded = loaded.clone();
-            let id = id.to_string();
-            async move {
-                let snapshot = loaded
-                    .refresh_view(presets::OWNER, &id, vec![json!({"width": 80, "height": 24, "theme": "dark", "focused": false, "owner": presets::OWNER, "view": id, "data": data})], None)
-                    .await
-                    .expect("view render");
-                tree_rows(&snapshot.tree).join("\n")
-            }
-        };
-        let spinner = view("spinner", json!({"active": true, "label": "Working", "frame": 0, "step": 0, "attempt": 1, "elapsed_ms": 3000})).await;
-        assert_eq!(spinner, active, "{preset} spinner");
-        let idle = view("spinner", json!({"active": false})).await;
-        assert_eq!(idle, "", "{preset} idle spinner renders no rows");
-        let queue = view("queue", json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}]})).await;
-        assert_eq!(queue, queued, "{preset} queue");
-
         let messages = |role: &str| {
             let loaded = loaded.clone();
             let role = role.to_string();
@@ -832,7 +772,7 @@ use mote::contracts::{
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 
-const PRESET_NAMES: [&str; 5] = ["mote", "mote-status", "quiet", "codex", "claude-code"];
+const PRESET_NAMES: [&str; 4] = ["mote", "quiet", "codex", "claude-code"];
 
 struct Resolver;
 
@@ -909,7 +849,10 @@ impl Home {
         } else {
             headless
         };
-        let hl = StdArc::new(headless);
+        let hl = StdArc::new(headless.with_plugin_paths(mote::plugins::PluginPaths {
+            checkouts: self.path("checkouts"),
+            lockfile: self.path("plugins.lock.json"),
+        }));
         within(hl.create(id)).await.unwrap();
         hl
     }
@@ -938,16 +881,23 @@ async fn preset(hl: &PersistentHeadless, args: &[&str]) -> Vec<(String, String)>
 /// native look, which draws no tool group of its own.
 async fn drawn(hl: &PersistentHeadless) -> Option<Vec<String>> {
     let loaded = hl.ui_host()?;
-    loaded.ui_component("tool_group")?;
+    // Nothing drawn means the native look.
+    let component = loaded.ui_component("tool_group")?;
+    let ctx = json!({ "width": 100, "calls": [scenarios(false).remove(0).1] });
+    let value = loaded
+        .invoke_ui_component(&component, vec![ctx], None)
+        .await
+        .unwrap();
+    if value.is_null() {
+        return None;
+    }
     let fixture = scenarios(false).remove(0).1;
     Some(text_of(&render(&loaded, 100, false, vec![fixture]).await))
 }
 
 /// The rows that the named preset draws when it is loaded fresh.
 async fn expected(preset: &str) -> Vec<String> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.push(presets::OWNER);
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let specs = BundledSources::embedded_only().specs_for(&THEMES);
     let loaded = presets::load(specs, Some(preset)).await.unwrap();
     let fixture = scenarios(false).remove(0).1;
     text_of(&render(&loaded, 100, false, vec![fixture]).await)
@@ -959,7 +909,7 @@ fn has(notices: &[(String, String)], level: &str, needle: &str) -> bool {
         .any(|(found, text)| found == level && text.contains(needle))
 }
 
-const ENABLE: &str = "return { \"mote.ui.presets\" }";
+const ENABLE: &str = "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } } }";
 
 #[tokio::test]
 async fn preset_lists_every_look_and_marks_the_current_one() {
@@ -967,7 +917,7 @@ async fn preset_lists_every_look_and_marks_the_current_one() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } } }",
         )
         .await;
     let listed = preset(&hl, &[]).await;
@@ -1021,7 +971,7 @@ async fn init_lua_beats_the_saved_preset_at_startup() {
     let second = home
         .open(
             "s2",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"codex\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", { \"mote.ui.presets\", opts = { preset = \"codex\" } } } } }",
         )
         .await;
     assert_eq!(drawn(&second).await, Some(expected("codex").await));
@@ -1039,7 +989,7 @@ async fn an_unknown_saved_preset_warns_and_draws_the_native_look() {
         end }",
     );
     let first = home
-        .open("s1", "return { \"mote.ui.presets\", \"./retro.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./retro.lua\" }")
         .await;
     preset(&first, &["retro"]).await;
     drop(first);
@@ -1057,7 +1007,7 @@ async fn an_unknown_argument_warns_and_changes_nothing() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } } }",
         )
         .await;
     let before = drawn(&hl).await;
@@ -1088,7 +1038,7 @@ async fn a_failing_added_preset_keeps_the_old_look() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } }, \"./broken.lua\" }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } }, \"./broken.lua\" }",
         )
         .await;
     let before = drawn(&hl).await;
@@ -1111,7 +1061,7 @@ async fn another_plugin_adds_a_preset_that_switches_like_a_built_in() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     let listed = preset(&hl, &[]).await;
     assert!(has(&listed, "info", "loud"), "{listed:?}");
@@ -1132,7 +1082,7 @@ async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
         end }",
     );
     let first = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     preset(&first, &["loud"]).await;
     drop(first);
@@ -1144,7 +1094,7 @@ async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
 
     // With the plugin, its setup adds the name and the saved choice applies.
     let with = home
-        .open("s3", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s3", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     assert_eq!(drawn(&with).await, Some(vec!["LOUD TOOLS".to_string()]));
 }
@@ -1165,7 +1115,7 @@ async fn duplicate_and_invalid_added_names_are_clear_errors() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./checks.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./checks.lua\" }")
         .await;
     let texts: Vec<String> = notices(&hl).into_iter().map(|(_, text)| text).collect();
     assert!(
@@ -1224,7 +1174,7 @@ async fn a_copy_of_the_plugin_on_disk_switches_the_same_way() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"./copy/init.lua\", opts = { preset = \"codex\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\" } }, { name = \"./copy/init.lua\", opts = { preset = \"codex\" } } }",
         )
         .await;
     assert_eq!(drawn(&hl).await, Some(expected("codex").await));
@@ -1246,7 +1196,7 @@ fn no_rust_source_names_a_preset() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 // Test modules sit at the end of each file.
                 let production = source.split("#[cfg(test)]").next().unwrap();
-                for name in ["mote-status", "quiet", "codex", "claude-code"] {
+                for name in ["quiet", "codex", "claude-code"] {
                     for quote in ['"', '\''] {
                         let literal = format!("{quote}{name}{quote}");
                         if production.contains(&literal) {
@@ -1275,7 +1225,7 @@ async fn preset_completes_the_names_including_added_ones() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     let all = within(hl.complete_command_argument("preset", "", vec![]))
         .await
@@ -1318,7 +1268,8 @@ async fn with_no_choice_the_native_look_is_listed_as_current() {
 
 #[tokio::test]
 async fn preset_notices_wrap_onto_indented_rows_at_a_narrow_width() {
-    const NOTICE: &str = "presets: mote (current), mote-status, quiet, codex, claude-code. Switch with /preset <name>.";
+    const NOTICE: &str =
+        "presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>.";
     let wanted_words: Vec<&str> = NOTICE.split_whitespace().collect();
     for preset in ["codex", "claude-code"] {
         let loaded = load_with(preset).await;
@@ -1350,4 +1301,134 @@ async fn preset_notices_wrap_onto_indented_rows_at_a_narrow_width() {
             );
         }
     }
+}
+
+/// `/plugins` in a session installs from git, says to reload, and the plugin
+/// works after `/reload`.
+#[tokio::test]
+async fn plugins_command_installs_and_reload_enables_the_plugin() {
+    let home = Home::new();
+    let remote = home.path("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(&remote)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    home.file(
+        "remote/init.lua",
+        "return { setup = function(opts) mote.register_command('greet', function() mote.ui.notify(opts.text()) end) end }",
+    );
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let init = format!(
+        "return {{ {{ url = 'file://{}', opts = {{ text = function() return 'hello' end }} }} }}",
+        remote.display()
+    );
+    let hl = home.open("s1", &init).await;
+    let invoke = async |name: &str, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let outcome = within(hl.invoke_command(name, args)).await;
+        let host = hl.ui_host().unwrap();
+        let texts: Vec<String> = host.take_notices().into_iter().map(|n| n.text).collect();
+        (outcome, texts.join("\n"))
+    };
+
+    let (_, listed) = invoke("plugins", &[]).await;
+    assert!(listed.contains("not installed"), "{listed}");
+    assert!(invoke("plugins", &["bogus"]).await.0.is_err());
+    let (outcome, installed) = invoke("plugins", &["install"]).await;
+    assert_eq!(outcome.unwrap(), InvokeOutcome::Handled);
+    assert!(installed.contains("  installed "), "{installed}");
+    assert!(installed.contains("/reload"), "{installed}");
+    assert_eq!(
+        invoke("greet", &[]).await.0.unwrap(),
+        InvokeOutcome::Unavailable
+    );
+    invoke("reload", &[]).await.0.unwrap();
+    assert_eq!(invoke("greet", &[]).await.1, "hello");
+}
+
+/// The rows of a view of another plugin, with the choices of this look.
+async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    let init = root.path().join("init.lua");
+    let source = "return { { dir = DIR, plugins = { { 'mote.ui.presets', opts = { preset = 'LOOK' } }, 'PLUGIN' } },
+        { name = 'me.jobs', setup = function()
+            mote.register_export('dock_rows', function()
+                return { { id = 'a', label = 'server', detail = 'npm run dev' } }
+            end)
+        end } }";
+    let source = source
+        .replace("DIR", &format!("{:?}", env!("CARGO_MANIFEST_DIR")))
+        .replace("LOOK", look)
+        .replace("PLUGIN", plugin);
+    std::fs::write(&init, source).unwrap();
+    let loaded = mote::extensions::host::load(Some(&init), Vec::new())
+        .await
+        .unwrap();
+    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": {},
+        "shown": { "title": "t", "active": true, "phase": "working", "step": 1 } });
+    let drawn = loaded.refresh_view(plugin, view, vec![ctx], None).await;
+    mote::terminal::frontend::views::parse_ui_lines(&drawn.unwrap().tree)
+        .unwrap()
+        .iter()
+        .map(|line| line.plain_text())
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn each_look_styles_the_working_row_and_the_dock() {
+    for (look, working, dock) in [
+        ("mote", " ⠋ working", " › server · npm run dev"),
+        ("quiet", " ⠋ working", " › server · npm run dev"),
+        (
+            "codex",
+            "• Working (ctrl+c to interrupt)",
+            "› server · npm run dev",
+        ),
+        (
+            "claude-code",
+            "✻ Working… (ctrl+c to interrupt)",
+            "❯ server · npm run dev",
+        ),
+    ] {
+        let rows = plugin_rows(look, "mote.activity", "activity", 80).await;
+        assert_eq!(rows, [working], "{look}");
+        let rows = plugin_rows(look, "mote.dock", "dock", 80).await;
+        assert_eq!(rows[0], dock, "{look}");
+        let rows = plugin_rows(look, "mote.activity", "activity", 12).await;
+        assert!(rows[0].chars().count() <= 12, "{look}: {rows:?}");
+    }
+}
+
+/// A user's own look: a file beside `init.lua`, added with `opts.looks`. Its
+/// options reach the plugins, and `/preset` lists it and switches to it.
+#[tokio::test]
+async fn a_copied_look_is_added_in_init_lua_and_switched_to() {
+    let home = Home::new();
+    let look = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/presets/looks/codex.lua");
+    let source = std::fs::read_to_string(look).unwrap();
+    let changed = source.replace(
+        "layout = \"blocks\",",
+        "layout = \"blocks\", blocks = { mark = \"* \", explored = false },",
+    );
+    assert_ne!(source, changed);
+    home.file("calm.lua", &changed);
+    let hl = home
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.tools\", { \"mote.ui.presets\", opts = { looks = { calm = require(\"./calm.lua\") } } } } } }")
+        .await;
+    let listed = preset(&hl, &[]).await;
+    assert!(has(&listed, "info", "calm"), "{listed:?}");
+    let switched = preset(&hl, &["calm"]).await;
+    assert!(has(&switched, "info", "preset: calm"), "{switched:?}");
+    let rows = drawn(&hl).await.unwrap();
+    assert_eq!(rows[0], "* Read src/lib.rs", "{rows:?}");
 }

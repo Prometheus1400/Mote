@@ -57,6 +57,12 @@ pub enum CallbackKind {
     /// A `mote.ui.after` callback: the export is its key and the only
     /// argument the id of the registration.
     Timer,
+    /// A `mote.process` or `mote.session` callback: the export is its id and the
+    /// arguments are the callback's name followed by its own arguments.
+    Process,
+    /// A `mote.ui.pick` callback: the export is the list's id and the arguments
+    /// are the callback's name followed by its own arguments.
+    Pick,
 }
 
 /// Services made available to one callback invocation. `history` is the
@@ -386,6 +392,7 @@ impl DirectModel for InjectedDirectModel {
             )
             .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
             let request = Arc::new(Request {
+                web_search: req.web_search,
                 effort: resolved.clone(),
                 model: model_name,
                 connection,
@@ -506,6 +513,7 @@ mod tests {
     async fn direct_model_uses_injected_model_and_alias_rules() {
         let model = Arc::new(ScriptedModel {
             replies: Mutex::new(VecDeque::from([Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -535,6 +543,7 @@ mod tests {
         let reply = direct
             .request(
                 DirectRequest {
+                    web_search: false,
                     effort: None,
                     model: Some("cheap".into()),
                     input: vec![Message::Instruction("summarize".into())],
@@ -560,6 +569,7 @@ mod tests {
         let err = direct
             .request(
                 DirectRequest {
+                    web_search: false,
                     effort: None,
                     model: Some("nope".into()),
                     input: Vec::new(),
@@ -589,6 +599,7 @@ mod tests {
         let err = direct
             .request(
                 DirectRequest {
+                    web_search: false,
                     effort: None,
                     model: None,
                     input: Vec::new(),
@@ -845,6 +856,7 @@ mod tests {
                     Some(rx) => {
                         let _ = rx.await;
                         Ok(Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -855,6 +867,7 @@ mod tests {
                         })
                     }
                     None => Ok(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
 
@@ -889,6 +902,7 @@ mod tests {
                 direct
                     .request(
                         DirectRequest {
+                            web_search: false,
                             effort: None,
                             model: None,
                             input: Vec::new(),

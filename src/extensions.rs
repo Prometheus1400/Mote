@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod host;
+pub mod process;
 pub mod reply_filter;
 pub mod settings;
 

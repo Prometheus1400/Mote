@@ -55,7 +55,8 @@ use serde_json::{Value as JsonValue, json};
 
 use super::clock::Clock;
 use super::composer::{
-    ShortcutResolution, ViewFocus, resolve_global_shortcut, resolve_local_shortcut,
+    ComposerPresentation, ShortcutResolution, ViewFocus, applicable_actions,
+    resolve_global_shortcut, resolve_local_shortcut,
 };
 use super::native;
 use super::render::{render_call, wrap_line};
@@ -64,8 +65,8 @@ use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
 use super::tool_presentation::{
-    PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
-    ToolStyleCache, render_timed_tool_group, tools_hook_registered,
+    GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
+    ToolState, ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
@@ -143,6 +144,70 @@ impl FocusOwner {
 // Frame input / output
 // ---------------------------------------------------------------------
 
+/// Where one view goes: after the ones before it in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewPlacement {
+    pub key: ViewKey,
+    /// Blank rows between it and the view drawn above it.
+    pub gap: usize,
+    /// Blank rows between it and the text when it is the first one drawn above
+    /// the composer. Those it starts with itself count.
+    pub top: usize,
+    /// It gets this as `height`, and what it draws beyond is cut off.
+    pub max_rows: Option<usize>,
+}
+
+impl ViewPlacement {
+    fn plain(key: ViewKey) -> ViewPlacement {
+        ViewPlacement {
+            key,
+            gap: 0,
+            top: 0,
+            max_rows: None,
+        }
+    }
+
+    /// Read what the `views` hook returned. `None` keeps the native order.
+    pub fn parse(value: &JsonValue) -> Result<Option<Vec<ViewPlacement>>, String> {
+        const MAX_GAP: u64 = 8;
+        let items = match value {
+            JsonValue::Null => return Ok(None),
+            JsonValue::Array(items) => items.as_slice(),
+            // An empty Lua table.
+            JsonValue::Object(fields) if fields.is_empty() => &[],
+            _ => return Err("it must return a list of views".into()),
+        };
+        let one = |item: &JsonValue| {
+            let name = |field: &str| {
+                let text = item.get(field).and_then(JsonValue::as_str);
+                text.ok_or_else(|| format!("a view needs a string '{field}'"))
+            };
+            let count = |field: &str| match item.get(field) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(value) => match value.as_u64() {
+                    Some(count) => Ok(Some(count)),
+                    None => Err(format!("'{field}' must be a whole number")),
+                },
+            };
+            let blank = |field: &str| match count(field)?.unwrap_or(0) {
+                rows if rows > MAX_GAP => Err(format!("'{field}' must be at most {MAX_GAP}")),
+                rows => Ok(rows as usize),
+            };
+            let max_rows = count("max_rows")?;
+            if max_rows == Some(0) {
+                return Err("'max_rows' must be at least 1; leave a view out to hide it".into());
+            }
+            Ok(ViewPlacement {
+                key: ViewKey::new(name("owner")?, name("id")?),
+                gap: blank("gap")?,
+                top: blank("top")?,
+                max_rows: max_rows.map(|rows| rows as usize),
+            })
+        };
+        items.iter().map(one).collect::<Result<_, _>>().map(Some)
+    }
+}
+
 /// One frame's host inputs. Any change to a view's width, row cap,
 /// theme, focus state or `data` invalidates only that view's cache.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,10 +219,19 @@ pub struct ViewFrameInput {
     /// Row cap per view; `None` = unbounded (inside the live area the
     /// loop may still drop older rows to fit the terminal height).
     pub max_height: Option<usize>,
+    /// The same for a view in place of the composer.
+    pub max_height_in_place: Option<usize>,
     pub theme: String,
+    /// Frontend clock, passed as `now_ms`. It never causes a redraw by itself.
+    pub now_ms: u64,
     /// Caller-supplied data per view, passed as the render table's
     /// `data` field. Missing views receive `{}`.
     pub data: BTreeMap<ViewKey, JsonValue>,
+    /// What the session shown in place of the open one does, passed as
+    /// `shown`.
+    pub shown: Option<JsonValue>,
+    /// The views to draw, in order. `None` draws all of them as registered.
+    pub placements: Option<Vec<ViewPlacement>>,
 }
 
 impl ViewFrameInput {
@@ -166,8 +240,12 @@ impl ViewFrameInput {
             width: width.max(1),
             gap: DEFAULT_GAP,
             max_height: None,
+            max_height_in_place: None,
             theme: String::new(),
+            now_ms: 0,
             data: BTreeMap::new(),
+            shown: None,
+            placements: None,
         }
     }
 
@@ -207,11 +285,78 @@ pub struct DisplayedView {
     pub selected_target: Option<String>,
     pub pointer_targets: Vec<PointerTarget>,
     pub focused: bool,
+    /// Its text field, for a view in place of the composer.
+    pub input: Option<ViewInput>,
+}
+
+/// The area between the composer and the footer.
+pub const BELOW_COMPOSER: &str = "below-composer";
+/// A view of this area is drawn in place of the composer while it has rows.
+/// The composer keeps the keys. One view can have the place at a time.
+pub const IN_PLACE: &str = "composer";
+
+/// Where a view is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Above,
+    InPlace,
+    Below,
+}
+
+impl Place {
+    pub fn of(area: &str) -> Place {
+        match area {
+            BELOW_COMPOSER => Place::Below,
+            IN_PLACE => Place::InPlace,
+            _ => Place::Above,
+        }
+    }
+}
+
+/// Where a view that is drawn in place of the composer has its text field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewInput {
+    /// After this many of its rows.
+    pub after: usize,
+    pub look: ComposerPresentation,
+}
+
+impl ViewInput {
+    /// Read `input` of what the view returned: `after` and any field of
+    /// `mote.register_ui_composer`. Without a frame unless it asks for one.
+    fn parse(tree: &JsonValue) -> Result<Option<ViewInput>, String> {
+        let Some(given) = tree.get("input").filter(|input| !input.is_null()) else {
+            return Ok(None);
+        };
+        let given = given.as_object().ok_or("'input' must be a table")?;
+        let after = match given.get("after") {
+            None => usize::MAX,
+            Some(after) => after
+                .as_u64()
+                .ok_or("'after' of 'input' must be a whole number")?
+                as usize,
+        };
+        let mut look = json!({
+            "prompt": "", "placeholder": "", "cursor": "▏", "cursor_blink": true, "border": false,
+        });
+        for (field, value) in given {
+            look[field] = value.clone();
+        }
+        let look = ComposerPresentation::from_json(&look)?;
+        Ok(Some(ViewInput { after, look }))
+    }
+}
+
+impl DisplayedView {
+    pub fn place(&self) -> Place {
+        Place::of(&self.area)
+    }
 }
 
 /// The result of one [`ViewManager::update`] frame: practical live
 /// rows for the real frontend plus bookkeeping. `rows` is tool-group
-/// live rows followed by each view's rows in layout order — splice
+/// live rows followed by the rows of each view above the composer in
+/// layout order — splice
 /// it into the live area above the composer. `committed_rows` is
 /// always empty here: views never commit scrollback (that is the
 /// tool group's job, via its close return values), so an unaffected
@@ -468,7 +613,7 @@ impl OpenGroup {
     /// a reply naming them again must not print them a second time.
     fn feed_record(&mut self, record: &Record, now: Option<Instant>, committed: &[String]) -> bool {
         match &record.entry {
-            Entry::User(_) => {
+            Entry::User(_) | Entry::Message(_) => {
                 let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
                 self.accepted_calls.clear();
                 self.outcomes.clear();
@@ -646,21 +791,16 @@ impl OpenGroup {
             .iter()
             .map(|entry| &entry.presentation)
             .collect();
-        if let Some(lines) =
-            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await
-        {
+        let drawn =
+            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await;
+        if let GroupRows::Drawn(lines) = drawn {
             return lines;
         }
-        if !tools_hook_registered(loaded) {
-            let presentations: Vec<ToolPresentation> = snapshot
-                .calls
-                .iter()
-                .map(|entry| {
-                    entry
-                        .presentation
-                        .with_display(loaded.tool_display(&entry.presentation.name))
-                })
-                .collect();
+        if matches!(drawn, GroupRows::Native) || !tools_hook_registered(loaded) {
+            let mut presentations = Vec::with_capacity(snapshot.calls.len());
+            for entry in &snapshot.calls {
+                presentations.push(present(loaded, &entry.presentation, expanded).await);
+            }
             return native::render_tool_group_with_gap(
                 &presentations,
                 &self.elapsed_ms,
@@ -807,7 +947,7 @@ impl ToolGroupTracker {
     pub fn feed_record(&mut self, record: &Record) -> bool {
         let now = self.clock.as_ref().map(|clock| clock.now());
         match &record.entry {
-            Entry::User(_) => {
+            Entry::User(_) | Entry::Message(_) => {
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
@@ -1601,6 +1741,7 @@ struct CacheKey {
     theme: String,
     focused: bool,
     data: JsonValue,
+    shown: Option<JsonValue>,
 }
 
 struct CacheEntry {
@@ -1625,6 +1766,9 @@ pub struct ViewManager {
     cache: BTreeMap<ViewKey, CacheEntry>,
     displayed: BTreeMap<ViewKey, DisplayedView>,
     focus: FocusOwner,
+    action_state: crate::contracts::ActionState,
+    /// The composer's text, which every action is told.
+    draft: String,
     tools: ToolGroupTracker,
 }
 
@@ -1794,6 +1938,17 @@ impl ViewManager {
         self.focus.target_id()
     }
 
+    /// The state that shortcut conditions are checked against.
+    pub fn set_action_state(&mut self, state: crate::contracts::ActionState) {
+        self.action_state = state;
+    }
+
+    pub fn set_draft(&mut self, draft: &str) {
+        if self.draft != draft {
+            self.draft = draft.to_string();
+        }
+    }
+
     pub fn set_focus_composer(&mut self) {
         self.focus = FocusOwner::Composer;
     }
@@ -1834,6 +1989,15 @@ impl ViewManager {
     }
 
     fn repair_focus_after_render(&mut self) {
+        // A view that draws nothing cannot be seen to have the keys.
+        if let FocusOwner::View(key) = &self.focus
+            && self
+                .displayed
+                .get(key)
+                .is_none_or(|view| view.rows.is_empty())
+        {
+            self.focus = FocusOwner::Composer;
+        }
         let FocusOwner::Component {
             view,
             parent_view,
@@ -1854,7 +2018,10 @@ impl ViewManager {
             return;
         }
         if !self.displayed.contains_key(&view) && !self.cache.contains_key(&view) {
-            // View never rendered / retired: sync already repaired.
+            // Retired: sync already repaired. Hidden: nothing to have the keys.
+            if self.registrations.contains_key(&view) {
+                self.focus = FocusOwner::Composer;
+            }
             return;
         }
         self.focus = match (&parent_view, &parent_target) {
@@ -1899,22 +2066,47 @@ impl ViewManager {
 
         let mut frame = ViewFrame::default();
         let mut new_displayed: BTreeMap<ViewKey, DisplayedView> = BTreeMap::new();
-        for key in self.order.clone() {
+        let native = || self.order.iter().cloned().map(ViewPlacement::plain);
+        let mut placements = match &input.placements {
+            Some(placements) => placements.clone(),
+            None => native().collect(),
+        };
+        let mut placed = BTreeSet::new();
+        placements.retain(|placement| {
+            self.registrations.contains_key(&placement.key) && placed.insert(placement.key.clone())
+        });
+        // The refresh requests of a hidden view are gone, so what it drew
+        // before would never change again. It starts over when it is back.
+        self.cache.retain(|key, _| placed.contains(key));
+        for ViewPlacement {
+            key,
+            gap,
+            top,
+            max_rows,
+        } in placements
+        {
             let registration = self.registrations.get(&key).unwrap().clone();
+            let max_height = match Place::of(&registration.area) {
+                Place::InPlace => (max_rows.into_iter())
+                    .chain(input.max_height_in_place)
+                    .min(),
+                _ => max_rows.or(input.max_height),
+            };
             let focused = self.focus.view_key() == Some(&key);
             let data = input.data.get(&key).cloned().unwrap_or_else(|| json!({}));
             let cache_key = CacheKey {
                 generation,
                 width: input.width.max(1),
-                max_height: input.max_height,
+                max_height,
                 theme: input.theme.clone(),
                 focused,
                 data: data.clone(),
+                shown: input.shown.clone(),
             };
             let cached = self.cache.get(&key);
             let reuse =
                 cached.is_some_and(|entry| entry.key == cache_key) && !forced.contains(&key);
-            let (rows, styled_rows, targets, selected, revision) = if reuse {
+            let (mut rows, mut styled_rows, targets, selected, revision) = if reuse {
                 let entry = self.cache.get(&key).unwrap();
                 frame.reused.push(key.clone());
                 (
@@ -1925,15 +2117,19 @@ impl ViewManager {
                     Some(entry.snapshot.revision),
                 )
             } else {
-                let arg = json!({
+                let mut arg = json!({
                     "width": input.width.max(1),
-                    "height": input.max_height.unwrap_or(0),
+                    "height": max_height.unwrap_or(0),
                     "theme": input.theme,
+                    "now_ms": input.now_ms,
                     "focused": focused,
                     "owner": key.owner,
                     "view": key.view_id,
                     "data": data,
                 });
+                if let Some(shown) = &input.shown {
+                    arg["shown"] = shown.clone();
+                }
                 match loaded
                     .refresh_view(&key.owner, &key.view_id, vec![arg], None)
                     .await
@@ -1942,7 +2138,7 @@ impl ViewManager {
                         frame.rendered.push(key.clone());
                         let interpreted = interpret(&snapshot.tree);
                         let (rows, styled_rows, targets, selected) =
-                            lay_out(&key, interpreted, input.width.max(1), input.max_height);
+                            lay_out(&key, interpreted, input.width.max(1), max_height);
                         self.cache.insert(
                             key.clone(),
                             CacheEntry {
@@ -1985,11 +2181,42 @@ impl ViewManager {
                     }
                 }
             };
+            let place = Place::of(&registration.area);
+            let first = frame
+                .views
+                .iter()
+                .all(|view| view.rows.is_empty() || view.place() != place);
+            let mut targets = targets;
+            let mut input_field = None;
+            if place == Place::InPlace && !first {
+                rows.clear();
+                styled_rows.clear();
+                targets.clear();
+            } else if place == Place::InPlace && !rows.is_empty() {
+                let tree = self.cache.get(&key).map(|entry| &entry.snapshot.tree);
+                match tree.map_or(Ok(None), ViewInput::parse) {
+                    Ok(found) => input_field = found,
+                    Err(problem) => frame.warnings.push(format!("view {key}: {problem}")),
+                }
+            }
+            let gap = if rows.is_empty() {
+                0
+            } else if first && place != Place::Above {
+                0
+            } else if first {
+                let blank = rows.iter().take_while(|row| row.is_empty()).count();
+                top.saturating_sub(blank)
+            } else {
+                gap
+            };
+            rows.splice(0..0, vec![String::new(); gap]);
+            styled_rows.splice(0..0, vec![StyledLine::default(); gap]);
             // Pointers carry their view; cached targets already do.
             let targets: Vec<PointerTarget> = targets
                 .into_iter()
                 .map(|mut target| {
                     target.view = key.clone();
+                    target.row += gap;
                     target
                 })
                 .collect();
@@ -2002,11 +2229,14 @@ impl ViewManager {
                 selected_target: selected,
                 pointer_targets: targets,
                 focused,
+                input: input_field,
             };
-            frame.rows.extend(displayed.rows.iter().cloned());
-            frame
-                .styled_rows
-                .extend(displayed.styled_rows.iter().cloned());
+            if displayed.place() == Place::Above {
+                frame.rows.extend(displayed.rows.iter().cloned());
+                frame
+                    .styled_rows
+                    .extend(displayed.styled_rows.iter().cloned());
+            }
             frame.views.push(displayed.clone());
             new_displayed.insert(key, displayed);
         }
@@ -2064,8 +2294,9 @@ impl ViewManager {
         &self,
         loaded: &Loaded,
         action: &ViewActionRegistration,
-        arg: JsonValue,
+        mut arg: JsonValue,
     ) -> ActionOutcome {
+        arg["draft"] = json!(self.draft);
         match loaded
             .invoke_action(&action.owner, &action.action_name, vec![arg], None)
             .await
@@ -2201,7 +2432,7 @@ impl ViewManager {
         let Some(focus_view) = self.focused_view() else {
             return ActionOutcome::Unhandled;
         };
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(loaded, &self.action_state);
         let focused = ViewFocus::new(focus_view.owner.clone(), focus_view.view_id.clone());
         match resolve_local_shortcut(&actions, key, &focused) {
             ShortcutResolution::Action(action) => {
@@ -2220,7 +2451,7 @@ impl ViewManager {
     /// caller's focused-direct-input stage has deferred. Delegates
     /// resolution to the composer.
     pub async fn invoke_global_for_key(&self, loaded: &Loaded, key: &str) -> ActionOutcome {
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(loaded, &self.action_state);
         match resolve_global_shortcut(&actions, key) {
             ShortcutResolution::Action(action) => {
                 let arg = match &action.view_id {
@@ -2841,8 +3072,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_cycles_exactly_once_through_the_global_action_path() {
-        let source = include_str!("../../plugins/effort/init.lua");
-        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
+        let source = include_str!("../../bundled/effort/init.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
             .await
             .unwrap();
         let fake = Arc::new(FakeEffort {
@@ -2865,7 +3096,7 @@ mod tests {
             .filter(|action| action.shortcut.as_deref() == Some("shift+tab"))
             .collect();
         assert_eq!(shift_tab.len(), 1, "one bundled Shift+Tab binding");
-        assert_eq!(shift_tab[0].owner, "mote.keys.effort");
+        assert_eq!(shift_tab[0].owner, "bundled.effort");
         assert_eq!(shift_tab[0].scope, ActionScope::Global);
 
         let manager = ViewManager::new();
@@ -2897,8 +3128,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_explains_a_fixed_route_and_changes_nothing() {
-        let source = include_str!("../../plugins/effort/init.lua");
-        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
+        let source = include_str!("../../bundled/effort/init.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
             .await
             .unwrap();
         struct Fixed;
@@ -3040,30 +3271,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bundled_status_widget_renders_spinner_and_queue_from_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let init = dir.path().join("init.lua");
-        std::fs::write(
-            &init,
-            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
-        )
-        .unwrap();
-        let specs = crate::extensions::assets::BundledSources::embedded_only()
-            .specs_for(&["mote.ui.presets"]);
-        let loaded = load(Some(&init), specs).await.unwrap();
-        let registrations = loaded.view_registrations();
-        assert_eq!(registrations.len(), 2, "{registrations:?}");
-        assert!(
-            registrations
-                .iter()
-                .all(|r| r.owner == "mote.ui.presets" && r.area == "above-composer")
-        );
-        assert!(registrations.iter().any(|r| r.view_id == "spinner"));
-        assert!(registrations.iter().any(|r| r.view_id == "queue"));
+    async fn views_with_activity_ids_render_from_data() {
+        const OWNER: &str = "test.activity";
+        let source = include_str!("../../tests/fixtures/activity_views.lua");
+        let loaded = load(None, vec![(OWNER.to_string(), source.to_string())])
+            .await
+            .unwrap();
 
         let mut manager = ViewManager::new();
-        let spinner = key("mote.ui.presets", "spinner");
-        let queue = key("mote.ui.presets", "queue");
+        let spinner = key(OWNER, "spinner");
+        let queue = key(OWNER, "queue");
         let inp = input(80)
             .with_data(
                 spinner.clone(),
@@ -3210,6 +3427,7 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3280,6 +3498,7 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3351,6 +3570,7 @@ mod tests {
         let assistant = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3451,6 +3671,7 @@ mod tests {
         assert!(bridge.feed_tool_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3521,6 +3742,7 @@ mod tests {
         Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),

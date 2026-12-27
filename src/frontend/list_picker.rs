@@ -2,8 +2,11 @@
 //! own state, so closing it leaves the composer draft as it was, and it draws
 //! with the markers and tokens a look chose for the model picker.
 
+use std::cell::Cell;
+
 use super::composer::clip_styled_line;
 use super::picker::{PickerPresentation, highlight_spans, picker_line, truncate_tail};
+use super::render::wrap_styled_text;
 use super::styled::{Attributes, Span, StyledLine, Token, display_width, sanitize_text};
 
 const CURSOR: &str = "▏";
@@ -19,8 +22,23 @@ pub struct ListRow {
     pub title: String,
     /// Muted text after the title.
     pub detail: String,
+    /// The whole of it, shown under the list while the row is selected and
+    /// searched like the title.
+    pub preview: String,
     /// Why the row cannot be chosen.
     pub disabled: Option<String>,
+}
+
+/// How the preview was last drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PreviewDrawn {
+    /// Rows the text has.
+    total: usize,
+    /// Rows there is room for.
+    room: usize,
+    /// Most rows drawn since the list opened. A shorter preview is filled up
+    /// to it, so that the list above stays where it is.
+    height: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +46,13 @@ pub struct ListPicker {
     title: String,
     hint: String,
     empty: String,
+    query_prefix: String,
+    no_match: String,
+    /// Most rows of preview, or 0 for none.
+    preview_rows: usize,
+    /// Rows of the preview that are scrolled away.
+    preview_offset: usize,
+    preview_drawn: Cell<PreviewDrawn>,
     rows: Vec<ListRow>,
     query: String,
     /// Indices into `rows` that match the query.
@@ -43,6 +68,11 @@ impl ListPicker {
             title: title.to_string(),
             hint: hint.to_string(),
             empty: empty.to_string(),
+            query_prefix: "filter> ".to_string(),
+            no_match: "nothing matches this filter".to_string(),
+            preview_rows: 0,
+            preview_offset: 0,
+            preview_drawn: Cell::default(),
             rows,
             query,
             visible: Vec::new(),
@@ -50,6 +80,32 @@ impl ListPicker {
         };
         picker.refilter();
         picker
+    }
+
+    pub fn with_preview(mut self, rows: usize) -> Self {
+        self.preview_rows = rows;
+        self
+    }
+
+    pub fn with_query_prefix(mut self, prefix: &str) -> Self {
+        self.query_prefix = prefix.to_string();
+        self
+    }
+
+    pub fn with_no_match(mut self, text: &str) -> Self {
+        self.no_match = text.to_string();
+        self
+    }
+
+    /// Show the part of the preview before or after this one.
+    pub fn scroll_preview(&mut self, forward: bool) {
+        let PreviewDrawn { total, room, .. } = self.preview_drawn.get();
+        let last = total.saturating_sub(room);
+        self.preview_offset = if forward {
+            (self.preview_offset + room).min(last)
+        } else {
+            self.preview_offset.min(last).saturating_sub(room)
+        };
     }
 
     pub fn query(&self) -> &str {
@@ -75,14 +131,17 @@ impl ListPicker {
     pub fn move_selection(&mut self, delta: isize) {
         let last = self.visible.len().saturating_sub(1);
         self.selected = self.selected.saturating_add_signed(delta).min(last);
+        self.preview_offset = 0;
     }
 
     pub fn select_first(&mut self) {
         self.selected = 0;
+        self.preview_offset = 0;
     }
 
     pub fn select_last(&mut self) {
         self.selected = self.visible.len().saturating_sub(1);
+        self.preview_offset = 0;
     }
 
     fn terms(&self) -> Vec<String> {
@@ -92,7 +151,7 @@ impl ListPicker {
             .collect()
     }
 
-    /// Keep rows whose title or detail holds every term. The highlighted row
+    /// Keep rows whose title, detail and preview hold every term. The highlighted row
     /// stays highlighted while it still matches.
     fn refilter(&mut self) {
         let kept = self.visible.get(self.selected).copied();
@@ -100,7 +159,7 @@ impl ListPicker {
         self.visible = (0..self.rows.len())
             .filter(|index| {
                 let row = &self.rows[*index];
-                let text = format!("{} {}", row.title, row.detail).to_lowercase();
+                let text = format!("{} {} {}", row.title, row.detail, row.preview).to_lowercase();
                 terms.iter().all(|term| text.contains(term))
             })
             .collect();
@@ -109,6 +168,9 @@ impl ListPicker {
             .iter()
             .position(|index| Some(*index) == kept)
             .unwrap_or(0);
+        if self.visible.get(self.selected).copied() != kept {
+            self.preview_offset = 0;
+        }
     }
 
     /// Title, filter, rows and hint, in at most `height` rows of `width`
@@ -124,7 +186,7 @@ impl ListPicker {
             let span = Span::new(sanitize_text(text), Token::new(token));
             clip_styled_line(&picker_line(vec![span]), width)
         };
-        let prefix = truncate_tail("filter> ", width.saturating_sub(1));
+        let prefix = truncate_tail(&sanitize_text(&self.query_prefix), width.saturating_sub(1));
         let room = width.saturating_sub(display_width(&prefix) + display_width(CURSOR));
         let query = picker_line(vec![
             Span::new(prefix, Token::new(look.tokens.query_prefix.clone())),
@@ -135,8 +197,9 @@ impl ListPicker {
             Span::new(CURSOR, Token::new(look.tokens.cursor.clone())),
         ]);
         let framed = height >= 4;
+        let preview = self.preview_lines(width, height, look);
         let budget = height
-            .saturating_sub(if framed { 3 } else { 1 })
+            .saturating_sub(if framed { 3 } else { 1 } + preview.len())
             .min(look.max_rows);
 
         let mut out = Vec::new();
@@ -148,15 +211,55 @@ impl ListPicker {
             let message = if self.rows.is_empty() {
                 &self.empty
             } else {
-                "nothing matches this filter"
+                &self.no_match
             };
             out.push(line(message, &look.tokens.empty));
         }
         out.extend(self.row_lines(width, budget, look));
+        out.extend(preview);
         if framed {
-            out.push(line(&self.hint, &look.tokens.hint));
+            let drawn = self.preview_drawn.get();
+            let more = if drawn.total > drawn.room && drawn.room > 0 {
+                " · Shift+Up/Down preview"
+            } else {
+                ""
+            };
+            out.push(line(&format!("{}{more}", self.hint), &look.tokens.hint));
         }
         out
+    }
+
+    /// A blank row and the start of the selected row's preview. A terminal
+    /// with few rows shows none.
+    fn preview_lines(
+        &self,
+        width: usize,
+        height: usize,
+        look: &PickerPresentation,
+    ) -> Vec<StyledLine> {
+        let room = match height {
+            0..12 => 0,
+            _ => self.preview_rows.min(height / 4),
+        };
+        let mut drawn = self.preview_drawn.get();
+        let text = self.selected_row().map_or("", |row| &row.preview);
+        let token = Token::new(look.tokens.connection.clone());
+        let lines = if room == 0 || text.trim().is_empty() {
+            Vec::new()
+        } else {
+            let text: Vec<String> = text.lines().map(sanitize_text).collect();
+            wrap_styled_text(&text.join("\n"), width, &token)
+        };
+        (drawn.total, drawn.room) = (lines.len(), room);
+        let offset = self.preview_offset.min(lines.len().saturating_sub(room));
+        let mut shown: Vec<StyledLine> = lines.into_iter().skip(offset).take(room).collect();
+        drawn.height = drawn.height.max(shown.len()).min(room);
+        self.preview_drawn.set(drawn);
+        shown.resize(drawn.height, StyledLine::default());
+        if !shown.is_empty() {
+            shown.insert(0, StyledLine::default());
+        }
+        shown
     }
 
     fn row_lines(&self, width: usize, budget: usize, look: &PickerPresentation) -> Vec<StyledLine> {
@@ -249,6 +352,7 @@ mod tests {
             id: title.to_string(),
             title: title.to_string(),
             detail: detail.to_string(),
+            preview: String::new(),
             disabled: None,
         }
     }

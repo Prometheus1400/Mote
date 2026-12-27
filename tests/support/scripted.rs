@@ -86,6 +86,7 @@ impl QueueModel {
     /// Queues a plain text reply with the given tool calls.
     pub fn reply(&self, text: &str, calls: Vec<Call>) {
         self.push(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

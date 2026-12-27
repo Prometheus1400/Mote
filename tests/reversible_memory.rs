@@ -84,6 +84,7 @@ impl ModelResolver for Resolver {
 }
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -131,7 +132,7 @@ impl Fixture {
     }
     fn init(&self, memory: bool, backend: &str) -> PathBuf {
         let plugin = if memory {
-            "{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},"
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}} } },"
         } else {
             ""
         };
@@ -147,7 +148,7 @@ impl Fixture {
         let path = self.work.join("memory-default-init.lua");
         std::fs::write(
             &path,
-            "return {{name='bundled.memory'}, {name='bundled.store',opts={backend='jsonl'}}}",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.memory' } }, { name = 'bundled.store', opts = { backend = 'jsonl' } } }",
         )
         .unwrap();
         path
@@ -197,8 +198,7 @@ fn durable_policy_failures(store: &std::path::Path, backend: &str) -> Vec<u64> {
         .into_iter()
         .filter_map(|encoded| serde_json::from_str::<Value>(&encoded).ok())
         .filter(|record| {
-            record["entry"]["owner"] == "bundled.memory"
-                && record["entry"]["entry_kind"] == "policy"
+            record["entry"]["owner"] == "mote.memory" && record["entry"]["entry_kind"] == "policy"
         })
         .filter_map(|record| record["entry"]["payload"]["state"]["failures"].as_u64())
         .collect()
@@ -480,7 +480,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         );
         if backend == "jsonl" {
             let text = std::fs::read_to_string(fx.store.join("s1.jsonl")).unwrap();
-            assert!(text.contains("bundled.memory") && text.contains("checkpoint"));
+            assert!(text.contains("mote.memory") && text.contains("checkpoint"));
             assert!(
                 text.contains(r#""entry_kind":"policy""#) && text.contains("fold_evidence"),
                 "policy and measured fold evidence persist for bounded replay"

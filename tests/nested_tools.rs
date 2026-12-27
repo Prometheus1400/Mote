@@ -75,6 +75,7 @@ impl QueueModel {
 
     fn reply(&self, text: &str, calls: Vec<mote::contracts::Call>) {
         self.queue.lock().unwrap().push_back(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -253,6 +254,7 @@ fn children_of(records: &[Value], id: &str) -> Value {
 fn entry_text(entry: &Entry) -> String {
     match entry {
         Entry::User(text) => text.clone(),
+        Entry::Message(message) => message.for_model(),
         Entry::Assistant(reply) => {
             let mut text = reply.text.clone();
             for call in &reply.calls {

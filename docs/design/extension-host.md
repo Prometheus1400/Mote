@@ -37,8 +37,14 @@ Setup should only register things. The session and other plugins may not be read
 ```lua
 return {
     { "./edit-stats.lua", opts = { tool = "write" } },              -- a file, relative to init.lua
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },      -- a plugin Mote ships
-    { name = "mote.keys.effort", enabled = false },                 -- switch one off
+    "~/code/my-plugin",                                             -- a folder with an init.lua
+    function() mote.register_command("hi", function() end) end,     -- written right here
+    { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
+        "mote.line", "mote.tools", "mote.activity",
+        { "mote.ui.presets", opts = { preset = "quiet" } },
+    } },
+    { dir = "~/Projects/Mote", plugins = { "mote.vim" } },          -- the same, from a local checkout
+    { name = "bundled.effort", enabled = false },                   -- switch off one of Mote's own
     { import = "work" },                                            -- more entries, from work.lua
 }
 ```
@@ -49,7 +55,24 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 | --- | --- |
 | Required: a session cannot open without one | Context manager, prompt builder, session store |
 | Default: on unless disabled | Themes, Shift+Tab for effort, `@` file mentions |
-| Opt-in: only when named | UI presets, memory |
+
+`opts` reaches `setup` as the Lua value you wrote, so it can hold functions. When several entries name the same plugin, their options merge: tables key by key, lists replaced whole. `opts = function(opts) ... end` gets the options so far, to change them or return new ones. So an imported look can set a plugin up, and your own entry after it can adjust it.
+
+**Your own code needs no plugin manager.** Files, folders and functions load straight from `init.lua`, with no manifest, lockfile or git. Start a relative path with `./`, since `owner/repo` means GitHub.
+
+**Repositories** are for plugins other people publish, or folders that hold several ([decision 0098](../decisions/0098-git-plugin-manager.md)). `owner/repo` is GitHub over HTTPS, `url` is any git URL (`https://`, `ssh://`, `git@`, `file://`), and `dir` is a folder on disk that Mote only reads. A git entry can be pinned with one of:
+
+| Pin | `mote plugins update` moves to |
+| --- | --- |
+| none | The newest commit on the default branch |
+| `branch = "next"` | The newest commit on that branch |
+| `tag = "v1.*"` | The newest release that matches; `"*"` takes any. Pre-releases such as `v2.0.0-rc1` are skipped |
+| `tag = "v1.2.0"` | That release only |
+| `commit = "2af7908"` | That commit only |
+
+A release is a git tag, so this works on any host. The repository's `mote-plugins.json` gives the plugin API version it was written for and, for each plugin, its `path`, `description` and `needs`. A repository with no manifest is one plugin at its root. What a plugin needs is set up first. A plugin is skipped, with a notice, when its repository is missing or a need is off or failed.
+
+`mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted.
 
 A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). A debug build reads it from the repository, so `/reload` picks up your edits.
 
@@ -59,6 +82,87 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 - **Roles** have one owner: a tool name, a command, the editor, the context manager, the store. One replacement beats Mote's version. With two, Mote [warns and keeps its own](../decisions/0042-select-replacements.md) until you choose: `mote.extensions.use("tool.edit", "rust-editor")`.
 - **UI hooks** resolve per surface: `init.lua`, then user plugins, then Mote's. Within a level, the last one wins.
 - **Shortcuts** that tie [do nothing](../decisions/0023-shortcut-precedence.md), and Mote warns.
+
+## Session events
+
+`mote.on(name, listener)` hears what the session does:
+
+| Event | When | Carries |
+| --- | --- | --- |
+| `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
+| `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
+| `tool_result_accepted` | A tool's result is in history | The call and its outcome |
+| `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
+| `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
+| `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
+
+The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
+
+## Processes and messages to the agent
+
+These let a plugin work beside the conversation. [`mote.processes`](../../plugins/processes/README.md) is built on them, and any other plugin can be too.
+
+```lua
+local server = mote.process.spawn({
+    command = "npm run dev",             -- or { "npm", "run", "dev" }, without a shell
+    cwd = "web",                         -- from the session's folder
+    on_lines = function(lines) end,      -- { { stream = "stdout", text = "..." }, ... }
+    on_exit = function(exit)             -- { code = 1, stopped = false }
+        mote.agent.send("The dev server ended with code " .. tostring(exit.code))
+    end,
+})
+server:stop()
+```
+
+- **Output** arrives as whole lines, in order, in batches. A slow callback loses the oldest lines and is told how many. `output()` returns the newest text, about 1 MiB of it.
+- **Stopping** sends SIGTERM, waits 3 seconds, then kills the process and everything it started. A program that detached completely cannot be found.
+- **Lifetime:** a process belongs to the loaded plugins. Reload, a session change and exit stop it, and wait until it has ended, so a reloaded plugin can use the same port. Its callbacks are not called after that. `spawn` is refused during `setup`.
+- **Waiting:** `wait()` lets a tool wait. Stopping the turn ends the wait and not the process.
+
+`mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
+
+A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+
+## The queue
+
+`mote.queue` changes the messages that wait in [the session on screen](frontend.md#another-session-on-screen). [`mote.queue` the plugin](../../plugins/queue/README.md) is built on it.
+
+| Call | Result |
+| --- | --- |
+| `list()` | `{ id, kind, text, held }` for each: steering first, then follow-ups |
+| `take(ids)` | Removes them and returns their texts |
+| `steer(ids)` | The running turn gets them at its next step |
+| `send(ids)` | Stops the running turn and starts one with them, joined by blank lines. The rest of the queue follows |
+| `move(id, place)` | Changes the order of the follow-ups |
+
+Leave out `ids` for all of them. Messages are named by `id`, because the queue can move between a look at it and a key press. A change that names one that is gone does nothing and raises an error.
+
+A view with the id `queue` gets the rows as `ctx.data.pending_input`, and replaces Mote's own queue rows.
+
+## Sessions of a plugin
+
+`mote.session.start` runs [another session](session-runtime-and-agent-loop.md#driving-a-session-from-another-program) in a Mote process of its own, because [one process runs one session](../decisions/0072-session-extension-lifetime.md). It loads the same `init.lua`, MCP servers and hidden tools.
+
+```lua
+local session = mote.session.start({
+    model = "gpt-6-luna",                -- all optional; default: what the open session uses
+    on_event = function(event) end,      -- { type = "call", call = { name = "read", ... } }
+})
+session:prompt("Which files parse the config?")
+local answer = session:wait()            -- { state = "completed", text = "...", turn = 1 }
+session:stop()
+```
+
+- **Steering:** `prompt`, `follow_up`, `steer` and `interrupt` do what the user's keys do. `read(first, last)` returns records, as `mote.history.read` does.
+- **Model:** the connection, account, model and effort of the open session, unless `spec` names a model. The account never reaches Lua. A continued session (`session = id`) gets them again too: they are not saved with it.
+- **Ending:** `finish()` lets it complete what it was asked, and `stop()` interrupts it. Both leave it saved. It has 10 seconds to stop, so that it can stop sessions of its own.
+- **Trouble:** a child that crashes or cannot start ends the wait with `state = "failed"` and what it printed last. One that writes anything but the protocol, such as another version of Mote, is stopped.
+- **Lifetime:** as for processes. Reload, a session change and exit stop it.
+- **On screen:** `session:show({ title = "helper" })` puts its conversation in place of the open one, and `mote.session.show_main()` goes back. See [another session on screen](frontend.md#another-session-on-screen).
+
+`mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
+
+`mote.session` needs a Mote that was started as a program. [`mote.subagents`](../../plugins/subagents/README.md) is built on it. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
 
 ## Working together
 
@@ -74,15 +178,16 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.
 
+A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
+
 `/reload` works [only between turns](../decisions/0015-idle-only-reload.md). It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.
 
 If `setup` throws, Mote names the plugin, drops everything it registered and loads the rest.
 
 ## Modules
 
-`require` works as in standard Lua, and also finds embedded modules and paths relative to the calling file. Two things to know:
+`require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/looks/codex.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.
 
-- Modules are cached by the exact string passed to `require`. Two plugins that both ask for `./helper.lua` share one copy, so give helpers distinct names.
-- A module does not see your plugin's `mote`. Pass it in.
+A module does not see your plugin's `mote`. Pass it in. As in standard Lua, a module gets its name and its file (`local name, file = ...`), so it can find other files next to it with `mote.fs.list` and `mote.fs.read_text`.
 
 Native modules must be built for Lua 5.4. They run inside Mote's process with your permissions. There is no sandbox.

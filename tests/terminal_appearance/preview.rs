@@ -68,6 +68,7 @@ fn assistant(pos: Pos, text: &str, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: text.to_string(),
@@ -311,7 +312,7 @@ fn all_scenarios() -> Vec<Scenario> {
         events: Vec::new(),
         inputs: vec![ctrl_o()],
         kind: FrameKind::Expanded,
-        expected: &["parent finished", "• read k1", "× grep k2"],
+        expected: &["parent finished", "• read", "• grep · failed"],
         absent: &[],
         expected_tokens: &[tokens::TOOL_NAME],
     });
@@ -611,31 +612,19 @@ impl SessionPort for PreviewScriptPort {
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
     }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
-    }
 }
 
 async fn load_appearance_host() -> Arc<Loaded> {
     let specs: Vec<(String, String)> = BundledSources::embedded_only()
         .specs()
         .into_iter()
-        .filter(|(owner, _)| {
-            owner == "mote.ui.presets"
-                || owner.starts_with("mote.ui.presets/")
-                || owner.starts_with("bundled.theme.")
-        })
+        .filter(|(owner, _)| owner.starts_with("bundled.theme."))
         .collect();
     let dir = tempfile::tempdir().unwrap();
     let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
-        "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }, { name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/activity_views.lua' } }",
     )
     .unwrap();
     host::load_with_home(Some(&init), specs, None)

@@ -2,11 +2,13 @@
 
 **Proposed · 2026-12-26** · [Interrupt and queue](interrupt-and-queue.md) and [composer editing keys](composer-editing-keys.md#status) are partly built · [Evidence and ranking](../research/ux-gaps.md) · [Frontend design](../design/frontend.md)
 
+The [plugin manager and first-party plugins](plugins.md) have a plan of their own, with its own stages.
+
 These plans close the serious gaps that remain. A small foundation, F1, comes first because several plans need it. Work then runs in four waves, limited mainly by who owns `src/frontend/core.rs`.
 
 ## Next round
 
-[Large pastes](large-pastes.md) are what is left of this round. Built: errors and retry ([retrying](../design/session-runtime-and-agent-loop.md#retrying)), [context use](../design/frontend.md#context-use), [file mentions](../design/frontend.md#file-mentions) and [images](../design/tool-system.md#images). The plan does not need F1, prompt history or the rest of the editing keys.
+[Large pastes](large-pastes.md) are what is left of this round. Built: errors and retry ([retrying](../design/session-runtime-and-agent-loop.md#retrying)), [context use](../design/frontend.md#context-use), [file mentions](../design/frontend.md#file-mentions) and [images](../design/tool-system.md#images). The plan does not need F1 or the rest of the editing keys.
 
 ## Order
 
@@ -17,7 +19,6 @@ All open plans. The [next round](#next-round) decides what is built first.
 | 0 | [F1 · Action conditions and results](#f1-action-conditions-and-results) | — | `contracts.rs`, `extensions/host.rs`, `frontend/ui.rs`, `frontend/composer.rs` |
 | 1 | [Interrupt and queue](interrupt-and-queue.md) (partly done) | F1 | `session.rs`, `contracts.rs`, `frontend/core.rs` |
 | 1 | [Composer editing keys](composer-editing-keys.md) (partly done) | — | `frontend/composer.rs` |
-| 2 | [Prompt history](prompt-history.md) | F1, editing keys | new `frontend/history.rs`, `frontend/composer.rs` |
 | 4 | [Large pastes](large-pastes.md) (built on `feat/attachments`, not merged) | — | new `frontend/composer_elements.rs`, `frontend/composer.rs` |
 
 When a plan ships, move what lasts into the [design docs](../README.md) and delete the plan.
@@ -29,14 +30,15 @@ Several plans change the same files. Have one person or agent change a file at a
 | File | Plans that change it | How to sequence |
 | --- | --- | --- |
 | `src/frontend/core.rs` | All except editing keys | Put feature logic in new modules and keep the change here small. |
-| `src/frontend/loop.rs` | Prompt history | Same owner as `core.rs` |
-| `src/frontend/composer.rs` | F1, editing keys, prompt history, large pastes | In that order |
+| `src/frontend/composer.rs` | F1, editing keys, large pastes | In that order |
 | `src/contracts.rs` | F1, interrupt and queue | Settle each plan's types first |
-| `types/mote.lua`, `src/extensions/host.rs` | F1, prompt history | Append new API sections; avoid reordering |
+| `types/mote.lua`, `src/extensions/host.rs` | F1 | Append new API sections; avoid reordering |
 
 ## F1: Action conditions and results
 
-**Problem.** A global Lua action can bind a key, but it runs in every state and its result is ignored (`src/frontend/ui.rs` `after_action`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
+**Problem.** A global Lua action can bind a key, but it runs in every state and its result can only move the focus (`src/frontend/ui.rs` `after_action`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
+
+**Done:** `when` conditions, and `focus` in the result ([frontend](../design/frontend.md#who-gets-a-key-press)). The rest below is open.
 
 **Change.** Actions gain conditions, a fuller context and a result table. A plain string result is posted as a notice.
 

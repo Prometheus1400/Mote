@@ -43,10 +43,10 @@ pub fn countdown_seconds(left: Duration) -> u64 {
     ((left.as_millis() + 500) / 1000).max(1) as u64
 }
 
-/// `openai overloaded · retrying in 8s · attempt 2 of 5`
-pub fn retry_line(wait: &RetryWait, seconds: u64) -> String {
+/// Why a request is sent again: `openai overloaded`.
+pub fn retry_reason(wait: &RetryWait) -> String {
     let name = provider(&wait.error);
-    let reason = match cause(&wait.error) {
+    match cause(&wait.error) {
         Cause::RateLimited => format!("{name} rate limited"),
         Cause::Overloaded => format!("{name} overloaded"),
         Cause::ServerError => format!("{name} server error"),
@@ -54,7 +54,12 @@ pub fn retry_line(wait: &RetryWait, seconds: u64) -> String {
         Cause::Dropped => format!("lost the connection to {name}"),
         Cause::Silent => format!("{name} stopped responding"),
         Cause::Other => format!("{name} request failed"),
-    };
+    }
+}
+
+/// `openai overloaded · retrying in 8s · attempt 2 of 5`
+pub fn retry_line(wait: &RetryWait, seconds: u64) -> String {
+    let reason = retry_reason(wait);
     format!(
         "{reason} · retrying in {seconds}s · attempt {} of {}",
         wait.attempt, wait.max_attempts

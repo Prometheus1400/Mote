@@ -1,6 +1,6 @@
 # Session and agent loop
 
-Code: [`src/session.rs`](../../src/session.rs), [`src/agent_loop.rs`](../../src/agent_loop.rs), [`src/prepare.rs`](../../src/prepare.rs), types in [`src/contracts.rs`](../../src/contracts.rs)
+Code: [`src/session.rs`](../../src/session.rs), [`src/agent_loop.rs`](../../src/agent_loop.rs), [`src/prepare.rs`](../../src/prepare.rs), [`src/remote.rs`](../../src/remote.rs), types in [`src/contracts.rs`](../../src/contracts.rs)
 
 The session owns the conversation. The loop runs one step at a time for it. Only the session accepts history and [ends a turn](../decisions/0007-session-turn-ownership.md).
 
@@ -17,6 +17,42 @@ The session owns the conversation. The loop runs one step at a time for it. Only
 | Cancel | During a turn | Stop the turn. Ignored once the final save has started |
 
 A client attaches by getting [the current state and a subscription together](../decisions/0046-frontend-snapshot-and-subscription.md), so nothing is missed or seen twice. A client that falls behind attaches again.
+
+## Driving a session from another program
+
+`mote --headless --json` gives a script, an editor or another Mote the same operations as the terminal ([`src/remote.rs`](../../src/remote.rs)). Requests come in on stdin and everything else goes out on stdout, one JSON object per line.
+
+```jsonl
+{"id": 1, "do": "attach"}
+{"id": 2, "do": "prompt", "text": "Fix the typo in README.md"}
+```
+
+```jsonl
+{"ready": {"session": "s-812-1766700000", "directory": "/work", "connection": "chatgpt", "model": "...", "context_window": 272000}}
+{"id": 1, "result": {"turn": null, "phase": "idle", "through": 0, ...}}
+{"event": {"type": "accepted", "turn": 1, "record": {"pos": 1, "entry": {"kind": "user", "text": "Fix the typo in README.md"}}}}
+{"id": 2, "result": {"state": "started", "turn": 1}}
+{"event": {"type": "completed", "turn": 1, "through": 6}}
+```
+
+| `do` | Fields | Answer |
+| --- | --- | --- |
+| `attach` | `stream` (none) | The current state. Live events follow from exactly that point |
+| `detach` | `stream` | `{}` |
+| `page` | `through`, `cursor` (1), `limit` (64, the most) | `records`, and `next` if there are more |
+| `prompt`, `follow_up` | `text` | `state`: `started`, `queued` or `queued_for_later`, with the `turn` |
+| `steer` | `turn`, `text` | The same |
+| `interrupt` | `turn` | `state`: `stopping` |
+| `resume_follow_ups` | | `{}` |
+| `queue` | | The waiting messages: `id`, `kind` (`steering` or `follow_up`), `text`, `held` |
+| `change_queue` | `change` | The texts that a `take` removed, else `[]`. Refused as a whole if a message is no longer there. `change` is one of `{"kind": "take", "ids": [1]}`, `steer` and `send` with the same field, and `{"kind": "move", "id": 1, "to": 0}` |
+
+- **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
+- **Events** are the ones the terminal draws. `preview` holds the whole reply so far, and a slow reader gets only the newest. After `overflow`, attach again. Records have the [Lua shape](../../types/mote.lua), without data that only the provider can read.
+- **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
+- **Printing.** Startup messages and anything a plugin prints go to stderr.
+- **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
+- **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1.
 
 ## A step
 

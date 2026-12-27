@@ -22,8 +22,8 @@ use mote::{
     commands::FrontendInvokeOutcome,
     contracts::{
         Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
-        ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
-        Usage,
+        ModelAddress, ModelError, ModelResolver, Pending, QueueChange, Reply, Request, ResultOf,
+        Stop, TurnId, Usage,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -38,6 +38,8 @@ mod context;
 mod images;
 #[path = "terminal_controls/picker.rs"]
 mod picker;
+#[path = "terminal_controls/recall.rs"]
+mod recall;
 #[path = "terminal_controls/rewind.rs"]
 mod rewind;
 #[path = "terminal_controls/sessions.rs"]
@@ -78,6 +80,7 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -113,6 +116,7 @@ impl QueueModel {
     fn reply_gated(&self, text: &str, gate: tokio::sync::watch::Receiver<bool>) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -780,10 +784,12 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
 
     // Removing the second paused follow-up returns its text.
     assert_eq!(
-        within(hl.remove_followup(1, "queued B".to_string()))
-            .await
-            .unwrap(),
-        "queued B"
+        within(hl.change_queue(QueueChange::Take {
+            ids: vec![hl.queue()[1].id]
+        }))
+        .await
+        .unwrap(),
+        ["queued B"]
     );
 
     within(hl.resume_followups()).await.unwrap();

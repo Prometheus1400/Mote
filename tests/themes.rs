@@ -61,8 +61,7 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
 }
 
 async fn load_default_ui() -> Arc<Loaded> {
-    let mut specs = bundled_specs(None);
-    specs.extend(BundledSources::embedded_only().specs_for(&["mote.ui.presets"]));
+    let specs = bundled_specs(None);
     Arc::new(
         presets::load(specs, Some("quiet"))
             .await
@@ -840,17 +839,9 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
 }
 
 #[tokio::test]
-async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_colors() {
-    let loaded = load_default_ui().await;
-    let component = loaded
-        .ui_component("markdown")
-        .expect("bundled markdown hook");
-    assert_eq!(component.owner(), Some("mote.ui.presets"));
-    let value = loaded
-        .invoke_ui_component(&component, vec![json!({})], None)
-        .await
-        .expect("bundled markdown hook returns style choices");
-    let style = parse_style_choices(&value).expect("bundled markdown style parses");
+async fn the_default_markdown_style_resolves_distinct_inline_and_fenced_markdown_colors() {
+    let value = json!({});
+    let style = parse_style_choices(&value).expect("default markdown style parses");
     assert_eq!(
         style.inline_code.token,
         Token::new(tokens::MARKDOWN_INLINE_CODE)
@@ -887,7 +878,7 @@ async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_col
         "rendered fenced code keeps semantic token: {rendered:?}"
     );
 
-    let definitions = loaded.theme_definitions();
+    let definitions = load_default_ui().await.theme_definitions();
     for (name, expected_block, expected_inline) in bundled_markdown_colors() {
         let session = ThemeSession::load(
             definitions.clone(),
@@ -1509,6 +1500,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         through: 0,
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
+            id: 1,
             kind: mote::contracts::PendingKind::FollowUp,
             text: "queued".to_string(),
             held: false,
@@ -1709,14 +1701,6 @@ impl SessionPort for ScriptPort {
 
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
-    }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
     }
 }
 
