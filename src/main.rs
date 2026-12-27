@@ -430,7 +430,7 @@ fn scripted_reply(input: &[Message]) -> Reply {
     for message in input {
         match message {
             Message::Instruction(text) if text.contains("Summarize") => summarize = true,
-            Message::Conversation(Entry::User(text)) => last_user = Some(text.clone()),
+            Message::Conversation(Entry::User(input)) => last_user = Some(input.text.clone()),
             _ => {}
         }
     }

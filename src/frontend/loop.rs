@@ -998,6 +998,10 @@ where
                             (token, reply)
                         }) as PageReply);
                     }
+                    Effect::ReadClipboardImage => {
+                        let image = crate::attachments::clipboard_image().await;
+                        pending_effects.extend(core.on_clipboard_image(image));
+                    }
                     Effect::Prompt(text) => {
                         let reply = port.prompt(text).await;
                         pending_effects.extend(core.on_control_reply(reply));
@@ -1787,6 +1791,11 @@ where
                             }
                         };
                         pending_effects.extend(effects);
+                        // A paste the bridge routed may have named an image
+                        // that could not be attached.
+                        if core.report_refused_images() {
+                            pending_effects.push(core.render_live());
+                        }
                     }
                     None => input_done = true,
                 }

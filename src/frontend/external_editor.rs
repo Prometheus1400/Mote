@@ -89,7 +89,7 @@ fn describe(status: ExitStatus) -> String {
 /// Split a command line into words with POSIX shell quoting: single quotes,
 /// double quotes and backslashes. Nothing is expanded. `None` means a quote
 /// or escape is left open.
-fn split_command(command: &str) -> Option<Vec<String>> {
+pub(crate) fn split_command(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = command.chars();

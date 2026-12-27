@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, Weak};
 use serde_json::json;
 
 use crate::agent_loop::{CompletionCheck, LoopHooks};
+use crate::attachments::{AttachmentModel, Attachments};
 use crate::commands::{
     BuiltinHandlers, CommandConflict, CommandDefinition, CommandRegistry, FrontendInvokeOutcome,
     LifecycleFn,
@@ -41,7 +42,7 @@ use crate::contracts::{
     ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
     DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
     Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview,
-    Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools,
+    Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools, UserInput,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -77,7 +78,7 @@ pub async fn run_once(text: String, services: Services, observe: Observe) -> Res
 }
 
 async fn run_turn(session: &Session, text: String, services: &Services) -> ResultOf<()> {
-    let (_, through, turn) = session.submit(text).await?;
+    let (_, through, turn) = session.submit(text.into()).await?;
     let running = crate::agent_loop::run(
         turn,
         through,
@@ -204,6 +205,11 @@ pub trait ProviderActions: Send + Sync {
     fn default_model(&self) -> ResultOf<Option<ModelKey>>;
     fn preferred(&self) -> ResultOf<Vec<ModelKey>>;
     fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
+    /// Whether images can be sent to `key`'s model. Yes unless the host knows
+    /// otherwise, leaving a refusal to the provider.
+    fn accepts_images(&self, _key: &ModelKey) -> bool {
+        true
+    }
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
     /// Choice persisted for a session, restored on resume. Default
@@ -927,6 +933,7 @@ impl HeadlessCore {
         let registry =
             Arc::new(loaded.command_registry(self.builtin_handlers(), self.command_services()));
         let registry_diagnostics: Vec<String> = registry.diagnostics().to_vec();
+        let model = self.with_images(Arc::clone(&self.cfg.model), key.as_ref());
         let mut state = self.state.lock().unwrap();
         state.diagnostics = diagnostics;
         state.diagnostics.extend(
@@ -941,7 +948,7 @@ impl HeadlessCore {
         state.tools = Some(tools);
         state.route = Some(ActiveRoute {
             address,
-            model: Arc::clone(&self.cfg.model),
+            model,
             resolver: Arc::clone(&self.cfg.resolver),
             alias,
             limits: self.cfg.limits.clone(),
@@ -1575,13 +1582,14 @@ impl HeadlessCore {
     }
 
     fn install_route(&self, prepared: PreparedRoute, key: ModelKey) {
+        let model = self.with_images(prepared.model, Some(&key));
         let mut state = self.state.lock().unwrap();
         state.route = Some(ActiveRoute {
             address: ModelAddress {
                 model: key.model.clone(),
                 connection: key.connection.clone(),
             },
-            model: prepared.model,
+            model,
             resolver: prepared.resolver,
             alias: Some(key.model.clone()),
             limits: prepared.limits,
@@ -1718,7 +1726,7 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             session
         };
-        let (turn_id, through, handle) = session.submit(text).await?;
+        let (turn_id, through, handle) = session.submit(text.into()).await?;
         let pending = PendingTurn {
             turn: turn_id,
             through,
@@ -2023,7 +2031,44 @@ impl HeadlessCore {
     /// Port `prompt`: submit to the session (the acknowledgement is
     /// the accepted user entry) and spawn the driver. A busy
     /// session reports `Fault::Busy` without queueing anything.
-    async fn submit_and_drive(&self, text: String) -> ResultOf<ControlReply> {
+    /// Keep the images of `input` before the message that refers to them is
+    /// accepted, and refuse them for a model that cannot read them.
+    fn admit_images(&self, input: &UserInput) -> ResultOf<()> {
+        if input.images.is_empty() {
+            return Ok(());
+        }
+        let route = self.current_route()?;
+        if let Some(key) = &route.key
+            && !self.accepts_images(Some(key))
+        {
+            return Err(Fault::Invalid(format!(
+                "{} does not accept images; remove them or choose another model in /models",
+                key.model
+            )));
+        }
+        Attachments::new(&self.cfg.store_root)
+            .save(input)
+            .map_err(Fault::Save)
+    }
+
+    fn accepts_images(&self, key: Option<&ModelKey>) -> bool {
+        let actions = self.provider_actions.lock().unwrap().clone();
+        match (actions, key) {
+            (Some(actions), Some(key)) => actions.accepts_images(key),
+            _ => true,
+        }
+    }
+
+    /// `model`, with each request's images loaded just before it is sent.
+    fn with_images(&self, model: Arc<dyn Model>, key: Option<&ModelKey>) -> Arc<dyn Model> {
+        Arc::new(AttachmentModel {
+            inner: model,
+            attachments: Attachments::new(&self.cfg.store_root),
+            accepts_images: self.accepts_images(key),
+        })
+    }
+
+    async fn submit_and_drive(&self, input: UserInput) -> ResultOf<ControlReply> {
         let op = match self.try_op() {
             Ok(guard) => guard,
             Err(Fault::Busy) => {
@@ -2040,7 +2085,8 @@ impl HeadlessCore {
             Err(fault) => return Err(fault),
         };
         let session = self.open_session_arc()?;
-        let (turn_id, through, handle) = session.submit(text).await?;
+        self.admit_images(&input)?;
+        let (turn_id, through, handle) = session.submit(input).await?;
         let pending = PendingTurn {
             turn: turn_id,
             through,
@@ -2060,9 +2106,10 @@ impl HeadlessCore {
     /// Port `followup`: queue in the session; when the session is
     /// idle nothing else would drive the queued turn, so kick the
     /// driver for the first accepted follow-up.
-    async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
+    async fn port_follow_up(&self, input: UserInput) -> ResultOf<ControlReply> {
         let session = self.open_session_arc()?;
-        let reply = session.follow_up(text).await?;
+        self.admit_images(&input)?;
+        let reply = session.follow_up(input).await?;
         if !session.is_busy()
             && let Ok(Some(pending)) = session.take_next_turn().await
         {
@@ -3031,7 +3078,7 @@ async fn read_labels(
         .records
         .into_iter()
         .find_map(|record| match record.entry {
-            Entry::User(text) => Some(text),
+            Entry::User(input) => Some(input.text),
             _ => None,
         });
     Ok(())
@@ -3178,26 +3225,27 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, input: UserInput) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
-        Box::pin(async move { core.submit_and_drive(text).await })
+        Box::pin(async move { core.submit_and_drive(input).await })
     }
 
     fn steer(
         &self,
         turn: crate::contracts::TurnId,
-        text: String,
+        input: UserInput,
     ) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move {
             let session = core.open_session_arc()?;
-            session.steer(turn, text).await
+            core.admit_images(&input)?;
+            session.steer(turn, input).await
         })
     }
 
-    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, input: UserInput) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
-        Box::pin(async move { core.port_follow_up(text).await })
+        Box::pin(async move { core.port_follow_up(input).await })
     }
 
     fn interrupt(&self, turn: crate::contracts::TurnId) -> Pending<'_, ResultOf<ControlReply>> {

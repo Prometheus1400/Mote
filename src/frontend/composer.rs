@@ -47,7 +47,7 @@ use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
-use crate::contracts::{ActionScope, JsonValue, ViewActionRegistration};
+use crate::contracts::{ActionScope, Image, JsonValue, UserInput, ViewActionRegistration};
 use crate::extensions::host::Loaded;
 use crate::runtime::HostServices;
 
@@ -341,22 +341,38 @@ impl Composer {
     pub fn new() -> Composer {
         Composer::default()
     }
-    /// The draft as edited, where a large paste is one character.
+    /// The draft as edited, where a large paste or an image is one character.
     pub fn draft(&self) -> &str {
         &self.draft
     }
-    /// The draft with the full text of every large paste.
+    /// The draft with the full text of every large paste, and `[Image #n]`
+    /// where each image stands.
     pub fn expanded_draft(&self) -> String {
+        self.input().text
+    }
+    /// What sending the draft as it is would send.
+    pub fn input(&self) -> UserInput {
         self.elements.expand(&self.draft)
     }
-    /// How the large pastes in the draft are written on screen.
+    /// How the elements of the draft are written on screen.
     pub(super) fn labels(&self) -> Labels {
         self.elements.labels(&self.draft)
     }
-    /// `text` that was sent from this composer and came back, with each large
-    /// paste that is still in it unchanged collapsed again.
-    pub(super) fn collapse(&mut self, text: &str) -> String {
-        self.elements.collapse(text, |_| true)
+    /// `input` that was sent from this composer and came back, as a draft:
+    /// each large paste still in it unchanged is collapsed again, and its
+    /// images are attached where the text refers to them.
+    pub(super) fn draft_of(&mut self, input: &UserInput) -> String {
+        self.elements.restore(input)
+    }
+    /// Attach an image at the cursor.
+    pub fn attach_image(&mut self, image: Image) -> Result<(), String> {
+        let element = self.elements.attach(&self.draft, image)?;
+        self.apply_default_key(&KeyStroke::named("paste", Some(element.to_string())));
+        Ok(())
+    }
+    /// Why pasted images were not attached, once each.
+    pub fn take_refused_images(&mut self) -> Vec<String> {
+        self.elements.take_refused()
     }
     pub fn cursor(&self) -> usize {
         self.cursor
@@ -448,12 +464,9 @@ impl Composer {
         self.new_draft_epoch();
         self.menu.close();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        // Only the pastes the draft holds now, as an external editor was
-        // given their full text.
-        let draft = &self.draft;
-        let text = self
-            .elements
-            .collapse(&text, |element| draft.contains(element));
+        // Only what the draft holds now, as an external editor was given its
+        // expanded form.
+        let text = self.elements.collapse_edited(&self.draft, &text);
         if text == self.draft {
             self.set_cursor(self.char_len());
             return false;
@@ -461,12 +474,17 @@ impl Composer {
         self.replace_range(0, self.char_len(), &text)
     }
 
-    /// Clear the draft and return its expanded text. Spaces at its end are
+    /// Clear the draft and return what it sends. Spaces at its end are
     /// dropped, but never from a large paste.
-    pub fn take_draft(&mut self) -> String {
-        let text = self.elements.expand(self.draft.trim_end());
+    pub fn take_input(&mut self) -> UserInput {
+        let input = self.elements.expand(self.draft.trim_end());
         self.load_draft("", 0);
-        text
+        input
+    }
+
+    /// [`Composer::take_input`] for text that carries no images.
+    pub fn take_draft(&mut self) -> String {
+        self.take_input().text
     }
 
     pub fn begin_undo_group(&mut self) {
@@ -683,7 +701,7 @@ impl Composer {
 
     /// Paste `text` as one undo step. A large paste becomes one character.
     pub fn paste(&mut self, text: &str) {
-        let text = self.elements.paste(text);
+        let text = self.elements.paste(&self.draft, text);
         self.apply_default_key(&KeyStroke::named("paste", Some(text)));
     }
 
@@ -1069,7 +1087,9 @@ impl Composer {
         // An editor gets the character that stands for a large paste, so it
         // inserts, keeps and moves it like any other.
         let text = match (key.as_str(), &stroke.text) {
-            ("paste", Some(text)) if ctx.focused_view.is_none() => Some(self.elements.paste(text)),
+            ("paste", Some(text)) if ctx.focused_view.is_none() => {
+                Some(self.elements.paste(&self.draft, text))
+            }
             (_, text) => text.clone(),
         };
         let stroke = KeyStroke {

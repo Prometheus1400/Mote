@@ -110,6 +110,9 @@ pub struct EndpointModel {
     pub context_window: Option<usize>,
     /// Most tokens in one reply. Sent with each request when set.
     pub max_output_tokens: Option<u32>,
+    /// `false` for a model that cannot read images. Left out, images are sent
+    /// and the server says if it cannot take them.
+    pub images: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +237,11 @@ impl Endpoint {
             reserve,
             framing: default.framing,
         }
+    }
+
+    /// Whether images are sent to `model`: yes unless its entry says no.
+    pub fn accepts_images(&self, model: &str) -> bool {
+        self.model(model).and_then(|model| model.images) != Some(false)
     }
 
     fn model(&self, id: &str) -> Option<&EndpointModel> {

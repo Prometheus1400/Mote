@@ -521,7 +521,7 @@ pub fn render_record_styled_with_style(
             lines.extend(apply_message_prefix(&prefixes.assistant, calls, false));
             lines
         }
-        Entry::User(text) => render_user_message(text, width, &prefixes.user),
+        Entry::User(input) => render_user_message(&input.text, width, &prefixes.user),
         _ => render_record_styled(record, width),
     }
 }

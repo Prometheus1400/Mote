@@ -37,7 +37,7 @@ impl TerminalCore {
             return vec![self.live()];
         }
         self.take_draft();
-        self.submitted_text = Some(original.trim_end().to_string());
+        self.submitted_text = Some(original.trim_end().into());
         let given = (!text.is_empty()).then_some(text);
         let effect = match name {
             "resume" => Effect::SessionList {
@@ -151,8 +151,8 @@ impl TerminalCore {
 
     /// Say why, and put the typed command back.
     fn session_command_failed(&mut self, reason: String) -> Vec<Effect> {
-        if let Some(text) = self.submitted_text.take() {
-            self.restore_before_draft(&text);
+        if let Some(input) = self.submitted_text.take() {
+            self.restore_before_draft(&[input]);
         }
         self.with_notice(reason, NoticeLevel::Error)
     }

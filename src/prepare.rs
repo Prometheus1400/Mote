@@ -162,7 +162,14 @@ impl Estimator {
 
     fn entry(&self, entry: &Entry) -> usize {
         match entry {
-            Entry::User(text) => self.text(text),
+            Entry::User(input) => {
+                self.text(&input.text)
+                    + input
+                        .images
+                        .iter()
+                        .map(Image::estimated_tokens)
+                        .sum::<usize>()
+            }
             Entry::Assistant(reply) => self.reply(reply),
             Entry::Tool(outcome) => self.outcome(outcome),
             Entry::Extension(ext) => {
@@ -274,7 +281,7 @@ async fn resolve_items(
             }
             if let Some(prefix) = &prefix {
                 match &mut entry {
-                    Entry::User(text) => text.insert_str(0, prefix),
+                    Entry::User(input) => input.text.insert_str(0, prefix),
                     Entry::Assistant(reply) => reply.text.insert_str(0, prefix),
                     Entry::Tool(outcome) => outcome.content.insert_str(0, prefix),
                     Entry::Extension(_) => {

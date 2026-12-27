@@ -20,10 +20,12 @@ use std::time::{Duration, Instant};
 mod reflow;
 mod sessions;
 
+use crate::attachments;
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
     PendingKind, Phase, Pos, Preview, Record, ResultOf, SessionId, Snapshot, TurnId, Undelivered,
+    UserInput,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -46,6 +48,10 @@ use crate::terminal::frontend::spacing::{
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
+
+/// Shown when a draft with images is used as something else than a message.
+const IMAGES_NEED_A_MESSAGE: &str =
+    "images go with a message: send them with a prompt, /steer or /followup";
 
 /// Longest wait for a submitted prompt's record before a frame is drawn
 /// without it.
@@ -75,9 +81,9 @@ pub struct PageToken {
 pub enum Effect {
     Attach,
     Page(PageToken),
-    Prompt(String),
-    Steer(TurnId, String),
-    FollowUp(String),
+    Prompt(UserInput),
+    Steer(TurnId, UserInput),
+    FollowUp(UserInput),
     Interrupt(TurnId),
     ResumeFollowUps,
     /// Remove the follow-up at this 0-based index; `text` is the text the
@@ -151,6 +157,9 @@ pub enum Effect {
     ProviderCancelSecret,
     /// Hand the terminal to the user's editor with the current draft.
     OpenExternalEditor,
+    /// Read an image from the clipboard and hand it to
+    /// [`TerminalCore::on_clipboard_image`].
+    ReadClipboardImage,
     /// Redraw the retained transcript for the current [`ReplayView`],
     /// through the same replacement a resize or `/reload` uses.
     ReplayView,
@@ -599,7 +608,7 @@ pub struct TerminalCore {
     last_above_start: std::cell::Cell<Option<usize>>,
     /// Submitted text retained until the session accepts it, so an
     /// unmatched control restores the draft.
-    submitted_text: Option<String>,
+    submitted_text: Option<UserInput>,
     collecting: Option<Collecting>,
     /// The invoke awaiting its reply, so `MissingArgs` can resume
     /// collection with the arguments already given.
@@ -1472,6 +1481,30 @@ impl TerminalCore {
         vec![Effect::OpenExternalEditor]
     }
 
+    /// The clipboard was read for an image to attach.
+    pub fn on_clipboard_image(&mut self, data: Result<Vec<u8>, String>) -> Vec<Effect> {
+        self.reset_cursor_blink();
+        let attached = data.and_then(|data| {
+            let image = attachments::prepare(data, None)
+                .map_err(|reason| format!("the clipboard image {reason}"))?;
+            self.composer.attach_image(image)
+        });
+        if let Err(reason) = attached {
+            self.post_notice(reason, NoticeLevel::Warning);
+        }
+        vec![self.live()]
+    }
+
+    /// Say why pasted image files were left as text.
+    pub fn report_refused_images(&mut self) -> bool {
+        let refused = self.composer.take_refused_images();
+        let any = !refused.is_empty();
+        for reason in refused {
+            self.post_notice(reason, NoticeLevel::Warning);
+        }
+        any
+    }
+
     /// Switch the whole transcript between collapsed and expanded. The
     /// redraw is a replay; the draft, cursor, queue and turn are untouched.
     pub fn toggle_expanded(&mut self) -> Vec<Effect> {
@@ -2116,7 +2149,7 @@ impl TerminalCore {
                     // then exit with the error.
                     let mut effects = self.on_turn_ended(&fault_label(&fault), true);
                     if let Some(batch) = &undelivered {
-                        effects.push(self.unsent_block(&batch.texts));
+                        effects.push(self.unsent_block(&batch.inputs));
                     }
                     effects.push(Effect::Fatal(fault));
                     effects
@@ -2173,8 +2206,12 @@ impl TerminalCore {
     /// Put `restored` in front of whatever is in the composer now, with the
     /// cursor kept in the text the user typed. Used for every text that
     /// Mote hands back (undelivered steering, a refused submission).
-    fn restore_before_draft(&mut self, restored: &str) {
-        let restored = &self.composer.collapse(restored);
+    fn restore_before_draft(&mut self, inputs: &[UserInput]) {
+        let restored: Vec<String> = inputs
+            .iter()
+            .map(|input| self.composer.draft_of(input))
+            .collect();
+        let restored = &restored.join("\n");
         if self.composer.draft().is_empty() {
             self.set_draft(restored);
             return;
@@ -2192,18 +2229,18 @@ impl TerminalCore {
         if !self.restored_undelivered.insert(batch.id) {
             return;
         }
-        self.restore_before_draft(&batch.texts.join("\n"));
+        self.restore_before_draft(&batch.inputs);
     }
 
     /// The transcript block for text that was never sent (a save fault ends
     /// the session, so it cannot go back into the composer). Line breaks
     /// are kept and the text is not truncated.
-    fn unsent_block(&mut self, undelivered: &[String]) -> Effect {
+    fn unsent_block(&mut self, undelivered: &[UserInput]) -> Effect {
         let mut rows = vec![StyledLine::plain(
             "Not sent: the session stopped on a save error. Copy this text if you still need it.",
         )];
-        for text in undelivered {
-            for line in text.split('\n') {
+        for input in undelivered {
+            for line in input.text.split('\n') {
                 let clean: String = styled::sanitize_text(line)
                     .chars()
                     .map(|c| if c.is_control() { ' ' } else { c })
@@ -2232,11 +2269,11 @@ impl TerminalCore {
         }
         // The record is the queued message, delivered. Drop its queue row in
         // the frame that prints it; the session reports the new queue next.
-        if let Entry::User(text) = &record.entry
+        if let Entry::User(input) = &record.entry
             && let Some(index) = self
                 .pending_input
                 .iter()
-                .position(|item| &item.text == text)
+                .position(|item| item.text == input.text)
         {
             self.pending_input.remove(index);
         }
@@ -2631,6 +2668,7 @@ impl TerminalCore {
             }
             InputEvent::Paste(text) => {
                 self.composer.paste(&text);
+                self.report_refused_images();
                 vec![self.live()]
             }
             InputEvent::Backspace => {
@@ -2731,6 +2769,9 @@ impl TerminalCore {
             // The loop's UI bridge offers rich keys to editors and
             // shortcuts first when a host is present. What it leaves
             // gets the same defaults here as without a host.
+            InputEvent::Key(stroke) if stroke.key == "ctrl+v" => {
+                vec![Effect::ReadClipboardImage]
+            }
             InputEvent::Key(stroke) => match self.composer.apply_default_key(&stroke) {
                 DefaultAction::Edited => vec![self.live()],
                 DefaultAction::Submit => self.submit_draft(false),
@@ -2770,13 +2811,13 @@ impl TerminalCore {
             "models" => {
                 let query = args.join(" ");
                 self.take_draft();
-                self.submitted_text = Some(original.trim_end().to_string());
+                self.submitted_text = Some(original.trim_end().into());
                 self.picker = None;
                 vec![Effect::ProviderOverview { query: Some(query) }, self.live()]
             }
             "model" if args.is_empty() => {
                 self.take_draft();
-                self.submitted_text = Some(original.trim_end().to_string());
+                self.submitted_text = Some(original.trim_end().into());
                 self.picker = None;
                 vec![
                     Effect::ProviderOverview {
@@ -2787,17 +2828,17 @@ impl TerminalCore {
             }
             "model" => {
                 self.take_draft();
-                self.submitted_text = Some(original.trim_end().to_string());
+                self.submitted_text = Some(original.trim_end().into());
                 vec![Effect::ProviderModel { arguments: args }, self.live()]
             }
             "login" => {
                 self.take_draft();
-                self.submitted_text = Some(original.trim_end().to_string());
+                self.submitted_text = Some(original.trim_end().into());
                 vec![Effect::ProviderLogin { arguments: args }, self.live()]
             }
             "logout" => {
                 self.take_draft();
-                self.submitted_text = Some(original.trim_end().to_string());
+                self.submitted_text = Some(original.trim_end().into());
                 vec![Effect::ProviderLogout { arguments: args }, self.live()]
             }
             _ => vec![self.live()],
@@ -3241,8 +3282,8 @@ impl TerminalCore {
     /// since, keeping the cursor in that text. A stale reply never erases
     /// later work.
     fn restore_submitted_draft(&mut self) {
-        if let Some(text) = self.submitted_text.take() {
-            self.restore_before_draft(&text);
+        if let Some(input) = self.submitted_text.take() {
+            self.restore_before_draft(&[input]);
         }
     }
 
@@ -3261,6 +3302,10 @@ impl TerminalCore {
     }
 
     fn submit_draft(&mut self, followup: bool) -> Vec<Effect> {
+        if self.collecting.is_some() && !self.composer.input().images.is_empty() {
+            self.post_notice(IMAGES_NEED_A_MESSAGE, NoticeLevel::Warning);
+            return vec![self.live()];
+        }
         if let Some(collecting) = self.collecting.take() {
             let name = collecting.name.clone();
             let text = self.take_draft();
@@ -3281,7 +3326,7 @@ impl TerminalCore {
             }
             return match self.definition(&name).map(|d| d.target) {
                 Some(CommandTarget::Frontend) => {
-                    self.submitted_text = Some(text.clone());
+                    self.submitted_text = Some(text.as_str().into());
                     vec![
                         Effect::UiCommand {
                             name,
@@ -3299,30 +3344,36 @@ impl TerminalCore {
         }
         // A large paste is never a command, whatever it starts with.
         let typed_command = self.composer.draft().starts_with('/');
-        let text = self.composer.expanded_draft().trim_end().to_string();
+        let input = self.composer.input();
+        let text = input.text.trim_end().to_string();
         if text.trim().is_empty() {
             return Vec::new();
         }
         self.dismiss_startup();
         if let Some(command) = text.strip_prefix('/').filter(|_| typed_command) {
+            let name = command.split_whitespace().next().unwrap_or_default();
+            if !input.images.is_empty() && !matches!(name, "steer" | "followup" | "follow-up") {
+                self.post_notice(IMAGES_NEED_A_MESSAGE, NoticeLevel::Warning);
+                return vec![self.live()];
+            }
             return self.submit_command(command.trim(), &text);
         }
         // Literal prompt: never treated as a command.
-        let text = self.take_draft();
-        self.submitted_text = Some(text.clone());
+        let input = self.composer.take_input();
+        self.submitted_text = Some(input.clone());
         if followup {
-            return vec![Effect::FollowUp(text), self.live()];
+            return vec![Effect::FollowUp(input), self.live()];
         }
         match self.active_turn {
             // Enter during a turn steers it (the explicit choice the
             // frontend contract requires); `/followup` and
             // Alt+Enter queue for later instead.
             Some(turn) => {
-                vec![Effect::Steer(turn, text), self.live()]
+                vec![Effect::Steer(turn, input), self.live()]
             }
             None => {
                 self.prompt_sent = Some(self.clock.now());
-                vec![Effect::Prompt(text), self.live()]
+                vec![Effect::Prompt(input), self.live()]
             }
         }
     }
@@ -3363,7 +3414,7 @@ impl TerminalCore {
             }
             let submitted = original.trim_end().to_string();
             self.take_draft();
-            self.submitted_text = Some(submitted.clone());
+            self.submitted_text = Some(submitted.as_str().into());
             return match definition.target {
                 CommandTarget::Frontend => vec![
                     Effect::UiCommand {
@@ -3394,7 +3445,7 @@ impl TerminalCore {
                     .unwrap_or_default()
                     .trim_start()
                     .to_string();
-                let rest = self.composer.collapse(&rest);
+                let rest = self.composer.draft_of(&rest.into());
                 self.set_draft(&rest);
                 self.open_external_editor()
             }
@@ -3402,9 +3453,10 @@ impl TerminalCore {
                 let rest = command_rest(original, &name).to_string();
                 match self.active_turn {
                     Some(turn) if !rest.is_empty() => {
-                        self.take_draft();
-                        self.submitted_text = Some(rest.clone());
-                        vec![Effect::Steer(turn, rest), self.live()]
+                        let images = self.composer.take_input().images;
+                        let input = UserInput { text: rest, images };
+                        self.submitted_text = Some(input.clone());
+                        vec![Effect::Steer(turn, input), self.live()]
                     }
                     _ => {
                         let usage = if rest.is_empty() {
@@ -3423,9 +3475,10 @@ impl TerminalCore {
                     self.post_notice("/followup needs text".to_string(), NoticeLevel::Warning);
                     return vec![self.live()];
                 }
-                self.take_draft();
-                self.submitted_text = Some(rest.clone());
-                vec![Effect::FollowUp(rest), self.live()]
+                let images = self.composer.take_input().images;
+                let input = UserInput { text: rest, images };
+                self.submitted_text = Some(input.clone());
+                vec![Effect::FollowUp(input), self.live()]
             }
             "interrupt" => match self.active_turn {
                 Some(turn) => {
@@ -3465,7 +3518,7 @@ impl TerminalCore {
                     lines.extend(wrap_token(&line, tokens::TEXT_PRIMARY));
                 }
                 lines.extend(wrap_token(
-                    "terminal: /editor /steer /followup /interrupt /resume-followups /remove-followup",
+                    "terminal: /editor /steer /followup /interrupt /resume-followups /remove-followup; Ctrl+V pastes an image",
                     tokens::TEXT_MUTED,
                 ));
                 let mut out = self.notice(Notice::mote(
@@ -3518,9 +3571,8 @@ impl TerminalCore {
             _ => {
                 // Command path: invoke through the registry, distinct
                 // from submitting the literal text as a prompt.
-                let submitted = original.trim_end().to_string();
                 self.take_draft();
-                self.submitted_text = Some(submitted);
+                self.submitted_text = Some(original.trim_end().into());
                 vec![self.invoke_effect(name, args), self.live()]
             }
         }
@@ -3552,8 +3604,8 @@ impl TerminalCore {
             }
             Err(fault) => {
                 self.prompt_sent = None;
-                if let Some(text) = self.submitted_text.take() {
-                    self.restore_before_draft(&text);
+                if let Some(input) = self.submitted_text.take() {
+                    self.restore_before_draft(&[input]);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
@@ -3621,15 +3673,15 @@ impl TerminalCore {
             }
             Ok(InvokeOutcome::Unavailable) => {
                 self.invoking = None;
-                if let Some(text) = self.submitted_text.take() {
-                    self.restore_before_draft(&text);
+                if let Some(input) = self.submitted_text.take() {
+                    self.restore_before_draft(&[input]);
                 }
                 self.post_notice(format!("/{name} unavailable"), NoticeLevel::Error);
             }
             Err(fault) => {
                 self.invoking = None;
-                if let Some(text) = self.submitted_text.take() {
-                    self.restore_before_draft(&text);
+                if let Some(input) = self.submitted_text.take() {
+                    self.restore_before_draft(&[input]);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }
@@ -3689,8 +3741,8 @@ impl TerminalCore {
                 self.submitted_text = None;
             }
             Err(fault) => {
-                if let Some(text) = self.submitted_text.take() {
-                    self.restore_before_draft(&text);
+                if let Some(input) = self.submitted_text.take() {
+                    self.restore_before_draft(&[input]);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
             }

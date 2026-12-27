@@ -1577,6 +1577,13 @@ impl ProviderActions for Runtime {
             .map_err(RuntimeState::setting_fault)
     }
 
+    fn accepts_images(&self, key: &ModelKey) -> bool {
+        self.state
+            .endpoints
+            .get(&key.connection)
+            .is_none_or(|endpoint| endpoint.accepts_images(&key.model))
+    }
+
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
         let key = key.clone();
         Box::pin(async move {

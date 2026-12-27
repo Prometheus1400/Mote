@@ -7,8 +7,15 @@
 //!
 //! Elements are kept for as long as the composer, because undo and an
 //! editor's registers can bring a character back at any time.
+//!
+//! An element is a large paste or an attached image. A paste is sent as its
+//! text. An image is sent beside the message, which refers to it by number.
 
 use std::sync::Arc;
+
+use super::external_editor::split_command;
+use crate::attachments::{self, MAX_IMAGES};
+use crate::contracts::{Image, UserInput};
 
 /// The last 4,094 private-use characters. Icon fonts use lower ones.
 const FIRST: u32 = 0x10_F000;
@@ -22,71 +29,195 @@ pub fn is_element_char(c: char) -> bool {
     (FIRST..=LAST).contains(&(c as u32))
 }
 
+#[derive(Clone, Debug)]
+enum Content {
+    Paste(Arc<str>),
+    Image(Box<Image>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Elements {
     /// The element at index `n` is the character `FIRST + n`.
-    pasted: Vec<Arc<str>>,
+    contents: Vec<Content>,
+    /// Why pasted images were not attached, until they are reported.
+    refused: Vec<String>,
+}
+
+/// How an image is referred to in text, by its number in the message.
+fn image_reference(number: usize) -> String {
+    format!("[Image #{number}]")
 }
 
 impl Elements {
-    fn get(&self, c: char) -> Option<&Arc<str>> {
+    fn get(&self, c: char) -> Option<&Content> {
         let index = (c as u32).checked_sub(FIRST)?;
-        self.pasted.get(index as usize)
+        self.contents.get(index as usize)
     }
 
-    /// `text` as one character, or unchanged once they have run out.
-    fn add(&mut self, text: &str) -> String {
-        let known = self.pasted.iter().position(|known| **known == *text);
-        let index = known.unwrap_or(self.pasted.len());
-        match char::from_u32(FIRST + index as u32).filter(|c| is_element_char(*c)) {
-            Some(c) => {
-                if known.is_none() {
-                    self.pasted.push(text.into());
-                }
-                c.to_string()
-            }
+    fn char_at(index: usize) -> Option<char> {
+        char::from_u32(FIRST + index as u32).filter(|c| is_element_char(*c))
+    }
+
+    /// The element for `content`, reusing the one it already has. `None` once
+    /// the characters have run out.
+    fn add(&mut self, content: Content) -> Option<char> {
+        let known = self
+            .contents
+            .iter()
+            .position(|known| match (known, &content) {
+                (Content::Paste(a), Content::Paste(b)) => a == b,
+                (Content::Image(a), Content::Image(b)) => a == b,
+                _ => false,
+            });
+        let index = known.unwrap_or(self.contents.len());
+        let element = Self::char_at(index)?;
+        match known {
+            // The newer copy may still hold its bytes.
+            Some(index) => self.contents[index] = content,
+            None => self.contents.push(content),
+        }
+        Some(element)
+    }
+
+    fn add_paste(&mut self, text: &str) -> String {
+        match self.add(Content::Paste(text.into())) {
+            Some(element) => element.to_string(),
             None => text.to_string(),
         }
     }
 
-    /// What a paste puts in the draft: the text, or an element for it. Text
-    /// that already has one of these characters is always an element, so it
-    /// can never be mistaken for another.
-    pub fn paste(&mut self, text: &str) -> String {
+    /// The images of `draft`, in the order they first stand.
+    fn images_in<'a>(&'a self, draft: &str) -> Vec<(char, &'a Image)> {
+        let mut images: Vec<(char, &Image)> = Vec::new();
+        for c in draft.chars().filter(|c| is_element_char(*c)) {
+            if let Some(Content::Image(image)) = self.get(c)
+                && !images.iter().any(|(known, _)| *known == c)
+            {
+                images.push((c, image));
+            }
+        }
+        images
+    }
+
+    /// What a paste into `draft` puts there: the text, or an element for it.
+    /// Text that already has one of these characters is always an element, so
+    /// it can never be mistaken for another.
+    pub fn paste(&mut self, draft: &str, text: &str) -> String {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if takes_images(draft)
+            && let Some(images) = self.paste_images(draft, &text)
+        {
+            return images;
+        }
         if text.lines().count() > PASTE_LINES
             || text.chars().count() > PASTE_CHARS
             || text.contains(is_element_char)
         {
-            return self.add(&text);
+            return self.add_paste(&text);
         }
         text
     }
 
-    /// The draft with every element's content in its place.
-    pub fn expand(&self, draft: &str) -> String {
-        let mut out = String::with_capacity(draft.len());
-        for c in draft.chars() {
-            match self.get(c) {
-                Some(text) => out.push_str(text),
-                None => out.push(c),
+    /// Elements for the image files `text` names, or `None` to paste it as
+    /// text.
+    fn paste_images(&mut self, draft: &str, text: &str) -> Option<String> {
+        let paths = attachments::pasted_images(text, split_command)?;
+        let mut out = String::new();
+        for path in paths {
+            let image = attachments::read(&path);
+            match image.and_then(|image| self.attach(&format!("{draft}{out}"), image)) {
+                Ok(element) => out.push(element),
+                Err(reason) => {
+                    self.refused.push(reason);
+                    return None;
+                }
             }
         }
-        out
+        Some(out)
     }
 
-    /// The reverse of [`Elements::expand`], for text that comes back from the
-    /// session or an external editor: a paste that `among` accepts and that
-    /// is still there unchanged becomes its element again.
-    pub fn collapse(&mut self, text: &str, among: impl Fn(char) -> bool) -> String {
-        let mut known: Vec<(char, Arc<str>)> = self
-            .pasted
+    /// An element for one more image in `draft`.
+    pub fn attach(&mut self, draft: &str, image: Image) -> Result<char, String> {
+        let attached = self.images_in(draft);
+        if attached.len() >= MAX_IMAGES && !attached.iter().any(|(_, known)| **known == image) {
+            return Err(format!("a message takes at most {MAX_IMAGES} images"));
+        }
+        self.add(Content::Image(Box::new(image)))
+            .ok_or_else(|| "too many pastes and images".to_string())
+    }
+
+    pub fn take_refused(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// The draft as it is sent: every paste in its place, and each image
+    /// referred to by number and listed.
+    pub fn expand(&self, draft: &str) -> UserInput {
+        let images = self.images_in(draft);
+        let mut text = String::with_capacity(draft.len());
+        for c in draft.chars() {
+            match self.get(c) {
+                Some(Content::Paste(paste)) => text.push_str(paste),
+                Some(Content::Image(_)) => {
+                    let index = images.iter().position(|(known, _)| *known == c);
+                    text.push_str(&image_reference(index.map_or(0, |index| index + 1)));
+                }
+                None => text.push(c),
+            }
+        }
+        UserInput {
+            text,
+            images: images.into_iter().map(|(_, image)| image.clone()).collect(),
+        }
+    }
+
+    fn pastes<'a>(&'a self) -> impl Iterator<Item = (char, Arc<str>)> + 'a {
+        self.contents
             .iter()
-            .zip(FIRST..)
-            .filter_map(|(content, code)| Some((char::from_u32(code)?, content.clone())))
-            // One character of its own is handled below.
-            .filter(|(element, content)| content.chars().nth(1).is_some() && among(*element))
+            .enumerate()
+            .filter_map(|(index, content)| match content {
+                Content::Paste(paste) => Some((Self::char_at(index)?, paste.clone())),
+                Content::Image(_) => None,
+            })
+    }
+
+    /// The reverse of [`Elements::expand`] for the text of `draft` edited
+    /// elsewhere: a paste or image reference of `draft` that is still there
+    /// unchanged becomes its element again.
+    pub fn collapse_edited(&mut self, draft: &str, text: &str) -> String {
+        let mut known: Vec<(char, Arc<str>)> = self
+            .pastes()
+            .filter(|(element, _)| draft.contains(*element))
             .collect();
+        for (number, (element, _)) in (1..).zip(self.images_in(draft)) {
+            known.push((element, image_reference(number).into()));
+        }
+        self.collapse(text, known)
+    }
+
+    /// `input`, sent from this composer and handed back, as a draft.
+    pub fn restore(&mut self, input: &UserInput) -> String {
+        let mut known: Vec<(char, Arc<str>)> = self.pastes().collect();
+        let mut images = Vec::new();
+        for (number, image) in (1..).zip(&input.images) {
+            if let Some(element) = self.add(Content::Image(Box::new(image.clone()))) {
+                known.push((element, image_reference(number).into()));
+                images.push(element);
+            }
+        }
+        let mut draft = self.collapse(&input.text, known);
+        // An image whose reference is gone is still attached.
+        for element in images {
+            if !draft.contains(element) {
+                draft.push(element);
+            }
+        }
+        draft
+    }
+
+    fn collapse(&mut self, text: &str, mut known: Vec<(char, Arc<str>)>) -> String {
+        // One character of its own is handled below.
+        known.retain(|(_, content)| content.chars().nth(1).is_some());
         known.sort_by_key(|(_, content)| std::cmp::Reverse(content.len()));
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -100,7 +231,7 @@ impl Elements {
                 continue;
             }
             if is_element_char(next) {
-                out.push_str(&self.add(next.encode_utf8(&mut [0; 4])));
+                out.push_str(&self.add_paste(next.encode_utf8(&mut [0; 4])));
             } else {
                 out.push(next);
             }
@@ -111,24 +242,48 @@ impl Elements {
 
     /// The labels of the elements in `draft`, numbered in order.
     pub fn labels(&self, draft: &str) -> Labels {
-        let mut labels = Vec::new();
+        let mut labels: Vec<(char, String)> = Vec::new();
+        let (mut pastes, mut images) = (0, 0);
         for c in draft.chars().filter(|c| is_element_char(*c)) {
-            if let Some(text) = self.get(c)
-                && !labels.iter().any(|(known, _)| *known == c)
-            {
-                let number = labels.len() + 1;
-                let lines = text.lines().count();
-                let size = if lines > 1 {
-                    format!("{lines} lines")
-                } else {
-                    let count = text.chars().count();
-                    format!("{count} character{}", if count == 1 { "" } else { "s" })
-                };
-                labels.push((c, format!("[Pasted text #{number}, {size}]")));
+            if labels.iter().any(|(known, _)| *known == c) {
+                continue;
             }
+            let label = match self.get(c) {
+                Some(Content::Paste(text)) => {
+                    pastes += 1;
+                    let lines = text.lines().count();
+                    let size = if lines > 1 {
+                        format!("{lines} lines")
+                    } else {
+                        let count = text.chars().count();
+                        format!("{count} character{}", if count == 1 { "" } else { "s" })
+                    };
+                    format!("[Pasted text #{pastes}, {size}]")
+                }
+                Some(Content::Image(image)) => {
+                    images += 1;
+                    let name = image
+                        .name
+                        .as_deref()
+                        .map(|name| format!("{} ", name.escape_debug()))
+                        .unwrap_or_default();
+                    format!("[Image #{images} {name}{}×{}]", image.width, image.height)
+                }
+                None => continue,
+            };
+            labels.push((c, label));
         }
         Labels(labels)
     }
+}
+
+/// A dragged path is left as text in a command, which may want the path.
+/// The two commands that send a message take images.
+fn takes_images(draft: &str) -> bool {
+    !draft.starts_with('/')
+        || ["/steer ", "/followup ", "/follow-up "]
+            .iter()
+            .any(|command| draft.starts_with(command))
 }
 
 /// How each element of one draft is written on screen. Elements are numbered

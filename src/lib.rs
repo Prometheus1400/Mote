@@ -1,4 +1,5 @@
 pub mod agent_loop;
+pub mod attachments;
 pub mod commands;
 pub mod context;
 pub mod contracts;

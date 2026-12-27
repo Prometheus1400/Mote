@@ -12,7 +12,7 @@ use crate::contracts::{
     JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe,
     OpenedSession, Outcome, Page, Pending, PendingInput, PendingKind, PendingTurn, Phase, Pos,
     Preview, PreviewSlot, Record, ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd,
-    Store, ToolPreview, TurnId, Undelivered,
+    Store, ToolPreview, TurnId, Undelivered, UserInput,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -25,7 +25,7 @@ type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
 
 enum Command {
     Submit {
-        text: String,
+        input: UserInput,
         reply: oneshot::Sender<ResultOf<Submitted>>,
         turn_tx: mpsc::UnboundedSender<Command>,
     },
@@ -56,11 +56,11 @@ enum Command {
     },
     Steer {
         turn: TurnId,
-        text: String,
+        input: UserInput,
         reply: oneshot::Sender<ResultOf<ControlReply>>,
     },
     FollowUp {
-        text: String,
+        input: UserInput,
         reply: oneshot::Sender<ResultOf<ControlReply>>,
     },
     Cancel {
@@ -272,11 +272,11 @@ fn start_inner(
 }
 
 impl Session {
-    pub async fn submit(&self, text: String) -> ResultOf<(TurnId, Pos, Arc<dyn ActiveTurn>)> {
+    pub async fn submit(&self, input: UserInput) -> ResultOf<(TurnId, Pos, Arc<dyn ActiveTurn>)> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Submit {
-                text,
+                input,
                 reply: reply_tx,
                 turn_tx: self.cmd_tx.clone(),
             })
@@ -290,12 +290,12 @@ impl Session {
     /// user entry before that boundary's continuation. Returns
     /// [`ControlReply::Queued`]. An unmatched, stopping, or already
     /// finishing turn is an error and the caller keeps its input.
-    pub async fn steer(&self, turn: TurnId, text: String) -> ResultOf<ControlReply> {
+    pub async fn steer(&self, turn: TurnId, input: UserInput) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Steer {
                 turn,
-                text,
+                input,
                 reply: reply_tx,
             })
             .map_err(|_| self.closed_fault())?;
@@ -306,11 +306,11 @@ impl Session {
     /// they start, one at a time, after the current turn's completion
     /// is confirmed — and only while not paused. Returns
     /// [`ControlReply::QueuedForLater`].
-    pub async fn follow_up(&self, text: String) -> ResultOf<ControlReply> {
+    pub async fn follow_up(&self, input: UserInput) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::FollowUp {
-                text,
+                input,
                 reply: reply_tx,
             })
             .map_err(|_| self.closed_fault())?;
@@ -319,8 +319,8 @@ impl Session {
 
     /// Alias for [`Session::follow_up`] matching the frontend port
     /// vocabulary.
-    pub async fn followup(&self, text: String) -> ResultOf<ControlReply> {
-        self.follow_up(text).await
+    pub async fn followup(&self, input: UserInput) -> ResultOf<ControlReply> {
+        self.follow_up(input).await
     }
 
     /// Request cancellation of the active turn: dispatch stops, the
@@ -1123,11 +1123,11 @@ struct InboxState {
     turn_cancel: Option<CancelToken>,
     cancelling: bool,
     /// Steering queued for the active turn's next boundary.
-    steering: VecDeque<String>,
+    steering: VecDeque<UserInput>,
     /// Undelivered steering of the last ended turn (see `Snapshot`).
     ended_undelivered: Option<Undelivered>,
     /// Follow-ups waiting for a later turn (in memory only).
-    follow_ups: VecDeque<String>,
+    follow_ups: VecDeque<UserInput>,
     follow_ups_paused: bool,
     /// A resume arrived while this turn was cancelling; the pending
     /// interruption must not re-pause the queue.
@@ -1225,14 +1225,16 @@ impl InboxState {
         let held = self.follow_ups_paused;
         self.steering
             .iter()
-            .map(|text| PendingInput {
+            .map(|input| PendingInput {
                 kind: PendingKind::Steering,
-                text: text.clone(),
+                text: input.text.clone(),
+                images: input.images.clone(),
                 held: false,
             })
-            .chain(self.follow_ups.iter().map(|text| PendingInput {
+            .chain(self.follow_ups.iter().map(|input| PendingInput {
                 kind: PendingKind::FollowUp,
-                text: text.clone(),
+                text: input.text.clone(),
+                images: input.images.clone(),
                 held,
             }))
             .collect()
@@ -1366,8 +1368,8 @@ impl InboxState {
     /// never both. The caller publishes the queue after the turn's
     /// terminal event, when the queue has changed.
     fn take_undelivered(&mut self) -> Option<Undelivered> {
-        let texts: Vec<String> = self.steering.drain(..).collect();
-        (!texts.is_empty()).then(|| Undelivered::new(texts))
+        let inputs: Vec<UserInput> = self.steering.drain(..).collect();
+        (!inputs.is_empty()).then(|| Undelivered::new(inputs))
     }
 
     /// Record queued steering for this turn, once each, returning the
@@ -1379,8 +1381,8 @@ impl InboxState {
     ) -> ResultOf<Pos> {
         let mut through = self.accepted_max();
         let mut drained = false;
-        while let Some(text) = self.steering.pop_front() {
-            through = self.accept(turn, turn, Entry::User(text), writer_tx)?;
+        while let Some(input) = self.steering.pop_front() {
+            through = self.accept(turn, turn, Entry::User(input), writer_tx)?;
             drained = true;
         }
         if drained {
@@ -1406,7 +1408,7 @@ impl InboxState {
         let Some(turn_tx) = turn_tx.upgrade() else {
             return false;
         };
-        let Some(text) = self.follow_ups.pop_front() else {
+        let Some(input) = self.follow_ups.pop_front() else {
             return false;
         };
         let id = self.next_turn_id;
@@ -1415,7 +1417,7 @@ impl InboxState {
         self.active = Some(id);
         self.sync_active_flag();
         self.begin_turn();
-        match self.accept(id, id, Entry::User(text), writer_tx) {
+        match self.accept(id, id, Entry::User(input), writer_tx) {
             Ok(pos) => {
                 let handle = self.make_handle(id, turn_tx);
                 self.ready_turn = Some(PendingTurn {
@@ -1833,7 +1835,7 @@ async fn inbox_task(
                 };
                 state.sync_save_fault(&save_rx);
                 match cmd {
-                    Command::Submit { text, reply, turn_tx } => {
+                    Command::Submit { input, reply, turn_tx } => {
                         if let Some(fault) = state.save_fault.clone() {
                             let _ = reply.send(Err(fault));
                             continue;
@@ -1848,7 +1850,7 @@ async fn inbox_task(
                         state.active = Some(id);
                         state.sync_active_flag();
                         state.begin_turn();
-                        match state.accept(id, id, Entry::User(text), &writer_tx) {
+                        match state.accept(id, id, Entry::User(input), &writer_tx) {
                             Ok(pos) => {
                                 let handle = state.make_handle(id, turn_tx);
                                 let _ = reply.send(Ok((id, pos, handle)));
@@ -2156,7 +2158,7 @@ async fn inbox_task(
                             call,
                         });
                     }
-                    Command::Steer { turn, text, reply } => {
+                    Command::Steer { turn, input, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
                         } else if state.active == Some(turn) && state.held.is_some() {
@@ -2168,7 +2170,7 @@ async fn inbox_task(
                                 "turn {turn} is stopping; steering is not accepted"
                             )))
                         } else if state.active == Some(turn) {
-                            state.steering.push_back(text);
+                            state.steering.push_back(input);
                             state.publish_pending();
                             Ok(ControlReply::Queued(turn))
                         } else {
@@ -2176,7 +2178,7 @@ async fn inbox_task(
                         };
                         let _ = reply.send(result);
                     }
-                    Command::FollowUp { text, reply } => {
+                    Command::FollowUp { input, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
                         } else {
@@ -2185,7 +2187,7 @@ async fn inbox_task(
                             if state.follow_ups.is_empty() {
                                 state.follow_ups_paused = false;
                             }
-                            state.follow_ups.push_back(text);
+                            state.follow_ups.push_back(input);
                             state.publish_pending();
                             Ok(ControlReply::QueuedForLater)
                         };
@@ -2246,14 +2248,14 @@ async fn inbox_task(
                             Err(Fault::Invalid(format!(
                                 "no follow-up at index {index}"
                             )))
-                        } else if state.follow_ups[index] != text {
+                        } else if state.follow_ups[index].text != text {
                             Err(Fault::Invalid(
                                 "the follow-up queue changed; nothing was removed".to_string(),
                             ))
                         } else {
                             let removed = state.follow_ups.remove(index).expect("index checked");
                             state.publish_pending();
-                            Ok(removed)
+                            Ok(removed.text)
                         };
                         let _ = reply.send(result);
                     }
@@ -2526,8 +2528,13 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    fn texts(inputs: Vec<UserInput>) -> Vec<String> {
+        inputs.into_iter().map(|input| input.text).collect()
+    }
+
     fn steering(text: &str) -> PendingInput {
         PendingInput {
+            images: Vec::new(),
             kind: PendingKind::Steering,
             text: text.to_string(),
             held: false,
@@ -2536,6 +2543,7 @@ mod tests {
 
     fn follow_up(text: &str, held: bool) -> PendingInput {
         PendingInput {
+            images: Vec::new(),
             kind: PendingKind::FollowUp,
             text: text.to_string(),
             held,
@@ -4992,7 +5000,7 @@ mod tests {
             }
         };
         assert_eq!(
-            undelivered.map(|batch| batch.texts),
+            undelivered.map(|batch| texts(batch.inputs)),
             Some(vec!["first".to_string(), "second  line\n  two".to_string()])
         );
         let snapshot = session.attach().await.unwrap().snapshot;
@@ -5019,7 +5027,7 @@ mod tests {
         assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(
-            snapshot.ended_undelivered.map(|batch| batch.texts),
+            snapshot.ended_undelivered.map(|batch| texts(batch.inputs)),
             Some(vec!["kept".to_string()])
         );
         let (next_id, pos, _next) = session.submit("again".to_string()).await.unwrap();
@@ -5092,7 +5100,7 @@ mod tests {
             }
         };
         assert_eq!(
-            undelivered.map(|batch| batch.texts),
+            undelivered.map(|batch| texts(batch.inputs)),
             Some(vec!["still waiting".to_string()])
         );
         assert!(matches!(
@@ -5140,7 +5148,7 @@ mod tests {
             }
         };
         assert_eq!(
-            undelivered.map(|batch| batch.texts),
+            undelivered.map(|batch| texts(batch.inputs)),
             Some(vec!["kept after retry".to_string()])
         );
         assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
@@ -5242,7 +5250,7 @@ mod tests {
             }
         };
         assert_eq!(
-            undelivered.map(|batch| batch.texts),
+            undelivered.map(|batch| texts(batch.inputs)),
             Some(vec!["unsaved correction".to_string()])
         );
         assert_eq!(session.take_next_turn().await.err(), Some(fault.clone()));

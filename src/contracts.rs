@@ -12,6 +12,83 @@ use tokio::sync::{Notify, mpsc};
 pub type Pos = u64;
 pub type TurnId = u64;
 
+/// One image a user attached. History keeps this description, and the bytes
+/// are a file named by `sha256` in the session store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    pub sha256: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    /// Size of the encoded file.
+    pub bytes: u64,
+    /// The name of the file it came from. A clipboard image has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The encoded file, while it is in memory: from attaching until it is
+    /// saved, and on a request about to be sent. It is never serialized, so
+    /// stores and Lua see only the description.
+    #[serde(skip)]
+    pub data: Option<Arc<[u8]>>,
+}
+
+/// `sha256` identifies the content, so whether it is loaded makes no
+/// difference.
+impl PartialEq for Image {
+    fn eq(&self, other: &Image) -> bool {
+        (
+            &self.sha256,
+            &self.media_type,
+            self.width,
+            self.height,
+            self.bytes,
+            &self.name,
+        ) == (
+            &other.sha256,
+            &other.media_type,
+            other.width,
+            other.height,
+            other.bytes,
+            &other.name,
+        )
+    }
+}
+
+impl Eq for Image {}
+
+impl Image {
+    /// A rough input allowance: one token for each 28 by 28 patch, which is
+    /// the largest of the providers' published rules. Their own count
+    /// corrects it.
+    pub fn estimated_tokens(&self) -> usize {
+        (self.width.div_ceil(28) as usize).saturating_mul(self.height.div_ceil(28) as usize)
+    }
+}
+
+/// What a user sends: text and the images it came with, in the order the text
+/// refers to them as `[Image #1]`, `[Image #2]` and so on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserInput {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+impl From<String> for UserInput {
+    fn from(text: String) -> UserInput {
+        UserInput {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for UserInput {
+    fn from(text: &str) -> UserInput {
+        text.to_string().into()
+    }
+}
+
 /// Steering that one ended turn never delivered, in send order. `id` is
 /// unique in this process, so two batches that end the same turn number
 /// (a reopened session counts turns from 1 again) are told apart by
@@ -19,15 +96,15 @@ pub type TurnId = u64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Undelivered {
     pub id: u64,
-    pub texts: Vec<String>,
+    pub inputs: Vec<UserInput>,
 }
 
 impl Undelivered {
-    pub fn new(texts: Vec<String>) -> Undelivered {
+    pub fn new(inputs: Vec<UserInput>) -> Undelivered {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Undelivered {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            texts,
+            inputs,
         }
     }
 }
@@ -439,7 +516,7 @@ pub struct ExtensionEntry {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Entry {
-    User(String),
+    User(UserInput),
     Assistant(Reply),
     Tool(Outcome),
     Extension(ExtensionEntry),
@@ -703,6 +780,8 @@ impl From<OutcomeData> for Outcome {
 pub enum EntryData {
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     Assistant {
         reply: ReplyData,
@@ -776,7 +855,10 @@ impl From<PageData> for Page {
 
 pub fn entry_data(entry: &Entry) -> EntryData {
     match entry {
-        Entry::User(text) => EntryData::User { text: text.clone() },
+        Entry::User(input) => EntryData::User {
+            text: input.text.clone(),
+            images: input.images.clone(),
+        },
         Entry::Assistant(reply) => EntryData::Assistant {
             reply: ReplyData::from(reply),
         },
@@ -794,7 +876,10 @@ pub fn entry_data(entry: &Entry) -> EntryData {
 
 pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
-        EntryData::User { text } => Entry::User(text.clone()),
+        EntryData::User { text, images } => Entry::User(UserInput {
+            text: text.clone(),
+            images: images.clone(),
+        }),
         EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
         EntryData::Tool { outcome, children } => {
             let mut restored: Outcome = outcome.clone().into();
@@ -1467,6 +1552,7 @@ pub enum PendingKind {
 pub struct PendingInput {
     pub kind: PendingKind,
     pub text: String,
+    pub images: Vec<Image>,
     pub held: bool,
 }
 
@@ -1762,7 +1848,14 @@ impl TokenEstimator for CharEstimator {
 
     fn entry(&self, entry: &Entry) -> usize {
         match entry {
-            Entry::User(text) => self.text(text),
+            Entry::User(input) => {
+                self.text(&input.text)
+                    + input
+                        .images
+                        .iter()
+                        .map(Image::estimated_tokens)
+                        .sum::<usize>()
+            }
             Entry::Assistant(reply) => {
                 self.text(&reply.text)
                     + reply
