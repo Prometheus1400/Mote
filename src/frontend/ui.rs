@@ -1577,6 +1577,7 @@ impl UiBridge {
         event: &InputEvent,
     ) -> Option<Vec<Effect>> {
         let loaded = self.host.clone()?;
+        self.views.set_draft(core.composer().draft());
         if let InputEvent::Pointer(pointer) = event {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }
@@ -1737,7 +1738,8 @@ impl UiBridge {
         }
     }
 
-    /// After a successful action invocation: only a *global*
+    /// After a successful action invocation, the draft and the focus it
+    /// returned take effect. Beyond that, only a *global*
     /// action named `interrupt` also cancels the active turn
     /// (decision 0051 — the session accepts cancellation, Rust
     /// carries it out). A local plugin action that merely shares
@@ -1749,6 +1751,21 @@ impl UiBridge {
         result: &serde_json::Value,
     ) -> Vec<Effect> {
         self.dirty = true;
+        match result.get("draft") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(text)) => {
+                core.composer_mut().replace_draft(text);
+            }
+            Some(other) => {
+                return core.notify_text(
+                    NoticeLevel::Warning,
+                    format!(
+                        "action {}: draft is not a text: {other}",
+                        action.action_name
+                    ),
+                );
+            }
+        }
         match result.get("focus").and_then(serde_json::Value::as_str) {
             None => {}
             Some("composer") => self.views.set_focus_composer(),

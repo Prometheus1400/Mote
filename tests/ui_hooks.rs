@@ -29,6 +29,14 @@ const SURFACES: [&str; 6] = [
     "composer", "messages", "tools", "status", "picker", "markdown",
 ];
 
+/// The looks leave the footer to `mote.line`.
+fn first_party_owner(surface: &str) -> &'static str {
+    match surface {
+        "status" => "mote.line",
+        _ => "mote.ui.presets",
+    }
+}
+
 fn bundled_ui() -> Vec<(String, String)> {
     BundledSources::embedded_only().specs_for(&UI_OWNERS)
 }
@@ -45,7 +53,7 @@ async fn load_ui_files(
     // The bundled look these tests build on is quiet, unless a test names its own preset.
     let mut returned = String::new();
     if !extra_specs.contains("mote.ui.presets") {
-        returned.push_str("{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } },\n");
+        returned.push_str("{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.line\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } },\n");
     }
     returned.push_str(extra_specs);
     for (name, _) in files {
@@ -67,7 +75,7 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
 async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
     load_ui_files(
         "",
-        &format!("{{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = {{ {{ \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }} }} }},"),
+        &format!("{{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = {{ \"mote.line\", {{ \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }} }} }},"),
         &[],
     )
     .await
@@ -178,7 +186,7 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         let component = loaded
             .ui_component(surface)
             .unwrap_or_else(|| panic!("bundled {surface} hook"));
-        assert_eq!(component.owner(), Some("mote.ui.presets"));
+        assert_eq!(component.owner(), Some(first_party_owner(surface)));
     }
     let composer = surface_value(&loaded, "composer", json!({ "marker": "›" })).await;
     let composer = parse_composer_style(&composer).unwrap();
@@ -536,7 +544,7 @@ async fn each_surface_can_be_replaced_independently_by_a_plugin() {
             }
             assert_eq!(
                 loaded.ui_component(other).unwrap().owner(),
-                Some("mote.ui.presets"),
+                Some(first_party_owner(other)),
                 "{surface} override must leave {other} bundled"
             );
         }

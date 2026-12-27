@@ -750,17 +750,19 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     assert!(composed.contains("openai"), "{composed}");
     assert!(composed.contains("gpt-5"), "{composed}");
     assert!(composed.contains("25% context"), "{composed}");
-    assert!(composed.contains("0.0s"), "{composed}");
+    assert!(composed.contains("· 0s ·"), "{composed}");
     assert!(composed.contains("1 queued"), "{composed}");
 
-    // Elapsed work uses the injected turn clock rather than an assumed tick
-    // interval. Re-rendering reuses the cached callback but lays out the new
-    // time in Rust.
+    // Elapsed work uses the injected clock rather than an assumed tick
+    // interval. The footer asks to be drawn again after a second, which the
+    // terminal loop does; here the test does.
     clock.advance(std::time::Duration::from_secs(2));
     core.on_input(InputEvent::Tick);
+    assert!(!loaded.take_refresh_timers().is_empty());
+    loaded.request_refresh_now("mote.line", "<status>");
     assert!(bridge.refresh(&mut core).await);
     let ticked = composed_text(&bridge, &core);
-    assert!(ticked.contains("2.0s"), "{ticked}");
+    assert!(ticked.contains("· 2s ·"), "{ticked}");
 
     // Appearance metadata changes are safe display-only updates and hide
     // unknown context usage instead of inventing a value.
@@ -787,7 +789,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     let interrupted = composed_text(&bridge, &core);
     assert!(interrupted.contains("/work/mote"), "{interrupted}");
     assert!(interrupted.contains("1 queued"), "{interrupted}");
-    assert!(!interrupted.contains("2.0s"), "{interrupted}");
+    assert!(!interrupted.contains("2s"), "{interrupted}");
 }
 
 /// With no UI plugin loaded the native look draws no footer, even with

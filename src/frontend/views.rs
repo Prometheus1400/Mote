@@ -1630,6 +1630,8 @@ pub struct ViewManager {
     displayed: BTreeMap<ViewKey, DisplayedView>,
     focus: FocusOwner,
     action_state: crate::contracts::ActionState,
+    /// The composer's text, which every action is told.
+    draft: String,
     tools: ToolGroupTracker,
 }
 
@@ -1802,6 +1804,12 @@ impl ViewManager {
     /// The state that shortcut conditions are checked against.
     pub fn set_action_state(&mut self, state: crate::contracts::ActionState) {
         self.action_state = state;
+    }
+
+    pub fn set_draft(&mut self, draft: &str) {
+        if self.draft != draft {
+            self.draft = draft.to_string();
+        }
     }
 
     pub fn set_focus_composer(&mut self) {
@@ -2088,8 +2096,9 @@ impl ViewManager {
         &self,
         loaded: &Loaded,
         action: &ViewActionRegistration,
-        arg: JsonValue,
+        mut arg: JsonValue,
     ) -> ActionOutcome {
+        arg["draft"] = json!(self.draft);
         match loaded
             .invoke_action(&action.owner, &action.action_name, vec![arg], None)
             .await

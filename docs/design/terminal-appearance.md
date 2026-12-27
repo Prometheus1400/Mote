@@ -200,13 +200,15 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `status`, `picker` and `markdown` through the root `mote.register_ui_*` functions. To show just the model in the footer, override `status` in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `picker` and `markdown` through the root `mote.register_ui_*` functions. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.register_ui_status(function(ctx)
     return { spans = { { text = ctx.model or "", token = "text.muted" } } }
 end)
 ```
+
+One plugin draws the whole footer. For a footer that several plugins can add to, use [`mote.line`](../../plugins/line/README.md): a plugin exports `line_items`, a look exports `line_options`, and your options decide the rows, order and colours. The looks of the presets plugin do that, and have no footer without it. The hook accepts several rows, is called again when its context changes, and `mote.ui.request_refresh("<status>")` asks for one more call.
 
 To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `quiet` look to fill in untouched surfaces, or leave it out for a complete replacement:
 

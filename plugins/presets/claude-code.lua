@@ -352,25 +352,13 @@ return function(mote, opts)
         -- Footer: one quiet muted line, `model effort · directory · N% context
         -- left`. UNVERIFIED against Claude Code (see the header note); Mote's
         -- choice of fields and wording. Absent or unknown values are left out.
-        mote.register_ui_status(function(ctx)
-            ctx = ctx or {}
-            local width = kit.width(ctx.width)
-            local model = kit.clean(ctx.model)
-            local effort = kit.clean(ctx.effort_effective or ctx.effort)
-            local directory = kit.clean(ctx.cwd)
-            local window = tonumber(ctx.context_window)
-            local used = tonumber(ctx.context_used)
-            local parts = {}
-            if model ~= "" then
-                parts[#parts + 1] = effort ~= "" and (model .. " " .. effort) or model
-            end
-            if directory ~= "" then parts[#parts + 1] = directory end
-            if window and used and window > 0 then
-                local left = math.floor((window - used) / window * 100 + 0.5)
-                left = math.max(0, math.min(100, left))
-                parts[#parts + 1] = tostring(left) .. "% context left"
-            end
-            if #parts == 0 then return {} end
-            return { kit.line(kit.fit({ kit.span(table.concat(parts, " · "), "text.muted") }, width)) }
-        end)
+        return { line = {
+            lines = { { left = { "model", "cwd", "context", "*" } } },
+            padding = 0,
+            items = {
+                model = { token = "text.muted", render = kit.model_and_effort },
+                cwd = { token = "text.muted" },
+                context = { render = kit.context_left },
+            },
+        } }
 end

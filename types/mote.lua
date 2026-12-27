@@ -612,11 +612,13 @@
 ---@field view string
 ---@field target_id string|nil
 ---@field selected string|nil
+---@field draft string  the text in the composer
 
 ---`shown` holds while another session is on screen, and `main` while none is.
 ---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"
 
 ---@class MoteActionResult
+---@field draft? string  put this in the composer instead of its text, as one step that can be undone
 ---@field focus? string  give the keys to one of your focusable views, or `"composer"`. A view that draws no rows gives them back
 
 ---@alias MoteActionHandler fun(ctx: MoteActionContext): MoteActionResult|nil

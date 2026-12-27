@@ -10,15 +10,15 @@ use std::time::Duration;
 
 use mote::contracts::{Call, Fault, InvokeOutcome, Status};
 use mote::remote::client::Program;
-use mote::terminal::{
-    CaptureSink, InputEvent, LoopConfig, SessionPort, SharedQueueInput, SystemClock, TraceEntry,
-    WriteKind, run_terminal,
-};
+use mote::terminal::{InputEvent, SessionPort};
 use serde_json::{Value, json};
 
 #[path = "support/plugin_session.rs"]
 mod plugin_session;
 use plugin_session::Session;
+#[path = "support/plugin_terminal.rs"]
+mod plugin_terminal;
+use plugin_terminal::Terminal;
 
 /// The model of every agent. It echoes the newest message. `HOLD` in a message
 /// makes it wait for [`Endpoint::release`], and `CALL {json}` makes it call the
@@ -653,72 +653,6 @@ async fn the_readme_gives_each_run_its_own_worktree() {
         )
         .await;
     assert!(text.ends_with("answer to more"), "{text}");
-}
-
-/// The terminal of a session, without a real one.
-struct Terminal {
-    input: SharedQueueInput,
-    trace: Arc<Mutex<Vec<TraceEntry>>>,
-    running: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
-}
-
-impl Terminal {
-    fn open(session: &Session) -> Terminal {
-        let clock = Arc::new(SystemClock);
-        let sink = CaptureSink::new(clock.clone());
-        let (input, trace) = (SharedQueueInput::new(), sink.trace_handle());
-        let config = LoopConfig {
-            width: 90,
-            height: 40,
-            tick_interval: Duration::from_millis(10),
-        };
-        let port = Arc::clone(&session.headless);
-        let running = tokio::spawn(run_terminal(port, input.clone(), sink, clock, config));
-        Terminal {
-            input,
-            trace,
-            running,
-        }
-    }
-
-    /// The transcript since it was last replaced, and the live rows below it.
-    fn screen(&self) -> (String, String) {
-        let trace = self.trace.lock().unwrap();
-        let (mut transcript, mut live) = (Vec::new(), Vec::new());
-        for entry in trace.iter() {
-            match entry.kind {
-                WriteKind::Replaced => transcript = entry.lines.clone(),
-                WriteKind::Committed => transcript.extend(entry.lines.clone()),
-                WriteKind::Live => live = entry.lines.clone(),
-                WriteKind::Resize { .. } => {}
-            }
-        }
-        (transcript.join("\n"), live.join("\n"))
-    }
-
-    async fn until(&self, what: &str, ready: impl Fn(&str, &str) -> bool) -> (String, String) {
-        for _ in 0..1000 {
-            let (transcript, live) = self.screen();
-            if ready(&transcript, &live) {
-                return (transcript, live);
-            }
-            assert!(!self.running.is_finished(), "the terminal ended: {what}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let (transcript, live) = self.screen();
-        panic!("never {what}:\n{transcript}\n--- live ---\n{live}");
-    }
-
-    fn write(&self, text: &str) {
-        for key in text.chars() {
-            self.input.push(InputEvent::Char(key));
-        }
-    }
-
-    fn send(&self, text: &str) {
-        self.write(text);
-        self.input.push(InputEvent::Enter);
-    }
 }
 
 const BACK: &str = "esc to go back";

@@ -28,7 +28,8 @@ fn entry(preset: Option<&str>) -> String {
         Some(name) => format!(", opts = {{ preset = '{name}' }}"),
         None => String::new(),
     };
-    format!("{{ '{OWNER}'{opts} }}")
+    // The looks leave the footer to `mote.line`.
+    format!("'mote.line', {{ '{OWNER}'{opts} }}")
 }
 
 /// Write the enabling `init.lua` into `dir` and return its path.

@@ -375,33 +375,12 @@ return function(mote, opts)
         -- Footer: `model effort · directory · N% context left`. Shape from the
         -- codex-rs/tui status line and footer (`N% context left`); the joins
         -- and order are Mote's choice. Absent or unknown values are left out.
-        mote.register_ui_status(function(ctx)
-            ctx = ctx or {}
-            local width = kit.width(ctx.width)
-            local model = kit.clean(ctx.model)
-            local effort = kit.clean(ctx.effort_effective or ctx.effort)
-            local directory = kit.clean(ctx.cwd)
-            local window = tonumber(ctx.context_window)
-            local used = tonumber(ctx.context_used)
-            local segments = {}
-            if model ~= "" then
-                local text = effort ~= "" and (model .. " " .. effort) or model
-                segments[#segments + 1] = kit.span(text, "text.primary")
-            end
-            if directory ~= "" then
-                segments[#segments + 1] = kit.span(directory, "text.secondary")
-            end
-            if window and used and window > 0 then
-                local left = math.floor((window - used) / window * 100 + 0.5)
-                left = math.max(0, math.min(100, left))
-                segments[#segments + 1] = kit.span(tostring(left) .. "% context left", "text.muted")
-            end
-            if #segments == 0 then return {} end
-            local spans = {}
-            for index, segment in ipairs(segments) do
-                if index > 1 then spans[#spans + 1] = kit.span(" · ", "text.muted") end
-                spans[#spans + 1] = segment
-            end
-            return { kit.line(kit.fit(spans, width)) }
-        end)
+        return { line = {
+            lines = { { left = { "model", "cwd", "context", "*" } } },
+            padding = 0,
+            items = {
+                model = { token = "text.primary", render = kit.model_and_effort },
+                context = { render = kit.context_left },
+            },
+        } }
 end

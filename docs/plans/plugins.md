@@ -115,7 +115,8 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | `mote.todo` | State rebuilt from tool results | A history record, which forks inherit. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items |
 | `mote.ask` | An overlay | A focusable view above the composer, so the transcript stays in native scrollback |
 | `mote.queue` | Keeps its own queue and watches raw terminal input | Drives the session's own queue, so what you see is what will be sent |
-| `mote.stash` | A file per session | A [session record](../decisions/0027-extension-communication.md), or a file if a draft must outlive an unsaved session |
+| `mote.stash` | A file per session, shown in the footer | A session record, offered to the footer as an item of `mote.line` |
+| `mote.line` | `setStatus(key, text)` on a fixed footer | Rows, order and colours are options. Plugins export items, and looks export options |
 | `mote.history` | Reads every session file each time | One query over the session store |
 | `mote.web-search` | One fixed provider | A `search` function in `opts` picks the service; the plugin owns the tool and its display |
 
@@ -152,7 +153,6 @@ Read from the source on 2026-12-26. Lua cannot do these today:
 | Wait inside a tool until something happens | Only for a process to end | ask |
 | Structured output from a headless run | Plain text | subagents |
 | Read and change the queue: steer, remove, reorder, send now | Rust commands only | queue |
-| Read and set the draft from an action or command | Only inside an editor | stash, history, queue |
 | List past prompts across sessions | Nothing | history |
 | HTTP requests | Nothing | web search |
 
@@ -169,9 +169,10 @@ Each stage ends with the full test suite passing and its design docs updated.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
 5. **`mote.subagents`** (works; start time and memory of an agent are not measured). Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
-6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
-7. **`mote.todo`, `mote.ask`, `mote.web-search`.**
-8. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
+6. **`mote.stash`** (done; see [its README](../../plugins/stash/README.md)), **`mote.queue`, `mote.history`.** Queue API, prompt search.
+7. **`mote.line`** (done; see [its README](../../plugins/line/README.md)) **and `mote.widgets`.** `mote.widgets` sets the order, gaps and largest height of the rows above the composer, and which to hide (Kaleb, 2026-12-27). It needs a general hook that gives Lua the list of views and takes back a layout. The views stay with their plugins, because keys, focus and clicks belong to them.
+8. **`mote.todo`, `mote.ask`, `mote.web-search`.**
+9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
 
 ## Open questions
 

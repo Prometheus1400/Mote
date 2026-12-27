@@ -20,6 +20,9 @@
 --
 -- Names are lowercase letters, digits and hyphens, and "mote" is reserved for
 -- the native look.
+--
+-- `mote.line` draws the footer. A look says how it wants that by returning
+-- `{ line = <options of mote.line> }`.
 
 local NATIVE = "mote"
 local SETTING = "preset"
@@ -38,11 +41,13 @@ return {
 
         ---@type string[]
         local order = { NATIVE }
-        ---@type table<string, fun(mote: table, opts: table)>
+        ---@type table<string, fun(mote: table, opts: table): { line?: table }|nil>
         local builds = {}
         ---@type string|nil
         -- The native look is on until a preset is applied.
         local current = NATIVE
+        -- What the look that is on returned.
+        local drawn = {}
         -- A name from startup that no preset had yet; `add` applies it.
         ---@type string|nil
         local pending = nil
@@ -66,14 +71,14 @@ return {
 
         -- Switch the look. The previous look stays when `set_look` raises.
         local function apply(name)
-            local build = nil
+            local build, returned = nil, nil
             if name ~= NATIVE then
                 local make = builds[name]
-                build = function() make(mote, opts) end
+                build = function() returned = make(mote, opts) end
             end
             local ok, err = pcall(mote.ui.set_look, build)
             if not ok then return false, tostring(err) end
-            current = name
+            current, drawn = name, returned or {}
             return true
         end
 
@@ -141,7 +146,7 @@ return {
         })
 
         ---@param name string
-        ---@param build fun(mote: table, opts: table)
+        ---@param build fun(mote: table, opts: table): { line?: table }|nil
         local function add(name, build)
             if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
                 error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
@@ -165,5 +170,6 @@ return {
             end
         end
         mote.register_export("add", add)
+        mote.register_export("line_options", function() return drawn.line end)
     end,
 }

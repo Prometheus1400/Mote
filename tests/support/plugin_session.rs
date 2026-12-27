@@ -142,6 +142,7 @@ impl Session {
     }
 
     /// Messages the model has read from plugins.
+    #[allow(dead_code)]
     pub fn messages(&self) -> Vec<String> {
         let requests = self.model.requests.lock().unwrap();
         let newest = requests.last().into_iter().flatten();
@@ -153,6 +154,7 @@ impl Session {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub async fn message(&self, containing: &str) -> String {
         for _ in 0..800 {
             if let Some(found) = self.messages().iter().find(|m| m.contains(containing)) {

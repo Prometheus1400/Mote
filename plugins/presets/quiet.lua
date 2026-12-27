@@ -57,7 +57,6 @@ local BASE_COMPOSER = {
 return function(mote, opts)
         if type(opts) ~= "table" then opts = {} end
         local composer_config = merge_table(BASE_COMPOSER, opts.composer)
-        local status_config = merge_table({ layout = "split" }, opts.status)
         local picker_options = type(opts.picker) == "table" and opts.picker or {}
         local startup_options = type(opts.startup) == "table" and opts.startup or {}
         activity(mote)
@@ -150,7 +149,6 @@ return function(mote, opts)
                 return tool_renderer(ctx or {})
             end
         )
-        mote.register_ui_status(status_config)
         mote.register_ui_picker(
             ---@param ctx MotePickerContext?
             ---@return MotePickerStyle
@@ -163,4 +161,8 @@ return function(mote, opts)
             end
         )
         mote.register_ui_markdown(type(opts.markdown) == "table" and opts.markdown or {})
+        return { line = { lines = { {
+            left = { "cwd", "branch", "*" },
+            right = { "provider", "model", "effort", "context", "elapsed", "queued" },
+        } } } }
 end

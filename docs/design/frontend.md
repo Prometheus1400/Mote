@@ -62,7 +62,7 @@ mote.register_action("open", function() return { focus = "jobs" } end,
     { scope = "global", shortcut = "down", when = { "draft_empty" } })
 ```
 
-An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back.
+An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back. An action reads the composer's text as `ctx.draft`, and one that returns `draft` replaces it in one step that can be undone.
 
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 

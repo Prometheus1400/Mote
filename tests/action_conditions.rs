@@ -109,6 +109,40 @@ async fn an_action_moves_the_keys_to_a_view_and_back() {
 }
 
 #[tokio::test]
+async fn an_action_reads_the_draft_and_can_replace_it() {
+    let source = r#"return { setup = function()
+        mote.register_action("shout", function(ctx) return { draft = ctx.draft:upper() } end,
+            { scope = "global", shortcut = "ctrl+t" })
+        mote.register_action("keep", function(ctx) end, { scope = "global", shortcut = "ctrl+r" })
+        mote.register_action("bad", function() return { draft = 7 } end, { scope = "global", shortcut = "ctrl+x" })
+        mote.register_action("local", function(ctx) return { draft = ctx.draft .. "?", focus = "composer" } end,
+            { view = "panel", shortcut = "q" })
+        mote.register_action("enter", function() return { focus = "panel" } end, { scope = "global", shortcut = "ctrl+p" })
+        mote.register_view({ id = "panel", area = "above-composer", focusable = true,
+            render = function() return "panel" end })
+    end }"#;
+    let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
+    screen.core.composer_mut().replace_draft("two\nrows");
+    screen.press("ctrl+t").await;
+    assert_eq!(screen.core.composer().draft(), "TWO\nROWS");
+    screen.press("ctrl+r").await;
+    assert_eq!(screen.core.composer().draft(), "TWO\nROWS");
+    screen.press("ctrl+-").await;
+    assert_eq!(screen.core.composer().draft(), "two\nrows", "one undo");
+
+    // Also from a view that has the keys.
+    screen.press("ctrl+p").await;
+    screen.press("q").await;
+    assert_eq!(screen.core.composer().draft(), "two\nrows?");
+
+    let event = InputEvent::Key(KeyStroke::new("ctrl+x"));
+    let effects = screen.bridge.route_input(&mut screen.core, &event).await;
+    let effects = format!("{effects:?}");
+    assert!(effects.contains("draft is not a text: 7"), "{effects}");
+    assert_eq!(screen.core.composer().draft(), "two\nrows?");
+}
+
+#[tokio::test]
 async fn an_unknown_condition_is_explained() {
     let loaded = plugin(
         r#"return { setup = function()

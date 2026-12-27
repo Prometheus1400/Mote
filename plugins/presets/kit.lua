@@ -25,6 +25,8 @@
 ---@field plural fun(count: integer, word: string): string
 ---@field more fun(count: integer, suffix?: string): string
 ---@field elapsed fun(ms: any): string?
+---@field model_and_effort fun(default: table, ctx: MoteStatusContext): string
+---@field context_left fun(default: table, ctx: MoteStatusContext): string?
 ---@field nested fun(call: MoteToolGroupCall): string?
 ---@field diff_lines fun(call: MoteToolGroupCall, width: integer, indent: string, limit: integer?, suffix?: string): MoteUiLine[]
 ---@field detail_lines fun(detail: any, indent: string, width: integer): MoteUiLine[]
@@ -108,6 +110,18 @@ return function(mote)
     ---@return MoteStyledSpan[]
     function kit.fit(spans, width)
         return mote.ui.truncate_spans(spans, width, true)
+    end
+
+    --- Footer items of `mote.line`: `gpt-5 medium` and `75% context left`.
+    function kit.model_and_effort(_, ctx)
+        return clean(clean(ctx.model) .. " " .. clean(ctx.effort_effective or ctx.effort))
+    end
+
+    function kit.context_left(_, ctx)
+        local window, used = tonumber(ctx.context_window), tonumber(ctx.context_used)
+        if not (window and used and window > 0) then return nil end
+        local left = math.floor((window - used) / window * 100 + 0.5)
+        return math.max(0, math.min(100, left)) .. "% context left"
     end
 
     --- Concatenate span lists into one list (empty lists are skipped).

@@ -23,6 +23,8 @@ mod external_editor;
 mod group_trace;
 #[path = "../keyboard_appearance.rs"]
 mod keyboard_appearance;
+#[path = "../line_plugin.rs"]
+mod line_plugin;
 #[path = "../looks.rs"]
 mod looks;
 #[path = "../markdown_stream.rs"]
@@ -45,6 +47,8 @@ mod running_tool_rows;
 mod spinner_trace;
 #[path = "../startup_dashboard.rs"]
 mod startup_dashboard;
+#[path = "../stash_plugin.rs"]
+mod stash_plugin;
 #[path = "../stream_position.rs"]
 mod stream_position;
 #[path = "../terminal_appearance.rs"]

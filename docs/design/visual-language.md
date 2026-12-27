@@ -164,8 +164,10 @@ selection and search keep working.
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
   native look draws neither a working row nor a footer. The `mote-status` look of `mote.ui.presets`
-  (a plugin) adds the working indicator, the queue preview and the footer. The
-  other looks bring their own.
+  (a plugin) adds the working indicator and the queue preview. The other looks
+  bring their own. [`mote.line`](../../plugins/line/README.md) draws the footer,
+  the way the look asks for. Its items share one row by default, so that the
+  composer does not move when one appears.
 - Queued messages are muted rows under the activity area: ` ↳ 1. text`.
 - **Command outcomes.** A command that succeeds with no message of its own posts
   nothing. A built-in that would otherwise be silent says one thing, such as

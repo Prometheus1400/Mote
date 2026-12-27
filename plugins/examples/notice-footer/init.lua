@@ -6,7 +6,9 @@
 --     session does not show old text again;
 --   * request_refresh("<status>", ms) asks for one footer redraw when the
 --     notice expires. The footer is otherwise cached and not redrawn per tick;
---   * the footer reads ctx.now_ms to decide whether the notice is still live.
+--   * the footer reads ctx.now_ms to decide whether the notice is still live;
+--   * `line_items` offers the same text to mote.line, which draws the footer
+--     when it is listed later.
 local SHOW_MS = 4000
 
 return {
@@ -22,16 +24,19 @@ return {
             return false
         end)
 
+        -- The fresh notice as { text, token }, or nil.
+        local function fresh(ctx)
+            if shown == nil or ctx.now_ms - shown.since >= SHOW_MS then return nil end
+            local tokens = { warning = "text.warning", error = "text.error" }
+            return { id = "notice", text = (shown.text:gsub("%s+", " ")), token = tokens[shown.level] or "text.muted" }
+        end
+
+        mote.register_export("line_items", function(ctx) return { fresh(ctx) } end)
         mote.register_ui_status(function(ctx)
+            local item = fresh(ctx)
             -- One blank row while nothing is fresh, so the composer keeps its place.
-            if shown == nil or ctx.now_ms - shown.since >= SHOW_MS then
-                return { lines = { "" } }
-            end
-            local token = "text.muted"
-            if shown.level == "warning" then token = "text.warning" end
-            if shown.level == "error" then token = "text.error" end
-            local text = shown.text:gsub("%s+", " ")
-            return { lines = { { spans = { { text = text, token = token } } } } }
+            if not item then return { lines = { "" } } end
+            return { lines = { { spans = { { text = item.text, token = item.token } } } } }
         end)
     end,
 }

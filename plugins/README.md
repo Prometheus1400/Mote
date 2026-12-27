@@ -10,8 +10,10 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | --- | --- | --- |
 | `activity/` | `mote.activity` | A working row while a turn runs, then tokens, cache use and time. See [its README](activity/README.md) |
 | `dock/` | `mote.dock` | Running work from any plugin above the composer, to look at or stop. See [its README](dock/README.md) |
+| `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
 | `memory/` | `mote.memory` | The model folds finished work into summaries and can read the originals back. See [reversible memory](../docs/design/memory.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
+| `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
@@ -25,6 +27,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 return {
     { "Prometheus1400/Mote", plugins = {
         "mote.vim",
+        "mote.line",
         { "mote.ui.presets", opts = { preset = "quiet" } },
     } },
 }
@@ -32,7 +35,7 @@ return {
 
 Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins check` shows what is new, `mote plugins update` moves to it, and `mote plugins restore` goes back to the ones in `plugins.lock.json`. Add `tag = "v1.*"` to follow releases, or pin a `branch`, `tag` or `commit` ([pins](../docs/design/extension-host.md#which-plugins-load)). To use a checkout you are editing, write `dir = "~/path/to/Mote"` in place of the repository name.
 
-Inside `presets/`, the looks are `mote-status` (the native look plus a working indicator, a queue preview and a footer), `quiet`, `codex` and `claude-code`. `mote` is the native look with nothing added. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
+Inside `presets/`, the looks are `mote-status` (the native look plus a working indicator and a queue preview), `quiet`, `codex` and `claude-code`. `mote` is the native look with nothing added. The footer of every look is drawn by [`mote.line`](line/README.md), so enable that too. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
 
 ## Enable the presets
 
@@ -46,7 +49,7 @@ Use `/preset` to list the looks, with the current one marked, or to switch:
 - `/preset codex` switches and remembers the choice for the next start. If the switch fails, the previous look stays.
 - `/preset mote` returns to the native look. When it is already on, Mote says so and changes nothing.
 
-Pass options with `opts`, or switch a plugin off with `enabled = false`. Options such as `composer`, `startup` and `status` belong to the look you chose, and go in the same table:
+Pass options with `opts`, or switch a plugin off with `enabled = false`. Options such as `composer` and `startup` belong to the look you chose, and go in the same table:
 
 ```lua
 { "mote.ui.presets", opts = { preset = "quiet", startup = { enabled = false } } },
@@ -66,7 +69,7 @@ The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `
 
 ## Add a look of your own
 
-The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions:
+The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions. What it returns as `line` are [options of `mote.line`](line/README.md#options), which draws the footer:
 
 ```lua
 -- my-look.lua, enabled after mote.ui.presets
@@ -74,10 +77,8 @@ return {
     setup = function()
         local add = mote.extensions.get("mote.ui.presets", "add")
         add("loud", function(mote, opts)
-            local kit = require("mote.ui.presets/kit.lua")(mote)
-            mote.register_ui_status(function(ctx)
-                return { spans = { kit.span(ctx.model or "no model", "accent") } }
-            end)
+            mote.register_ui_composer({ prompt = "» ", border = false })
+            return { line = { lines = { { left = { "model", "*" } } }, items = { model = { token = "accent" } } } }
         end)
     end,
 }
