@@ -35,6 +35,15 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 3. Global shortcuts.
 4. Mote's defaults.
 
+A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present` or `queue_empty`. All must hold, or the key goes on to the next stage.
+
+```lua
+mote.register_action("open", function() return { focus = "jobs" } end,
+    { scope = "global", shortcut = "down", when = { "draft_empty" } })
+```
+
+An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back.
+
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
 Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft.

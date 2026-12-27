@@ -376,7 +376,7 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
     };
     let owner = component.owner().map(str::to_string);
     let mut prefix = Vec::new();
-    for role in ["user", "assistant"] {
+    for role in ["user", "assistant", "message"] {
         let value = invoke_ui_callback(
             host,
             "messages",
@@ -388,9 +388,19 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
             .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
         prefix.push(lines);
     }
+    // A look may not know this role, and an unmarked message would pass for
+    // an answer.
+    let message = prefix
+        .pop()
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or_else(super::render::agent_message_prefix);
     let assistant = prefix.pop().unwrap_or_default();
     let user = prefix.pop().unwrap_or_default();
-    Ok(Some(MessagePrefixes { user, assistant }))
+    Ok(Some(MessagePrefixes {
+        user,
+        assistant,
+        message,
+    }))
 }
 
 async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {

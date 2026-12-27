@@ -55,7 +55,8 @@ use serde_json::{Value as JsonValue, json};
 
 use super::clock::Clock;
 use super::composer::{
-    ShortcutResolution, ViewFocus, resolve_global_shortcut, resolve_local_shortcut,
+    ShortcutResolution, ViewFocus, applicable_actions, resolve_global_shortcut,
+    resolve_local_shortcut,
 };
 use super::native;
 use super::render::{render_call, wrap_line};
@@ -471,7 +472,7 @@ impl OpenGroup {
     /// a reply naming them again must not print them a second time.
     fn feed_record(&mut self, record: &Record, now: Option<Instant>, committed: &[String]) -> bool {
         match &record.entry {
-            Entry::User(_) => {
+            Entry::User(_) | Entry::Message(_) => {
                 let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
                 self.accepted_calls.clear();
                 self.outcomes.clear();
@@ -810,7 +811,7 @@ impl ToolGroupTracker {
     pub fn feed_record(&mut self, record: &Record) -> bool {
         let now = self.clock.as_ref().map(|clock| clock.now());
         match &record.entry {
-            Entry::User(_) => {
+            Entry::User(_) | Entry::Message(_) => {
                 let Some(open) = self.open.as_mut() else {
                     return false;
                 };
@@ -1628,6 +1629,7 @@ pub struct ViewManager {
     cache: BTreeMap<ViewKey, CacheEntry>,
     displayed: BTreeMap<ViewKey, DisplayedView>,
     focus: FocusOwner,
+    action_state: crate::contracts::ActionState,
     tools: ToolGroupTracker,
 }
 
@@ -1797,6 +1799,11 @@ impl ViewManager {
         self.focus.target_id()
     }
 
+    /// The state that shortcut conditions are checked against.
+    pub fn set_action_state(&mut self, state: crate::contracts::ActionState) {
+        self.action_state = state;
+    }
+
     pub fn set_focus_composer(&mut self) {
         self.focus = FocusOwner::Composer;
     }
@@ -1837,6 +1844,15 @@ impl ViewManager {
     }
 
     fn repair_focus_after_render(&mut self) {
+        // A view that draws nothing cannot be seen to have the keys.
+        if let FocusOwner::View(key) = &self.focus
+            && self
+                .displayed
+                .get(key)
+                .is_none_or(|view| view.rows.is_empty())
+        {
+            self.focus = FocusOwner::Composer;
+        }
         let FocusOwner::Component {
             view,
             parent_view,
@@ -2205,7 +2221,7 @@ impl ViewManager {
         let Some(focus_view) = self.focused_view() else {
             return ActionOutcome::Unhandled;
         };
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(loaded, self.action_state);
         let focused = ViewFocus::new(focus_view.owner.clone(), focus_view.view_id.clone());
         match resolve_local_shortcut(&actions, key, &focused) {
             ShortcutResolution::Action(action) => {
@@ -2224,7 +2240,7 @@ impl ViewManager {
     /// caller's focused-direct-input stage has deferred. Delegates
     /// resolution to the composer.
     pub async fn invoke_global_for_key(&self, loaded: &Loaded, key: &str) -> ActionOutcome {
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(loaded, self.action_state);
         match resolve_global_shortcut(&actions, key) {
             ShortcutResolution::Action(action) => {
                 let arg = match &action.view_id {

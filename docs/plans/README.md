@@ -44,6 +44,8 @@ Several plans change the same files. Have one person or agent change a file at a
 
 **Problem.** A global Lua action can bind a key, but it runs in every state and can do almost nothing. Only the effort owner's (`bundled.effort`) result reaches the status line (`src/frontend/ui.rs:1308` `after_action_with_result`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
 
+**Done:** `when` conditions, and `focus` in the result ([frontend](../design/frontend.md#who-gets-a-key-press)). The rest below is open.
+
 **Change.** Actions gain conditions, a fuller context and a result table. The effort action's string result keeps working and becomes available to every owner.
 
 ```lua

@@ -312,6 +312,9 @@ fn encode_input(
                 Entry::User(text) => {
                     items.push(json!({ "role": "user", "content": text }));
                 }
+                Entry::Message(message) => {
+                    items.push(json!({ "role": "user", "content": message.for_model() }));
+                }
                 Entry::Assistant(reply) => {
                     // Reasoning items precede the turn's text and calls,
                     // the order the provider produced them in.

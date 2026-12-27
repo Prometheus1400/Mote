@@ -64,13 +64,14 @@ use crate::commands::{
     parse_effort_choice,
 };
 use crate::contracts::{
-    ActionScope, AutocompleteContributorRef, AutocompleteFilterRef, AutocompleteRankerRef,
-    Availability, ByteStore, Call, CancelToken, CharEstimator, Definition, DirectRequest,
-    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, OutcomeData,
-    Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle, TokenEstimator,
-    ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
+    ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
+    AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
+    DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
+    OutcomeData, Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle,
+    TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
+use crate::extensions::process::{self, Process};
 use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
@@ -697,6 +698,23 @@ impl Loaded {
         .map(|_| ())
     }
 
+    /// Connect `mote.agent` and `mote.process` to the open session.
+    pub fn set_session_link(&self, link: SessionLink) {
+        *self.shared.session_link.lock().unwrap() = Some(link);
+    }
+
+    /// Wait until every process has ended. For use after the generation has
+    /// retired, which stops them.
+    pub async fn processes_ended(&self) {
+        let running: Vec<Process> = std::mem::take(&mut *self.shared.processes.lock().unwrap())
+            .into_values()
+            .map(|entry| entry.process)
+            .collect();
+        for process in running {
+            process.wait().await;
+        }
+    }
+
     /// Refresh a view now, from the frontend's delay timers.
     pub fn request_refresh_now(&self, owner: &str, view_id: &str) {
         self.shared
@@ -995,6 +1013,7 @@ struct PendingRegs {
         ActionScope,
         Option<String>,
         i64,
+        Vec<ActionCondition>,
         Value,
     )>,
     editors: Vec<Value>,
@@ -1458,7 +1477,27 @@ struct EventQueue {
 /// headless core for the current VM generation.
 pub type ServicesFactory = Arc<dyn Fn() -> HostServices + Send + Sync>;
 
+/// What the open session gives every callback, whatever services it has.
+#[derive(Clone)]
+pub struct SessionLink {
+    /// The session's folder, where relative process folders start.
+    pub directory: PathBuf,
+    /// Hand the agent a message. True lets it start or prolong a turn.
+    pub send: Arc<dyn Fn(crate::contracts::AgentMessage, bool) + Send + Sync>,
+}
+
+/// One process and the plugin functions that listen to it.
+struct ProcessEntry {
+    process: Process,
+    on_lines: Option<Value>,
+    on_exit: Option<Value>,
+}
+
 struct Shared {
+    /// Unset while no session is open.
+    session_link: Mutex<Option<SessionLink>>,
+    /// Processes that run, or whose listeners are still being called.
+    processes: Mutex<BTreeMap<(String, String), ProcessEntry>>,
     /// Where plugin repositories are kept. `None` in tests and embedding
     /// hosts that allow only local folders.
     plugin_paths: Option<PluginPaths>,
@@ -1559,6 +1598,8 @@ impl Shared {
             settings_reported: Mutex::new(BTreeSet::new()),
             selected_theme: Mutex::new(None),
             action_services: Mutex::new(None),
+            session_link: Mutex::new(None),
+            processes: Mutex::new(BTreeMap::new()),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
             actions: Mutex::new(Vec::new()),
@@ -1756,12 +1797,13 @@ impl Shared {
                 },
             ));
         }
-        for (action_name, view_id, scope, shortcut, priority, value) in pending.actions {
+        for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
             let export = format!("action.{action_name}");
             self.insert_function(owner, &export, value);
             let mut actions = self.actions.lock().unwrap();
             actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
             actions.push(ViewActionRegistration {
+                when,
                 owner: owner.to_string(),
                 action_name,
                 view_id,
@@ -2490,6 +2532,7 @@ impl PluginCtx {
         scope: ActionScope,
         shortcut: Option<String>,
         priority: i64,
+        when: Vec<ActionCondition>,
         value: Value,
     ) {
         let mut pending = self.pending.lock().unwrap();
@@ -2497,14 +2540,22 @@ impl PluginCtx {
             Some(pending) => {
                 pending
                     .actions
-                    .push((action_name, view_id, scope, shortcut, priority, value))
+                    .push((action_name, view_id, scope, shortcut, priority, when, value))
             }
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        actions: vec![(action_name, view_id, scope, shortcut, priority, value)],
+                        actions: vec![(
+                            action_name,
+                            view_id,
+                            scope,
+                            shortcut,
+                            priority,
+                            when,
+                            value,
+                        )],
                         ..PendingRegs::default()
                     },
                 );
@@ -2688,6 +2739,101 @@ impl PluginCtx {
             generation,
         });
         Ok(())
+    }
+
+    fn send_to_agent(&self, text: String, wake: bool) -> mlua::Result<()> {
+        if text.trim().is_empty() {
+            return Err(runtime_err("mote.agent.send: the text is empty"));
+        }
+        if text.len() > AGENT_MESSAGE_LIMIT {
+            return Err(runtime_err(format!(
+                "mote.agent.send: the text is longer than {AGENT_MESSAGE_LIMIT} bytes"
+            )));
+        }
+        let link = self.shared.session_link.lock().unwrap().clone();
+        let link = link.ok_or_else(|| runtime_err("mote.agent.send: no session is open"))?;
+        let from = self.owner.clone();
+        (link.send)(crate::contracts::AgentMessage { from, text }, wake);
+        Ok(())
+    }
+
+    fn spawn_process(&self, lua: &Lua, spec: &Table) -> mlua::Result<ProcessHandle> {
+        let fail = |message: String| runtime_err(format!("mote.process.spawn: {message}"));
+        if !self.is_committed() {
+            return Err(fail("call it from a callback, not during setup".into()));
+        }
+        let program = match spec.get::<Value>("command")? {
+            Value::String(line) if !line.to_str()?.trim().is_empty() => {
+                process::Program::Shell(line.to_str()?.to_string())
+            }
+            Value::Table(words) if words.raw_len() > 0 => {
+                process::Program::Direct(words.sequence_values().collect::<Result<_, _>>()?)
+            }
+            _ => return Err(fail("`command` must be a command line or a list".into())),
+        };
+        let base = match self.shared.session_link.lock().unwrap().as_ref() {
+            Some(link) => link.directory.clone(),
+            None => absolute_path(Path::new(".")),
+        };
+        let cwd = match spec.get::<Option<String>>("cwd")? {
+            Some(cwd) => base.join(cwd),
+            None => base,
+        };
+        if !cwd.is_dir() {
+            return Err(fail(format!("no folder {}", cwd.display())));
+        }
+        let env = spec.get::<Option<BTreeMap<String, String>>>("env")?;
+        let input = spec.get::<Option<bool>>("input")?.unwrap_or(false);
+        let callback = |name: &str| match spec.get::<Value>(name)? {
+            Value::Nil => Ok(None),
+            value @ Value::Function(_) => Ok(Some(value)),
+            _ => Err(fail(format!("`{name}` must be a function"))),
+        };
+        let (on_lines, on_exit) = (callback("on_lines")?, callback("on_exit")?);
+        let handle = self.shared.handle.lock().unwrap().clone();
+        let handle = handle
+            .filter(|handle| handle.strong_count() > 0)
+            .ok_or_else(|| fail("the plugin host is closed".into()))?;
+        let host = handle
+            .upgrade()
+            .ok_or_else(|| fail("the plugin host is closed".into()))?;
+        let generation = self.generation_for(lua);
+        if host.generation() != generation {
+            return Err(fault_err(Fault::Cancelled));
+        }
+        let key = (
+            self.owner.clone(),
+            format!("process-{}", self.shared.next_id()),
+        );
+        // Held until the entry is in place, so its first line finds it.
+        let mut processes = self.shared.processes.lock().unwrap();
+        let process = process::spawn(
+            process::Spec {
+                program,
+                cwd,
+                env: env.unwrap_or_default(),
+                input,
+            },
+            host.cancel_token(),
+            Some(process_listener(
+                handle,
+                Arc::downgrade(&self.shared),
+                key.clone(),
+                generation,
+                on_lines.is_some(),
+                on_exit.is_some(),
+            )),
+        )
+        .map_err(fail)?;
+        processes.insert(
+            key,
+            ProcessEntry {
+                process: process.clone(),
+                on_lines,
+                on_exit,
+            },
+        );
+        Ok(ProcessHandle(process))
     }
 
     /// The host generation a callback running on `lua` belongs to.
@@ -4176,7 +4322,7 @@ end"#,
             "register_action",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64)> {
+                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
                     let view_id = table
                         .get::<Option<String>>("view")?
                         .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
@@ -4194,20 +4340,35 @@ end"#,
                         .get::<Option<String>>("shortcut")?
                         .or_else(|| table.get::<Option<String>>("key").ok().flatten());
                     let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
-                    Ok((view_id, scope, shortcut, priority))
+                    let when = table
+                        .get::<Option<Vec<String>>>("when")?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|name| {
+                            let known = ActionCondition::NAMES;
+                            known.iter().find(|(known, _)| *known == name).map(|(_, c)| *c).ok_or_else(|| {
+                                runtime_err(format!(
+                                    "register_action: no condition \"{name}\"; use {}",
+                                    known.map(|(name, _)| name).join(", ")
+                                ))
+                            })
+                        })
+                        .collect::<mlua::Result<_>>()?;
+                    Ok((view_id, scope, shortcut, priority, when))
                 };
-                let (name, view_id, scope, shortcut, priority, func) = match values.as_slice() {
+                let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
                     [Value::String(name), Value::Function(func)] => (
                         name.to_str()?.to_string(),
                         None,
                         ActionScope::Local,
                         None,
                         0,
+                        Vec::new(),
                         func.clone(),
                     ),
                     [Value::String(name), Value::Function(func), Value::Table(opts)] => {
-                        let (view_id, scope, shortcut, priority) = parse_opts(opts)?;
-                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, func.clone())
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(opts)?;
+                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, when, func.clone())
                     }
                     [Value::Table(table)] => {
                         let name = table
@@ -4224,8 +4385,8 @@ end"#,
                         let func = found.ok_or_else(|| {
                             runtime_err("register_action table needs a handler function")
                         })?;
-                        let (view_id, scope, shortcut, priority) = parse_opts(table)?;
-                        (name, view_id, scope, shortcut, priority, func)
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(table)?;
+                        (name, view_id, scope, shortcut, priority, when, func)
                     }
                     _ => {
                         return Err(runtime_err("mote.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
@@ -4234,7 +4395,7 @@ end"#,
                 if name.is_empty() {
                     return Err(runtime_err("register_action: action name must not be empty"));
                 }
-                c.add_action(name, view_id, scope, shortcut, priority, Value::Function(func));
+                c.add_action(name, view_id, scope, shortcut, priority, when, Value::Function(func));
                 Ok(())
             })?,
         )?;
@@ -4784,6 +4945,30 @@ end"#,
         mote.raw_set("model", model_table)?;
     }
 
+    // --- processes and messages to the agent ---
+    {
+        let process_table = lua.create_table()?;
+        let c = ctx.clone();
+        process_table.raw_set(
+            "spawn",
+            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
+        )?;
+        mote.raw_set("process", process_table)?;
+        let agent_table = lua.create_table()?;
+        let c = ctx.clone();
+        agent_table.raw_set(
+            "send",
+            lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+                let wake = match opts {
+                    Some(opts) => opts.get::<Option<bool>>("wake")?.unwrap_or(true),
+                    None => true,
+                };
+                c.send_to_agent(text, wake)
+            })?,
+        )?;
+        mote.raw_set("agent", agent_table)?;
+    }
+
     // --- effort: session-scoped, never saves a default ---
     {
         let effort_table = lua.create_table()?;
@@ -5090,6 +5275,141 @@ end"#,
         )?;
     }
     Ok(mote)
+}
+
+/// Longest text of one `mote.agent.send`. It goes into the model's context.
+const AGENT_MESSAGE_LIMIT: usize = 32 * 1024;
+
+/// Calls a process's Lua listeners, and forgets the process once they have
+/// heard of its end.
+fn process_listener(
+    host: Weak<HostHandle>,
+    shared: Weak<Shared>,
+    key: (String, String),
+    generation: Generation,
+    hears_lines: bool,
+    hears_exit: bool,
+) -> process::Listener {
+    Arc::new(move |update| {
+        let (host, shared, key) = (host.clone(), shared.clone(), key.clone());
+        Box::pin(async move {
+            let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
+                return false;
+            };
+            let ended = matches!(update, process::Update::Exit(_));
+            let args = match update {
+                process::Update::Lines(..) if !hears_lines => return false,
+                process::Update::Lines(lines, dropped) => {
+                    let lines: Vec<JsonValue> = lines
+                        .into_iter()
+                        .map(|(stream, text)| {
+                            let stream = match stream {
+                                process::Stream::Stdout => "stdout",
+                                process::Stream::Stderr => "stderr",
+                            };
+                            json!({ "stream": stream, "text": text })
+                        })
+                        .collect();
+                    vec![json!("on_lines"), json!(lines), json!(dropped)]
+                }
+                process::Update::Exit(exit) => vec![json!("on_exit"), exit_json(exit)],
+            };
+            let mut heard = true;
+            if !ended || hears_exit {
+                let factory = shared.action_services.lock().unwrap().clone();
+                let mut request = InvokeRequest::new(
+                    generation,
+                    host.cancel_token(),
+                    key.0.clone(),
+                    key.1.clone(),
+                    CallbackKind::Process,
+                    args,
+                );
+                if let Some(factory) = factory {
+                    request = request.with_services(factory());
+                }
+                match host.invoke(request).await {
+                    Ok(_) => {}
+                    Err(Fault::Cancelled) => heard = false,
+                    Err(fault) => {
+                        heard = false;
+                        shared.diagnostic(
+                            Some(&key.0),
+                            format!("process listener failed: {fault:?}"),
+                        );
+                    }
+                }
+            }
+            if ended {
+                shared.processes.lock().unwrap().remove(&key);
+            }
+            heard
+        })
+    })
+}
+
+fn exit_json(exit: process::Exit) -> JsonValue {
+    let mut value = json!({ "stopped": exit.stopped });
+    if let Some(code) = exit.code {
+        value["code"] = json!(code);
+    }
+    if let Some(signal) = exit.signal {
+        value["signal"] = json!(signal);
+    }
+    value
+}
+
+/// What `mote.process.spawn` returns.
+struct ProcessHandle(Process);
+
+impl mlua::UserData for ProcessHandle {
+    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("pid", |_, this| Ok(this.0.pid));
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("output", |_, this, max: Option<usize>| {
+            Ok(this.0.output(max.unwrap_or(process::KEPT_OUTPUT)))
+        });
+        methods.add_method("exit", |lua, this, ()| match this.0.exit() {
+            Some(exit) => json_to_lua(lua, &exit_json(exit)),
+            None => Ok(Value::Nil),
+        });
+        methods.add_async_method("wait", |lua, this, timeout: Option<f64>| async move {
+            let process = this.0.clone();
+            drop(this);
+            let exit = match timeout {
+                None => process.wait().await,
+                Some(ms) => {
+                    let limit = Duration::from_millis(ms.max(0.0).min(DELAY_MAX_MS as f64) as u64);
+                    match tokio::time::timeout(limit, process.wait()).await {
+                        Ok(exit) => exit,
+                        Err(_) => return Ok(Value::Nil),
+                    }
+                }
+            };
+            json_to_lua(&lua, &exit_json(exit))
+        });
+        methods.add_async_method("stop", |lua, this, ()| async move {
+            let process = this.0.clone();
+            drop(this);
+            json_to_lua(&lua, &exit_json(process.stop().await))
+        });
+        methods.add_async_method("write", |_, this, text: String| async move {
+            let process = this.0.clone();
+            drop(this);
+            process
+                .write(&text)
+                .await
+                .map_err(|error| runtime_err(format!("cannot write to the process: {error}")))
+        });
+        methods.add_async_method("close_input", |_, this, ()| async move {
+            let process = this.0.clone();
+            drop(this);
+            process.close_input().await;
+            Ok(())
+        });
+    }
 }
 
 fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
@@ -6077,6 +6397,13 @@ impl VmOwner for LuaHostOwner {
                 return Box::pin(async { Ok(JsonValue::Null) });
             }
             timers.callbacks.remove(&slot).map(|(_, callback)| callback)
+        } else if req.kind == CallbackKind::Process {
+            let processes = self.shared.processes.lock().unwrap();
+            let entry = processes.get(&(owner.clone(), export.clone()));
+            match req.args.first().and_then(JsonValue::as_str) {
+                Some("on_lines") => entry.and_then(|entry| entry.on_lines.clone()),
+                _ => entry.and_then(|entry| entry.on_exit.clone()),
+            }
         } else {
             self.shared
                 .functions
@@ -6099,10 +6426,10 @@ impl VmOwner for LuaHostOwner {
                 return lua_to_json(&stored).map_err(|err| Fault::extension(owner, err));
             };
             let mut args = Vec::new();
-            let passed = if kind == CallbackKind::Timer {
-                &[][..]
-            } else {
-                &req.args[..]
+            let passed = match kind {
+                CallbackKind::Timer => &[][..],
+                CallbackKind::Process => &req.args[1..],
+                _ => &req.args[..],
             };
             for arg in passed {
                 args.push(

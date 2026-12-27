@@ -794,7 +794,7 @@ fn unresolved_call_positions(
                     pending.remove(index);
                 }
             }
-            Entry::User(_) => pending.clear(),
+            Entry::User(_) | Entry::Message(_) => pending.clear(),
             // Extension state is not a turn boundary: calls stay open.
             Entry::Extension(_) => {}
         }
@@ -808,6 +808,7 @@ fn unresolved_call_positions(
 fn record_source_bytes(record: &Record) -> usize {
     match &record.entry {
         Entry::User(text) => text.len(),
+        Entry::Message(message) => message.from.len() + message.text.len(),
         Entry::Assistant(reply) => {
             reply.text.len()
                 + reply
@@ -845,6 +846,9 @@ fn fit_record(mut record: Record, budget: usize) -> Option<Record> {
     match &mut record.entry {
         Entry::User(text) => {
             *text = bounded_suffix(text, budget);
+        }
+        Entry::Message(message) => {
+            message.text = bounded_suffix(&message.text, budget);
         }
         Entry::Assistant(reply) => {
             let calls_bytes: usize = reply

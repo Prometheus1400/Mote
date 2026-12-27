@@ -38,15 +38,16 @@ use crate::commands::{
 };
 use crate::context::{fn_appender, turn_appender};
 use crate::contracts::{
-    ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
-    DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
-    Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending, PendingTurn, Pos, Preview,
-    Request, ResultOf, Services, SessionBackend, SessionDescriptor, Status, Tools,
+    ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
+    ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
+    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
+    PendingTurn, Pos, Preview, Request, ResultOf, Services, SessionBackend, SessionDescriptor,
+    Status, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    load_with_settings,
+    SessionLink, load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
@@ -1003,6 +1004,16 @@ impl HeadlessCore {
         Ok(())
     }
 
+    /// Retire the current VM and wait until the processes its plugins
+    /// started have ended, so a reloaded plugin can use the same port.
+    async fn retire_vm_and_wait(&self) {
+        let loaded = self.state.lock().unwrap().loaded.clone();
+        self.retire_vm();
+        if let Some(loaded) = loaded {
+            loaded.processes_ended().await;
+        }
+    }
+
     /// Retire the current VM: bump its generation (cancelling every
     /// outstanding callback, including idle ones) and drop it.
     fn retire_vm(&self) {
@@ -1193,6 +1204,7 @@ impl HeadlessCore {
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
         // alive past shutdown.
+        self.link_session(&loaded, epoch, descriptor.directory.clone());
         if let Some(registry) = self.command_registry() {
             session.set_command_handler(registry as Arc<dyn CommandHandler>);
         }
@@ -1203,7 +1215,7 @@ impl HeadlessCore {
     /// hold the operation guard; never calls another public operation.
     async fn enter(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
         self.open_vm().await?;
         self.open_session(id, fresh, true).await
     }
@@ -1214,7 +1226,7 @@ impl HeadlessCore {
     pub async fn create(&self, id: &str) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
         self.open_vm().await?;
         let backend = self
             .state
@@ -1330,7 +1342,7 @@ impl HeadlessCore {
         }
         let _op = Arc::clone(&self.op_lock).lock_owned().await;
         self.shutdown_session().await;
-        self.retire_vm();
+        self.retire_vm_and_wait().await;
     }
 
     // -- turns --------------------------------------------------------
@@ -1864,6 +1876,35 @@ impl HeadlessCore {
             self.kick_driver(Arc::clone(&session), pending);
         }
         Ok(reply)
+    }
+
+    /// Give the plugins of `loaded` the session opened as `epoch`: its folder
+    /// and a way to message its agent.
+    fn link_session(&self, loaded: &Loaded, epoch: u64, directory: PathBuf) {
+        let weak = self.weak_self();
+        let send = move |message: AgentMessage, wake: bool| {
+            let Some(core) = weak.as_ref().and_then(Weak::upgrade) else {
+                return;
+            };
+            let session = match core.session_cell.lock().unwrap().as_ref() {
+                Some((current, session)) if *current == epoch => Arc::clone(session),
+                _ => return,
+            };
+            tokio::spawn(async move {
+                if session.message(message, wake).await.is_ok()
+                    && wake
+                    && !session.is_busy()
+                    && !core.state.lock().unwrap().shutting_down
+                    && let Ok(Some(pending)) = session.take_next_turn().await
+                {
+                    core.kick_driver(session, pending);
+                }
+            });
+        };
+        loaded.set_session_link(SessionLink {
+            directory,
+            send: Arc::new(send),
+        });
     }
 
     /// Port `resume_followups`: unpause in the session; if that

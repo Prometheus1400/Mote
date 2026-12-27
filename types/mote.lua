@@ -8,7 +8,8 @@
 -- ---------------------------------------------------------------------------
 
 ---@alias MoteAvailability "everywhere"|"code_mode_only"|"outside_code_mode_only"
----@alias MoteRole "user"|"assistant"
+---`message` is a plugin's message to the agent.
+---@alias MoteRole "user"|"assistant"|"message"
 ---@alias MoteActionScope "local"|"global"
 ---@alias MoteTextAlignment "left"|"center"|"right"
 ---@alias MoteOutcomeStatus "succeeded"|"rejected"|"failed"|"cancelled"|"unresolved"
@@ -127,6 +128,7 @@
 ---@class MoteUserEntry
 ---@field kind "user"
 ---@field text string
+---@field from? string  the plugin that wrote it with `mote.agent.send`; absent when the user did
 
 ---@class MoteAssistantEntry
 ---@field kind "assistant"
@@ -588,7 +590,12 @@
 ---@field target_id string|nil
 ---@field selected string|nil
 
----@alias MoteActionHandler fun(ctx: MoteActionContext): nil
+---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"
+
+---@class MoteActionResult
+---@field focus? string  give the keys to one of your focusable views, or `"composer"`. A view that draws no rows gives them back
+
+---@alias MoteActionHandler fun(ctx: MoteActionContext): MoteActionResult|nil
 
 ---@class MoteActionOptions
 ---@field view? string
@@ -597,6 +604,7 @@
 ---@field shortcut? string
 ---@field key? string
 ---@field priority? number
+---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
 ---@class MoteActionSpec
 ---@field name? string
@@ -611,6 +619,7 @@
 ---@field shortcut? string
 ---@field key? string
 ---@field priority? number
+---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
 ---@class MoteEditorSelection
 ---@field anchor number
@@ -1199,6 +1208,66 @@ function MoteSqliteDb:query_one(sql, params) end
 function MoteSqliteDb:transaction(steps) end
 function MoteSqliteDb:close() end
 
+---@class MoteProcessSpec
+---@field command string|string[]  a command line for the shell, or a program and its arguments
+---@field cwd? string  default the session's folder, which a relative path starts from
+---@field env? table<string, string>  added to Mote's environment
+---@field input? boolean  keep standard input open for `write`; otherwise it is empty
+---@field on_lines? fun(lines: MoteProcessLine[], dropped: integer)  new lines in order; `dropped` counts lines lost before them because the callback was too slow. An error ends the deliveries
+---@field on_exit? fun(exit: MoteProcessExit)  called once, after the last line
+
+---@class MoteProcessLine
+---@field stream "stdout"|"stderr"
+---@field text string  without the line break
+
+---@class MoteProcessExit
+---@field code? integer
+---@field signal? integer
+---@field stopped boolean  it was told to stop, rather than ending by itself
+
+---@class MoteProcess
+---@field pid integer
+local MoteProcess = {}
+---The newest output of both streams as text. Mote keeps about 1 MiB.
+---@param max_bytes? integer
+---@return string
+function MoteProcess:output(max_bytes) end
+---How it ended, or nil while it runs.
+---@return MoteProcessExit|nil
+function MoteProcess:exit() end
+---Wait until it ends. Returns nil if that takes longer than `timeout_ms`.
+---@param timeout_ms? integer
+---@return MoteProcessExit|nil
+function MoteProcess:wait(timeout_ms) end
+---Ask it to end, kill what is left after 3 seconds, and wait for that.
+---@return MoteProcessExit
+function MoteProcess:stop() end
+---@param text string
+function MoteProcess:write(text) end
+function MoteProcess:close_input() end
+
+---Processes that run beside the session. Mote stops them on reload, when the
+---session changes and when it exits.
+---@class MoteProcessApi
+mote.process = {}
+---Start a process. Raises an error if it cannot start, or during setup.
+---@param spec MoteProcessSpec
+---@return MoteProcess
+function mote.process.spawn(spec) end
+
+---@class MoteAgentSendOptions
+---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
+
+---@class MoteAgentApi
+mote.agent = {}
+---Give the agent a message. The model is told which plugin it came from, and
+---the transcript marks it. A running turn gets it at its next step. After the
+---user stops a turn, waiting messages stay for the next one.
+---@param text string  at most 32 KiB
+---@param opts? MoteAgentSendOptions
+---@return nil
+function mote.agent.send(text, opts) end
+
 ---@class MoteSqliteApi
 mote.sqlite = {}
 mote.sqlite.NULL = {}
@@ -1430,8 +1499,9 @@ function mote.ui.split_span_lines(spans) end
 
 ---@class MoteTurnStarted
 ---@field turn integer
----@field pos integer  position of the user message
+---@field pos integer  position of the message that started it
 ---@field text string
+---@field from? string  the plugin that sent the message; absent when the user did
 
 ---@class MoteReplyAccepted
 ---@field turn integer

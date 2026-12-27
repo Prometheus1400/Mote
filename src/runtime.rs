@@ -57,6 +57,9 @@ pub enum CallbackKind {
     /// A `mote.ui.after` callback: the export is its key and the only
     /// argument the id of the registration.
     Timer,
+    /// A `mote.process` callback: the export is the id of the process and the
+    /// arguments are the callback's name followed by its own arguments.
+    Process,
 }
 
 /// Services made available to one callback invocation. `history` is the

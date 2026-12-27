@@ -3,6 +3,8 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test agent <file>::`.
 
+#[path = "../background_work.rs"]
+mod background_work;
 #[path = "../effort_contract.rs"]
 mod effort_contract;
 #[path = "../effort_routes.rs"]

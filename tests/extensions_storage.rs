@@ -276,6 +276,7 @@ fn events_log() -> Arc<Mutex<Vec<(TurnId, Event)>>> {
 fn entry_text(entry: &Entry) -> String {
     match entry {
         Entry::User(text) => text.clone(),
+        Entry::Message(message) => message.for_model(),
         Entry::Assistant(reply) => {
             let mut text = reply.text.clone();
             for call in &reply.calls {

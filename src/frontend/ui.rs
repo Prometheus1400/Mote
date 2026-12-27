@@ -56,7 +56,7 @@ use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
 use crate::contracts::{
-    CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
+    ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use serde_json::Value as JsonValue;
@@ -1501,6 +1501,12 @@ impl UiBridge {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }
         let stroke = KeyStroke::from_input_event(event)?;
+        let queue_present = !core.pending_input().is_empty();
+        self.views.set_action_state(ActionState {
+            turn_active: core.active_turn().is_some(),
+            draft_present: !core.composer().draft().is_empty(),
+            queue_present,
+        });
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
         }
@@ -1508,6 +1514,7 @@ impl UiBridge {
         let draft_before = core.composer().draft().to_string();
         let context = RouteContext {
             turn_active: core.active_turn().is_some(),
+            queue_present,
             ..RouteContext::composer()
         };
         let outcome = core
@@ -1542,7 +1549,9 @@ impl UiBridge {
                     .invoke_named_action(&loaded, &registration.owner, &registration.action_name)
                     .await
                 {
-                    ActionOutcome::Invoked { action, .. } => Some(self.after_action(core, &action)),
+                    ActionOutcome::Invoked { action, result } => {
+                        Some(self.after_action(core, &action, &result))
+                    }
                     // The registration vanished between routing and
                     // invocation: fall back to the default behavior
                     // for the key rather than swallowing it.
@@ -1605,7 +1614,9 @@ impl UiBridge {
         stroke: &KeyStroke,
     ) -> Vec<Effect> {
         match self.views.invoke_for_key(loaded, &stroke.key).await {
-            ActionOutcome::Invoked { action, .. } => return self.after_action(core, &action),
+            ActionOutcome::Invoked { action, result } => {
+                return self.after_action(core, &action, &result);
+            }
             ActionOutcome::Tie { actions, .. } => {
                 return core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions));
             }
@@ -1622,7 +1633,7 @@ impl UiBridge {
             ActionOutcome::Unhandled => {}
         }
         match self.views.invoke_global_for_key(loaded, &stroke.key).await {
-            ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
+            ActionOutcome::Invoked { action, result } => self.after_action(core, &action, &result),
             ActionOutcome::Tie { actions, .. } => {
                 core.notify_text(NoticeLevel::Warning, tie_warning(&stroke.key, &actions))
             }
@@ -1653,8 +1664,22 @@ impl UiBridge {
         &mut self,
         core: &mut TerminalCore,
         action: &ViewActionRegistration,
+        result: &serde_json::Value,
     ) -> Vec<Effect> {
         self.dirty = true;
+        match result.get("focus").and_then(serde_json::Value::as_str) {
+            None => {}
+            Some("composer") => self.views.set_focus_composer(),
+            Some(view) => {
+                let key = ViewKey::new(action.owner.clone(), view);
+                if !self.views.set_focus_view(key) {
+                    return core.notify_text(
+                        NoticeLevel::Warning,
+                        format!("action {}: no focusable view {view}", action.action_name),
+                    );
+                }
+            }
+        }
         if action.action_name == "interrupt"
             && action.scope == crate::contracts::ActionScope::Global
         {
@@ -1744,7 +1769,9 @@ impl UiBridge {
                 return vec![core.render_live()];
             };
             return match self.views.invoke_pointer_target(loaded, &target).await {
-                ActionOutcome::Invoked { action, .. } => self.after_action(core, &action),
+                ActionOutcome::Invoked { action, result } => {
+                    self.after_action(core, &action, &result)
+                }
                 ActionOutcome::Failed { action, fault } => core.notify_text(
                     NoticeLevel::Error,
                     format!("action {} failed: {fault:?}", action.action_name),

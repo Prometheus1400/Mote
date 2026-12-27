@@ -364,7 +364,11 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
     assert_eq!(tools[0].padding, Padding::new(0, 0, 0, 1));
 
     let mut core = TerminalCore::new(40, 12);
-    assert!(core.set_message_prefixes(MessagePrefixes { user, assistant }));
+    assert!(core.set_message_prefixes(MessagePrefixes {
+        user,
+        assistant,
+        ..MessagePrefixes::default()
+    }));
     let _ = core.on_attached(Snapshot {
         ended_undelivered: None,
         session: Some("default-spacing".to_string()),

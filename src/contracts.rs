@@ -437,9 +437,30 @@ pub struct ExtensionEntry {
     pub payload: JsonValue,
 }
 
+/// Input for the agent that a plugin wrote, not the user. Lua sees it as a
+/// `user` entry with `from` set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    /// Owner of the plugin that sent it.
+    pub from: String,
+    pub text: String,
+}
+
+impl AgentMessage {
+    /// What the model reads. It names the sender, so that text a program
+    /// printed is never taken for the user's own words.
+    pub fn for_model(&self) -> String {
+        format!(
+            "[Automatic message from the {} extension, not from the user]\n{}",
+            self.from, self.text
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Entry {
     User(String),
+    Message(AgentMessage),
     Assistant(Reply),
     Tool(Outcome),
     Extension(ExtensionEntry),
@@ -686,6 +707,9 @@ impl From<OutcomeData> for Outcome {
 pub enum EntryData {
     User {
         text: String,
+        /// The plugin that wrote it. Absent for the user's own input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     Assistant {
         reply: ReplyData,
@@ -759,7 +783,14 @@ impl From<PageData> for Page {
 
 pub fn entry_data(entry: &Entry) -> EntryData {
     match entry {
-        Entry::User(text) => EntryData::User { text: text.clone() },
+        Entry::User(text) => EntryData::User {
+            text: text.clone(),
+            from: None,
+        },
+        Entry::Message(message) => EntryData::User {
+            text: message.text.clone(),
+            from: Some(message.from.clone()),
+        },
         Entry::Assistant(reply) => EntryData::Assistant {
             reply: ReplyData::from(reply),
         },
@@ -777,7 +808,14 @@ pub fn entry_data(entry: &Entry) -> EntryData {
 
 pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
-        EntryData::User { text } => Entry::User(text.clone()),
+        EntryData::User { text, from: None } => Entry::User(text.clone()),
+        EntryData::User {
+            text,
+            from: Some(from),
+        } => Entry::Message(AgentMessage {
+            from: from.clone(),
+            text: text.clone(),
+        }),
         EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
         EntryData::Tool { outcome, children } => {
             let mut restored: Outcome = outcome.clone().into();
@@ -1746,6 +1784,7 @@ impl TokenEstimator for CharEstimator {
     fn entry(&self, entry: &Entry) -> usize {
         match entry {
             Entry::User(text) => self.text(text),
+            Entry::Message(message) => self.text(&message.for_model()),
             Entry::Assistant(reply) => {
                 self.text(&reply.text)
                     + reply
@@ -2089,11 +2128,59 @@ pub struct ViewRegistration {
     pub export: String,
 }
 
+/// A state of the terminal that an action's shortcut can depend on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionCondition {
+    TurnActive,
+    Idle,
+    DraftEmpty,
+    DraftPresent,
+    QueuePresent,
+    QueueEmpty,
+}
+
+impl ActionCondition {
+    pub const NAMES: [(&str, ActionCondition); 6] = [
+        ("turn_active", ActionCondition::TurnActive),
+        ("idle", ActionCondition::Idle),
+        ("draft_empty", ActionCondition::DraftEmpty),
+        ("draft_present", ActionCondition::DraftPresent),
+        ("queue_present", ActionCondition::QueuePresent),
+        ("queue_empty", ActionCondition::QueueEmpty),
+    ];
+}
+
+/// What [`ActionCondition`]s are checked against when a key is pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionState {
+    pub turn_active: bool,
+    pub draft_present: bool,
+    pub queue_present: bool,
+}
+
+impl ActionState {
+    pub fn allows(&self, conditions: &[ActionCondition]) -> bool {
+        conditions.iter().all(|condition| match condition {
+            ActionCondition::TurnActive => self.turn_active,
+            ActionCondition::Idle => !self.turn_active,
+            ActionCondition::DraftEmpty => !self.draft_present,
+            ActionCondition::DraftPresent => self.draft_present,
+            ActionCondition::QueuePresent => self.queue_present,
+            ActionCondition::QueueEmpty => !self.queue_present,
+        })
+    }
+}
+
 /// One committed `mote.register_action` registration. `shortcut` is
 /// the declared key binding text (frontend-owned parsing in 6B);
 /// `priority` participates in shortcut-tie rules (decision 0023).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewActionRegistration {
+    /// All must hold for its shortcut to match. Otherwise the key goes on to
+    /// other actions and Mote's defaults.
+    #[serde(default)]
+    pub when: Vec<ActionCondition>,
     pub owner: String,
     pub action_name: String,
     pub view_id: Option<String>,

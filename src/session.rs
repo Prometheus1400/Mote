@@ -7,12 +7,12 @@ use tokio::task::{JoinError, JoinHandle};
 
 use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
-    ActiveTurn, Attachment, CallActivity, CallReport, CallState, CancelToken, ChildCallRecord,
-    CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault, HistoryView, InvokeOutcome,
-    JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe,
-    OpenedSession, Outcome, Page, Pending, PendingInput, PendingKind, PendingTurn, Phase, Pos,
-    Preview, PreviewSlot, Record, ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd,
-    Store, TurnId, Undelivered,
+    ActiveTurn, AgentMessage, Attachment, CallActivity, CallReport, CallState, CancelToken,
+    ChildCallRecord, CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault,
+    HistoryView, InvokeOutcome, JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver,
+    MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
+    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf, SessionBackend,
+    SessionId, Snapshot, Status, StepEnd, Store, TurnId, Undelivered,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -66,6 +66,11 @@ enum Command {
     Cancel {
         turn: TurnId,
         reply: oneshot::Sender<ResultOf<ControlReply>>,
+    },
+    Message {
+        message: AgentMessage,
+        wake: bool,
+        reply: oneshot::Sender<ResultOf<()>>,
     },
     ResumeFollowUps {
         reply: oneshot::Sender<ResultOf<Option<PendingTurn>>>,
@@ -326,6 +331,22 @@ impl Session {
         reply_rx.await.map_err(|_| self.closed_fault())?
     }
 
+    /// Hand the agent a message from a plugin. A running turn gets it at its
+    /// next step. When idle, `wake` makes it ready to start a turn
+    /// ([`Session::take_next_turn`]). Without `wake` it neither starts nor
+    /// prolongs a turn, and joins the next step there is.
+    pub async fn message(&self, message: AgentMessage, wake: bool) -> ResultOf<()> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Message {
+                message,
+                wake,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
     /// Alias for [`Session::follow_up`] matching the frontend port
     /// vocabulary.
     pub async fn followup(&self, text: String) -> ResultOf<ControlReply> {
@@ -565,7 +586,7 @@ impl Session {
                             .collect();
                         break 'scan;
                     }
-                    Entry::Assistant(_) | Entry::User(_) => break 'scan,
+                    Entry::Assistant(_) | Entry::User(_) | Entry::Message(_) => break 'scan,
                     _ => {}
                 }
             }
@@ -1136,6 +1157,9 @@ struct InboxState {
     steering: VecDeque<String>,
     /// Undelivered steering of the last ended turn (see `Snapshot`).
     ended_undelivered: Option<Undelivered>,
+    /// Messages from plugins and whether each may start or prolong a turn.
+    /// Apart from the user's queue, so they never return to the composer.
+    messages: VecDeque<(AgentMessage, bool)>,
     /// Follow-ups waiting for a later turn (in memory only).
     follow_ups: VecDeque<String>,
     follow_ups_paused: bool,
@@ -1201,6 +1225,7 @@ impl InboxState {
             cancelling: false,
             steering: VecDeque::new(),
             ended_undelivered: None,
+            messages: VecDeque::new(),
             follow_ups: VecDeque::new(),
             follow_ups_paused: false,
             resume_requested: false,
@@ -1398,27 +1423,59 @@ impl InboxState {
         if drained {
             self.publish_pending();
         }
+        Ok(self.drain_messages(turn, writer_tx)?.unwrap_or(through))
+    }
+
+    /// Record every waiting plugin message for this turn, returning the newest
+    /// accepted position if there was one.
+    fn drain_messages(
+        &mut self,
+        turn: TurnId,
+        writer_tx: &mpsc::UnboundedSender<Record>,
+    ) -> ResultOf<Option<Pos>> {
+        let mut through = None;
+        while let Some((message, _)) = self.messages.pop_front() {
+            through = Some(self.accept(turn, turn, Entry::Message(message), writer_tx)?);
+        }
         Ok(through)
     }
 
-    /// Accept the first unpaused follow-up as a new turn awaiting
-    /// handoff. Caller guarantees no turn is active or held.
+    fn has_waking_message(&self) -> bool {
+        self.messages.iter().any(|(_, wake)| *wake)
+    }
+
+    /// The user stopped the turn, or it failed: what is waiting must not
+    /// start the agent again by itself. It joins the next turn.
+    fn hold_messages(&mut self) {
+        for (_, wake) in &mut self.messages {
+            *wake = false;
+        }
+    }
+
+    /// Accept the first unpaused follow-up, or else a waking plugin message,
+    /// as a new turn awaiting handoff. Caller guarantees no turn is active or
+    /// held.
     fn start_next_followup(
         &mut self,
         writer_tx: &mpsc::UnboundedSender<Record>,
         turn_tx: &mpsc::WeakUnboundedSender<Command>,
     ) -> bool {
-        if self.active.is_some()
-            || self.held.is_some()
-            || self.follow_ups_paused
-            || self.save_fault.is_some()
-        {
+        if self.active.is_some() || self.held.is_some() || self.save_fault.is_some() {
             return false;
         }
         let Some(turn_tx) = turn_tx.upgrade() else {
             return false;
         };
-        let Some(text) = self.follow_ups.pop_front() else {
+        let entry = if !self.follow_ups_paused && !self.follow_ups.is_empty() {
+            self.follow_ups.pop_front().map(Entry::User)
+        } else if self.has_waking_message() {
+            self.messages
+                .pop_front()
+                .map(|(message, _)| Entry::Message(message))
+        } else {
+            None
+        };
+        let Some(entry) = entry else {
             return false;
         };
         let id = self.next_turn_id;
@@ -1427,7 +1484,10 @@ impl InboxState {
         self.active = Some(id);
         self.sync_active_flag();
         self.begin_turn();
-        match self.accept(id, id, Entry::User(text), writer_tx) {
+        let accepted = self
+            .accept(id, id, entry, writer_tx)
+            .and_then(|pos| Ok(self.drain_messages(id, writer_tx)?.unwrap_or(pos)));
+        match accepted {
             Ok(pos) => {
                 let handle = self.make_handle(id, turn_tx);
                 self.ready_turn = Some(PendingTurn {
@@ -1739,6 +1799,7 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Interrupted(through));
+        self.hold_messages();
         // Follow-ups pause until an explicit resume or removal.
         let was_held = self.follow_ups_paused;
         self.follow_ups_paused = !self.resume_requested;
@@ -1766,6 +1827,7 @@ impl InboxState {
         self.last_turn_id = turn;
         self.sync_active_flag();
         (self.observe)(turn, Event::Failed(fault.clone()));
+        self.hold_messages();
         // A failed turn pauses queued follow-ups just as an interrupt does.
         let was_held = self.follow_ups_paused;
         self.follow_ups_paused = !self.resume_requested;
@@ -1863,7 +1925,12 @@ async fn inbox_task(
                         state.active = Some(id);
                         state.sync_active_flag();
                         state.begin_turn();
-                        match state.accept(id, id, Entry::User(text), &writer_tx) {
+                        let accepted = state
+                            .accept(id, id, Entry::User(text), &writer_tx)
+                            .and_then(|pos| {
+                                Ok(state.drain_messages(id, &writer_tx)?.unwrap_or(pos))
+                            });
+                        match accepted {
                             Ok(pos) => {
                                 let handle = state.make_handle(id, turn_tx);
                                 let _ = reply.send(Ok((id, pos, handle)));
@@ -2008,10 +2075,11 @@ async fn inbox_task(
                                 }
                             }
                             StepEnd::Answer => {
-                                if !state.steering.is_empty() {
-                                    // Steering pending at the answer
-                                    // boundary: record it once and
-                                    // continue the turn.
+                                if !state.steering.is_empty() || state.has_waking_message() {
+                                    // Steering or a waking message
+                                    // pending at the answer boundary:
+                                    // record it once and continue the
+                                    // turn.
                                     match state.drain_steering(turn, &writer_tx) {
                                         Ok(through) => {
                                             state.next_step();
@@ -2203,6 +2271,20 @@ async fn inbox_task(
                             state.follow_ups.push_back(text);
                             state.publish_pending();
                             Ok(ControlReply::QueuedForLater)
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::Message {
+                        message,
+                        wake,
+                        reply,
+                    } => {
+                        let result = match state.save_fault.clone() {
+                            Some(fault) => Err(fault),
+                            None => {
+                                state.messages.push_back((message, wake && !state.cancelling));
+                                Ok(())
+                            }
                         };
                         let _ = reply.send(result);
                     }

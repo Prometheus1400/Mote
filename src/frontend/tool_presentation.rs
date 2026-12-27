@@ -576,7 +576,7 @@ pub fn pair_recorded_tools(records: &[Record]) -> RecordedTools {
     let mut segments: Vec<(Vec<Call>, Vec<Outcome>)> = vec![(Vec::new(), Vec::new())];
     for record in records {
         match &record.entry {
-            Entry::User(_) => segments.push((Vec::new(), Vec::new())),
+            Entry::User(_) | Entry::Message(_) => segments.push((Vec::new(), Vec::new())),
             Entry::Assistant(reply) => {
                 segments
                     .last_mut()
@@ -2035,7 +2035,7 @@ fn pair_page_records(records: &[Record]) -> PagePairing {
         let is_boundary = index == records.len()
             || matches!(
                 records.get(index).map(|record| &record.entry),
-                Some(Entry::User(_))
+                Some(Entry::User(_) | Entry::Message(_))
             );
         if !is_boundary {
             continue;
@@ -2143,7 +2143,7 @@ async fn render_tool_history_page(
                 rows.extend(orphan_outcome_rows(outcome, width, None));
             }
             Entry::Tool(_) => {}
-            Entry::User(_) | Entry::Extension(_) => {
+            Entry::User(_) | Entry::Message(_) | Entry::Extension(_) => {
                 rows.extend(render_record_without_calls(
                     record,
                     width,
@@ -2531,7 +2531,7 @@ impl ToolHistorySummaryState {
                         ));
                     }
                 }
-                Entry::User(_) => {
+                Entry::User(_) | Entry::Message(_) => {
                     self.flush_completed_group(
                         loaded,
                         &mut blocks,

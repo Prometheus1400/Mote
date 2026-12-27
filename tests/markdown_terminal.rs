@@ -420,6 +420,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
             "A> ",
             Token::new(tokens::ACCENT),
         )])],
+        ..MessagePrefixes::default()
     }));
     let _ = core.on_attached(idle_snapshot(0));
     let _ = core.on_live(LiveEvent::Accepted {
@@ -637,7 +638,7 @@ fn styled_user_message_tints_padded_wrapped_rows_without_truncating() {
 fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     let prefixes = MessagePrefixes {
         user: tinted_user_prefix(),
-        assistant: Vec::new(),
+        ..MessagePrefixes::default()
     };
     let assistant = Record {
         pos: 1,

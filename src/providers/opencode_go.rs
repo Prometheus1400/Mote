@@ -451,6 +451,9 @@ fn encode_messages(
                 Entry::User(text) => {
                     messages.push(json!({ "role": "user", "content": text }));
                 }
+                Entry::Message(message) => {
+                    messages.push(json!({ "role": "user", "content": message.for_model() }));
+                }
                 Entry::Assistant(reply) => {
                     let reasoning = reply
                         .replay

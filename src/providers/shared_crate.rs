@@ -328,6 +328,10 @@ fn convert_messages(
                     flush_tool_responses(&mut messages, &mut pending_tools);
                     messages.push(ChatMessage::user(text.clone()));
                 }
+                Entry::Message(message) => {
+                    flush_tool_responses(&mut messages, &mut pending_tools);
+                    messages.push(ChatMessage::user(message.for_model()));
+                }
                 Entry::Assistant(reply) => {
                     flush_tool_responses(&mut messages, &mut pending_tools);
                     // Thinking blocks lead the message, in the order received.

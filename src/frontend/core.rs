@@ -321,7 +321,7 @@ pub struct ReplayStats {
 /// Block kind of one accepted record for separation.
 fn record_block_kind(record: &Record) -> BlockKind {
     match &record.entry {
-        Entry::User(_) => BlockKind::User,
+        Entry::User(_) | Entry::Message(_) => BlockKind::User,
         Entry::Assistant(reply) if !reply.text.trim().is_empty() => BlockKind::Prose,
         Entry::Assistant(_) | Entry::Tool(_) => BlockKind::ToolGroup,
         Entry::Extension(_) => BlockKind::Extension,

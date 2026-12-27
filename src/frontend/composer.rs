@@ -46,7 +46,7 @@ use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
-use crate::contracts::{ActionScope, JsonValue, ViewActionRegistration};
+use crate::contracts::{ActionScope, ActionState, JsonValue, ViewActionRegistration};
 use crate::extensions::host::Loaded;
 use crate::runtime::HostServices;
 
@@ -1034,7 +1034,14 @@ impl Composer {
             key: key.clone(),
             text: stroke.text.clone(),
         };
-        let actions = loaded.action_registrations();
+        let actions = applicable_actions(
+            loaded,
+            ActionState {
+                turn_active: ctx.turn_active,
+                draft_present: !self.draft().is_empty(),
+                queue_present: ctx.queue_present,
+            },
+        );
         if let Some(focused) = &ctx.focused_view {
             return match resolve_local_shortcut(&actions, &key, focused) {
                 ShortcutResolution::Action(registration) => RouteOutcome::ViewAction(registration),
@@ -1350,6 +1357,8 @@ pub struct RouteContext {
     pub composer_focused: bool,
     /// Whether a turn is running, for the selected editor.
     pub turn_active: bool,
+    /// Whether messages wait, for shortcuts that depend on it.
+    pub queue_present: bool,
 }
 impl Default for RouteContext {
     fn default() -> RouteContext {
@@ -1357,6 +1366,7 @@ impl Default for RouteContext {
             focused_view: None,
             composer_focused: true,
             turn_active: false,
+            queue_present: false,
         }
     }
 }
@@ -1369,6 +1379,7 @@ impl RouteContext {
             focused_view: Some(focus),
             composer_focused: false,
             turn_active: false,
+            queue_present: false,
         }
     }
 }
@@ -1467,6 +1478,13 @@ fn resolve_stage(
         key,
         candidates: winners,
     }
+}
+
+/// The actions whose conditions hold now.
+pub fn applicable_actions(loaded: &Loaded, state: ActionState) -> Vec<ViewActionRegistration> {
+    let mut actions = loaded.action_registrations();
+    actions.retain(|action| state.allows(&action.when));
+    actions
 }
 
 pub fn resolve_local_shortcut(
@@ -3621,6 +3639,7 @@ mod tests {
                       scope: ActionScope,
                       shortcut: &str,
                       priority: i64| ViewActionRegistration {
+            when: Vec::new(),
             owner: owner.to_string(),
             action_name: name.to_string(),
             view_id: view.map(str::to_string),

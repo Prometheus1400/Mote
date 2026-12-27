@@ -512,7 +512,7 @@ fn kind_sequence(records: &[Record]) -> Vec<&'static str> {
     records
         .iter()
         .filter_map(|record| match &record.entry {
-            Entry::User(_) => Some("user"),
+            Entry::User(_) | Entry::Message(_) => Some("user"),
             Entry::Assistant(_) => Some("assistant"),
             Entry::Tool(_) => Some("tool"),
             Entry::Extension { .. } => None,

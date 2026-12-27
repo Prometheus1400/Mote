@@ -88,13 +88,38 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 
 | Event | When | Carries |
 | --- | --- | --- |
-| `turn_started` | A prompt or queued message starts a turn. Steering does not | Its text and position |
+| `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
 | `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
 | `tool_result_accepted` | A tool's result is in history | The call and its outcome |
 | `step_retrying` | A request is tried again | The attempt number |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 
 The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
+
+## Processes and messages to the agent
+
+These let a plugin work beside the conversation.
+
+```lua
+local server = mote.process.spawn({
+    command = "npm run dev",             -- or { "npm", "run", "dev" }, without a shell
+    cwd = "web",                         -- from the session's folder
+    on_lines = function(lines) end,      -- { { stream = "stdout", text = "..." }, ... }
+    on_exit = function(exit)             -- { code = 1, stopped = false }
+        mote.agent.send("The dev server ended with code " .. tostring(exit.code))
+    end,
+})
+server:stop()
+```
+
+- **Output** arrives as whole lines, in order, in batches. A slow callback loses the oldest lines and is told how many. `output()` returns the newest text, about 1 MiB of it.
+- **Stopping** sends SIGTERM, waits 3 seconds, then kills the process and everything it started. A program that detached completely cannot be found.
+- **Lifetime:** a process belongs to the loaded plugins. Reload, a session change and exit stop it, and wait until it has ended, so a reloaded plugin can use the same port. Its callbacks are not called after that. `spawn` is refused during `setup`.
+- **Waiting:** `wait()` lets a tool wait. Stopping the turn ends the wait and not the process.
+
+`mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
+
+A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
 
 ## Working together
 

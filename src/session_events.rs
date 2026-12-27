@@ -45,8 +45,8 @@ fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static 
     match event {
         // Turn 0 is a record added while no turn runs.
         LiveEvent::Accepted { turn, record } if *turn != 0 => match &record.entry {
-            Entry::User(text) => {
-                // Steering joins the turn that is running.
+            Entry::User(_) | Entry::Message(_) => {
+                // Steering and later messages join the turn that is running.
                 if current.as_ref().is_some_and(|known| known.id == *turn) {
                     return None;
                 }
@@ -57,7 +57,15 @@ fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static 
                     tools: 0,
                     usage: None,
                 });
-                let payload = json!({ "turn": turn, "pos": record.pos, "text": text });
+                let mut payload = json!({ "turn": turn, "pos": record.pos });
+                match &record.entry {
+                    Entry::Message(message) => {
+                        payload["text"] = json!(message.text);
+                        payload["from"] = json!(message.from);
+                    }
+                    Entry::User(text) => payload["text"] = json!(text),
+                    _ => {}
+                }
                 Some((TURN_STARTED, payload))
             }
             Entry::Assistant(reply) => {
