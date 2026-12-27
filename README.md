@@ -81,7 +81,7 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 
 `/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
 
-Mote tells you when the context passes 70% full. `/session` shows the number and the session's token counts at any time.
+Without a footer, Mote tells you once when the context passes 70% full. `/session` shows the number and the session's token counts at any time.
 
 Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
 
