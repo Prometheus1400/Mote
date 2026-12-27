@@ -1182,6 +1182,26 @@ fn failed_code(code: &str, message: &str) -> ModelError {
 /// whose `Display` embeds request/response payloads are matched
 /// without being formatted.
 pub fn classify_genai_error(error: &genai::Error) -> ModelError {
+    // A streamed request reports a failed status as a stream error around the
+    // HTTP one, so the status, code and delay are inside.
+    if let genai::Error::WebStream { error: cause, .. } = error
+        && let Some(cause) = cause.downcast_ref::<genai::Error>()
+    {
+        return classify_genai_error(cause);
+    }
+    let mut classified = classify_genai_kind(error);
+    if let Some(headers) = error.headers() {
+        let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        classified.retry_after = crate::retry::server_delay(
+            header("retry-after-ms"),
+            header("retry-after"),
+            std::time::SystemTime::now(),
+        );
+    }
+    classified
+}
+
+fn classify_genai_kind(error: &genai::Error) -> ModelError {
     match error {
         genai::Error::HttpError { status, body, .. } => classify_provider_code(
             extract_provider_code(body).as_deref(),
@@ -2740,6 +2760,7 @@ mod tests {
     use crate::effort::{ANTHROPIC_GENAI_MESSAGES, EffortChoice, ResolveMode, resolve_for_route};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
 
     const SONNET: &str = "claude-sonnet-4-6";
     const OPUS_4_5: &str = "claude-opus-4-5";
@@ -2906,6 +2927,75 @@ mod tests {
         adapter
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
+    }
+
+    /// A fixture that answers one request with an HTTP error status.
+    fn error_server(status: &'static str, headers: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("local address");
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = read_request_body(&mut stream);
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{headers}\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        format!("http://{address}/v1/")
+    }
+
+    /// genai reports a failed status as a stream error, so the status, code
+    /// and delay have to be read from inside it.
+    #[tokio::test]
+    async fn http_errors_keep_their_status_and_delay_over_the_wire() {
+        let cases = [
+            (
+                "401 Unauthorized",
+                "",
+                r#"{"type":"error","error":{"type":"authentication_error"}}"#,
+                Stop::AuthDenied,
+                None,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"type":"error","error":{"type":"invalid_request_error"}}"#,
+                Stop::Failed,
+                None,
+            ),
+            (
+                "429 Too Many Requests",
+                "retry-after: 7\r\n",
+                r#"{"type":"error","error":{"type":"rate_limit_error"}}"#,
+                Stop::Transient,
+                Some(Duration::from_secs(7)),
+            ),
+            (
+                "529 Overloaded",
+                "retry-after-ms: 1500\r\n",
+                r#"{"type":"error","error":{"type":"overloaded_error"}}"#,
+                Stop::Transient,
+                Some(Duration::from_millis(1500)),
+            ),
+        ];
+        for (status, headers, body, stop, delay) in cases {
+            let adapter = live(SONNET, &error_server(status, headers, body));
+            let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+            let error = run_attempt(&adapter, request)
+                .await
+                .expect_err("an error status is not an answer");
+            assert_eq!(error.stop, stop, "{status}: {error:?}");
+            assert_eq!(
+                error.http_status,
+                status.split(' ').next().unwrap().parse().ok(),
+                "{error:?}"
+            );
+            assert_eq!(error.retry_after, delay, "{status}");
+        }
     }
 
     /// A dropped connection must be retryable, however the drop shows up:

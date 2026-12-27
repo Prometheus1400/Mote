@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +93,10 @@ pub struct ModelError {
     pub http_status: Option<u16>,
     pub provider: Option<String>,
     pub connection: Option<String>,
+    /// How long the provider asked to wait before the next request.
+    pub retry_after: Option<Duration>,
+    /// Requests sent before the failure was reported.
+    pub attempts: u64,
 }
 
 impl ModelError {
@@ -103,6 +108,8 @@ impl ModelError {
             http_status: None,
             provider: None,
             connection: None,
+            retry_after: None,
+            attempts: 1,
         }
     }
 
@@ -144,8 +151,8 @@ impl ModelError {
         self
     }
 
-    /// Only [`Stop::Transient`] is retried by the agent loop, exactly once,
-    /// with the same immutable request.
+    /// Only [`Stop::Transient`] is retried by the agent loop, with the same
+    /// immutable request, as [`crate::retry::RetryPolicy`] allows.
     pub fn is_transient(&self) -> bool {
         self.stop == Stop::Transient
     }
