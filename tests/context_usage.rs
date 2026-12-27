@@ -9,17 +9,20 @@ use std::{
 };
 
 use mote::{
+    context_usage::WindowSource,
     contracts::{
-        CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-        Reply, Request, ResultOf, Usage,
+        CancelToken, Fault, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending,
+        Preview, ProviderMetadata, Reply, Request, ResultOf, Usage,
     },
-    headless::{PersistentConfig, PersistentHeadless},
-    terminal::{SessionPort, frontend::session_port::SessionAppearance},
+    headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions},
+    providers::catalog::management::{ModelEntry, ModelKey},
+    terminal::{ProviderActionReply, SessionPort, frontend::session_port::SessionAppearance},
 };
 use tempfile::TempDir;
 
 #[path = "support/jsonl.rs"]
 mod jsonl;
+#[allow(dead_code)]
 #[path = "support/wait.rs"]
 mod wait;
 
@@ -38,7 +41,7 @@ impl Metered {
 impl Model for Metered {
     fn attempt(
         &self,
-        _req: Arc<Request>,
+        req: Arc<Request>,
         _cancel: CancelToken,
         _emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
@@ -55,7 +58,12 @@ impl Model for Metered {
                     cached_tokens: Some(input / 2),
                     ..Usage::default()
                 }),
-                metadata: None,
+                metadata: Some(ProviderMetadata {
+                    provider: req.connection.clone(),
+                    model: req.model.clone(),
+                    connection: req.connection.clone(),
+                    response_id: None,
+                }),
             })
         })
     }
@@ -220,6 +228,140 @@ async fn a_fork_keeps_the_context_and_counts_its_own_replies() {
     assert_eq!(
         info_line(&client, "tokens").await,
         "15k in (7.5k cached) · 100 out · 1 reply · since the fork"
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_compaction_makes_it_unknown_until_the_next_reply() {
+    let fixture = Fixture::new();
+    // The third reply is the summary.
+    fixture.model.replies(&[
+        Some((20_000, 10)),
+        Some((40_000, 10)),
+        Some((30_000, 10)),
+        Some((9_000, 10)),
+    ]);
+    let client = fixture.client();
+    within(client.create("s")).await.unwrap();
+    turn(&client, &"a".repeat(60_000)).await;
+    turn(&client, &"b".repeat(60_000)).await;
+
+    within(client.compact())
+        .await
+        .unwrap()
+        .expect("something to compact");
+    assert_eq!(context(&client), (None, Some("compacted")));
+    assert_eq!(
+        info_line(&client, "context").await,
+        "unknown until the next reply · history was compacted · 100k window"
+    );
+    client.shutdown().await;
+
+    let resumed = fixture.client();
+    within(resumed.resume("s")).await.unwrap();
+    assert_eq!(context(&resumed), (None, Some("compacted")));
+    turn(&resumed, "next").await;
+    assert_eq!(context(&resumed), (Some(9_010), None));
+    resumed.shutdown().await;
+}
+
+/// Two models to switch to: a built-in one, budgeted at 20k, and a
+/// configured endpoint's that gives no window.
+struct Switch(Arc<Metered>);
+
+fn not_here<T>() -> ResultOf<T> {
+    Err(Fault::Invalid("not in this test".to_string()))
+}
+
+impl ProviderActions for Switch {
+    fn list_models(&self, _refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
+        let entry = |connection: &str, model: &str| ModelEntry {
+            key: ModelKey::new(connection, None, model),
+            provider: connection.to_string(),
+            account_label: None,
+            available: true,
+        };
+        let entries = vec![entry("api-key", "small"), entry("box", "unlisted")];
+        Box::pin(async move { Ok(entries) })
+    }
+    fn prepare_route(&self, _key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
+        let model = Arc::clone(&self.0) as Arc<dyn Model>;
+        Box::pin(async move {
+            Ok(PreparedRoute {
+                model,
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 20_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            })
+        })
+    }
+    fn window_source(&self, key: &ModelKey) -> WindowSource {
+        match key.connection.as_str() {
+            "box" => WindowSource::Unknown,
+            _ => WindowSource::Budget,
+        }
+    }
+    fn default_model(&self) -> ResultOf<Option<ModelKey>> {
+        Ok(None)
+    }
+    fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
+        Ok(Vec::new())
+    }
+    fn save_default(&self, _key: Option<&ModelKey>) -> ResultOf<()> {
+        Ok(())
+    }
+    fn login(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { not_here() })
+    }
+    fn submit_secret(&self, _secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { not_here() })
+    }
+    fn cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn logout(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { not_here() })
+    }
+}
+
+#[tokio::test]
+async fn a_model_switch_keeps_the_count_and_takes_the_new_window() {
+    let fixture = Fixture::new();
+    fixture.model.replies(&[Some((10_000, 500))]);
+    let client = Arc::try_unwrap(fixture.client())
+        .ok()
+        .expect("sole owner")
+        .with_provider_actions(Arc::new(Switch(Arc::clone(&fixture.model))));
+    within(client.create("s")).await.unwrap();
+    turn(&client, "one").await;
+    assert_eq!(appearance(&client).context_window, Some(100_000));
+
+    within(SessionPort::provider_model(&client, vec!["small".into()]))
+        .await
+        .unwrap();
+    assert_eq!(appearance(&client).context_window, Some(20_000));
+    assert_eq!(context(&client), (Some(10_500), None));
+    assert_eq!(
+        info_line(&client, "context").await,
+        "10.5k of 20k (52%) · counted by metered · Mote's budget, not the model's own window"
+    );
+
+    // Nothing says how big this one is, so there is no share of it.
+    within(SessionPort::provider_model(
+        &client,
+        vec!["unlisted".into()],
+    ))
+    .await
+    .unwrap();
+    assert_eq!(appearance(&client).context_window, None);
+    assert_eq!(context(&client), (Some(10_500), None));
+    assert_eq!(
+        info_line(&client, "context").await,
+        "10.5k · window unknown · counted by metered"
     );
     client.shutdown().await;
 }
