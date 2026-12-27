@@ -1,8 +1,8 @@
 # 0107. Say once that the context is filling up
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
-Decision maker: none yet. Proposed by the context usage work
+Decision maker: Kaleb
 
 ## Context
 
