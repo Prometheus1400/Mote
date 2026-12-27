@@ -22,6 +22,7 @@
 ## Gaps
 
 - Plugins are not told when the effort level changes.
+- ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
 - API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
