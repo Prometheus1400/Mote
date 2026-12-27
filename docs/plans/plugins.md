@@ -111,25 +111,13 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | `mote.activity` | Two extensions with placement markers that a third reads | One view fed by session events. It exports the turn's numbers, so a footer or a look can draw them instead |
 | `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions. Sits above the composer, where all views are |
 | `mote.processes` | A tool with many actions, plus a settings file to block `&` in shell commands | A small tool. A tool check on `shell` catches `&` and says what to use. What wakes the agent is a Lua function in `opts` |
-| `mote.subagents` | Six tools, Markdown definitions, and allow and block lists for models | Agents are Lua tables in `opts`. A `launch` function in `opts` can change or refuse any run. Parallel work is [Code Mode](../design/tool-system.md#code-mode) with `Promise.all`, so one tool covers foreground runs |
+| `mote.subagents` | Six tools, Markdown definitions, and allow and block lists for models | One tool. Agents are Markdown files. A `launch` function in `opts` can change or refuse any run. Parallel work is [Code Mode](../design/tool-system.md#code-mode) with `Promise.all`, so one tool covers foreground runs |
 | `mote.todo` | State rebuilt from tool results | A history record, which forks inherit. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items |
 | `mote.ask` | An overlay | A focusable view above the composer, so the transcript stays in native scrollback |
 | `mote.queue` | Keeps its own queue and watches raw terminal input | Drives the session's own queue, so what you see is what will be sent |
 | `mote.stash` | A file per session | A [session record](../decisions/0027-extension-communication.md), or a file if a draft must outlive an unsaved session |
 | `mote.history` | Reads every session file each time | One query over the session store |
 | `mote.web-search` | One fixed provider | A `search` function in `opts` picks the service; the plugin owns the tool and its display |
-
-```lua
-{ "mote.subagents", opts = {
-    agents = {
-        reviewer = { about = "Reviews a diff for bugs", model = "gpt-6-luna", tools = { "read", "shell" } },
-    },
-    launch = function(run)
-        if run.depth > 1 then return nil, "agents may not start agents" end
-        return run
-    end,
-} }
-```
 
 ### Stash, queue and history
 
@@ -180,7 +168,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 2. **Events and `mote.activity`** (done). Working row, then a summary of time, tokens and cache use when the turn ends.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
-5. **`mote.subagents`.** Agents defined in Lua, foreground and background runs, follow-up messages, questions to the parent, and a hook that can change or refuse a run.
+5. **`mote.subagents`.** Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
 6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
 7. **`mote.todo`, `mote.ask`, `mote.web-search`.**
 8. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
