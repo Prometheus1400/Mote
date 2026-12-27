@@ -130,8 +130,15 @@ end
 
 [`types.lua`](types.lua) lists every field. To run a session of your own without the agent hearing of it, use [`mote.session.start`](../../docs/design/extension-host.md#sessions-of-a-plugin) directly.
 
+## Why it works this way
+
+- **An agent is another Mote**, because [one process runs one session](../../docs/decisions/0072-session-extension-lifetime.md). It takes [about 16 ms to start and 7 MiB](../../experiments/08-agent-processes/README.md), without MCP servers.
+- **A question is an answer.** An agent that needs a decision ends its turn with the question, and the reply continues it. Nothing waits, so nothing can deadlock.
+- **`launch` instead of many settings.** Blocked models, approval or a worktree for each agent are a few lines of Lua.
+
 ## Limits
 
+- Each agent starts its own MCP servers.
 - An agent waits for the agents it starts, because its own turn ends when it answers. With no free place, a call that waits queues, and one that does not is refused.
 - Stopping a turn also stops the agents it waits for. The others go on.
 - `/reload`, a session change and quitting stop running agents. What they had done is saved, and a message continues them. A `--headless` run exits after its turn, so its calls should `wait`; set `background = false` for that.
