@@ -26,7 +26,7 @@ Work in one step can run at the same time in separate worktrees. `frontend/core.
 | --- | --- | --- |
 | The native look has no footer or activity row ([0089](../decisions/0089-minimal-native-look-and-notices.md)), so a retry countdown and context use would be invisible by default. May the native look show them? | 1b, 3a | Yes, narrowly: one live row while waiting to retry, and one notice when the context passes 70%. Record it as an amendment to 0089 |
 | Should a user entry hold images itself, rather than a separate extension entry before it? | 4 | Yes. See [images in history](attachments.md#images-in-history) |
-| Five attempts over about 15 seconds? [0037](../decisions/0037-bounded-model-retries.md) allows one retry | 1a | Built as proposed in [0101](../decisions/0101-retry-with-backoff.md) |
+| Five attempts over about 15 seconds? [0037](../decisions/0037-bounded-model-retries.md) allows one retry | 1a | Accepted in [0101](../decisions/0101-retry-with-backoff.md) and built |
 
 ## Order
 

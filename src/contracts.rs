@@ -79,6 +79,10 @@ pub enum Stop {
     AuthDenied,
 }
 
+/// [`ModelError::code`] of a request that ended because the server sent nothing
+/// until the read timeout. Connecting that times out is not one.
+pub const READ_TIMEOUT_CODE: &str = "read_timeout";
+
 /// Typed model failure: a [`Stop`] classification plus the provider's
 /// raw error code and diagnostic detail when one was supplied.
 /// Codes/messages are sanitized at construction (safe charset, bounded

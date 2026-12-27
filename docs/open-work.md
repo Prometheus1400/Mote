@@ -51,7 +51,6 @@
 Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 
 - May the native look show one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
-- Accept [0101](decisions/0101-retry-with-backoff.md): five attempts for model errors, and a live row in the native look while waiting. Both are built as proposed.
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
 - Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
 

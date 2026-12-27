@@ -67,12 +67,13 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
-    ModelError, Pending, Preview, ProviderMetadata, ProviderReplay, Reply, Request, ResultOf, Stop,
-    ToolPreview, Usage,
+    ModelError, Pending, Preview, ProviderMetadata, ProviderReplay, READ_TIMEOUT_CODE, Reply,
+    Request, ResultOf, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 
 use super::endpoints::Endpoint;
+use super::transport::is_silence;
 use super::{
     ConnectionKind, CredentialSource, ResolvedModel, SessionUpdate, default_http_error, stamp,
 };
@@ -1193,6 +1194,18 @@ fn failed_code(code: &str, message: &str) -> ModelError {
 /// whose `Display` embeds request/response payloads are matched
 /// without being formatted.
 pub fn classify_genai_error(error: &genai::Error) -> ModelError {
+    // Silence, before the headers or between chunks, arrives the same way.
+    if let genai::Error::WebStream { error: cause, .. } = error
+        && cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(is_silence)
+    {
+        return ModelError::with_code(
+            Stop::Transient,
+            READ_TIMEOUT_CODE,
+            "the server stopped responding",
+        );
+    }
     // A streamed request reports a failed status as a stream error around the
     // HTTP one, so the status, code and delay are inside.
     if let genai::Error::WebStream { error: cause, .. } = error
@@ -3059,6 +3072,38 @@ mod tests {
                 "{error:?}"
             );
             assert_eq!(error.retry_after, delay, "{status}");
+        }
+    }
+
+    /// A silent server is its own failure, before the headers and between
+    /// chunks alike.
+    #[tokio::test]
+    async fn a_silent_server_is_reported_over_the_wire() {
+        let started = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                       transfer-encoding: chunked\r\n\r\n\
+                       16\r\nevent: ping\ndata: {}\n\n\r\n";
+        for reply in ["", started] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let address = listener.local_addr().expect("local address");
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("one request");
+                let _ = read_request_body(&mut stream);
+                stream.write_all(reply.as_bytes()).expect("write");
+                // Held open until the client gives up and closes it.
+                while stream.read(&mut [0; 64]).is_ok_and(|read| read > 0) {}
+            });
+            let http = crate::providers::transport::http_client(Duration::from_millis(100))
+                .expect("client");
+            let mut adapter =
+                AnthropicGenaiModel::with_http_client(route(SONNET), Arc::new(credentials()), http)
+                    .expect("model builds");
+            adapter.endpoint = Some(format!("http://{address}/v1/"));
+            let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+            let error = run_attempt(&adapter, request)
+                .await
+                .expect_err("nothing more arrives");
+            assert_eq!(error.stop, Stop::Transient, "{error:?}");
+            assert_eq!(error.code.as_deref(), Some(READ_TIMEOUT_CODE), "{error:?}");
         }
     }
 

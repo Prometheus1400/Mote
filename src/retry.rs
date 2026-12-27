@@ -4,13 +4,16 @@
 use std::hash::{BuildHasher, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::contracts::ModelError;
+use crate::contracts::{ModelError, READ_TIMEOUT_CODE};
 
 /// How transient model failures are retried (decision 0101).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetryPolicy {
     /// Requests sent in total, the first one included.
     pub max_attempts: u64,
+    /// Requests of one step that may end with the server silent until the
+    /// read timeout. Each such wait is long, so this is lower.
+    pub max_silent: u64,
     /// Wait after the first failure. It doubles after each further one.
     pub base: Duration,
     /// Longest wait the doubling reaches.
@@ -24,20 +27,38 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// Five requests, waiting about 1, 2, 4 and 8 seconds between them.
+    /// Five requests, waiting about 1, 2, 4 and 8 seconds between them. A
+    /// silent server gets one more.
     pub const DEFAULT: RetryPolicy = RetryPolicy {
         max_attempts: 5,
+        max_silent: 2,
         base: Duration::from_secs(1),
         max_backoff: Duration::from_secs(30),
         max_server_delay: Duration::from_secs(60),
         jitter: 0.1,
     };
 
-    /// The wait before the next request, after `failed` requests of which the
-    /// last ended in `error`. `None` means give up. `sample` picks the jitter
-    /// and lies in `0.0..=1.0`.
-    pub fn delay(&self, failed: u64, error: &ModelError, sample: f64) -> Option<Duration> {
-        if !error.is_transient() || failed >= self.max_attempts {
+    /// The most requests the step can send, given that `failed` of them have
+    /// failed, `silent` of those by a silent server, and the last in `error`.
+    pub fn limit(&self, failed: u64, silent: u64, error: &ModelError) -> u64 {
+        if error.code.as_deref() != Some(READ_TIMEOUT_CODE) {
+            return self.max_attempts;
+        }
+        let left = self.max_silent.saturating_sub(silent);
+        self.max_attempts.min(failed + left)
+    }
+
+    /// The wait before the next request, with the counts [`Self::limit`]
+    /// takes. `None` means give up. `sample` picks the jitter and lies in
+    /// `0.0..=1.0`.
+    pub fn delay(
+        &self,
+        failed: u64,
+        silent: u64,
+        error: &ModelError,
+        sample: f64,
+    ) -> Option<Duration> {
+        if !error.is_transient() || failed >= self.limit(failed, silent, error) {
             return None;
         }
         let server = error.retry_after.unwrap_or_default();
@@ -147,15 +168,15 @@ mod tests {
         let policy = RetryPolicy::DEFAULT;
         let transient = error(Stop::Transient, None);
         let waits: Vec<_> = (1..=5)
-            .map(|failed| policy.delay(failed, &transient, 0.5))
+            .map(|failed| policy.delay(failed, 0, &transient, 0.5))
             .collect();
         assert_eq!(waits, [secs(1), secs(2), secs(4), secs(8), None]);
         assert_eq!(
-            policy.delay(1, &transient, 0.0),
+            policy.delay(1, 0, &transient, 0.0),
             Some(Duration::from_millis(900))
         );
         assert_eq!(
-            policy.delay(1, &transient, 1.0),
+            policy.delay(1, 0, &transient, 1.0),
             Some(Duration::from_millis(1100))
         );
     }
@@ -163,7 +184,8 @@ mod tests {
     #[test]
     fn the_server_delay_is_a_minimum_with_a_limit() {
         let policy = RetryPolicy::DEFAULT;
-        let wait = |failed, asked| policy.delay(failed, &error(Stop::Transient, Some(asked)), 0.5);
+        let wait =
+            |failed, asked| policy.delay(failed, 0, &error(Stop::Transient, Some(asked)), 0.5);
         assert_eq!(wait(1, 7), secs(7));
         assert_eq!(wait(4, 2), secs(8));
         assert_eq!(wait(1, 0), secs(1));
@@ -183,11 +205,27 @@ mod tests {
         ] {
             let failure = error(stop.clone(), Some(1));
             assert_eq!(
-                RetryPolicy::DEFAULT.delay(1, &failure, 0.5),
+                RetryPolicy::DEFAULT.delay(1, 0, &failure, 0.5),
                 None,
                 "{stop:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_silent_server_is_asked_twice_at_most() {
+        let policy = RetryPolicy::DEFAULT;
+        let silent = ModelError::new(Stop::Transient).with_raw_code(READ_TIMEOUT_CODE);
+        assert_eq!(policy.limit(1, 1, &silent), 2);
+        assert!(policy.delay(1, 1, &silent, 0.5).is_some());
+        assert!(policy.delay(2, 2, &silent, 0.5).is_none());
+        // After other failures the first silence still gets one more, within
+        // the five.
+        assert_eq!(policy.limit(3, 1, &silent), 4);
+        assert_eq!(policy.limit(5, 1, &silent), 5);
+        // Another kind of failure keeps the full allowance.
+        let other = ModelError::new(Stop::Transient).with_raw_code("http_transient");
+        assert_eq!(policy.limit(2, 1, &other), 5);
     }
 
     #[test]

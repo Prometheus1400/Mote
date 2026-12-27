@@ -48,11 +48,12 @@ A result that arrives after this is used only for cleanup.
 
 ## Retrying
 
-The model layer says whether a failure is temporary and keeps the delay the provider asked for (`Retry-After` or `retry-after-ms`). The loop sends the same prepared request again, up to five times in a step, and runs no tool or extension again ([0037](../decisions/0037-bounded-model-retries.md), [0101](../decisions/0101-retry-with-backoff.md), proposed).
+The model layer says whether a failure is temporary and keeps the delay the provider asked for (`Retry-After` or `retry-after-ms`). The loop sends the same prepared request again, up to five times in a step, and runs no tool or extension again ([0037](../decisions/0037-bounded-model-retries.md), [0101](../decisions/0101-retry-with-backoff.md)).
 
 | Case | What happens |
 | --- | --- |
 | Temporary failure | Wait about 1, 2, 4, then 8 seconds, or the provider's delay if that is longer |
+| Server sends nothing until the read timeout (60 s, or 600 s for a configured endpoint) | Send it once more. A second silence in the step ends it |
 | Provider asks for more than 60 seconds | End the step and say how long it asked for |
 | Request too long | Ask the context manager for [one smaller request](../decisions/0092-overflow-retry.md) |
 | Usage limit, refused credential, cut-off or rejected request | End the step |

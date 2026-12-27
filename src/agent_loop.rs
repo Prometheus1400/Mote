@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
-    Outcome, Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, RetryWait, Status,
-    StepEnd, Stop, Tools,
+    Outcome, Pending, Phase, Pos, Prepare, Preview, READ_TIMEOUT_CODE, Reply, Request, ResultOf,
+    RetryWait, Status, StepEnd, Stop, Tools,
 };
 use crate::retry::{RetryPolicy, jitter_sample};
 
@@ -173,8 +173,17 @@ async fn run_inner(
         // Retries reuse this exact request; the published settings describe it.
         turn.set_active_effort(Some(request.effort.clone()));
 
+        // Counted across the step, an overflow rebuild included.
+        let mut silent = 0;
         let mut attempted = race_cancel(
-            attempt(turn, model, Arc::clone(&request), cancel.clone(), hooks),
+            attempt(
+                turn,
+                model,
+                Arc::clone(&request),
+                cancel.clone(),
+                hooks,
+                &mut silent,
+            ),
             cancel,
         )
         .await;
@@ -196,7 +205,14 @@ async fn run_inner(
                     turn.set_active_effort(Some(request.effort.clone()));
                     turn.retrying(None);
                     attempted = race_cancel(
-                        attempt(turn, model, Arc::clone(&request), cancel.clone(), hooks),
+                        attempt(
+                            turn,
+                            model,
+                            Arc::clone(&request),
+                            cancel.clone(),
+                            hooks,
+                            &mut silent,
+                        ),
                         cancel,
                     )
                     .await;
@@ -444,6 +460,7 @@ async fn attempt(
     request: Arc<Request>,
     cancel: CancelToken,
     hooks: &LoopHooks,
+    silent: &mut u64,
 ) -> ResultOf<Reply> {
     let mut failed = 0;
 
@@ -469,13 +486,17 @@ async fn attempt(
             Err(error) => error,
         };
         failed += 1;
-        let Some(delay) = hooks.retry.delay(failed, &error, jitter_sample()) else {
+        if error.code.as_deref() == Some(READ_TIMEOUT_CODE) {
+            *silent += 1;
+        }
+        let max_attempts = hooks.retry.limit(failed, *silent, &error);
+        let Some(delay) = hooks.retry.delay(failed, *silent, &error, jitter_sample()) else {
             error.attempts = failed;
             return Err(Fault::Model(error));
         };
         turn.retrying(Some(RetryWait {
             attempt: failed + 1,
-            max_attempts: hooks.retry.max_attempts,
+            max_attempts,
             delay,
             error,
         }));
@@ -1168,6 +1189,35 @@ mod tests {
             *turn.step_ends.lock().unwrap(),
             vec![StepEnd::Failed(failure)]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_silence_in_a_step_ends_it() {
+        let silent = || ModelError::new(Stop::Transient).with_raw_code(READ_TIMEOUT_CODE);
+        let counts = |turn: &FakeTurn| -> Vec<(u64, u64)> {
+            let waits = turn.waits.lock().unwrap();
+            waits
+                .iter()
+                .flatten()
+                .map(|wait| (wait.attempt, wait.max_attempts))
+                .collect()
+        };
+
+        let turn = Arc::new(FakeTurn::new(1));
+        let steps = (0..2).map(|_| ModelStep::Fail(silent())).collect();
+        let (result, requests, _) = run_retries(&turn, steps).await;
+        assert!(matches!(result, Err(Fault::Model(error)) if error.attempts == 2));
+        assert_eq!(requests.len(), 2);
+        assert_eq!(counts(&turn), [(2, 2)]);
+
+        let turn = Arc::new(FakeTurn::new(1));
+        let steps = [silent(), overloaded(None), silent()]
+            .map(ModelStep::Fail)
+            .into();
+        let (result, requests, _) = run_retries(&turn, steps).await;
+        assert!(matches!(result, Err(Fault::Model(error)) if error.attempts == 3));
+        assert_eq!(requests.len(), 3);
+        assert_eq!(counts(&turn), [(2, 2), (3, 5)]);
     }
 
     #[tokio::test(start_paused = true)]

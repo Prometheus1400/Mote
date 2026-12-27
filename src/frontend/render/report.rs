@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::contracts::{Fault, ModelError, RetryWait, Stop};
+use crate::contracts::{Fault, ModelError, READ_TIMEOUT_CODE, RetryWait, Stop};
 
 /// What a transient failure was.
 #[derive(Clone, Copy)]
@@ -14,6 +14,7 @@ enum Cause {
     ServerError,
     Unreachable,
     Dropped,
+    Silent,
     Other,
 }
 
@@ -25,6 +26,7 @@ fn cause(error: &ModelError) -> Cause {
         (Some(500..=599), _) | (_, "server_error" | "internal_server_error" | "api_error") => {
             Cause::ServerError
         }
+        (None, READ_TIMEOUT_CODE) => Cause::Silent,
         (None, "http_transient" | "transport_error") => Cause::Unreachable,
         (None, "early_eof" | "web_stream_error") => Cause::Dropped,
         _ => Cause::Other,
@@ -50,6 +52,7 @@ pub fn retry_line(wait: &RetryWait, seconds: u64) -> String {
         Cause::ServerError => format!("{name} server error"),
         Cause::Unreachable => format!("cannot reach {name}"),
         Cause::Dropped => format!("lost the connection to {name}"),
+        Cause::Silent => format!("{name} stopped responding"),
         Cause::Other => format!("{name} request failed"),
     };
     format!(
@@ -112,6 +115,7 @@ pub fn fault_report(fault: &Fault) -> Option<FaultReport> {
                 Cause::ServerError => format!("{name} had a server error"),
                 Cause::Unreachable => format!("Could not reach {name}"),
                 Cause::Dropped => format!("Lost the connection to {name}"),
+                Cause::Silent => format!("{name} stopped responding"),
                 Cause::Other => format!("{name} could not finish the request"),
             };
             let next = match cause(error) {
@@ -248,6 +252,20 @@ mod tests {
         assert_eq!(countdown_seconds(Duration::from_millis(1090)), 1);
         assert_eq!(countdown_seconds(Duration::from_millis(20)), 1);
         assert_eq!(countdown_seconds(Duration::from_secs(8)), 8);
+    }
+
+    #[test]
+    fn a_silent_server_is_named_as_such() {
+        let silent = ModelError {
+            attempts: 2,
+            ..error(Stop::Transient, None, READ_TIMEOUT_CODE)
+        };
+        assert_eq!(
+            block(silent),
+            "✗ openai stopped responding (read_timeout)\n  \
+             Gave up after 2 attempts.\n  \
+             /retry to try again · /model to switch"
+        );
     }
 
     #[test]
