@@ -15,7 +15,7 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | Interrupt and queue | Partly built: Esc stops the turn and keeps the draft, and unsent steering comes back ([0097](../decisions/0097-undelivered-input.md)) |
 | Editing keys | Partly built: [what remains](../plans/composer-editing-keys.md#remaining-work) |
 | Errors and retry | Open. A failed turn now always leaves a transcript line, but it names only the category |
-| First run | Open. The startup screen is now part of an opt-in look, so by default nothing explains the scripted replies |
+| First run | Built: [choosing a model](../design/providers.md#choosing-a-model) |
 | Sessions | Built: [changing session](../design/frontend.md#changing-session) |
 | Prompt history, file mentions, context usage, attachments, rewind | Open |
 
@@ -58,7 +58,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | 1 | [Interrupt and queue](../plans/interrupt-and-queue.md) | 3 × 3 × 2 = 18 | Rust owns the queue and drops text from it |
 | 2 | Sessions (built) | 3 × 3 × 2 = 18 | Rust owns switching; the bundled store lacks times and titles |
 | 3 | [Errors and retry](../plans/errors-and-retry.md) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
-| 4 | [First run](../plans/first-run.md) | 2 × 3 × 2 = 12 | It is every new user's first minute |
+| 4 | First run (built) | 2 × 3 × 2 = 12 | It is every new user's first minute |
 | 5 | [Prompt history](../plans/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
 | 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
 | 7 | [File mentions](../plans/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |

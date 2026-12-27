@@ -105,10 +105,10 @@ Options:
                        --connection, a resumed session's saved model
                        choice or the saved default is used. With neither,
                        connect one with /login; a headless prompt then
-                       fails. api-key, anthropic
-                       and opencode-go read their stored key or the
-                       matching environment variable. chatgpt never
-                       reads either API key.
+                       fails. api-key, anthropic and opencode-go
+                       read their stored key or the matching
+                       environment variable. chatgpt never reads
+                       either API key.
   --model ID           Provider model id for --connection. For
                        chatgpt the id must be discovered for the
                        signed-in account.

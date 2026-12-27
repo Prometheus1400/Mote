@@ -37,7 +37,14 @@ Compatible servers differ from the documented format. [`chat_completions.rs`](..
 
 ## Choosing a model
 
-The route comes from the first of these that is set: the command line, the session's saved choice, the default in `settings.json`. With none, Mote uses the offline scripted model.
+The route comes from the first of these that is set: the command line, the session's saved choice, the default in `settings.json`.
+
+A route is used only while its connection has the key or sign-in it needs. Otherwise there is no model, and [no other one stands in](../decisions/0100-require-a-connected-model.md). [`headless/connect.rs`](../../src/headless/connect.rs) refuses a prompt before the session accepts it, so nothing is saved, and keeps the chosen model to try again. The session still opens, so it can be read, named and resumed.
+
+- In the terminal the draft stays and `/login` opens. It lists the built-in connections and those in `connections.json`, says which are billed per use or by plan, and marks the connected ones. A key from the environment is shown by the variable's name, never its value.
+- After signing in, Mote connects the chosen or default model on that connection. If there is neither, it opens `/models` filtered to the connection. It never sends the kept draft by itself.
+- Headless says why and exits with an error. `--new ID` has already created its session by then.
+- For `api-key`, `anthropic` and configured connections, `/models` and `/model` accept a `connection:model-id` that is not listed.
 
 `/models` works only between turns. The [session records the choice](../decisions/0084-host-owned-model-selection.md) as a `mote.model` entry and waits for the save before switching. If that fails, the old route stays. Command-line and default choices are not recorded. Extensions can use models but cannot change the conversation's model.
 
@@ -45,7 +52,7 @@ The terminal accepts typing before the provider is ready. Discovery runs in the 
 
 ## Credentials
 
-Rust holds them. Keys and accounts live in the data directory, apart from settings and cached lists, and never reach Lua, history or error messages. `/login` hides the key as you type. `/logout` removes the stored access, the cached list and a default that used it.
+Rust holds them. Keys and accounts live in the data directory, apart from settings and cached lists, and never reach Lua, history or error messages. `/login` hides the key as you type. `/logout` removes the stored access, the cached list and a default that used it, and drops a route that has nothing left to sign with.
 
 ## Reasoning effort
 
