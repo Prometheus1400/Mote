@@ -1,7 +1,8 @@
 # 0109. Run `!` commands for the user and save them as extension entries
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
+Decision maker: Kaleb
 
 ## Context
 
