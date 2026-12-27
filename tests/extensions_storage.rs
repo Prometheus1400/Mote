@@ -2374,6 +2374,8 @@ async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
         "still fresh at 3 s"
     );
     clock.advance(Duration::from_millis(2_000));
+    // The loop sleeps by a real clock, so an input wakes it.
+    input.push(mote::terminal::InputEvent::Char('x'));
     wait_trace(&trace, "footer note expires after 4 s", |entries| {
         !live_text(entries).contains("footer note")
     })
@@ -2386,6 +2388,8 @@ async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
     })
     .await;
     clock.advance(Duration::from_millis(5_000));
+    // The loop sleeps by a real clock, so an input wakes it.
+    input.push(mote::terminal::InputEvent::Char('x'));
     wait_trace(&trace, "saved note expires", |entries| {
         !live_text(entries).contains("saved note")
     })

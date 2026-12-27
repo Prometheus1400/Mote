@@ -760,12 +760,15 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
     assert!(composed.contains("1 queued"), "{composed}");
 
     // Elapsed work uses the injected clock rather than an assumed tick
-    // interval. The footer asks to be drawn again after a second, which the
-    // terminal loop does; here the test does.
+    // interval. The footer asks to be drawn again after a second, which is
+    // when the terminal loop wakes up.
     clock.advance(std::time::Duration::from_secs(2));
     core.on_input(InputEvent::Tick);
-    assert!(!loaded.take_refresh_timers().is_empty());
-    loaded.request_refresh_now("mote.line", "<status>");
+    assert!(
+        bridge
+            .next_timer()
+            .is_some_and(|due| due <= mote::terminal::Clock::now(&*clock))
+    );
     assert!(bridge.refresh(&mut core).await);
     let ticked = composed_text(&bridge, &core);
     assert!(ticked.contains("· 2s ·"), "{ticked}");

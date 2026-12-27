@@ -62,6 +62,8 @@ use crate::terminal::frontend::writer::OutputSink;
 use crate::user_shell::ShellDone;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
+/// The shortest wait for a timer of a plugin, so that none can keep the loop busy.
+const SHORTEST_TIMER: Duration = Duration::from_millis(10);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
 
 type PageReply = Pending<'static, (PageToken, ResultOf<crate::contracts::Page>)>;
@@ -689,6 +691,8 @@ where
     let mut replace_retry_immediate = false;
     // One pinned sleep for the whole run: input and live events do
     // not restart the spinner cadence; only a fired tick rearms it.
+    // When the first timer of a plugin is due, and when to wake for it.
+    let mut plugin_wake: Option<(std::time::Instant, tokio::time::Instant)> = None;
     let mut tick_sleep = Box::pin(tokio::time::sleep(config.tick_interval));
     // EOF bookkeeping: a branch that ends is disabled. EOF from
     // either side (real stdin closing while the session receiver
@@ -1593,7 +1597,26 @@ where
         };
         tokio::pin!(replay_timer);
 
-        let want_tick = core.wants_tick() || bridge.has_refresh_timers();
+        let want_tick = core.wants_tick();
+        // Timers of plugins (`mote.ui.request_refresh` with a delay and
+        // `mote.ui.after`) run when they are due and not on the next tick.
+        // The wake-up stays the same while other events pass, or enough of them
+        // would put it off for ever.
+        plugin_wake = bridge.next_timer().map(|due| match plugin_wake {
+            Some((same, wake)) if same == due => (due, wake),
+            _ => {
+                let wait = due.saturating_duration_since(clock.now());
+                let wake = tokio::time::Instant::now() + wait.max(SHORTEST_TIMER);
+                (due, wake)
+            }
+        });
+        let plugin_timer = async move {
+            match plugin_wake {
+                Some((_, wake)) => tokio::time::sleep_until(wake).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(plugin_timer);
         let interval = config.tick_interval;
 
         let input_future = input.next();
@@ -1927,15 +1950,17 @@ where
             // Effects deferred by the last batch (host notices drained during
             // a frame) run now, instead of waiting for the next input.
             _ = std::future::ready(()), if !pending_effects.is_empty() => {}
+            _ = &mut plugin_timer => {
+                plugin_wake = None;
+                bridge.mark_dirty();
+                pending_effects.push(core.render_live());
+            }
             _ = &mut tick_sleep, if want_tick => {
                 tick_sleep
                     .as_mut()
                     .reset(tokio::time::Instant::now() + interval);
                 let effects = core.on_input(InputEvent::Tick);
-                // A pending delayed refresh (`mote.ui.request_refresh` with a
-                // delay) is checked on the bridge clock, so each tick redraws
-                // until it has fired.
-                if !effects.is_empty() || bridge.has_refresh_timers() {
+                if !effects.is_empty() {
                     bridge.mark_dirty();
                     pending_effects.extend(effects);
                     pending_effects.push(core.render_live());

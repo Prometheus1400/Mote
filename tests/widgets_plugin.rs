@@ -304,3 +304,29 @@ async fn a_low_terminal_keeps_the_composer_and_the_footer() {
     assert!(rows.contains("the footer"), "{rows}");
     assert!(!rows.contains("job 3"), "{rows}");
 }
+
+/// An animation asks for its next frame while it draws this one. The wait
+/// starts then, and not with the next frame.
+#[tokio::test]
+async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
+    let mut screen = Screen::new(
+        "plugin('me.count', function()
+            local drawn = 0
+            mote.register_view({ id = 'count', area = 'above-composer', render = function()
+                drawn = drawn + 1
+                mote.ui.request_refresh('count', 50)
+                return { lines = { 'frame ' .. drawn } }
+            end })
+        end)",
+    )
+    .await;
+    for frame in 1..=3 {
+        assert!(screen.views().ends_with(&format!("frame {frame}")));
+        let due = screen.bridge.next_timer().expect("a frame is due");
+        let wait = due.saturating_duration_since(std::time::Instant::now());
+        assert!(wait <= std::time::Duration::from_millis(50), "{wait:?}");
+        // The loop sleeps this long and redraws. Nothing else marks a change.
+        tokio::time::sleep(wait + std::time::Duration::from_millis(2)).await;
+        assert!(screen.bridge.refresh(&mut screen.core).await);
+    }
+}

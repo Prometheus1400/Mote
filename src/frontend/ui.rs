@@ -1160,14 +1160,18 @@ impl UiBridge {
     /// Returns false when there is no host or nothing is dirty
     /// and no turn is active (an active turn advances the bundled
     /// spinner, so each tick legitimately re-renders it alone).
-    /// Whether a delayed refresh is waiting, so the loop keeps ticking.
-    pub fn has_refresh_timers(&self) -> bool {
-        !self.refresh_timers.is_empty() || !self.after_timers.is_empty()
+    /// When the first delayed refresh or callback is due.
+    pub fn next_timer(&self) -> Option<std::time::Instant> {
+        let refreshes = self.refresh_timers.iter().map(|(due, _, _)| *due);
+        refreshes
+            .chain(self.after_timers.iter().map(|(due, _)| *due))
+            .min()
     }
 
-    /// Notices and delayed refreshes queued by Lua since the last frame.
-    /// Delays become timers on the bridge clock; due timers request a refresh.
-    fn take_host_requests(&mut self, loaded: &Arc<Loaded>, core: &mut TerminalCore) {
+    /// Start the delays that Lua asked for since the last time. This is also
+    /// done after a frame, or a view that asks while it draws would wait for
+    /// the next frame first.
+    fn start_timers(&mut self, loaded: &Loaded) {
         for timer in loaded.take_refresh_timers() {
             let due = self.clock.now() + std::time::Duration::from_millis(timer.delay_ms);
             match self
@@ -1179,6 +1183,19 @@ impl UiBridge {
                 None => self.refresh_timers.push((due, timer.owner, timer.view_id)),
             }
         }
+        for request in loaded.take_after_requests() {
+            let due = self.clock.now() + std::time::Duration::from_millis(request.delay_ms);
+            self.after_timers.retain(|(_, pending)| {
+                pending.owner != request.owner || pending.key != request.key
+            });
+            self.after_timers.push((due, request));
+        }
+    }
+
+    /// Notices and delayed refreshes queued by Lua since the last frame.
+    /// Delays become timers on the bridge clock; due timers request a refresh.
+    fn take_host_requests(&mut self, loaded: &Arc<Loaded>, core: &mut TerminalCore) {
+        self.start_timers(loaded);
         let now = self.clock.now();
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.refresh_timers)
             .into_iter()
@@ -1188,13 +1205,6 @@ impl UiBridge {
             loaded.request_refresh_now(&owner, &view_id);
             // A fired refresh redraws even when the frame is otherwise clean.
             self.dirty = true;
-        }
-        for request in loaded.take_after_requests() {
-            let due = self.clock.now() + std::time::Duration::from_millis(request.delay_ms);
-            self.after_timers.retain(|(_, pending)| {
-                pending.owner != request.owner || pending.key != request.key
-            });
-            self.after_timers.push((due, request));
         }
         if let Some(request) = loaded.take_pick() {
             core.open_pick(request);
@@ -1373,6 +1383,7 @@ impl UiBridge {
             warnings.push(warning);
         }
         self.post_warnings(core, warnings);
+        self.start_timers(&loaded);
         self.dirty = false;
         true
     }
