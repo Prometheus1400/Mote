@@ -2,7 +2,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mote::contracts::{Entry, ExtensionEntry, ForkRequest, Record, Reply, SessionBackend};
+use mote::contracts::{
+    AgentMessage, Entry, ExtensionEntry, ForkRequest, Record, Reply, SessionBackend,
+};
 use mote::extensions::host::{self, ROLE_SESSION_STORE};
 use mote::store::{BUNDLED_OWNER, FileByteStore, LuaSessionBackend, bundled};
 use serde_json::json;
@@ -327,17 +329,20 @@ async fn first_launch_race_does_not_fail_on_existing_tables() {
 
 #[tokio::test]
 async fn unusable_database_is_reported_and_left_untouched() {
-    let newer = {
+    let database = |batch: &str| {
         let temp = TempDir::new().unwrap();
-        let path = temp.path().join("newer.sqlite3");
+        let path = temp.path().join("made.sqlite3");
         rusqlite::Connection::open(&path)
             .unwrap()
-            .execute_batch("CREATE TABLE future(x); PRAGMA user_version=2")
+            .execute_batch(batch)
             .unwrap();
         std::fs::read(&path).unwrap()
     };
+    let newer = database("CREATE TABLE future(x); PRAGMA user_version=3");
+    let older = database("CREATE TABLE sessions(id TEXT PRIMARY KEY); PRAGMA user_version=1");
     for (contents, reason) in [
         (newer, "newer than this Mote"),
+        (older, "made by an older Mote; move it out"),
         (
             b"not a database, but the user's file\n".repeat(40),
             "not a database",
@@ -381,4 +386,100 @@ async fn unknown_backend_name_is_rejected() {
             .iter()
             .any(|diagnostic| diagnostic.message.contains("mystery"))
     );
+}
+
+/// The list says what each session is and orders them by last use.
+#[tokio::test]
+async fn sqlite_lists_names_previews_and_last_use() {
+    let temp = TempDir::new().unwrap();
+    let mote = process(temp.path(), "sqlite").await;
+    let named = |pos, title: &str| Record {
+        pos,
+        entry: Entry::Extension(ExtensionEntry {
+            owner: "mote.session".into(),
+            kind: "title".into(),
+            payload: json!({"title": title}),
+        }),
+    };
+    for id in ["a", "b", "empty"] {
+        mote.backend
+            .create(id, Path::new("/work/project"))
+            .await
+            .unwrap();
+    }
+    mote.backend.open("a").await.unwrap();
+    mote.backend.append(named(1, "first name")).await.unwrap();
+    mote.backend.append(user(2, "first prompt")).await.unwrap();
+    mote.backend.append(user(3, "second prompt")).await.unwrap();
+    mote.backend.append(named(4, "second name")).await.unwrap();
+    mote.backend.open("b").await.unwrap();
+    // Text a plugin sent is not what the user asked for.
+    let sent = Entry::Message(AgentMessage {
+        from: "watcher".into(),
+        text: "a build ended".into(),
+    });
+    let sent = Record {
+        pos: 1,
+        entry: sent,
+    };
+    mote.backend.append(sent).await.unwrap();
+    mote.backend.append(user(2, "other")).await.unwrap();
+
+    // Set the clock's part by hand: the order must follow the column.
+    let connection =
+        rusqlite::Connection::open(temp.path().join("store/sessions.sqlite3")).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE sessions SET updated_at=1000;
+             UPDATE sessions SET updated_at=NULL WHERE id='empty'",
+        )
+        .unwrap();
+    mote.backend.open("a").await.unwrap();
+    mote.backend.append(user(5, "again")).await.unwrap();
+
+    let listed = mote.backend.list().await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|session| session.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "empty"]);
+    assert_eq!(listed[0].title.as_deref(), Some("second name"));
+    assert_eq!(listed[0].preview.as_deref(), Some("first prompt"));
+    assert!(listed[0].created_at.unwrap() > 1000);
+    assert!(listed[0].updated_at.unwrap() >= listed[0].created_at.unwrap());
+    assert_eq!(listed[1].title, None);
+    assert_eq!(listed[1].preview.as_deref(), Some("other"));
+    assert_eq!(listed[1].updated_at, Some(1000));
+    assert_eq!((&listed[2].preview, listed[2].updated_at), (&None, None));
+
+    // A fork takes the name along, with times of its own.
+    let answer = Entry::Assistant(Reply {
+        effort: None,
+        replay: None,
+        usage: None,
+        metadata: None,
+        text: "answer".into(),
+        calls: vec![],
+    });
+    mote.backend
+        .append(Record {
+            pos: 6,
+            entry: answer,
+        })
+        .await
+        .unwrap();
+    mote.backend.append(named(7, "third name")).await.unwrap();
+    let child = mote
+        .backend
+        .fork(ForkRequest {
+            parent: "a".into(),
+            through: 7,
+            directory_override: None,
+        })
+        .await
+        .unwrap();
+    assert!(child.updated_at.unwrap() > 1000);
+    let listed = mote.backend.list().await.unwrap();
+    let child = listed
+        .iter()
+        .find(|session| session.id == child.id)
+        .unwrap();
+    assert_eq!(child.title.as_deref(), Some("third name"));
 }

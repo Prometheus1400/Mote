@@ -315,17 +315,17 @@ fn headless_with_actions_init(
     Arc::new(headless)
 }
 
-fn prompt_events(text: &str) -> Vec<InputEvent> {
+pub(super) fn prompt_events(text: &str) -> Vec<InputEvent> {
     let mut events: Vec<InputEvent> = text.chars().map(InputEvent::Char).collect();
     events.push(InputEvent::Enter);
     events
 }
 
-fn typed_events(text: &str) -> Vec<InputEvent> {
+pub(super) fn typed_events(text: &str) -> Vec<InputEvent> {
     text.chars().map(InputEvent::Char).collect()
 }
 
-fn loop_config() -> mote::terminal::LoopConfig {
+pub(super) fn loop_config() -> mote::terminal::LoopConfig {
     mote::terminal::LoopConfig {
         width: 100,
         height: 24,
@@ -333,7 +333,7 @@ fn loop_config() -> mote::terminal::LoopConfig {
     }
 }
 
-async fn wait_for<F: Fn() -> bool>(condition: F) {
+pub(super) async fn wait_for<F: Fn() -> bool>(condition: F) {
     within(async move {
         while !condition() {
             tokio::task::yield_now().await;
@@ -363,13 +363,13 @@ fn trace_contains_text(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> boo
         .any(|entry| entry.lines.iter().any(|line| line.contains(needle)))
 }
 
-fn latest_live_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+pub(super) fn latest_live_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
     latest_live_lines(trace)
         .iter()
         .any(|line| line.contains(needle))
 }
 
-fn trace_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
+pub(super) fn trace_contains(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) -> bool {
     trace
         .lock()
         .unwrap()
@@ -386,7 +386,7 @@ fn live_write_count(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> usize {
         .count()
 }
 
-async fn finish_terminal(
+pub(super) async fn finish_terminal(
     input: SharedQueueInput,
     handle: tokio::task::JoinHandle<ResultOf<()>>,
 ) -> ResultOf<()> {
@@ -402,7 +402,7 @@ async fn finish_terminal(
     handle.await.expect("terminal task panicked")
 }
 
-fn start_terminal(
+pub(super) fn start_terminal(
     hl: &Arc<PersistentHeadless>,
 ) -> (
     SharedQueueInput,

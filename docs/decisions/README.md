@@ -106,6 +106,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Accepted |
 | [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Accepted |
 | [0098. Install plugins from git with a built-in manager](0098-git-plugin-manager.md) | Accepted; partly supersedes [0057](0057-embedded-luau-defaults.md), [0071](0071-plugin-specs.md) and [0086](0086-required-components-and-plugins.md) |
+| [0099. Configure compatible endpoints in a file the user owns](0099-configured-endpoints.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

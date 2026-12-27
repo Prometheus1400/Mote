@@ -27,7 +27,7 @@
 - At the oldest entry, Up does nothing.
 - Recall is a draft change and forms one undo step.
 
-**Search** uses the [list picker](README.md#f2-list-picker). Enter puts the prompt in the composer without sending it. Esc restores the draft. Ctrl+A switches between this directory and all directories.
+**Search** uses the [list picker](README.md#list-picker). Enter puts the prompt in the composer without sending it. Esc restores the draft. Ctrl+A switches between this directory and all directories.
 
 ```text
 Prompt history · this directory
@@ -108,7 +108,7 @@ This file is separate from the session store. Recall works across stores, and a 
 | --- | --- | --- | --- |
 | A | `PromptHistory`, file format, trimming | `frontend/history.rs` | — |
 | B | Up and Down, recording, undo | `composer.rs`, `core.rs`, `ui.rs` | A, editing keys |
-| C | `/history` picker, Ctrl+R | `core.rs`, `loop.rs`, `commands.rs`, `plugins/keys/init.lua` | B, F1, F2 |
+| C | `/history` picker, Ctrl+R | `core.rs`, `loop.rs`, `commands.rs`, `plugins/keys/init.lua` | B, F1 |
 | D | `configure`, types, docs | `extensions/host.rs`, `types/mote.lua` | A |
 
 ## Tests

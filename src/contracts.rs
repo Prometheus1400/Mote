@@ -545,7 +545,24 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Preview {
     Text(String),
-    Tool(String),
+    Tool(ToolPreview),
+}
+
+/// A call the model is still writing. `args` is the raw text so far, usually
+/// incomplete JSON that can end inside a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolPreview {
+    pub name: String,
+    pub args: String,
+}
+
+impl ToolPreview {
+    pub fn new(name: impl Into<String>, args: impl Into<String>) -> ToolPreview {
+        ToolPreview {
+            name: name.into(),
+            args: args.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1512,7 +1529,7 @@ pub struct Snapshot {
     /// restore it.
     pub ended_undelivered: Option<Undelivered>,
     pub partial_reply: String,
-    pub provisional_tool: Option<String>,
+    pub provisional_tool: Option<ToolPreview>,
     pub calls: Vec<CallActivity>,
     pub effort: EffortState,
 }
@@ -1909,7 +1926,7 @@ pub trait ContextManager: Send + Sync {
 // Session backends (implemented by src/store.rs / the selected backend).
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lineage {
     #[serde(default)]
     pub parent: Option<SessionId>,
@@ -1917,12 +1934,25 @@ pub struct Lineage {
     pub forked_through: Option<Pos>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionDescriptor {
     pub id: SessionId,
     pub directory: PathBuf,
     pub lineage: Lineage,
     pub confirmed: Pos,
+    /// The newest name given with `/name`. A store that lists sessions
+    /// without reading them may leave this and `preview` out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The start of the first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Unix milliseconds. Absent when the store does not record times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    /// Unix milliseconds of the last saved record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1949,10 +1979,23 @@ pub const NOTICE_OWNER: &str = "mote.notice";
 /// Kind of a saved notice record.
 pub const NOTICE_KIND: &str = "notice";
 
+/// Owner of the records that name a session. Kind [`SESSION_TITLE_KIND`],
+/// payload `{title}`; the newest one counts.
+pub const SESSION_OWNER: &str = "mote.session";
+/// Kind of a session name record.
+pub const SESSION_TITLE_KIND: &str = "title";
+/// Payload key holding the name.
+pub const SESSION_TITLE_KEY: &str = "title";
+
 /// True for host control records that must never reach a model as text.
-/// Effort selections and saved notices are display or session state.
+/// Effort selections, saved notices and session names are display or
+/// session state.
 pub fn is_host_control(entry: &Entry) -> bool {
-    matches!(entry, Entry::Extension(ext) if ext.owner == EFFORT_OWNER || ext.owner == NOTICE_OWNER)
+    matches!(
+        entry,
+        Entry::Extension(ext)
+            if [EFFORT_OWNER, NOTICE_OWNER, SESSION_OWNER].contains(&ext.owner.as_str())
+    )
 }
 
 /// Outcome of a session effort mutation. `Unchanged` appends nothing.

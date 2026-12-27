@@ -1,8 +1,8 @@
 # Context usage
 
-**Proposed · 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0044](../decisions/0044-bundled-compaction.md) and [0078](../decisions/0078-request-budget.md)
+**[Next round](README.md#next-round) · checked against `96ed416`, 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0044](../decisions/0044-bundled-compaction.md) and [0078](../decisions/0078-request-budget.md)
 
-**Goal:** the footer shows how full the context is, so a user can compact, start fresh or carry on by choice.
+**Goal:** a user can tell how full the context is, with or without a footer, and compact, start fresh or carry on by choice.
 
 ## Today
 
@@ -10,9 +10,21 @@ Everything except the number is in place:
 
 - Providers report token counts, and each reply saves them in history (`src/contracts.rs:259` `Usage`, `:310` `Reply`).
 - The status field can already print `42% context` (`src/frontend/ui.rs:434` `status_field_text`).
-- `session_appearance` always sets `context_used: None` (`src/headless.rs:2669`), so users see only `200k window`.
+- `session_appearance` always sets `context_used: None` (`src/headless.rs`), so a footer shows only `200k window`.
+- The native look has no footer ([0089](../decisions/0089-minimal-native-look-and-notices.md)). Only the opt-in looks have one, so filling in the number alone would change nothing for most users.
+- The bundled manager compacts by itself near 85% of its budget (`compact_at` in `bundled/context/manager.lua`).
 
 ## Behaviour
+
+**Without a footer**, Mote posts one notice when a reply takes the context past 70%:
+
+```text
+ · context 72% full (144k of 200k) · /compact to shorten it
+```
+
+It appears once, and again only after a compaction or a model switch has brought the number back under 70%. Resuming a session that is already past 70% shows it once. `/session` shows the number at any time. A look that draws the `context` status field turns the notice off, because its footer already says so.
+
+**With a footer:**
 
 | State | Footer |
 | --- | --- |
@@ -30,7 +42,7 @@ Everything except the number is in place:
 - Values above 100% show as `100%+`. They can happen after switching to a smaller model.
 - Colour is never the only signal: the 90% state adds text.
 
-`/session` ([sessions](sessions.md)) also shows the totals:
+`/session` shows the name, ID, directory, store and resume command today. Add the totals:
 
 ```text
 Context   84k of 200k (42%) · reserve 16k
@@ -43,15 +55,15 @@ Cost is left out. Mote has no price data, and a wrong price is worse than none.
 
 `used = input_tokens + output_tokens` of the newest assistant reply. That is what the next request will carry, before the next user message and tool results. The provider counted it, so it needs no local estimate.
 
-**Check this first:** all three adapters must report `input_tokens` as the whole prompt, cached tokens included.
+All three adapters must report `input_tokens` as the whole prompt, cached tokens included.
 
-| Adapter | Source | Expectation to verify with fixtures |
+| Adapter | Source | Finding |
 | --- | --- | --- |
-| OpenAI Responses | `src/providers/openai.rs:1391` | `input_tokens` includes the cached part |
-| OpenCode Go | `src/providers/opencode_go.rs:1411` | `prompt_tokens` includes the cached part |
-| Anthropic through `genai` | `src/providers/shared_crate.rs:942` | Anthropic counts cache reads and writes separately. Check whether `genai` adds them to `prompt_tokens`. |
+| OpenAI Responses | `src/providers/openai.rs` | Copied as sent. `cached_tokens` arrives under `input_tokens_details`, as part of the total. Pin it with a fixture. |
+| OpenCode Go | `src/providers/opencode_go.rs` | Copied as sent, with the same nesting. Not confirmed against the live gateway. |
+| Anthropic through `genai` | `src/providers/shared_crate.rs` `core_usage` | Settled by reading `genai` 0.7.7: it adds cache reads and writes to `prompt_tokens`, streaming (`merge_usage_snapshot`) and not (`into_usage`). No Mote fixture has cache counts yet. |
 
-If an adapter excludes cached tokens, fix it there so `Usage.input_tokens` has one meaning. Document that meaning on the struct.
+Document that meaning on the `Usage` struct. If a fixture or a later live check disagrees, fix the adapter.
 
 ## Upstream
 
@@ -84,12 +96,10 @@ impl UsageTracker {
 - `status_field_text` handles the new states, and the field's colour token depends on the percentage.
 - **Resume with bounded replay.** If replay stops paging the whole history, seed the tracker with `SessionBackend::read` on the newest page. Totals then cover replayed records only and must be labelled "since resume".
 
-**Lua.** Add raw values to the status renderer's context, so a preset can draw its own version:
+**Lua.** The status and composer contexts already pass `context_window` and `context_used`, and the `codex` and `claude-code` looks already draw them. Add the rest:
 
 ```lua
 ---@class MoteStatusContext            -- existing class, new fields
----@field context_used integer|nil
----@field context_window integer|nil
 ---@field context_percent integer|nil
 ---@field context_compacted boolean
 ---@field usage { input: integer, cached: integer, output: integer, requests: integer }
@@ -116,9 +126,9 @@ No saved format changes. Sessions recorded before usage existed show the window 
 
 | Order | Work | Needs |
 | --- | --- | --- |
-| A | Verify and fix the meaning of `input_tokens`, one adapter at a time | — |
+| A | One cache-hit fixture per adapter, and the comment on `Usage` | — |
 | B | Tracker and unit tests | — |
-| C | Core, bridge, footer states, Lua fields | B |
+| C | Core, bridge, 70% notice, footer states, Lua fields | B |
 | D | Preset rendering, `/session` totals | C, sessions |
 
 ## Tests
@@ -130,6 +140,7 @@ No saved format changes. Sessions recorded before usage existed show the window 
 | `replayed_records_count_once` | `usage.rs` | Same totals after an overflow reattach |
 | `compaction_clears_context_until_next_reply` | `usage.rs` | State and text |
 | `missing_usage_keeps_last_known_value` | `usage.rs` | A reply without usage does not reset it |
+| `notice_once_past_70_without_a_footer` | `core.rs` | One notice across several replies, again only after dropping below; none when a look draws the field |
 | `footer_states_at_each_threshold` | `ui.rs` | 0, 69, 70, 89, 90 and over 100 |
 | `model_switch_recomputes_percentage` | `tests/provider_management.rs` | New window, same tokens |
 | `resumed_session_shows_usage_before_first_prompt` | `tests/terminal_controls.rs` | From saved history, with no model call |
@@ -137,7 +148,7 @@ No saved format changes. Sessions recorded before usage existed show the window 
 
 ## Acceptance
 
-1. Run a scripted session whose replies report 10%, 72% and 91% of the window. The footer changes as described.
+1. Run a scripted session whose replies report 10%, 72% and 91% of the window. With no plugin, one notice appears at 72%. With `mote-status`, the footer changes as described.
 2. Exit and resume it. The footer shows 91% before any prompt.
 3. Compare Mote's number with the provider's own usage for one manual session on each connection. This is a manual check outside the test suite.
 

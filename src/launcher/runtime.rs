@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 use tokio::sync::watch;
 
 use mote::contracts::{
@@ -23,13 +24,15 @@ use mote::providers::auth::{
 };
 use mote::providers::catalog::management::{ModelEntry, ModelKey, ProviderSettings, SettingsError};
 use mote::providers::catalog::{
-    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, ConfiguredCatalog, OPENAI_PROVIDER,
+    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, CatalogError, ConfiguredCatalog, OPENAI_PROVIDER,
 };
+use mote::providers::endpoints::{Endpoint, EndpointApi, EndpointDecoder, Endpoints};
 use mote::providers::opencode_go::{
     CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, OpenCodeGoDecoder,
     PROVIDER as OPENCODE_GO_PROVIDER, SUPPORTED_MODEL_IDS,
 };
 use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
+use mote::providers::transport::{ENDPOINT_READ_TIMEOUT, PROVIDER_READ_TIMEOUT};
 use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AuthError, ConnectionKind, Credential, CredentialSource,
     DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, Transport,
@@ -48,8 +51,10 @@ pub trait BrowserLogin: Send + Sync {
     ) -> Pending<'a, Result<String, AuthFailure>>;
 }
 
-/// Production-seam factory for the Anthropic adapter HTTP client.
-pub type AnthropicHttpFactory = Arc<dyn Fn() -> Result<reqwest::Client, String> + Send + Sync>;
+/// Production-seam factory for the Anthropic adapter HTTP client, given
+/// the longest silence to accept.
+pub type AnthropicHttpFactory =
+    Arc<dyn Fn(Duration) -> Result<reqwest::Client, String> + Send + Sync>;
 
 /// Everything injected into a runtime instance.
 pub struct RuntimeDeps {
@@ -59,6 +64,8 @@ pub struct RuntimeDeps {
     pub refresher: Arc<dyn TokenRefresher>,
     pub env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
     pub client: ClientDeps,
+    /// Endpoints from the user's `connections.json`.
+    pub endpoints: Arc<Endpoints>,
     pub anthropic_http: AnthropicHttpFactory,
     pub browser: Arc<dyn BrowserLogin>,
 }
@@ -304,6 +311,7 @@ struct LogoutMark {
 
 struct RuntimeState {
     settings: Arc<ProviderSettings>,
+    endpoints: Arc<Endpoints>,
     session_root: PathBuf,
     headless: bool,
     coordinator: Arc<AuthCoordinator>,
@@ -323,12 +331,14 @@ struct RuntimeState {
 }
 
 impl RuntimeState {
-    fn provider_for(connection: &str) -> &'static str {
+    /// Provider tag of a connection. A configured endpoint is its own
+    /// provider, so its replies are never mistaken for the real service's.
+    fn provider_for(connection: &str) -> &str {
         match connection {
             CHATGPT_CONNECTION_ID | API_KEY_CONNECTION_ID => OPENAI_PROVIDER,
             ANTHROPIC_CONNECTION_ID => ANTHROPIC_PROVIDER,
             OPENCODE_GO_CONNECTION_ID => OPENCODE_GO_PROVIDER,
-            _ => "unknown",
+            endpoint => endpoint,
         }
     }
 
@@ -446,6 +456,7 @@ impl RuntimeState {
             transport: self.transport.clone(),
             decoder: Arc::new(CompositeDecoder {
                 openai: self.openai_decoder.clone(),
+                endpoints: self.endpoints.clone(),
                 conversation: self.conversation.clone(),
             }),
         }
@@ -500,7 +511,62 @@ impl RuntimeState {
                 }
             }
         }
+        for endpoint in self.endpoints.iter() {
+            if !self.has_access(endpoint)? {
+                continue;
+            }
+            let listed = endpoint
+                .models()
+                .iter()
+                .map(|model| ModelKey::new(endpoint.name(), None, model.id.as_str()));
+            let chosen = candidates
+                .iter()
+                .filter(|key| key.connection == endpoint.name())
+                .cloned();
+            for key in listed.chain(chosen) {
+                if !entries.iter().any(|entry| entry.key == key) {
+                    entries.push(self.local_entry(key));
+                }
+            }
+        }
         Ok(entries)
+    }
+
+    /// Whether a configured endpoint can be used now: it needs no key, or
+    /// it has one.
+    fn has_access(&self, endpoint: &Endpoint) -> Result<bool, SettingsError> {
+        if !endpoint.needs_key() {
+            return Ok(true);
+        }
+        Ok(self
+            .settings
+            .key(endpoint.name())?
+            .is_some_and(|key| !key.trim().is_empty()))
+    }
+
+    /// Connection names `/login` and `/logout` accept, for usage lines.
+    fn sign_in_names(&self) -> String {
+        let mut names = vec!["chatgpt", "api-key", "anthropic", "opencode-go"];
+        names.extend(
+            self.endpoints
+                .iter()
+                .filter(|endpoint| endpoint.needs_key())
+                .map(|endpoint| endpoint.name()),
+        );
+        names.join("|")
+    }
+
+    /// The connection a `/login` or `/logout` argument names.
+    fn sign_in_connection(&self, value: &str) -> Result<String, String> {
+        match self.endpoints.get(value) {
+            Some(endpoint) if endpoint.needs_key() => Ok(value.to_string()),
+            Some(_) => Err(format!(
+                "{value} does not use a key; choose its model in /models"
+            )),
+            None => normalize_provider(value).ok_or_else(|| {
+                format!("unknown provider {value}; choose {}", self.sign_in_names())
+            }),
+        }
     }
 
     fn stub_route(&self, key: &ModelKey, snapshot: u64) -> PreparedRoute {
@@ -634,6 +700,11 @@ impl CredentialSource for DynamicKeySource {
             if let Some(error) = state.revocation_auth_error(&key, snapshot) {
                 return Err(error);
             }
+            let endpoint = state.endpoints.get(&connection);
+            if endpoint.is_some_and(|endpoint| !endpoint.needs_key()) {
+                // The endpoint's auth setting keeps this out of the request.
+                return Ok(Credential::api_key(&connection, ""));
+            }
             let stored = state
                 .settings
                 .key(&connection)
@@ -664,12 +735,19 @@ impl CredentialSource for DynamicKeySource {
 
 struct CompositeDecoder {
     openai: Arc<dyn ProviderDecoder>,
+    endpoints: Arc<Endpoints>,
     conversation: Arc<RwLock<String>>,
 }
 
 impl CompositeDecoder {
     fn is_go(resolved: &ResolvedModel) -> bool {
         resolved.connection_id == OPENCODE_GO_CONNECTION_ID
+    }
+
+    fn endpoint(&self, resolved: &ResolvedModel) -> Option<EndpointDecoder> {
+        self.endpoints
+            .get(&resolved.connection_id)
+            .map(|endpoint| EndpointDecoder::new(endpoint.clone()))
     }
 
     fn conversation_id(&self) -> String {
@@ -683,7 +761,9 @@ impl ProviderDecoder for CompositeDecoder {
         resolved: &ResolvedModel,
         req: &Request,
     ) -> Result<EncodedRequest, ModelError> {
-        if Self::is_go(resolved) {
+        if let Some(endpoint) = self.endpoint(resolved) {
+            endpoint.encode(resolved, req)
+        } else if Self::is_go(resolved) {
             OpenCodeGoDecoder::new(self.conversation_id()).encode(resolved, req)
         } else {
             self.openai.encode(resolved, req)
@@ -691,7 +771,9 @@ impl ProviderDecoder for CompositeDecoder {
     }
 
     fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
-        if Self::is_go(resolved) {
+        if let Some(endpoint) = self.endpoint(resolved) {
+            endpoint.session(resolved)
+        } else if Self::is_go(resolved) {
             OpenCodeGoDecoder::new(self.conversation_id()).session(resolved)
         } else {
             self.openai.session(resolved)
@@ -810,10 +892,12 @@ impl Runtime {
             accounts.clone(),
             discovery,
             deps.sign_out,
+            deps.endpoints.clone(),
             deps.env,
         )?);
         let state = Arc::new(RuntimeState {
             settings: settings.clone(),
+            endpoints: deps.endpoints,
             session_root,
             headless,
             coordinator,
@@ -914,14 +998,30 @@ impl Runtime {
         if let Some(error) = self.state.revocation_error(key, snapshot) {
             return Err(error);
         }
-        let present = self
-            .settings
-            .key(&key.connection)
-            .map(|value| value.is_some_and(|value| !value.trim().is_empty()))
-            .map_err(|error| {
-                self.state
-                    .key_error(key, Stop::Failed, "settings_error", error.to_string())
-            })?;
+        let endpoint = self.state.endpoints.get(&key.connection).cloned();
+        if endpoint.is_none() && !is_builtin(&key.connection) {
+            return Err(self.state.key_error(
+                key,
+                Stop::Failed,
+                "unknown_connection",
+                format!(
+                    "connection {} is not configured; add it to connections.json or choose \
+                     another model in /models",
+                    key.connection
+                ),
+            ));
+        }
+        let present = match &endpoint {
+            Some(endpoint) => self.state.has_access(endpoint),
+            None => self
+                .settings
+                .key(&key.connection)
+                .map(|value| value.is_some_and(|value| !value.trim().is_empty())),
+        };
+        let present = present.map_err(|error| {
+            self.state
+                .key_error(key, Stop::Failed, "settings_error", error.to_string())
+        })?;
         if !present {
             if self.state.headless {
                 return Err(self.state.key_error(
@@ -943,77 +1043,47 @@ impl Runtime {
             key: key.clone(),
             snapshot,
         });
-        let (inner_model, inner_resolver, limits) = match key.connection.as_str() {
-            ANTHROPIC_CONNECTION_ID => {
-                let mut catalog = ConfiguredCatalog::new();
-                catalog
-                    .add_connection(
-                        ANTHROPIC_CONNECTION_ID,
-                        ConnectionKind::ApiKey,
-                        ANTHROPIC_PROVIDER,
-                    )
-                    .map_err(|error| self.catalog_error(key, error))?;
-                catalog
-                    .add_model(
-                        ANTHROPIC_CONNECTION_ID,
-                        key.model.clone(),
-                        key.model.clone(),
-                        PRODUCTION_LIMITS,
-                    )
-                    .map_err(|error| self.catalog_error(key, error))?;
-                catalog
-                    .set_default_alias(&key.model)
-                    .map_err(|error| self.catalog_error(key, error))?;
-                let resolved = catalog.entries()[0].clone();
-                let http = (self.state.anthropic_http)().map_err(|message| {
-                    self.state
-                        .key_error(key, Stop::Failed, "http_client_failed", message)
-                })?;
-                let adapter = AnthropicGenaiModel::with_http_client(resolved, credentials, http)
-                    .map_err(|error| self.catalog_error(key, error))?;
-                let limits = catalog.entries()[0].limits.clone();
-                let catalog = Arc::new(catalog);
-                let resolver: Arc<dyn ModelResolver> = catalog as Arc<dyn ModelResolver>;
-                (Arc::new(adapter) as Arc<dyn Model>, resolver, limits)
-            }
-            API_KEY_CONNECTION_ID | OPENCODE_GO_CONNECTION_ID => {
-                let provider = RuntimeState::provider_for(&key.connection);
-                if key.connection == OPENCODE_GO_CONNECTION_ID
-                    && !SUPPORTED_MODEL_IDS.contains(&key.model.as_str())
-                {
-                    return Err(self.state.key_error(
-                        key,
-                        Stop::Failed,
-                        "unsupported_model",
-                        "model id is not a verified OpenCode Go model",
-                    ));
+        let speaks_anthropic = match &endpoint {
+            Some(endpoint) => endpoint.api() == EndpointApi::AnthropicMessages,
+            None => key.connection == ANTHROPIC_CONNECTION_ID,
+        };
+        if key.connection == OPENCODE_GO_CONNECTION_ID
+            && !SUPPORTED_MODEL_IDS.contains(&key.model.as_str())
+        {
+            return Err(self.state.key_error(
+                key,
+                Stop::Failed,
+                "unsupported_model",
+                "model id is not a verified OpenCode Go model",
+            ));
+        }
+        let catalog = self
+            .single_model_catalog(key, endpoint.as_deref())
+            .map_err(|error| self.catalog_error(key, error))?;
+        let (inner_model, inner_resolver, limits) = if speaks_anthropic {
+            let resolved = catalog.entries()[0].clone();
+            let read_timeout = match &endpoint {
+                Some(_) => ENDPOINT_READ_TIMEOUT,
+                None => PROVIDER_READ_TIMEOUT,
+            };
+            let http = (self.state.anthropic_http)(read_timeout).map_err(|message| {
+                self.state
+                    .key_error(key, Stop::Failed, "http_client_failed", message)
+            })?;
+            let adapter = match endpoint {
+                Some(endpoint) => {
+                    AnthropicGenaiModel::for_endpoint(resolved, credentials, http, endpoint)
                 }
-                let mut catalog = ConfiguredCatalog::new();
-                catalog
-                    .add_connection(&key.connection, ConnectionKind::ApiKey, provider)
-                    .map_err(|error| self.catalog_error(key, error))?;
-                catalog
-                    .add_model(
-                        &key.connection,
-                        key.model.clone(),
-                        key.model.clone(),
-                        PRODUCTION_LIMITS,
-                    )
-                    .map_err(|error| self.catalog_error(key, error))?;
-                catalog
-                    .set_default_alias(&key.model)
-                    .map_err(|error| self.catalog_error(key, error))?;
-                let built = finish(catalog, credentials, deps);
-                (built.model, built.resolver, built.limits)
+                None => AnthropicGenaiModel::with_http_client(resolved, credentials, http),
             }
-            _ => {
-                return Err(self.state.key_error(
-                    key,
-                    Stop::Failed,
-                    "unknown_connection",
-                    format!("unknown provider connection {}", key.connection),
-                ));
-            }
+            .map_err(|error| self.catalog_error(key, error))?;
+            let limits = catalog.entries()[0].limits.clone();
+            let catalog = Arc::new(catalog);
+            let resolver: Arc<dyn ModelResolver> = catalog as Arc<dyn ModelResolver>;
+            (Arc::new(adapter) as Arc<dyn Model>, resolver, limits)
+        } else {
+            let built = finish(catalog, credentials, deps);
+            (built.model, built.resolver, built.limits)
         };
         let model: Arc<dyn Model> = Arc::new(GuardedModel {
             inner: inner_model,
@@ -1033,6 +1103,34 @@ impl Runtime {
             resolver,
             limits,
         })
+    }
+
+    /// Whether `--connection NAME` can work: a built-in connection, or one
+    /// from `connections.json`.
+    #[allow(dead_code)]
+    pub fn knows_connection(&self, connection: &str) -> bool {
+        is_builtin(connection) || self.state.endpoints.get(connection).is_some()
+    }
+
+    /// Catalog holding exactly the chosen model, as its own default.
+    fn single_model_catalog(
+        &self,
+        key: &ModelKey,
+        endpoint: Option<&Endpoint>,
+    ) -> Result<ConfiguredCatalog, CatalogError> {
+        let limits = match endpoint {
+            Some(endpoint) => endpoint.limits(&key.model, PRODUCTION_LIMITS),
+            None => PRODUCTION_LIMITS,
+        };
+        let mut catalog = ConfiguredCatalog::new();
+        catalog.add_connection(
+            &key.connection,
+            ConnectionKind::ApiKey,
+            RuntimeState::provider_for(&key.connection),
+        )?;
+        catalog.add_model(&key.connection, &key.model, &key.model, limits)?;
+        catalog.set_default_alias(&key.model)?;
+        Ok(catalog)
     }
 
     fn catalog_error(&self, key: &ModelKey, error: impl std::fmt::Debug) -> ModelError {
@@ -1134,18 +1232,21 @@ impl Runtime {
         })
     }
 
+    fn logout_usage(&self) -> String {
+        format!("usage: /logout {} [account]", self.state.sign_in_names())
+    }
+
     async fn logout_inner(&self, arguments: Vec<String>) -> Result<String, Fault> {
         let Some(provider_arg) = arguments.first() else {
-            return Ok(
-                "usage: /logout chatgpt|api-key|anthropic|opencode-go [account]".to_string(),
-            );
+            return Ok(self.logout_usage());
         };
         if arguments.len() > 2 {
-            return Err(Fault::Invalid(
-                "usage: /logout chatgpt|api-key|anthropic|opencode-go [account]".to_string(),
-            ));
+            return Err(Fault::Invalid(self.logout_usage()));
         }
-        let provider = normalize_provider(provider_arg).map_err(Fault::Invalid)?;
+        let provider = self
+            .state
+            .sign_in_connection(provider_arg)
+            .map_err(Fault::Invalid)?;
         let account = arguments.get(1).cloned();
         if let Some(account) = account.as_deref()
             && account.trim().is_empty()
@@ -1206,7 +1307,10 @@ impl Runtime {
             None => format!("signed out {}", outcome.connection),
         };
         if outcome.environment_key_present {
-            let env = env_name_for(&outcome.connection);
+            let env = self
+                .settings
+                .key_env_var(&outcome.connection)
+                .unwrap_or("the provider environment variable");
             Ok(format!(
                 "{message}; {env} is still set in the environment and will continue to supply credentials"
             ))
@@ -1217,11 +1321,15 @@ impl Runtime {
 
     async fn login_inner(&self, arguments: Vec<String>) -> Result<ProviderActionReply, Fault> {
         let Some(provider_arg) = arguments.first() else {
-            return Ok(ProviderActionReply::Message(
-                "usage: /login chatgpt|api-key|anthropic|opencode-go".to_string(),
-            ));
+            return Ok(ProviderActionReply::Message(format!(
+                "usage: /login {}",
+                self.state.sign_in_names()
+            )));
         };
-        let provider = normalize_provider(provider_arg).map_err(Fault::Invalid)?;
+        let provider = self
+            .state
+            .sign_in_connection(provider_arg)
+            .map_err(Fault::Invalid)?;
         if provider != CHATGPT_CONNECTION_ID && arguments.len() > 1 {
             return Err(Fault::Invalid(format!(
                 "/login {provider_arg} does not take extra arguments"
@@ -1358,29 +1466,26 @@ impl ModelDiscovery for RawDiscovery {
     }
 }
 
-fn normalize_provider(value: &str) -> Result<String, String> {
-    match value.to_ascii_lowercase().as_str() {
-        "chatgpt" | "openai-chatgpt" => Ok(CHATGPT_CONNECTION_ID.to_string()),
-        "api-key" | "api_key" | "openai" | "openai-api-key" => {
-            Ok(API_KEY_CONNECTION_ID.to_string())
-        }
-        "anthropic" | "claude" => Ok(ANTHROPIC_CONNECTION_ID.to_string()),
-        "opencode-go" | "opencode_go" | "opencode" | "go" => {
-            Ok(OPENCODE_GO_CONNECTION_ID.to_string())
-        }
-        other => Err(format!(
-            "unknown provider {other}; choose chatgpt, api-key, anthropic, or opencode-go"
-        )),
-    }
+/// The built-in connection an accepted spelling names.
+fn normalize_provider(value: &str) -> Option<String> {
+    let connection = match value.to_ascii_lowercase().as_str() {
+        "chatgpt" | "openai-chatgpt" => CHATGPT_CONNECTION_ID,
+        "api-key" | "api_key" | "openai" | "openai-api-key" => API_KEY_CONNECTION_ID,
+        "anthropic" | "claude" => ANTHROPIC_CONNECTION_ID,
+        "opencode-go" | "opencode_go" | "opencode" | "go" => OPENCODE_GO_CONNECTION_ID,
+        _ => return None,
+    };
+    Some(connection.to_string())
 }
 
-fn env_name_for(connection: &str) -> &'static str {
-    match connection {
-        API_KEY_CONNECTION_ID => "OPENAI_API_KEY",
-        ANTHROPIC_CONNECTION_ID => "ANTHROPIC_API_KEY",
-        OPENCODE_GO_CONNECTION_ID => "OPENCODE_GO_API_KEY",
-        _ => "the provider environment variable",
-    }
+fn is_builtin(connection: &str) -> bool {
+    [
+        CHATGPT_CONNECTION_ID,
+        API_KEY_CONNECTION_ID,
+        ANTHROPIC_CONNECTION_ID,
+        OPENCODE_GO_CONNECTION_ID,
+    ]
+    .contains(&connection)
 }
 
 impl Drop for Runtime {
@@ -1390,6 +1495,10 @@ impl Drop for Runtime {
 }
 
 impl ProviderActions for Runtime {
+    fn session_opened(&self, directory: &std::path::Path, session_id: &str) {
+        *self.state.conversation.write().unwrap() = Runtime::conversation_id(directory, session_id);
+    }
+
     fn list_models(&self, refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
         let settings = self.settings.clone();
         let state = self.state.clone();

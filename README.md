@@ -33,6 +33,38 @@ Without a provider, Mote answers with a scripted echo and makes no network reque
 
 Pick a model in `/models` to use it now and make it the default for new sessions. Mote never switches to another provider or to paid API billing by itself.
 
+### Your own endpoint
+
+Mote can use any server with an OpenAI- or Anthropic-compatible API: Ollama, vLLM, LM Studio, a gateway, or another provider. List them in `~/.config/mote/connections.json`, under names you choose:
+
+```json
+{
+  "ollama": {
+    "api": "openai-chat",
+    "base_url": "http://localhost:11434/v1",
+    "auth": "none",
+    "models": [{ "id": "qwen3-coder", "context_window": 32768 }]
+  },
+  "work": {
+    "api": "anthropic-messages",
+    "base_url": "https://llm.example.com/anthropic",
+    "key_env": "WORK_LLM_KEY",
+    "models": [{ "id": "claude-sonnet", "context_window": 200000, "max_output_tokens": 32000 }]
+  }
+}
+```
+
+Restart Mote, then pick a model in `/models`, or run `mote --connection ollama --model qwen3-coder`. A model you name with `--model` does not have to be listed.
+
+| Field | Meaning |
+| --- | --- |
+| `api` | `openai-chat` (Chat Completions, what most servers offer), `openai-responses` or `anthropic-messages` |
+| `base_url` | For OpenAI APIs, include the version, usually `/v1`. For Anthropic, leave it out |
+| `auth` | `"bearer"`, `"none"`, or `{ "header": "api-key" }` for a key in another header. The default is `"bearer"`, or the `x-api-key` header for Anthropic |
+| `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
+| `headers` | Extra headers to send with each request |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens. `max_output_tokens` caps each reply |
+
 ## Use it
 
 Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the current turn and Alt+Enter queues a message for the next one.
@@ -41,14 +73,15 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | --- | --- |
 | Esc | Close a menu, or stop the current turn and keep your draft |
 | Ctrl+C | Stop the turn, then clear the draft, then quit |
+| Ctrl+D | Quit, when the composer is empty and nothing runs |
 | Ctrl+J or Shift+Enter | New line |
 | Ctrl+G | Edit the draft in `$VISUAL` or `$EDITOR` |
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
 
-Sessions are saved in `.mote/store` in the directory you start from. Resume one with `mote --session ID`. There is no session list in the terminal yet.
+Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
 
 For scripts, use headless mode:
 
@@ -77,7 +110,7 @@ return {
 
 | Files | Location |
 | --- | --- |
-| `init.lua`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
+| `init.lua`, `connections.json`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
 | Accounts and keys | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
 | Cached model lists | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
 

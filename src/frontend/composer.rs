@@ -802,6 +802,10 @@ impl Composer {
                 self.undo();
                 DefaultAction::Edited
             }
+            // Left alone on an empty draft, where it means "leave Mote".
+            "ctrl+d" if !self.draft.is_empty() => {
+                self.apply_default_key(&KeyStroke::named("delete", None))
+            }
             "backspace" => {
                 match self.selected_range() {
                     Some((s, e)) => {

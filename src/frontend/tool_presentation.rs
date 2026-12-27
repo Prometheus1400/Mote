@@ -18,7 +18,7 @@
 mod arguments;
 mod group_context;
 
-use arguments::{DisplayArguments, display_arguments};
+use arguments::{DisplayArguments, complete_arguments, display_arguments};
 use group_context::group_call_context;
 use std::collections::HashMap;
 
@@ -28,7 +28,7 @@ use super::spacing::{DEFAULT_GAP, is_unpainted_blank};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
+use crate::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status, ToolPreview};
 use crate::extensions::host::{Loaded, ToolDisplay};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
@@ -501,6 +501,16 @@ impl ToolPresentation {
             }
             (None, _) => String::new(),
         }
+    }
+
+    /// A call the model is still writing, with the arguments that are complete.
+    pub fn from_preview(preview: &ToolPreview) -> ToolPresentation {
+        let call = Call {
+            id: String::new(),
+            name: preview.name.clone(),
+            args: complete_arguments(&preview.args),
+        };
+        ToolPresentation::from_recorded(&call, None)
     }
 
     /// Bounded structure for compact summaries. Full recorded details

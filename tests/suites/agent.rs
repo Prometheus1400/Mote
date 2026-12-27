@@ -5,6 +5,8 @@
 
 #[path = "../background_work.rs"]
 mod background_work;
+#[path = "../custom_endpoints.rs"]
+mod custom_endpoints;
 #[path = "../effort_contract.rs"]
 mod effort_contract;
 #[path = "../effort_routes.rs"]
@@ -47,6 +49,8 @@ mod reasoning_effort;
 mod release_contracts;
 #[path = "../reversible_memory.rs"]
 mod reversible_memory;
+#[path = "../session_launch.rs"]
+mod session_launch;
 #[path = "../sqlite_bundled.rs"]
 mod sqlite_bundled;
 #[path = "../sqlite_store.rs"]

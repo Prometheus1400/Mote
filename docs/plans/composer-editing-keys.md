@@ -26,6 +26,7 @@ Checked against `src/frontend/composer.rs` (`apply_default_key`), `src/commands.
 | Ctrl+J | newline | [0087](../decisions/0087-composer-editor-and-newline.md) |
 | Shift+Enter | newline | Where the terminal reports it, [0087](../decisions/0087-composer-editor-and-newline.md) |
 | Backslash, then Enter | newline | Replaces the backslash, [0087](../decisions/0087-composer-editor-and-newline.md) |
+| Ctrl+D | delete forward | On an empty draft with no turn running, it quits |
 | Ctrl+G | external editor | [0087](../decisions/0087-composer-editor-and-newline.md) |
 
 Also done: a motion clears the selection, and a deleting key removes a selection first. Edits never split a grapheme. `/help` lists the composer keys. Without a UI host, `core.rs` sends keys through the same `apply_default_key`.
@@ -36,7 +37,6 @@ Also done: a motion clears the selection, and a deleting key removes a selection
 | --- | --- | --- | --- |
 | R1 | Ctrl+B, Ctrl+F: one character left or right | Unbound | Add arms to `apply_default_key`. Extension bindings such as Vim's Ctrl+F still take the key first. |
 | R2 | Ctrl+Home, Ctrl+End: draft start or end | Unbound | Add arms beside Home and End. |
-| R3 | Ctrl+D: delete forward when the draft has text | Unbound. No Ctrl+D binding exists in `src`. | Add an arm that returns `Unhandled` on an empty draft, so any later exit rule can see it. |
 | R4 | Alt+_: redo | `redo()` exists and nothing binds it | Bind `alt+_`. Check the encoding without the enhanced keyboard protocol first. |
 | R5 | Ctrl+W stops at whitespace | Ctrl+W uses word classes, the same as Alt+Backspace. `open src/main.rs` loses only `rs`. `/help` says "delete back one word". | Recommended: Ctrl+W stops at whitespace, so it removes a whole path. Update `/help` and the test below. |
 | R6 | Kill ring and Alt+Y | One slot. Ctrl+Y yanks the last deletion. | **Conflicts with [0087](../decisions/0087-composer-editor-and-newline.md)**, which says there is no kill ring. Amend 0087 before building this, or drop it. The one-slot behaviour is what is implemented. |
@@ -51,7 +51,6 @@ Also done: a motion clears the selection, and a deleting key removes a selection
 | `word_motion_handles_paths_punctuation_and_unicode` | `composer.rs` | Not written. Grapheme motion is covered by `word_and_line_keys_move_by_grapheme` |
 | `consecutive_kills_yank_together`, `yank_previous_only_after_yank` | `composer.rs` | Wait for R6 |
 | `each_kill_and_yank_is_one_undo_step` | `composer.rs` | Not written. Kills go through `delete_range`, so this is likely but untested |
-| `ctrl_d_on_empty_draft_is_not_consumed` | `composer.rs` | Not written. Wait for R3 |
 | `global_action_overrides_default_edit` | `tests/ui_hooks.rs` | Not written |
 | `editing_keys_work_without_host` | `tests/terminal_controls.rs` | Not written. The no-host path exists in `core.rs` |
 

@@ -570,11 +570,11 @@ impl PickerFrame {
     }
 }
 
-fn picker_line(spans: Vec<Span>) -> StyledLine {
+pub(super) fn picker_line(spans: Vec<Span>) -> StyledLine {
     StyledLine::new(spans).with_alignment(Alignment::Left)
 }
 
-fn highlight_spans(
+pub(super) fn highlight_spans(
     spans: Vec<Span>,
     terms: &[String],
     token: &str,
@@ -909,7 +909,7 @@ impl ModelPicker {
     }
 }
 
-fn truncate_tail(text: &str, width: usize) -> String {
+pub(super) fn truncate_tail(text: &str, width: usize) -> String {
     let mut kept: Vec<char> = Vec::new();
     let mut used = 0usize;
     for ch in text.chars().rev() {

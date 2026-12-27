@@ -91,7 +91,7 @@ pub struct RewindResult { pub descriptor: SessionDescriptor, pub draft: String }
 
 - Port methods `rewind_targets` and `rewind`, with "not available" defaults.
 - Effects `RewindOpen` and `Rewind { prompt }`. On success, emit `Attach` and load the draft once the new session is attached, so the switch cannot clear it.
-- Picker rows use [F2](README.md#f2-list-picker) with `ListPurpose::Rewind`, newest first, showing the first line of each prompt.
+- Picker rows use the [list picker](README.md#list-picker), newest first, showing the first line of each prompt.
 - Ages come from the session's saved times only if records gain timestamps. They have none today, so **omit ages in the first version** and show the prompt number instead. The mock-up above shows the later form.
 
 **Lua default** in `plugins/keys/init.lua`, using [F1](README.md#f1-action-conditions-and-results):
@@ -123,7 +123,7 @@ No saved format changes. Forks use the existing `fork` store operation, so custo
 | --- | --- | --- |
 | A | `rewind_targets` and its unit tests | — |
 | B | Headless rewind, carried settings, `/fork` default | A, sessions |
-| C | Picker, effects, draft, Lua action | B, F1, F2 |
+| C | Picker, effects, draft, Lua action | B, F1 |
 
 ## Tests
 

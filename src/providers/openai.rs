@@ -55,16 +55,16 @@
 
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
-    Request, Stop, Usage,
+    Request, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
-    ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, SessionUpdate,
-    default_http_error,
+    ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
+    SessionUpdate, default_http_error, encode_json,
 };
 
 /// The one route both connection kinds post to.
@@ -115,6 +115,22 @@ impl ProviderDecoder for OpenAiDecoder {
 // ---------------------------------------------------------------------------
 
 fn encode_request(resolved: &ResolvedModel, req: &Request) -> Result<EncodedRequest, ModelError> {
+    Ok(EncodedRequest {
+        route: RESPONSES_ROUTE.to_string(),
+        headers: vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept".to_string(), "text/event-stream".to_string()),
+        ],
+        auth: RequestAuth::Bearer,
+        body: encode_json(encode_body(resolved, req)?)?,
+    })
+}
+
+/// The Responses request body, also used for configured endpoints.
+pub(super) fn encode_body(
+    resolved: &ResolvedModel,
+    req: &Request,
+) -> Result<Map<String, Value>, ModelError> {
     let model = if !resolved.model_id.is_empty() {
         resolved.model_id.clone()
     } else {
@@ -166,22 +182,7 @@ fn encode_request(resolved: &ResolvedModel, req: &Request) -> Result<EncodedRequ
     }
 
     body.insert("input".to_string(), Value::Array(input));
-
-    let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|_| {
-        ModelError::with_code(
-            Stop::Failed,
-            "encode_failed",
-            "request could not be encoded as JSON",
-        )
-    })?;
-    Ok(EncodedRequest {
-        route: RESPONSES_ROUTE.to_string(),
-        headers: vec![
-            ("content-type".to_string(), "application/json".to_string()),
-            ("accept".to_string(), "text/event-stream".to_string()),
-        ],
-        body: bytes,
-    })
+    Ok(body)
 }
 
 /// Encode tool definitions as Responses function tools, exactly as
@@ -864,8 +865,9 @@ impl OpenAiSession {
                 if let Some(fragment) = self.fragments.get_mut(index) {
                     if let Some(delta) = value.get("delta").and_then(Value::as_str) {
                         fragment.args.push_str(delta);
-                        let cumulative = fragment.args.clone();
-                        emit(Preview::Tool(cumulative));
+                        if let Some(name) = &fragment.name {
+                            emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
+                        }
                     }
                 }
                 None
@@ -1886,10 +1888,10 @@ mod tests {
         assert!(
             previews
                 .iter()
-                .any(|preview| matches!(preview, Preview::Tool(args) if args == "{\"path\":"))
+                .any(|preview| matches!(preview, Preview::Tool(tool) if tool.name == "read" && tool.args == "{\"path\":"))
         );
         assert!(previews.iter().any(
-            |preview| matches!(preview, Preview::Tool(args) if args == "{\"path\":\"README.md\"}")
+            |preview| matches!(preview, Preview::Tool(tool) if tool.name == "read" && tool.args == "{\"path\":\"README.md\"}")
         ));
     }
 
