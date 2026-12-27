@@ -764,7 +764,7 @@ pub(super) fn persisted_notices(
             let tone = match ext.payload.get("level").and_then(|level| level.as_str()) {
                 Some("warning") => ReplayNoticeTone::Warning,
                 Some("error") => ReplayNoticeTone::Error,
-                _ => ReplayNoticeTone::Plain,
+                _ => ReplayNoticeTone::Muted,
             };
             let owner = ext
                 .payload
@@ -788,7 +788,6 @@ pub(super) fn persisted_notices(
 /// Native rows of one notice: each line wrapped, coloured by its tone.
 pub(super) fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
     let token = match notice.tone {
-        ReplayNoticeTone::Plain => tokens::TEXT_PRIMARY,
         ReplayNoticeTone::Muted => tokens::TEXT_MUTED,
         ReplayNoticeTone::Warning => tokens::WARNING,
         ReplayNoticeTone::Error => tokens::ERROR,

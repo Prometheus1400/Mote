@@ -179,7 +179,7 @@ selection and search keep working.
   being cut. The list is in [0089](../decisions/0089-minimal-native-look-and-notices.md#command-feedback).
 - Notices are the one way Mote tells you about an outcome. They sit in the
   transcript and carry a level: ` ! ` for warnings and errors, ` · ` for
-  information. A notifier (`mote.register_ui_notice`) can draw them; without
+  information, which is muted. A notifier (`mote.register_ui_notice`) can draw them; without
   one they use this native look. Progress text is not shown.
 - **Escape** closes the topmost menu, picker or prompt first. Otherwise it
   stops an active turn and keeps your draft. When idle it clears the draft and

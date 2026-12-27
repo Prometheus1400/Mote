@@ -402,7 +402,6 @@ pub(super) fn bounded_suffix(text: &str, max_bytes: usize) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplayNoticeTone {
-    Plain,
     Muted,
     Warning,
     Error,
@@ -488,7 +487,7 @@ impl ReplayNotice {
     /// The public level of this notice, for the notifier.
     pub fn level(&self) -> NoticeLevel {
         match self.tone {
-            ReplayNoticeTone::Plain | ReplayNoticeTone::Muted => NoticeLevel::Info,
+            ReplayNoticeTone::Muted => NoticeLevel::Info,
             ReplayNoticeTone::Warning => NoticeLevel::Warning,
             ReplayNoticeTone::Error => NoticeLevel::Error,
         }
@@ -1292,7 +1291,7 @@ impl TerminalCore {
             return None;
         }
         let tone = match notice.level {
-            NoticeLevel::Info => ReplayNoticeTone::Plain,
+            NoticeLevel::Info => ReplayNoticeTone::Muted,
             NoticeLevel::Warning => ReplayNoticeTone::Warning,
             NoticeLevel::Error => ReplayNoticeTone::Error,
         };
