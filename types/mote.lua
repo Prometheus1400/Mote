@@ -1141,6 +1141,15 @@ mote.fs = {}
 ---@return string|nil
 function mote.fs.read_text(path) end
 
+---@class MoteFsEntry
+---@field name string
+---@field folder boolean  a link counts as what it leads to
+
+---What a folder holds, sorted by name. Nil if it cannot be read.
+---@param path string
+---@return MoteFsEntry[]|nil
+function mote.fs.list(path) end
+
 ---@class MoteHistoryApi
 mote.history = {}
 
@@ -1371,6 +1380,9 @@ function MoteSession:stop() end
 ---when it exits. They stay saved.
 ---@class MoteSessionApi
 mote.session = {}
+---The folder of the open session. Nil during setup, and while none is open.
+---@return string|nil
+function mote.session.directory() end
 ---Start a session. Returns before it is ready; `prompt` waits for that. Raises
 ---an error if it cannot start, or during setup.
 ---@param spec MoteSessionSpec

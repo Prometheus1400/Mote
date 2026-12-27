@@ -141,6 +141,8 @@ session:stop()
 - **Trouble:** a child that crashes or cannot start ends the wait with `state = "failed"` and what it printed last. One that writes anything but the protocol, such as another version of Mote, is stopped.
 - **Lifetime:** as for processes. Reload, a session change and exit stop it.
 
+`mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
+
 `mote.session` needs a Mote that was started as a program. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
 
 ## Working together
@@ -165,6 +167,6 @@ If `setup` throws, Mote names the plugin, drops everything it registered and loa
 
 `require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/kit.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.
 
-A module does not see your plugin's `mote`. Pass it in.
+A module does not see your plugin's `mote`. Pass it in. As in standard Lua, a module gets its name and its file (`local name, file = ...`), so it can find other files next to it with `mote.fs.list` and `mote.fs.read_text`.
 
 Native modules must be built for Lua 5.4. They run inside Mote's process with your permissions. There is no sandbox.

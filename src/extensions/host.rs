@@ -5667,21 +5667,23 @@ fn install_mote_searcher(
     let package: Table = globals.get("package")?;
     let searchers: Table = package.get("searchers")?;
     install_relative_cache(lua, &package.get::<Table>("loaded")?, bundled.clone())?;
-    let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Value> {
+    // Like the standard file searcher, this hands a module its name and its file.
+    type Found = (Value, Option<String>);
+    let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Found> {
         if let Some(source) = bundled.get(&name) {
             let loader = make_module_loader(lua, &name, &name, source)?;
-            return Ok(Value::Function(loader));
+            return Ok((Value::Function(loader), None));
         }
         if let Some(file) = plugin_module(&shared, &name) {
             let source = std::fs::read_to_string(&file)
                 .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
-            let loader = make_module_loader(lua, &name, &file.display().to_string(), &source)?;
-            return Ok(Value::Function(loader));
+            let file = file.display().to_string();
+            let loader = make_module_loader(lua, &name, &file, &source)?;
+            return Ok((Value::Function(loader), Some(file)));
         }
         if !is_explicit_module_path(&name) {
-            return Ok(Value::String(
-                lua.create_string(format!("\n\tno Mote module '{name}'"))?,
-            ));
+            let missing = lua.create_string(format!("\n\tno Mote module '{name}'"))?;
+            return Ok((Value::String(missing), None));
         }
         let Some(origin) = caller_origin(lua, &bundled) else {
             return Err(runtime_err(format!(
@@ -5697,7 +5699,7 @@ fn install_mote_searcher(
                     runtime_err(format!("cannot require '{name}': no embedded module"))
                 })?;
                 let loader = make_module_loader(lua, &name, &resolved, source)?;
-                Ok(Value::Function(loader))
+                Ok((Value::Function(loader), None))
             }
             ModuleOrigin::File(source_path) => {
                 let parent = source_path.parent().unwrap_or_else(|| Path::new(""));
@@ -5705,9 +5707,9 @@ fn install_mote_searcher(
                 let source = std::fs::read_to_string(&candidate)
                     .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
                 let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-                let loader =
-                    make_module_loader(lua, &name, &resolved.display().to_string(), &source)?;
-                Ok(Value::Function(loader))
+                let resolved = resolved.display().to_string();
+                let loader = make_module_loader(lua, &name, &resolved, &source)?;
+                Ok((Value::Function(loader), Some(resolved)))
             }
         }
     })?;
@@ -7087,6 +7089,7 @@ mote.register_export("api_probe", {
            and has(mote.discovery.discover) and has(mote.discovery.project_dirs)
            and has(mote.discovery.list_skills)
            and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
+           and has(mote.fs.list)
            and has(mote.register_export)
            and has(mote.extensions.get) and has(mote.extensions.exports)
            and has(mote.extensions.owners) and has(mote.extensions.use)
@@ -7754,13 +7757,28 @@ return { draw = draw, shared = require("../shared.lua") }
             r#"return require("./draw.lua")"#,
         );
         write_file(&plugin, "broken/draw.lua", r#"error({ code = 7 })"#);
+        // As in standard Lua, a module gets its name and its file, so it can
+        // find what lies next to it.
+        write_file(
+            &plugin,
+            "data/init.lua",
+            r#"
+local name, file = ...
+local entries = mote_fs.list(file:match("^(.*)/"))
+return { name = name, entries = entries, none = mote_fs.list(file) == nil }
+"#,
+        );
+        write_file(&plugin, "data/words/a.md", "");
         let entry = write_file(
             &plugin,
             "init.lua",
             r#"
 local alpha, beta = require("./alpha/init.lua"), require("./beta/init.lua")
 local ok, err = pcall(require, "./broken/init.lua")
+getmetatable(_G).__index.mote_fs = mote.fs
+local data = require("./data/init.lua")
 mote.register_export("probe", {
+    data = function() return data end,
     names = function()
         return { alpha.draw.name, beta.draw.name, alpha.shared == beta.shared, ok, err.code }
     end,
@@ -7777,6 +7795,16 @@ mote.register_export("probe", {
             json!(["alpha", "beta", true, false, 7]),
             "{:?}",
             loaded.live_diagnostics()
+        );
+        let data = call_ok(&loaded, &owner, "probe.data", CallbackKind::Export, vec![]).await;
+        let entry = |name: &str, folder: bool| json!({ "name": name, "folder": folder });
+        assert_eq!(
+            data,
+            json!({
+                "name": "./data/init.lua",
+                "entries": [entry("init.lua", false), entry("words", true)],
+                "none": true,
+            })
         );
     }
 

@@ -128,6 +128,7 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
         r#"
         local session = start({ store = "agents", cwd = "sub" })
         out.idle = session:wait()
+        out.folder = mote.session.directory()
         out.id = session.id
         out.turn = session:prompt("one")
         out.first = session:wait()
@@ -147,6 +148,7 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
     .await;
     let out = runner.until(|out| !out["last"]["exit"].is_null()).await;
     assert_eq!(out["idle"], json!({ "state": "idle" }));
+    assert!(text(&out["folder"]).ends_with("/work"), "{out}");
     assert_eq!(out["turn"], 1);
     let ended = |turn, text| json!({ "turn": turn, "state": "completed", "text": text });
     assert_eq!(out["first"], ended(1, "(scripted) one"));

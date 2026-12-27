@@ -58,6 +58,16 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             async move { start(&c, &lua, &spec).await }
         })?,
     )?;
+    let c = ctx.clone();
+    table.raw_set(
+        "directory",
+        lua.create_function(move |_, ()| {
+            let link = c.shared.session_link.lock().unwrap();
+            Ok(link
+                .as_ref()
+                .map(|link| link.directory.display().to_string()))
+        })?,
+    )?;
     mote.raw_set("session", table)
 }
 
