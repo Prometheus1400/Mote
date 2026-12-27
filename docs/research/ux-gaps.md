@@ -78,7 +78,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | File checkpoints and undo | 1 × 3 × 2 = 6 | Git covers most cases, and an extension can snapshot around tool calls. Rewind says clearly that files are unchanged. |
 | MCP configuration and status | 1 × 3 × 2 = 6 | Affects MCP users only. The abort-on-failure defect below should be fixed separately. |
 | Screen reader support | 1 × 3 × 2 = 6 | Hypothesis only. It needs a test with a real screen reader before anyone plans it. |
-| `!` shell escape | 2 × 2 × 1 = 4 | Another pane works. A command plugin can offer it later. |
+| `!` shell escape | 2 × 2 × 1 = 4 | Built anyway, at Kaleb's request: [shell mode](../design/frontend.md#shell-mode). |
 | Web search | 2 × 2 × 1 = 4 | An MCP server or Lua tool can supply it. |
 | Plans, todos, subagents | 2 × 1 × 2 = 4 | Extensions under the brief. Pi ships examples rather than core features. |
 | Key remapping file | 1 × 2 × 2 = 4 | Global Lua actions already bind keys. The shared [action conditions](../plans/README.md#f1-action-conditions-and-results) close most of the rest. |

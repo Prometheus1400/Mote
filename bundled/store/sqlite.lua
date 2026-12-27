@@ -73,10 +73,14 @@ SELECT s.*,
 		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos
 		WHERE k.session_id=s.id AND k.owner='mote.session' AND k.key='title'
 		ORDER BY k.pos DESC LIMIT 1) AS title,
-	(SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
+	COALESCE((SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
 		FROM records r
 		WHERE r.session_id=s.id AND json_extract(r.metadata, '$.kind')='user'
-		ORDER BY r.pos LIMIT 1) AS preview
+		ORDER BY r.pos LIMIT 1),
+	(SELECT '!' || substr(json_extract(r.encoded, '$.entry.payload.command'), 1, 2000)
+		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos
+		WHERE k.session_id=s.id AND k.owner='mote.shell' AND k.key='command'
+		ORDER BY k.pos LIMIT 1)) AS preview
 FROM sessions s ORDER BY s.updated_at DESC, s.id]]
 
 local function list_sessions()

@@ -23,6 +23,7 @@ mod reflow;
 mod retry;
 mod rewind;
 mod sessions;
+mod shell;
 
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
@@ -165,6 +166,11 @@ pub enum Effect {
         width: u16,
         height: u16,
     },
+    /// Run a `!` command. Output goes to [`TerminalCore::shell_sink`] and the
+    /// reply to [`TerminalCore::on_shell_done`].
+    RunShell(crate::user_shell::ShellCommand),
+    /// Stop the running command.
+    StopShell,
     /// Read the saved sessions for `/resume`. With a `query`, open the one
     /// session it names if there is exactly one.
     SessionList {
@@ -358,6 +364,9 @@ pub struct ReplayStats {
 
 /// Block kind of one accepted record for separation.
 fn record_block_kind(record: &Record) -> BlockKind {
+    if shell::is_shell_record(record) {
+        return BlockKind::Shell;
+    }
     match &record.entry {
         Entry::User(_) => BlockKind::User,
         Entry::Assistant(reply) if !reply.text.trim().is_empty() => BlockKind::Prose,
@@ -617,6 +626,8 @@ pub struct TerminalCore {
     /// The invoke awaiting its reply, so `MissingArgs` can resume
     /// collection with the arguments already given.
     invoking: Option<(String, Vec<String>)>,
+    /// The running `!` command and the runs history does not hold.
+    shell: shell::ShellState,
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
@@ -747,6 +758,7 @@ impl TerminalCore {
             submitted_text: None,
             collecting: None,
             invoking: None,
+            shell: Default::default(),
             picker: None,
             theme_picker: None,
             session_picker: None,
@@ -904,7 +916,7 @@ impl TerminalCore {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.active_turn.is_some() || self.cursor_blink_active()
+        self.active_turn.is_some() || self.shell_running() || self.cursor_blink_active()
     }
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
@@ -1487,6 +1499,7 @@ impl TerminalCore {
             Some(turn) => {
                 vec![Effect::Interrupt(turn), self.live()]
             }
+            None if self.shell_running() => self.stop_shell(),
             None => vec![self.live()],
         }
     }
@@ -1954,6 +1967,7 @@ impl TerminalCore {
                 Vec::new()
             },
             streams: self.replay_streams.clone(),
+            runs: self.shell.local.clone(),
             view: self.replay_view,
         };
         reflow::prepare_replay(port, host, snapshot)
@@ -2408,6 +2422,9 @@ impl TerminalCore {
                 }
                 _ => false,
             };
+        if let Some(rows) = self.print_shell_record(&record, live_accepted) {
+            return vec![self.emit_block(BlockKind::Shell, rows)];
+        }
         let width = self.width();
         let style = self.markdown_style.clone();
         let prefixes = self.message_prefixes.clone();
@@ -2644,6 +2661,9 @@ impl TerminalCore {
     // -- input ---------------------------------------------------------------
 
     pub fn on_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if !matches!(&input, InputEvent::Tick | InputEvent::Resize { .. }) {
+            self.note_input(&input);
+        }
         if !matches!(
             &input,
             InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_)
@@ -2737,6 +2757,8 @@ impl TerminalCore {
                     vec![self.live()]
                 } else if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
+                } else if self.shell_running() {
+                    self.stop_shell()
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
@@ -2747,6 +2769,8 @@ impl TerminalCore {
             InputEvent::InterruptKey => {
                 if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
+                } else if self.shell_running() {
+                    self.stop_shell()
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
@@ -2776,7 +2800,7 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.active_turn.is_some() {
+                if self.active_turn.is_some() || self.shell_running() {
                     self.spinner_frame = (self.spinner_frame + 1) % SPINNER.len().max(1);
                     vec![self.live()]
                 } else if self.cursor_blink_active()
@@ -2801,7 +2825,9 @@ impl TerminalCore {
                 }
                 // The composer leaves Ctrl+D alone only when it is empty.
                 DefaultAction::Unhandled
-                    if stroke.key == "ctrl+d" && self.active_turn.is_none() =>
+                    if stroke.key == "ctrl+d"
+                        && self.active_turn.is_none()
+                        && !self.shell_running() =>
                 {
                     self.quit = true;
                     vec![Effect::Quit]
@@ -3376,6 +3402,10 @@ impl TerminalCore {
         let text = self.composer.draft().trim_end().to_string();
         if text.trim().is_empty() {
             return Vec::new();
+        }
+        // A command needs no model, so this comes first.
+        if let Some(effects) = self.submit_shell(&text) {
+            return effects;
         }
         // A prompt no model can take stays in the composer.
         if !text.starts_with('/')
@@ -3998,6 +4028,14 @@ impl TerminalCore {
             true,
             true,
         ));
+        live_blocks.extend(place_block(
+            &mut newest,
+            BlockKind::Shell,
+            self.shell_live_rows(),
+            self.transcript_style,
+            true,
+            true,
+        ));
         if !self.external_widgets {
             let mut queue = self.countdown_rows(width);
             queue.extend(native::queue_lines(
@@ -4056,7 +4094,7 @@ impl TerminalCore {
         };
         let mut running_gap = 0usize;
         let mut composer_gap = 0usize;
-        let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
+        let mut input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
             match &self.picker_style {
                 Some(PickerStyle::Structured(_)) => {
                     masked_prompt_frame(masked, width, input_budget).lines
@@ -4202,6 +4240,13 @@ impl TerminalCore {
                 },
             }
         };
+        if self.masked.is_none()
+            && self.theme_picker.is_none()
+            && self.session_picker.is_none()
+            && self.picker.is_none()
+        {
+            input_styled.extend(self.shell_hint_rows());
+        }
         let mut lower: Vec<StyledLine> = Vec::new();
         lower.extend(live_blocks);
         lower.extend(std::iter::repeat_n(StyledLine::default(), running_gap));

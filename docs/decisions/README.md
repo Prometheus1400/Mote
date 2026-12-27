@@ -111,6 +111,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0103. Save a rewound session with its first record](0103-rewind-saves-on-first-record.md) | Accepted |
 | [0106. Mention files by path, found by an index of Mote's own](0106-file-mentions.md) | Accepted |
 | [0107. Say once that the context is filling up](0107-context-notice.md) | Accepted; adds one notice to [0089](0089-minimal-native-look-and-notices.md) |
+| [0109. Run `!` commands for the user and save them as extension entries](0109-shell-mode.md) | Proposed |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

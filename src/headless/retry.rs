@@ -16,6 +16,7 @@ impl HeadlessCore {
     /// Port `retry_turn`: acknowledge once the turn is accepted and drive it
     /// in the background.
     pub(super) async fn retry_and_drive(&self) -> ResultOf<ControlReply> {
+        self.refuse_during_shell()?;
         let op = match self.try_op() {
             Ok(guard) => guard,
             Err(Fault::Busy) if !self.is_busy() => Arc::clone(&self.op_lock).lock_owned().await,

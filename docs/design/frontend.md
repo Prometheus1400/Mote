@@ -132,6 +132,30 @@ The model receives the mention as text. No file is attached: the model reads it 
 
 [Measurements](../../experiments/08-file-mentions/README.md) show the cost in a large tree.
 
+## Shell mode
+
+A draft that starts with `!` is a command for your shell, not a message ([0109](../decisions/0109-shell-mode.md)). Enter runs it with `sh -c` in the session directory, and a line under the composer says so first. Only the terminal reads `!` this way: headless and line mode send the text as it is.
+
+| Draft | Enter |
+| --- | --- |
+| `!command` | Runs it. The model sees the command and its output with your next prompt, and no turn starts |
+| `!!command` | Runs it. The model never sees either, and neither is saved |
+| `!` or `!!` alone | Does nothing |
+| A space, then `!` | Sends the text as a message, as with `/` |
+| Several lines | Run as one script |
+
+A command shows its newest output lines while it runs, then a block like a `shell` call that Ctrl+O expands. Esc, Ctrl+C, `/interrupt` and the `interrupt` action stop it and everything it started, and what it had printed is kept.
+
+- While a turn runs, `!` is refused and the draft stays, so you and the agent do not change files at once.
+- While a command runs, another command, a prompt, and `/compact`, `/fork`, `/new`, `/reload`, `/resume`, `/retry`, `/rewind`, `/followup` and `/resume-followups` are refused and stay in the composer. `/exit` still leaves Mote, which stops the command.
+- A command needs no connected model, and `@` suggests no files in one.
+- A `!` that did not get to the start of the draft by typing it, such as a paste or an editor's undo, needs a second Enter.
+- There is no terminal and no input. Standard input is closed, so `cat` ends at once, and a program that asks `/dev/tty` for a password fails. Full-screen programs such as `vim` cannot be used: `vim` draws nothing you can work with and waits until you press Esc.
+- There is no time limit. Output is bounded as for the [shell tool](tool-system.md), and the live view keeps only the last few lines.
+- Tool checks, filters and replaced `shell` tools do not apply: you are running the command, not the model.
+
+`!!` blocks, and a `!` run that could not be saved, are redrawn on resize and `/reload` but end with the Mote process. The newest 20 are kept, up to 512 KiB of output. A resumed or forked session does not have them.
+
 ## Views from plugins
 
 A view is a function that returns [a description of what to show](../decisions/0049-declarative-extension-views.md). Rust lays it out, clips it and caches it.

@@ -135,7 +135,15 @@ impl Terminal {
 #[tokio::test]
 async fn email_and_paths_outside_are_not_mentions() {
     let mut terminal = Terminal::new().await;
-    for text in ["me@example.com", "a@", "@~/", "@../", "@/etc", "plain text"] {
+    for text in [
+        "me@example.com",
+        "a@",
+        "@~/",
+        "@../",
+        "@/etc",
+        "plain text",
+        "!cat @src",
+    ] {
         terminal.core.composer_mut().load_draft("", 0);
         terminal.type_text(text).await;
         assert_eq!(terminal.rows(), Vec::<String>::new(), "{text}");

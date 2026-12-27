@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos,
-    ResultOf, SessionId, Snapshot, TurnId,
+    CancelToken, ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending,
+    Pos, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
@@ -25,6 +25,7 @@ use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
 };
+use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// Cached display metadata for the terminal status footer. The session port
 /// supplies it from session configuration/state; `branch` is read from git
@@ -154,6 +155,21 @@ pub trait SessionPort: Send + Sync {
         Box::pin(async {
             Err(crate::contracts::Fault::Invalid(
                 "no session store to save the notice in".to_string(),
+            ))
+        })
+    }
+    /// Run a command the user typed with `!`, giving `sink` its output as it
+    /// arrives. Replies when the command has ended, by itself or because
+    /// `cancel` fired. The run is saved with the session unless it is hidden.
+    fn run_shell(
+        &self,
+        _shell: ShellCommand,
+        _cancel: CancelToken,
+        _sink: ShellOutputSink,
+    ) -> Pending<'_, ResultOf<ShellDone>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "shell commands are not available here".to_string(),
             ))
         })
     }

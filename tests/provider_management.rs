@@ -1540,6 +1540,13 @@ mod terminal_management {
             },
         ));
 
+        push_line(&input, "!!printf %s-%s needs none");
+        wait_until("a command without a model", || {
+            any_contains(&trace, "needs-none")
+        })
+        .await;
+        assert!(!any_contains(&trace, "Connect a provider"));
+
         push_line(&input, "explain this");
         wait_until("login list", || live_contains(&trace, "Connect a provider")).await;
         assert!(any_contains(
@@ -1628,6 +1635,8 @@ mod terminal_management {
             matches!(&refused, Err(Fault::NoModel(reason)) if reason == "api-key is not connected"),
             "{refused:?}"
         );
+        let retried = within(headless.retry()).await.unwrap();
+        assert!(matches!(retried, Err(Fault::NoModel(_))), "{retried:?}");
         assert!(headless.session_fresh(), "nothing was saved");
 
         within(headless.provider_login(vec![API_KEY.to_string()]))

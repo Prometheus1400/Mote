@@ -94,6 +94,10 @@ end
 ---@param ctx MoteAutocompleteContributorContext
 ---@return MoteSuggestionSpec[]?
 local function suggest(ctx)
+	-- A shell command: an @ means what the command says it means.
+	if ctx.draft:sub(1, 1) == "!" then
+		return nil
+	end
 	local split = utf8.offset(ctx.draft, ctx.cursor + 1) or (#ctx.draft + 1)
 	local before = ctx.draft:sub(1, split - 1)
 	local line = before:match("[^\n]*$")

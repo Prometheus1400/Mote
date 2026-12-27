@@ -534,14 +534,18 @@ pub enum Message {
 }
 
 impl Message {
-    /// Model-facing copy with compact child-call records removed.
-    /// Child records are history/frontend detail (ADR 0038); the
-    /// parent outcome's id, content and status are unchanged.
-    /// History DTOs (`RecordData`) keep children — only messages
-    /// bound for a model are stripped.
-    pub fn without_children(mut self) -> Message {
-        if let Message::Conversation(Entry::Tool(outcome)) = &mut self {
-            outcome.children.clear();
+    /// The copy a model is sent. Compact child-call records are removed:
+    /// they are history and frontend detail (ADR 0038), and the parent
+    /// outcome's id, content and status are unchanged. A saved shell command
+    /// becomes the user message that reports it. History DTOs
+    /// (`RecordData`) keep both as recorded.
+    pub fn for_model(mut self) -> Message {
+        if let Message::Conversation(entry) = &mut self {
+            if let Entry::Tool(outcome) = entry {
+                outcome.children.clear();
+            } else if let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
+                *entry = Entry::User(run.model_text());
+            }
         }
         self
     }
@@ -864,7 +868,7 @@ pub enum MessageData {
 
 impl From<&Message> for MessageData {
     fn from(message: &Message) -> MessageData {
-        match message.clone().without_children() {
+        match message.clone().for_model() {
             Message::Instruction(text) => MessageData::Instruction { text },
             Message::Conversation(entry) => MessageData::Conversation {
                 entry: entry_data(&entry),
@@ -883,7 +887,7 @@ impl From<MessageData> for Message {
             MessageData::Instruction { text } => Message::Instruction(text),
             MessageData::Conversation { entry } => Message::Conversation(entry_from_data(&entry)),
         };
-        message.without_children()
+        message.for_model()
     }
 }
 
@@ -1993,6 +1997,13 @@ pub const SESSION_OWNER: &str = "mote.session";
 pub const SESSION_TITLE_KIND: &str = "title";
 /// Payload key holding the name.
 pub const SESSION_TITLE_KEY: &str = "title";
+
+/// Owner of the records of commands the user ran with `!`. Kind
+/// [`SHELL_KIND`], payload `{command, status, output}`. A request carries one
+/// as a user message; a `!!` command is never recorded.
+pub const SHELL_OWNER: &str = "mote.shell";
+/// Kind of a saved shell command.
+pub const SHELL_KIND: &str = "command";
 
 /// True for host control records that must never reach a model as text.
 /// Effort selections, saved notices and session names are display or

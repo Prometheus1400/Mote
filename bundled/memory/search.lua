@@ -75,7 +75,7 @@ function M.run(mote, query, limit, blocks, first_position)
 					break
 				end
 				local last = math.min(block.last, first + page_size - 1, first + read_cap - reads - 1)
-				local records = mote.history.read(first, last) or {}
+				local records = presentation.conversation(mote.history.read(first, last))
 				reads = reads + (last - first + 1)
 				for _, record in ipairs(records) do
 					local haystack = record_text(record)

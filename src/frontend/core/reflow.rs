@@ -21,6 +21,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::shell::LocalRun;
 use super::{
     HistoryDepth, REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone,
     ReplayStats, ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
@@ -34,11 +35,13 @@ use crate::terminal::frontend::render::{
     wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
+use crate::terminal::frontend::shell_view;
 use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, place_block};
 use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens};
 use crate::terminal::frontend::tool_presentation::{
     ToolHistorySummaryState, render_record_without_calls,
 };
+use crate::user_shell::ShellRecord;
 
 /// Names the action that shows more. Stays one short line at any width.
 fn older_history_notice(record_capped: bool) -> String {
@@ -72,6 +75,8 @@ pub(super) struct ReplaySnapshot {
     pub committed_preview_source: String,
     pub notices: Vec<ReplayNotice>,
     pub streams: Vec<ReplayStream>,
+    /// `!!` runs and unsaved `!` runs, which no record holds.
+    pub runs: Vec<LocalRun>,
     pub view: ReplayView,
 }
 
@@ -541,6 +546,7 @@ async fn render_replay_rows(
             .map(|notice| notice.after)
             .collect();
         breaks.extend(selected_streams.iter().map(|(stream, _)| stream.after));
+        breaks.extend(snapshot.runs.iter().map(|run| run.after));
         let blocks = summary
             .render_page_styled_with_breaks(
                 loaded,
@@ -599,6 +605,9 @@ async fn render_replay_rows(
             events.push((record.pos, 0, record.pos, BlockKind::Prose, rows));
             events.push((record.pos, 0, record.pos, BlockKind::ToolGroup, calls));
         } else {
+            // A `!` run's block follows the expanded view like a tool call.
+            let rows = shell_view::record_rows(&record.entry, width, snapshot.view.expanded)
+                .unwrap_or(rows);
             events.push((record.pos, 0, record.pos, record_block_kind(record), rows));
         }
     }
@@ -634,6 +643,22 @@ async fn render_replay_rows(
             continue;
         }
         events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
+    }
+    for run in &snapshot.runs {
+        if run.session != snapshot.boundary.session {
+            continue;
+        }
+        if run.after > 0 && !first_pos.is_some_and(|first| run.after >= first) {
+            continue;
+        }
+        let rows = shell_view::finished_rows(
+            &run.shell,
+            &run.result.status,
+            &run.result.output,
+            width,
+            snapshot.view.expanded,
+        );
+        events.push((run.after, 1, run.order, BlockKind::Shell, rows));
     }
     // Saved notices come from the session's own records, so a resumed or
     // forked session shows them where they were posted.
@@ -841,6 +866,22 @@ fn fit_record(mut record: Record, budget: usize) -> Option<Record> {
     }
     if record_source_bytes(&record) <= budget {
         return Some(record);
+    }
+    if let Some(mut run) = ShellRecord::from_entry(&record.entry) {
+        // Keep the end of the output, not a cut-off payload.
+        let output = std::mem::take(&mut run.output);
+        let mut keep = output.len();
+        loop {
+            keep /= 2;
+            run.output = bounded_suffix(&output, keep);
+            record.entry = run.entry();
+            if record_source_bytes(&record) <= budget {
+                return Some(record);
+            }
+            if keep == 0 {
+                return None;
+            }
+        }
     }
     match &mut record.entry {
         Entry::User(text) => {

@@ -1539,9 +1539,10 @@ impl UiBridge {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
         }
         core.reset_cursor_blink();
+        core.note_input(event);
         let draft_before = core.composer().draft().to_string();
         let context = RouteContext {
-            turn_active: core.active_turn().is_some(),
+            turn_active: core.active_turn().is_some() || core.shell_running(),
             ..RouteContext::composer()
         };
         let outcome = core

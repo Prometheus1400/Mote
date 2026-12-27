@@ -40,6 +40,8 @@ mod picker;
 mod rewind;
 #[path = "terminal_controls/sessions.rs"]
 mod sessions;
+#[path = "terminal_controls/shell.rs"]
+mod shell;
 
 const DEADLOCK: Duration = Duration::from_secs(15);
 
