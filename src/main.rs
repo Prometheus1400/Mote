@@ -2155,7 +2155,8 @@ mod tests {
                 "failure keeps the sanitized message: {error:?}"
             );
             wait_trace(&running.trace, |trace| {
-                has_notice(trace, "model: credential denied (discovery_denied)")
+                has_notice(trace, "No usable credential for chatgpt (discovery_denied)")
+                    && has_notice(trace, "/login chatgpt, then /retry")
             })
             .await;
             assert_eq!(

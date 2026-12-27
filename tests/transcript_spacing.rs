@@ -1520,3 +1520,35 @@ async fn transcript_hook_trims_extra_blank_rows_and_keeps_tinted_rows() {
         "interior rows stay: {text:?}"
     );
 }
+
+/// A failed turn leaves a report naming the next step, and `/retry` answers
+/// the same question without adding a message.
+#[tokio::test]
+async fn a_failed_turn_leaves_its_report_and_retry_answers_it() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    model.push(Attempt::new(End::Fail(Stop::Failed)));
+    model.push(Attempt::new(End::Reply(reply("RECOVERED", vec![]))));
+    let hl = fx.headless(Arc::clone(&model), None);
+    within(hl.create("s1")).await.unwrap();
+    let running = Running::start(&hl);
+
+    let send = |text: &str| {
+        for character in text.chars() {
+            running.input.push(InputEvent::Char(character));
+        }
+        running.input.push(InputEvent::Enter);
+    };
+    send("QUESTION");
+    running.shows("/model to switch").await;
+    running.settle().await;
+    send("/retry");
+    running.shows("RECOVERED").await;
+    running.settle().await;
+
+    let rows = texts(&committed_rows(&running.stop().await));
+    let transcript = rows.join("\n");
+    assert!(transcript.contains("✗ The request to "), "{transcript}");
+    assert_eq!(transcript.matches("QUESTION").count(), 1, "{transcript}");
+    assert!(!transcript.contains("/retry\n\n"), "{transcript}");
+}

@@ -1686,6 +1686,7 @@ impl TerminalCore {
 
     fn attach_with(&mut self, snapshot: Snapshot, request_catchup: bool) -> Vec<Effect> {
         self.bump_transcript_revision();
+        self.countdown = None;
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
         if !self.started || switched {
@@ -6460,6 +6461,45 @@ mod tests {
         assert!(printed.through >= 1);
         let _ = core.on_attached(idle_snapshot(1));
         assert!(core.transcript_boundary().source_revision > printed.source_revision);
+    }
+
+    #[test]
+    fn a_retry_wait_is_one_row_that_counts_down_and_goes() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(80, 12);
+        core.set_clock(clock.clone());
+        core.on_attached(idle_snapshot(0));
+        core.on_control_reply(Ok(ControlReply::Started(1)));
+        let error = crate::contracts::ModelError {
+            http_status: Some(529),
+            ..crate::contracts::ModelError::new(crate::contracts::Stop::Transient)
+                .with_provider("openai")
+        };
+        core.on_live(LiveEvent::Retrying {
+            turn: 1,
+            step: 1,
+            attempt: 2,
+            wait: Some(crate::contracts::RetryWait {
+                attempt: 2,
+                max_attempts: 5,
+                delay: Duration::from_secs(8),
+                error,
+            }),
+        });
+        let row = |core: &TerminalCore| {
+            core.live_frame()
+                .into_iter()
+                .filter(|line| line.contains("retrying in"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            row(&core),
+            [" openai overloaded · retrying in 8s · attempt 2 of 5 · Esc to stop"]
+        );
+        clock.advance(Duration::from_millis(6500));
+        assert!(row(&core)[0].contains("retrying in 2s"), "{:?}", row(&core));
+        clock.advance(Duration::from_millis(1500));
+        assert!(row(&core).is_empty());
     }
 
     #[test]
