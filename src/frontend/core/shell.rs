@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{Effect, NoticeLevel, TerminalCore};
+use crate::commands::command_text;
 use crate::contracts::{Pos, Record, ResultOf, SessionId};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::render::fault_label;
@@ -156,7 +157,7 @@ impl TerminalCore {
         if !self.shell_running() || draft.trim().is_empty() || self.collecting.is_some() {
             return None;
         }
-        if let Some(command) = draft.strip_prefix('/') {
+        if let Some(command) = command_text(draft) {
             let name = command.split_whitespace().next().unwrap_or_default();
             if name == "interrupt" {
                 self.take_draft();

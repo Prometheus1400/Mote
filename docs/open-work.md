@@ -35,6 +35,7 @@
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.
+- [Images](design/tool-system.md#images): Ctrl+V does not take an image from the clipboard, as it does in Pi, so the terminal has to turn it into a path. The terminal does not say when the current model is not sent images. Nothing deletes old image files.
 
 ## Memory
 
@@ -56,12 +57,6 @@
 - `reflow_source` accepts either of two strings for its preview check, so a break there can pass.
 
 ## Open questions
-
-Waiting for Kaleb, from the [next round](plans/README.md#next-round):
-
-- May a user entry hold [images](plans/attachments.md#images-in-history) itself?
-
-Others:
 
 - Compaction and requests made by Lua do not retry transient failures.
 - A TLS certificate failure looks like any other transport failure, so it is retried.

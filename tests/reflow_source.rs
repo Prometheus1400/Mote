@@ -91,6 +91,7 @@ fn tool(pos: Pos, id: &str, status: Status, content: &str) -> Record {
             status,
             content: content.to_string(),
             children: Vec::new(),
+            images: Vec::new(),
         }),
     }
 }

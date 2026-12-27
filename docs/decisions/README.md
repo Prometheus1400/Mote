@@ -114,6 +114,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0107. Say once that the context is filling up](0107-context-notice.md) | Accepted; adds one notice to [0089](0089-minimal-native-look-and-notices.md) |
 | [0109. Run `!` commands for the user and save them as extension entries](0109-shell-mode.md) | Accepted |
 | [0110. Size each model from a shipped list, with a default cap](0110-model-context-sizes.md) | Accepted; lets built-in names into the file of [0099](0099-configured-endpoints.md) |
+| [0111. Let the model read images from files](0111-images-are-read-from-files.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

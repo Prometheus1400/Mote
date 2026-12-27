@@ -63,7 +63,7 @@ Restart Mote, then pick a model in `/models`, or run `mote --connection ollama -
 | `auth` | `"bearer"`, `"none"`, or `{ "header": "api-key" }` for a key in another header. The default is `"bearer"`, or the `x-api-key` header for Anthropic |
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
 | `headers` | Extra headers to send with each request |
-| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images |
 
 Mote knows how much context most models on the built-in connections hold, and uses up to 272,000 tokens of it. Long requests cost more, so it stops earlier for a model whose price goes up sooner. To use another size, name the model under its connection (`anthropic`, `api-key`, `chatgpt` or `opencode-go`):
 
@@ -76,6 +76,8 @@ Mote knows how much context most models on the built-in connections hold, and us
 ## Use it
 
 Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the current turn and Alt+Enter queues a message for the next one.
+
+To show Mote an image, put its path in the message: paste it, drop the file on the terminal, or type `@` to find it.
 
 Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-mode) yourself. The model sees it with your next prompt. With `!!` it never does.
 

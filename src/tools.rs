@@ -500,6 +500,7 @@ impl CheckedTools {
                 JsonValue::Bool(false) => Ok(false),
                 JsonValue::String(reason) => Err(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Rejected,
                     content: reason.clone(),
@@ -522,6 +523,7 @@ impl CheckedTools {
                         });
                     Err(Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Rejected,
                         content: reason,
@@ -536,6 +538,7 @@ impl CheckedTools {
                 }
                 _ => Err(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Failed,
                     content: format!(
@@ -546,12 +549,14 @@ impl CheckedTools {
             },
             Err(Fault::Cancelled) => Err(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
             }),
             Err(fault) => Err(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Failed,
                 content: format!(
@@ -736,6 +741,7 @@ impl CheckedTools {
         if self.retired(ctx.generation, &ctx.cancel) || ctx.cancel.is_cancelled() {
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
@@ -752,6 +758,7 @@ impl CheckedTools {
             None => {
                 return Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Rejected,
                     content: format!("unknown tool `{}`", call.name),
@@ -762,6 +769,7 @@ impl CheckedTools {
         if call.name == codemode::CODEMODE_TOOL_NAME && ctx.scope.inside_code_mode() {
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Rejected,
                 content: "tool `codemode` is not available inside code mode".to_string(),
@@ -776,6 +784,7 @@ impl CheckedTools {
             };
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Rejected,
                 content: format!("tool `{}` is not available {where_}", call.name),
@@ -795,6 +804,7 @@ impl CheckedTools {
             {
                 return Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Rejected,
                     content: message,
@@ -806,6 +816,7 @@ impl CheckedTools {
             if self.retired(ctx.generation, &ctx.cancel) || ctx.cancel.is_cancelled() {
                 return Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Cancelled,
                     content: "cancelled".to_string(),
@@ -813,6 +824,7 @@ impl CheckedTools {
             }
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Rejected,
                 content: format!("tool `{}` is not currently available", call.name),
@@ -843,6 +855,7 @@ impl CheckedTools {
                 Ok(false) => {
                     return Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Rejected,
                         content: format!("rejected by tool check {}.{}", check.owner, check.export),
@@ -857,6 +870,7 @@ impl CheckedTools {
         if self.retired(ctx.generation, &ctx.cancel) {
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
@@ -909,18 +923,21 @@ impl CheckedTools {
         {
             Ok(text) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Succeeded,
                 content: text,
             },
             Err(InvokeError::Fault(Fault::Cancelled)) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Cancelled,
                 content: "cancelled".to_string(),
             },
             Err(InvokeError::Unresolved) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Unresolved,
                 content: format!(
@@ -930,6 +947,7 @@ impl CheckedTools {
             },
             Err(InvokeError::Fault(fault)) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Failed,
                 content: format!("mcp tool {} failed: {fault:?}", call.name),
@@ -970,6 +988,7 @@ impl CheckedTools {
         let Some(host) = &self.shared.host else {
             return Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Failed,
                 content: format!("plugin tool {} has no host", call.name),
@@ -996,6 +1015,7 @@ impl CheckedTools {
         match host.invoke(req).await {
             Ok(JsonValue::String(text)) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Succeeded,
                 content: text,
@@ -1003,12 +1023,14 @@ impl CheckedTools {
             Ok(value) => match serde_json::from_value::<OutcomeData>(value.clone()) {
                 Ok(data) => Outcome {
                     children: Vec::new(),
+                    images: data.images,
                     id: call.id.clone(),
                     status: data.status,
                     content: data.content,
                 },
                 Err(_) => Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Succeeded,
                     content: value.to_string(),
@@ -1016,6 +1038,7 @@ impl CheckedTools {
             },
             Err(Fault::Cancelled) if self.vm_retired(ctx.generation) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 // Stale VM generation: the callback belonged to a
                 // retired generation, so its cancellation is a plain
                 // cancellation, as for any refused stale dispatch.
@@ -1025,6 +1048,7 @@ impl CheckedTools {
             },
             Err(Fault::Cancelled) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 // The callback was in flight when cancellation landed
                 // (the turn token). It may already have taken effect;
                 // never report it as simply cancelled or rolled back.
@@ -1034,6 +1058,7 @@ impl CheckedTools {
             },
             Err(fault) => Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Failed,
                 content: format!("plugin tool {} failed: {fault:?}", call.name),
@@ -1328,6 +1353,7 @@ mod tests {
                 }
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id,
                     status: Status::Succeeded,
                     content: "done".to_string(),
@@ -1623,6 +1649,7 @@ mod tests {
             Box::pin(async move {
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id,
                     status: Status::Succeeded,
                     content: "ok".to_string(),
@@ -1764,6 +1791,7 @@ mod tests {
                 let _ = gate.wait_for(|open| *open).await;
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id,
                     status: Status::Succeeded,
                     content: "ok".to_string(),
@@ -2251,6 +2279,7 @@ mod tests {
             Box::pin(async move {
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id,
                     status: Status::Succeeded,
                     content: "ok".to_string(),

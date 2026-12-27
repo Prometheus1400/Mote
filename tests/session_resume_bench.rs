@@ -57,6 +57,7 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             metadata: None,
         }));
         add(Entry::Tool(Outcome {
+            images: Vec::new(),
             id: format!("call-{round}"),
             status: Status::Succeeded,
             content: text(sizes[(round + 1) % 4], round, "file contents returned"),

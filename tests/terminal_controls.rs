@@ -34,6 +34,8 @@ use tempfile::TempDir;
 mod acceptance;
 #[path = "terminal_controls/context.rs"]
 mod context;
+#[path = "terminal_controls/images.rs"]
+mod images;
 #[path = "terminal_controls/picker.rs"]
 mod picker;
 #[path = "terminal_controls/rewind.rs"]

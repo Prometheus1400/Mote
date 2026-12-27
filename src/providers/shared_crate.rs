@@ -57,7 +57,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, CustomPart,
+    ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, CustomPart,
     MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk,
     ToolResponse,
 };
@@ -67,10 +67,11 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
-    ModelError, Pending, Preview, ProviderMetadata, ProviderReplay, READ_TIMEOUT_CODE, Reply,
-    Request, ResultOf, Stop, ToolPreview, Usage,
+    ModelError, Outcome, Pending, Preview, ProviderMetadata, ProviderReplay, READ_TIMEOUT_CODE,
+    Reply, Request, ResultOf, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
+use crate::images;
 
 use super::endpoints::Endpoint;
 use super::transport::is_silence;
@@ -321,7 +322,7 @@ fn convert_messages(
 ) -> Result<(Option<String>, Vec<ChatMessage>), ModelError> {
     let mut instructions: Vec<&str> = Vec::new();
     let mut messages: Vec<ChatMessage> = Vec::new();
-    let mut pending_tools: Vec<ToolResponse> = Vec::new();
+    let mut pending_tools: Vec<ContentPart> = Vec::new();
     for message in input {
         match message {
             Message::Instruction(text) => {
@@ -353,10 +354,7 @@ fn convert_messages(
                     }
                 }
                 Entry::Tool(outcome) => {
-                    pending_tools.push(ToolResponse::new(
-                        outcome.id.clone(),
-                        outcome.content.clone(),
-                    ));
+                    pending_tools.push(tool_result(outcome));
                 }
                 // Bookkeeping, not conversation (see module docs).
                 Entry::Extension(_) => {}
@@ -372,10 +370,41 @@ fn convert_messages(
     Ok((system, messages))
 }
 
-fn flush_tool_responses(messages: &mut Vec<ChatMessage>, pending: &mut Vec<ToolResponse>) {
+fn flush_tool_responses(messages: &mut Vec<ChatMessage>, pending: &mut Vec<ContentPart>) {
     if !pending.is_empty() {
-        messages.push(ChatMessage::from(std::mem::take(pending)));
+        messages.push(ChatMessage::new(
+            ChatRole::Tool,
+            MessageContent::from_parts(std::mem::take(pending)),
+        ));
     }
+}
+
+/// genai's own tool response holds only text, so one with images is written
+/// as the block Anthropic documents.
+fn tool_result(outcome: &Outcome) -> ContentPart {
+    let (text, images) = images::to_send(outcome);
+    if images.is_empty() {
+        return ContentPart::ToolResponse(ToolResponse::new(outcome.id.clone(), text));
+    }
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    content.extend(images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": image.media_type,
+                "data": image.base64,
+            },
+        })
+    }));
+    ContentPart::Custom(CustomPart {
+        model_iden: None,
+        data: json!({
+            "type": "tool_result",
+            "tool_use_id": outcome.id,
+            "content": content,
+        }),
+    })
 }
 
 /// Anthropic thinking blocks retained on a prior reply, as content
@@ -3274,6 +3303,15 @@ mod tests {
             Status::Succeeded,
             "sunny".to_string(),
         );
+        let mut outcome = outcome;
+        outcome.images = vec![crate::contracts::Image {
+            sha256: "0".repeat(64),
+            media_type: "image/png".to_string(),
+            width: 1,
+            height: 1,
+            bytes: 3,
+            data: Some(Arc::from(&b"png"[..])),
+        }];
         let input = vec![
             user("Weather in Paris?"),
             Message::Conversation(Entry::Assistant(first.clone())),
@@ -3305,8 +3343,22 @@ mod tests {
             "thinking blocks must precede text and tool_use unchanged on {model}"
         );
         assert_eq!(messages[2]["role"], "user");
-        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-        assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_fx_1");
+        let mut result = messages[2]["content"][0].clone();
+        result.as_object_mut().unwrap().remove("cache_control");
+        assert_eq!(
+            result,
+            json!({
+                "type": "tool_result",
+                "tool_use_id": "toolu_fx_1",
+                "content": [
+                    {"type": "text", "text": "sunny"},
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "cG5n"},
+                    },
+                ],
+            })
+        );
     }
 
     #[tokio::test]

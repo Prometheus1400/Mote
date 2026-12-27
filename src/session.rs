@@ -672,6 +672,7 @@ impl Session {
         for call in missing {
             let entry = Entry::Tool(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Unresolved,
                 content: format!(
@@ -2919,6 +2920,7 @@ mod tests {
     fn tool_outcome(id: &str) -> Entry {
         Entry::Tool(Outcome {
             children: Vec::new(),
+            images: Vec::new(),
             id: id.to_string(),
             status: Status::Succeeded,
             content: "ok".to_string(),
@@ -3992,6 +3994,7 @@ mod tests {
         turn.report_call(CallReport::Settled {
             outcome: Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "c1".into(),
                 status: Status::Succeeded,
                 content: "child done".into(),
@@ -4012,6 +4015,7 @@ mod tests {
                     preview: Some("reading".into()),
                     outcome: Some(Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: "c1".into(),
                         status: Status::Succeeded,
                         content: "child done".into(),
@@ -4187,6 +4191,7 @@ mod tests {
         turn.report_call(CallReport::Settled {
             outcome: Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "c1:1".into(),
                 status: Status::Succeeded,
                 content: "late".into(),
@@ -4210,6 +4215,7 @@ mod tests {
         turn.report_call(CallReport::Settled {
             outcome: Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "c1:1".into(),
                 status: Status::Succeeded,
                 content: "late".into(),
@@ -4267,6 +4273,7 @@ mod tests {
         turn.report_call(CallReport::Settled {
             outcome: Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "c1:2".into(),
                 status: Status::Succeeded,
                 content: "edited".into(),
@@ -5094,6 +5101,7 @@ mod tests {
         // outcome, recorded before the interruption is published.
         let skipped = Entry::Tool(Outcome {
             children: Vec::new(),
+            images: Vec::new(),
             id: "e2".into(),
             status: Status::Cancelled,
             content: "cancelled before dispatch: the tool did not run".into(),

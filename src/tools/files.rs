@@ -8,14 +8,17 @@ use serde_json::{Map, Value, json};
 
 use super::shell::{StreamSink, shell_schema};
 use crate::contracts::{
-    Call, CallReport, Definition, Outcome, Pending, Status, ToolContext, Tools,
+    Call, CallReport, Definition, Image, Outcome, Pending, Status, ToolContext, Tools,
 };
+use crate::images::{self, ImageStore};
 
 type ReportSink = Arc<dyn Fn(CallReport) + Send + Sync>;
 
 pub struct NativeTools {
     root: PathBuf,
     report_sink: Arc<Mutex<Option<ReportSink>>>,
+    /// Where `read` keeps the images it returns.
+    images: Option<ImageStore>,
 }
 
 impl NativeTools {
@@ -23,12 +26,20 @@ impl NativeTools {
         NativeTools {
             root,
             report_sink: Arc::new(Mutex::new(None)),
+            images: None,
         }
+    }
+
+    /// Let `read` return images, keeping their bytes in `store`.
+    pub fn with_images(mut self, store: ImageStore) -> NativeTools {
+        self.images = Some(store);
+        self
     }
 
     fn cancelled(id: &str) -> Outcome {
         Outcome {
             children: Vec::new(),
+            images: Vec::new(),
             id: id.to_string(),
             status: Status::Cancelled,
             content: "cancelled".to_string(),
@@ -55,12 +66,15 @@ impl NativeTools {
         }
         let result = match call.name.as_str() {
             "read" => self.read(&args),
-            "write" => self.write(&args),
-            _ => self.edit(&args, before_commit),
+            "write" => self.write(&args).map(|content| (content, Vec::new())),
+            _ => self
+                .edit(&args, before_commit)
+                .map(|content| (content, Vec::new())),
         };
         match result {
-            Ok(content) => Outcome {
+            Ok((content, images)) => Outcome {
                 children: Vec::new(),
+                images,
                 id: call.id.clone(),
                 status: Status::Succeeded,
                 content,
@@ -76,11 +90,20 @@ impl NativeTools {
         Ok(self.root.join(path))
     }
 
-    fn read(&self, args: &Map<String, Value>) -> Result<String, String> {
+    fn read(&self, args: &Map<String, Value>) -> Result<(String, Vec<Image>), String> {
         let path = string_arg(args, "path")?;
-        let full = self.resolve(path)?;
+        let full = existing_spelling(self.resolve(path)?);
         let bytes = read_whole(&full, path)?;
-        String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8"))
+        if let Some(store) = &self.images
+            && images::is_image(&bytes)
+        {
+            let prepared = images::prepare(bytes).map_err(|reason| format!("{path} {reason}"))?;
+            store.save(&prepared.image)?;
+            return Ok((prepared.describe(path), vec![prepared.image]));
+        }
+        String::from_utf8(bytes)
+            .map(|text| (text, Vec::new()))
+            .map_err(|_| format!("{path} is not valid UTF-8"))
     }
 
     fn edit(
@@ -193,6 +216,7 @@ impl Tools for NativeTools {
         let tools = NativeTools {
             root: self.root.clone(),
             report_sink: Arc::clone(&self.report_sink),
+            images: self.images.clone(),
         };
         Box::pin(async move {
             if ctx.cancel.is_cancelled() {
@@ -221,7 +245,16 @@ impl Tools for NativeTools {
             }
             let id = call.id.clone();
             match tokio::task::spawn_blocking(move || tools.dispatch(&call, |_| {})).await {
-                Ok(outcome) => outcome,
+                Ok(mut outcome) => {
+                    if ctx.scope.inside_code_mode() && !outcome.images.is_empty() {
+                        // A script's result is text.
+                        outcome.images.clear();
+                        outcome
+                            .content
+                            .push_str(". A script cannot see it: call read directly");
+                    }
+                    outcome
+                }
                 Err(err) => failed(&id, format!("tool task failed: {err}")),
             }
         })
@@ -238,7 +271,7 @@ fn read_schema() -> Value {
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Path to read. Relative paths resolve from the workspace root; absolute paths are used as given."
+                "description": "Path to read: a text file, or a PNG, JPEG, GIF or WebP image. Relative paths resolve from the workspace root; absolute paths are used as given."
             }
         },
         "required": ["path"],
@@ -359,6 +392,7 @@ fn locate(haystack: &[u8], needle: &[u8]) -> (Option<usize>, bool) {
 fn failed(id: &str, content: String) -> Outcome {
     Outcome {
         children: Vec::new(),
+        images: Vec::new(),
         id: id.to_string(),
         status: Status::Failed,
         content,
@@ -384,6 +418,45 @@ fn read_whole(full: &Path, path: &str) -> Result<Vec<u8>, String> {
         return Err(too_large(path, Some(size)));
     }
     read_capped(file, path)
+}
+
+/// `path`, or the one file beside where it would be whose name differs only
+/// in the kind of space or apostrophe. macOS names a screenshot with a narrow
+/// no-break space before AM or PM, and models write a plain one.
+fn existing_spelling(path: PathBuf) -> PathBuf {
+    let plain = |name: &str| -> String {
+        name.chars()
+            .map(|c| match c {
+                '\u{2019}' => '\'',
+                c if c.is_whitespace() => ' ',
+                c => c,
+            })
+            .collect()
+    };
+    let (Some(name), Some(parent)) = (
+        path.file_name().and_then(|name| name.to_str()),
+        path.parent(),
+    ) else {
+        return path;
+    };
+    let wanted = plain(name);
+    if !wanted.contains([' ', '\'']) || std::fs::symlink_metadata(&path).is_ok() {
+        return path;
+    }
+    let mut matches = std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| plain(name) == wanted)
+        });
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => only.path(),
+        _ => path,
+    }
 }
 
 /// Reads at most one byte past [`MAX_FILE_BYTES`] from `source`.
@@ -706,6 +779,7 @@ mod tests {
             created,
             Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "w1".to_string(),
                 status: Status::Succeeded,
                 content: "Wrote notes/new.txt.".to_string(),
@@ -804,6 +878,7 @@ mod tests {
             outcome,
             Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "r1".to_string(),
                 status: Status::Succeeded,
                 content: "I recieve updates.\n".to_string(),
@@ -828,6 +903,7 @@ mod tests {
             outcome,
             Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "e1".to_string(),
                 status: Status::Succeeded,
                 content: "Replaced 1 occurrence in README.md.".to_string(),
@@ -1652,5 +1728,22 @@ mod tests {
         let result = read_capped(&mut source, "endless.bin");
         assert!(result.is_err(), "an endless source must be refused");
         assert_eq!(source.read, MAX_FILE_BYTES + 1);
+    }
+
+    #[test]
+    fn a_screenshot_is_found_when_its_unusual_space_was_typed_as_a_plain_one() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str| root.path().join(name);
+        let shot = file("Screenshot at 3.04.05\u{202f}PM.png");
+        std::fs::write(&shot, "x").unwrap();
+        let typed = file("Screenshot at 3.04.05 PM.png");
+        assert_eq!(existing_spelling(typed.clone()), shot);
+        assert_eq!(existing_spelling(shot.clone()), shot);
+        // Two candidates: do not guess.
+        std::fs::write(file("Screenshot at 3.04.05\u{a0}PM.png"), "y").unwrap();
+        assert_eq!(existing_spelling(typed.clone()), typed);
+        // The exact name always wins.
+        std::fs::write(&typed, "z").unwrap();
+        assert_eq!(existing_spelling(typed.clone()), typed);
     }
 }

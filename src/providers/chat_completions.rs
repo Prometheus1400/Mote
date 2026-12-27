@@ -27,6 +27,7 @@ use crate::contracts::{
     Request, Stop, ToolPreview, Usage,
 };
 use crate::effort::NativeEffort;
+use crate::images;
 use crate::providers::{DecodeSession, ResolvedModel, SessionUpdate, default_http_error};
 
 /// Upper bound on one SSE frame's accumulated `data:` payload.
@@ -171,6 +172,14 @@ fn target_reasoning(
         .find_map(|field| Some((field, item.get(field)?.as_str()?.to_string())))
 }
 
+fn flush_images(messages: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if !images.is_empty() {
+        let mut content = vec![json!({ "type": "text", "text": "Images from the tool results:" })];
+        content.append(images);
+        messages.push(json!({ "role": "user", "content": content }));
+    }
+}
+
 pub(super) fn encode_messages(
     input: &[Message],
     resolved: &ResolvedModel,
@@ -180,7 +189,13 @@ pub(super) fn encode_messages(
     let mut messages: Vec<Value> = Vec::new();
     let mut replayed = 0;
     let mut complete = true;
+    // A tool message holds only text, so its images follow in a user message
+    // once the results of that step are complete.
+    let mut images: Vec<Value> = Vec::new();
     for message in input {
+        if let Message::Conversation(Entry::User(_) | Entry::Assistant(_)) = message {
+            flush_images(&mut messages, &mut images);
+        }
         match message {
             Message::Instruction(text) => {
                 if !text.is_empty() {
@@ -243,17 +258,22 @@ pub(super) fn encode_messages(
                     }
                 }
                 Entry::Tool(outcome) => {
+                    let (text, sent) = images::to_send(outcome);
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": outcome.id,
-                        "content": outcome.content,
+                        "content": text,
                     }));
+                    images.extend(sent.iter().map(
+                        |image| json!({ "type": "image_url", "image_url": { "url": image.url() } }),
+                    ));
                 }
                 // Bookkeeping, not conversation (see module docs).
                 Entry::Extension(_) => {}
             },
         }
     }
+    flush_images(&mut messages, &mut images);
     if !instructions.is_empty() {
         messages.insert(
             0,
@@ -1492,5 +1512,54 @@ mod tests {
             assert!(other["messages"][1].get(field).is_none());
             assert!(!other.contains_key("max_tokens"));
         }
+    }
+
+    fn image_result(id: &str) -> Message {
+        let mut outcome = crate::contracts::Outcome::new(
+            id,
+            crate::contracts::Status::Succeeded,
+            "Read image a.png: 1×1",
+        );
+        outcome.images = vec![crate::contracts::Image {
+            sha256: "0".repeat(64),
+            media_type: "image/png".to_string(),
+            width: 1,
+            height: 1,
+            bytes: 3,
+            data: Some(std::sync::Arc::from(&b"png"[..])),
+        }];
+        Message::Conversation(Entry::Tool(outcome))
+    }
+
+    #[test]
+    fn images_follow_the_tool_results_they_came_with() {
+        let plain =
+            crate::contracts::Outcome::new("call_2", crate::contracts::Status::Succeeded, "text");
+        let input = [
+            image_result("call_1"),
+            Message::Conversation(Entry::Tool(plain)),
+            Message::Conversation(Entry::User("next".to_string())),
+        ];
+        let history = encode_messages(&input, &resolved(), false);
+        assert_eq!(
+            json!(history.messages),
+            json!([
+                { "role": "tool", "tool_call_id": "call_1", "content": "Read image a.png: 1×1" },
+                { "role": "tool", "tool_call_id": "call_2", "content": "text" },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "Images from the tool results:" },
+                        {
+                            "type": "image_url",
+                            "image_url": { "url": "data:image/png;base64,cG5n" },
+                        },
+                    ],
+                },
+                { "role": "user", "content": "next" },
+            ])
+        );
+        let last = encode_messages(&input[..1], &resolved(), false);
+        assert_eq!(last.messages.len(), 2, "also at the end of the history");
     }
 }

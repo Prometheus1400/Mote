@@ -1300,6 +1300,7 @@ mod tests {
                 3,
                 Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "x".repeat(80),
@@ -1334,6 +1335,7 @@ mod tests {
                 7,
                 Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "e1".into(),
                     status: Status::Succeeded,
                     content: "y".repeat(40),
@@ -1443,6 +1445,7 @@ mod tests {
                 3,
                 Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "file contents".into(),

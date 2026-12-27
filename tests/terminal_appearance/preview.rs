@@ -297,6 +297,7 @@ fn all_scenarios() -> Vec<Scenario> {
             tool(
                 3,
                 Outcome {
+                    images: Vec::new(),
                     id: "c3".to_string(),
                     status: Status::Succeeded,
                     content: "parent finished".to_string(),

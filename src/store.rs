@@ -1214,6 +1214,7 @@ mod tests {
             pos,
             entry: Entry::Tool(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: id.to_string(),
                 status: Status::Succeeded,
                 content: content.to_string(),

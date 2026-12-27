@@ -25,7 +25,7 @@ mod rewind;
 mod sessions;
 mod shell;
 
-use crate::commands::{CommandDefinition, CommandTarget};
+use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
     PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot, TurnId,
@@ -3498,14 +3498,14 @@ impl TerminalCore {
             return effects;
         }
         // A prompt no model can take stays in the composer.
-        if !text.starts_with('/')
+        if command_text(&text).is_none()
             && self.active_turn.is_none()
             && let Some(effects) = self.hold_for_model()
         {
             return effects;
         }
         self.dismiss_startup();
-        if let Some(command) = text.strip_prefix('/') {
+        if let Some(command) = command_text(&text) {
             return self.submit_command(command.trim(), &text);
         }
         // Literal prompt: never treated as a command.
@@ -5980,6 +5980,24 @@ mod tests {
         // Errors still post.
         let _ = core.on_ui_reply("theme", Err(Fault::Invalid("nope".to_string())));
         assert_eq!(posted(&mut core).len(), 1);
+    }
+
+    #[test]
+    fn a_message_that_starts_with_a_path_is_sent() {
+        for (draft, sent) in [
+            ("/Users/me/my\\ shot.png what is this", true),
+            ("/tmp/a.png", true),
+            ("/nonsense and more", false),
+        ] {
+            let mut core = TerminalCore::new(60, 12);
+            let _ = core.on_attached(idle_snapshot(0));
+            core.set_draft(draft);
+            let effects = core.on_input(InputEvent::Enter);
+            let prompt = effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Prompt(text) if text == draft));
+            assert_eq!(prompt, sent, "{draft}: {effects:?}");
+        }
     }
 
     #[test]
