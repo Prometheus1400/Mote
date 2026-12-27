@@ -1,8 +1,8 @@
 # 0106. Mention files by path, found by an index of Mote's own
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
-Decision maker(s): proposed by an agent; awaiting Kaleb
+Decision maker: Kaleb
 
 ## Context
 
