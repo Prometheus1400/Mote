@@ -131,6 +131,11 @@ pub trait Transport: Send + Sync {
 pub enum FixtureResponse {
     /// Respond with `status` and stream `chunks` in order, then EOF.
     Stream { status: u16, chunks: Vec<Vec<u8>> },
+    /// Respond with an error `status`, these headers and no body.
+    Refused {
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
     /// Never produce a chunk: the stream stays pending until the caller
     /// cancels (dropping it) — used to prove cancellation propagation.
     Held,
@@ -326,7 +331,11 @@ impl Transport for FixtureTransport {
     ) -> Pending<'_, Result<TransportResponse, TransportError>> {
         let header_names: Vec<String> = req.headers.iter().map(|(name, _)| name.clone()).collect();
         enum Prepared {
-            Stream { status: u16, chunks: Vec<Vec<u8>> },
+            Stream {
+                status: u16,
+                headers: Vec<(String, String)>,
+                chunks: Vec<Vec<u8>>,
+            },
             Held(HeldStream),
             Failed(TransportError),
         }
@@ -373,9 +382,16 @@ impl Transport for FixtureTransport {
                     ))
                 }
                 Some(expected) => match expected.response {
-                    FixtureResponse::Stream { status, chunks } => {
-                        Ok(Prepared::Stream { status, chunks })
-                    }
+                    FixtureResponse::Stream { status, chunks } => Ok(Prepared::Stream {
+                        status,
+                        headers: Vec::new(),
+                        chunks,
+                    }),
+                    FixtureResponse::Refused { status, headers } => Ok(Prepared::Stream {
+                        status,
+                        headers,
+                        chunks: Vec::new(),
+                    }),
                     FixtureResponse::Held => {
                         state.outstanding += 1;
                         Ok(Prepared::Held(HeldStream {
@@ -393,9 +409,13 @@ impl Transport for FixtureTransport {
         Box::pin(async move {
             match prepared {
                 Prepared::Failed(error) => Err(error),
-                Prepared::Stream { status, chunks } => Ok(TransportResponse {
+                Prepared::Stream {
                     status,
-                    headers: Vec::new(),
+                    headers,
+                    chunks,
+                } => Ok(TransportResponse {
+                    status,
+                    headers,
                     body: Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)))
                         as ByteStream,
                 }),
@@ -417,7 +437,7 @@ impl Transport for FixtureTransport {
 // `chatgpt` connections, the exact Go Chat Completions endpoint for the
 // `opencode-go` connection, and the one URL of each endpoint the user
 // configured, for that connection only. No redirects, no retries (the agent
-// loop owns the one transient retry against the immutable step
+// loop owns transient retries against the immutable step
 // address), no other destinations, and no logging of headers, bodies,
 // or error chains — every failure is flattened to a stable code +
 // generic message. The transport is only ever instantiated through the
@@ -447,7 +467,7 @@ pub fn http_client(read_timeout: Duration) -> reqwest::Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         // Explicit, not the default: reqwest's default policy retries
         // protocol errors, and a retried POST could double-submit a model
-        // request. The agent loop owns the single transient retry against
+        // request. The agent loop owns retries of transient failures against
         // the immutable address.
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
@@ -633,7 +653,10 @@ impl Transport for ReqwestTransport {
                 .headers()
                 .iter()
                 .filter(|(name, _)| {
-                    name.as_str() == "content-type" || name.as_str() == "x-request-id"
+                    matches!(
+                        name.as_str(),
+                        "content-type" | "x-request-id" | "retry-after" | "retry-after-ms"
+                    )
                 })
                 .filter_map(|(name, value)| {
                     value
