@@ -69,6 +69,8 @@ Restart Mote, then pick a model in `/models`, or run `mote --connection ollama -
 
 Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the current turn and Alt+Enter queues a message for the next one.
 
+Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-mode) yourself. The model sees it with your next prompt. With `!!` it never does.
+
 | Key | Action |
 | --- | --- |
 | Esc | Close a menu, or stop the current turn and keep your draft |

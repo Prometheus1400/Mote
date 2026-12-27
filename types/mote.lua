@@ -137,6 +137,10 @@
 ---@field outcome MoteOutcomeData
 ---@field children? MoteChildCallRecord[]
 
+--- An entry owned by "mote.shell" with entry_kind "command" is a command the
+--- user ran with `!`. Its payload is {command: string, status:
+--- MoteOutcomeStatus, output: string}. Unlike other extension entries it
+--- reaches the model, as a user message.
 ---@class MoteExtensionEntry
 ---@field kind "extension"
 ---@field owner string
