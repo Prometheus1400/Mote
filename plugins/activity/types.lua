@@ -39,6 +39,7 @@
 
 ---Exports: `mote.extensions.get("mote.activity", "get")`
 ---@class MoteActivityExports
+---@field draws_working fun(): boolean whether it shows a running turn, so that a look need not
 ---@field get fun(): MoteActivityTurn|nil the running turn, or the last one of this session
 ---@field format fun(turn: MoteActivityTurn, parts: MoteActivityPart[]): string
 

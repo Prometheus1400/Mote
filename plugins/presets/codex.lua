@@ -325,6 +325,7 @@ return function(mote, opts)
             ---@param arg MoteViewContext
             render = function(arg)
                 local data = (arg and arg.data) or {}
+                if not kit.draws_working(data) then return { lines = {} } end
                 if not data.active then return { lines = { "" } } end
                 local width = kit.width(arg.width)
                 local label = kit.clean(data.label)

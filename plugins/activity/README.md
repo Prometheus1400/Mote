@@ -11,7 +11,7 @@ One row above the composer. While a turn runs it shows what Mote is doing. When 
 { "Prometheus1400/Mote", plugins = { "mote.activity" } }
 ```
 
-Leave out the `mote-status` look, which draws its own working row.
+The looks of [`mote.ui.presets`](../README.md) leave out their own working row when this one is there. They still show the wait before a failed request is sent again.
 
 ## Change how it looks
 
@@ -52,6 +52,7 @@ end }
 | --- | --- |
 | `mote.extensions.get("mote.activity", "get")()` | The running turn, or the last one. `nil` before the first |
 | `mote.extensions.get("mote.activity", "format")(turn, parts)` | Those parts as one string |
+| `mote.extensions.get("mote.activity", "draws_working")()` | Whether it shows a running turn. A look can then leave out its own row |
 | `mote.on("activity.changed", fn)` | The turn, each time it changes |
 
 [`types.lua`](types.lua) lists every field. A session you resume starts with no turn, since Mote does not save how long turns took.

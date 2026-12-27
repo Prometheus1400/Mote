@@ -226,6 +226,8 @@ return {
 			})
 		end
 
+		-- For a look that would draw its own working row otherwise.
+		mote.register_export("draws_working", function() return opts.view and opts.working and true or false end)
 		mote.register_export("get", copy)
 		mote.register_export("format", join)
 	end,

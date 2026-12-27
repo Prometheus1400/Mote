@@ -117,7 +117,9 @@ end
 return function(mote)
 	local kit = make_kit(mote)
 	---@type MoteViewSpec
-	local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
+	local spinner = { id = "spinner", area = "above-composer", focusable = false, render = function(arg)
+		return kit.draws_working(data_of(arg)) and render_spinner(arg) or { lines = {} }
+	end }
 	---@type MoteViewSpec
 	local queue = { id = "queue", area = "above-composer", focusable = false, render = function(arg)
 		return kit.draws_queue() and render_queue(arg) or { lines = {} }

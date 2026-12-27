@@ -32,6 +32,7 @@
 ---@field detail_lines fun(detail: any, indent: string, width: integer): MoteUiLine[]
 ---@field head_tail fun(rows: string[], limit: integer?, total: integer?, tail: string[]?): string[], string[], integer
 ---@field draws_queue fun(): boolean
+---@field draws_working fun(data: table): boolean
 ---@field child_lines fun(call: MoteToolGroupCall, width: integer, lead: string): MoteUiLine[]
 
 ---@param text any
@@ -476,6 +477,16 @@ return function(mote)
             if spans ~= nil then out[#out + 1] = kit.line(kit.fit(spans, width)) end
         end
         return out
+    end
+
+    -- Whether the look draws the working row. mote.activity does when it is
+    -- there, except for the wait before a failed request is sent again.
+    ---@param data table
+    ---@return boolean
+    function kit.draws_working(data)
+        if data.active and data.retry then return true end
+        local activity = mote.extensions.exports()["mote.activity"]
+        return not (activity and mote.extensions.get("mote.activity", "draws_working")())
     end
 
     -- Whether the look draws the queue itself. mote.queue does it when it is
