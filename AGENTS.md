@@ -43,6 +43,7 @@ Test files compile into three suites, so few binaries are linked: `agent`, `ui` 
 - **Core tests must pass without optional plugins.** Test the engine and public API contracts in Rust, using fixture Lua where needed. Test plugin behaviour in Lua. Use integration and end-to-end tests to verify that real plugins work with Mote and each other.
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
+- **Keep `FEEDBACK.md` in the main checkout up to date.** Move relevant items from Open Items to In Progress when work starts and to Closed Items once verified. Never commit this local file.
 - Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.
 
 ## Worktrees
