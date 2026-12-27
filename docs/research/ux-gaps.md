@@ -13,7 +13,7 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | Gap | State |
 | --- | --- |
 | Interrupt and queue | Partly built: Esc stops the turn and keeps the draft, and unsent steering comes back ([0097](../decisions/0097-undelivered-input.md)) |
-| Editing keys | Partly built: [what remains](../plans/composer-editing-keys.md#remaining-work) |
+| Editing keys | Built: [default keys](../design/frontend.md#composer). [Naming edits from Lua](../plans/composer-editing-keys.md#remaining-work) is left |
 | Errors and retry | Open. A failed turn now always leaves a transcript line, but it names only the category |
 | First run | Open. The startup screen is now part of an opt-in look, so by default nothing explains the scripted replies |
 | Sessions | Built: [changing session](../design/frontend.md#changing-session) |
