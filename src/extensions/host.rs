@@ -1113,7 +1113,7 @@ const SHOWN_REFRESH_TARGET: &str = "<shown>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 10] = [
+const UI_SURFACES: [&str; 11] = [
     "composer",
     "messages",
     "tools",
@@ -1124,6 +1124,7 @@ const UI_SURFACES: [&str; 10] = [
     "markdown",
     "transcript",
     "notice",
+    "shown",
 ];
 
 /// Reserved refresh target that re-renders the footer (`status` surface).

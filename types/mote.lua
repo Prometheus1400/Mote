@@ -1876,6 +1876,19 @@ function mote.ui.notify(text, opts) end
 ---@return nil
 function mote.register_ui_notice(callback) end
 
+---@class MoteShownContext
+---@field title string  as given to `MoteSession:show`
+---@field active boolean  whether it works on a turn
+---@field phase string
+---@field width integer
+---@field theme string
+
+--- Draw the row above the composer that names another session on screen.
+--- Return rows, `nil` for the native look, or `false` for none.
+---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
+---@return nil
+function mote.register_ui_shown(callback) end
+
 ---@param role string
 ---@param owner string
 ---@return nil

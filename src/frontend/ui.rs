@@ -830,6 +830,8 @@ pub struct UiBridge {
     clock_origin: Instant,
     work_started: Option<Instant>,
     last_work_active: bool,
+    /// What the `shown` hook was last asked, and drew. `None`: the native row.
+    shown_rows: Option<(JsonValue, Option<Vec<StyledLine>>)>,
     /// When the turn began that the open session was left with.
     work_left: Option<(Instant, crate::contracts::TurnId)>,
     /// Set whenever something that can change a view's inputs
@@ -869,6 +871,7 @@ impl UiBridge {
             clock_origin: Instant::now(),
             work_started: None,
             last_work_active: false,
+            shown_rows: None,
             work_left: None,
             dirty: false,
             drawn: None,
@@ -996,6 +999,7 @@ impl UiBridge {
         self.status_output = None;
         self.ui_startup_key = None;
         self.startup_rows.clear();
+        self.shown_rows = None;
         self.startup_was_active = false;
         self.last_ui_diagnostic = None;
         self.posted_warnings.clear();
@@ -1025,6 +1029,7 @@ impl UiBridge {
         self.status_output = None;
         self.ui_startup_key = None;
         self.startup_rows.clear();
+        self.shown_rows = None;
         self.last_ui_diagnostic = None;
         self.dirty = true;
         core.set_footer_height(0);
@@ -1253,6 +1258,7 @@ impl UiBridge {
             .refresh_ui_startup(&loaded, startup_active, core.width(), core.height())
             .await;
         self.startup_was_active = startup_active;
+        let shown_warning = self.refresh_ui_shown(&loaded, core).await;
         let style_warning = self
             .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
@@ -1261,9 +1267,8 @@ impl UiBridge {
         self.frame = frame;
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
-        if let Some(warning) = startup_warning {
-            warnings.push(warning);
-        }
+        warnings.extend(startup_warning);
+        warnings.extend(shown_warning);
         if let Some(warning) = style_warning {
             warnings.push(warning);
         }
@@ -1296,6 +1301,52 @@ impl UiBridge {
         loaded.report_diagnostic(owner, message.clone());
         self.last_ui_diagnostic = Some(message.clone());
         Some(message)
+    }
+
+    /// Let the `shown` hook draw the row that names another session on screen.
+    /// Like a notifier it returns rows, nil for the native row or false for
+    /// none, and it is asked again only when what it was told has changed.
+    async fn refresh_ui_shown(
+        &mut self,
+        loaded: &Loaded,
+        core: &mut TerminalCore,
+    ) -> Option<String> {
+        let component = core.shown().and_then(|_| loaded.ui_component("shown"));
+        let Some(component) = component else {
+            self.shown_rows = None;
+            return None;
+        };
+        let mut arg = json!({
+            "title": core.shown(),
+            "active": core.active_turn().is_some(),
+            "phase": core.phase_label(),
+            "width": core.width(),
+            "theme": self.theme,
+        });
+        let key = json!([arg, loaded.ui_revision()]);
+        if matches!(&self.shown_rows, Some((asked, _)) if *asked == key) {
+            return None;
+        }
+        arg["surface"] = json!("shown");
+        let owner = component.owner().map(str::to_string);
+        let answer = loaded.invoke_ui_component(&component, vec![arg], None);
+        let drawn = match answer.await {
+            Ok(JsonValue::Null) => Ok(None),
+            Ok(JsonValue::Bool(false)) => Ok(Some(Vec::new())),
+            Ok(value) => super::views::parse_ui_lines(&value)
+                .map(|rows| {
+                    let clip = |row| clip_footer_line(row, core.width());
+                    Some(rows.into_iter().map(clip).collect())
+                })
+                .map_err(|error| format!("ui.shown callback returned invalid data: {error}")),
+            Err(fault) => Err(format!("ui.shown callback failed: {fault:?}")),
+        };
+        let (rows, problem) = match drawn {
+            Ok(rows) => (rows, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        self.shown_rows = Some((key, rows));
+        self.note_ui_error(loaded, owner.as_deref(), problem?)
     }
 
     /// Invoke the public `startup` hook only while the core reports a fresh,
@@ -1496,6 +1547,11 @@ impl UiBridge {
         rows.extend(tool_rows);
         for view in &self.frame.views {
             rows.extend(view.styled_rows.iter().cloned());
+        }
+        // Next to the composer, since it says where the text will go.
+        match &self.shown_rows {
+            Some((_, Some(drawn))) if core.shown().is_some() => rows.extend(drawn.clone()),
+            _ => rows.extend(core.shown_row()),
         }
         // A blank row from a widget is an unpainted blank, the same row the
         // core draws for a gap, so it counts as one.

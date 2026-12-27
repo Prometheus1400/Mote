@@ -1598,24 +1598,22 @@ impl TerminalCore {
     }
 
     /// Supply structured above-composer rows from the extension bridge.
-    pub fn set_above_composer_styled_rows(&mut self, mut rows: Vec<StyledLine>) {
-        // Next to the composer, since it says where the text will go.
-        if let Some(title) = &self.shown {
-            rows.push(self.shown_row(title));
-        }
+    pub fn set_above_composer_styled_rows(&mut self, rows: Vec<StyledLine>) {
         self.above_composer = to_plain_lines(&rows);
         self.above_composer_styled = rows;
     }
 
-    fn shown_row(&self, title: &str) -> StyledLine {
+    /// The native row that names the session shown in place of the open one.
+    pub(super) fn shown_row(&self) -> Option<StyledLine> {
+        let title = self.shown.as_ref()?;
         let hint = " · esc to go back";
         let room = self.width().saturating_sub(hint.chars().count());
         let title = styled::sanitize_text(title);
         let title = styled::truncate_text(&title, room.max(1), true);
-        StyledLine::new(vec![
+        Some(StyledLine::new(vec![
             Span::new(title, Token::new(tokens::ACCENT)),
             Span::new(hint, Token::new(tokens::TEXT_MUTED)),
-        ])
+        ]))
     }
 
     /// Say how many of the above-composer rows belong to open tool groups.

@@ -36,7 +36,7 @@ The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows n
 
 ## Another session on screen
 
-A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it.
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.register_ui_shown` draws that row in another way.
 
 - **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
 - **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
