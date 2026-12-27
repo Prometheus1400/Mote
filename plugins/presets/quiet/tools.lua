@@ -421,7 +421,7 @@ return function(mote, options)
         local all_calls = type(ctx.calls) == "table" and ctx.calls or {}
         local calls = {}
         for _, call in ipairs(all_calls) do
-            if not (policy(call).hide_successful and helpers.is_success(call)) then
+            if ctx.expanded or not (policy(call).hide_successful and helpers.is_success(call)) then
                 calls[#calls + 1] = call
             end
         end
