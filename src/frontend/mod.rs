@@ -7,6 +7,7 @@
 
 pub mod clock;
 pub mod composer;
+pub mod composer_elements;
 pub mod core;
 pub mod external_editor;
 pub mod input;

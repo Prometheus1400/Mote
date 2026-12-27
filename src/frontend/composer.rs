@@ -42,6 +42,7 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::composer_elements::{Elements, Labels, is_element_char};
 use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
@@ -333,14 +334,29 @@ pub struct Composer {
     /// submitted, cleared, restored, loaded or edited externally.
     draft_epoch: u64,
     editor_presentation: EditorPresentation,
+    elements: Elements,
 }
 
 impl Composer {
     pub fn new() -> Composer {
         Composer::default()
     }
+    /// The draft as edited, where a large paste is one character.
     pub fn draft(&self) -> &str {
         &self.draft
+    }
+    /// The draft with the full text of every large paste.
+    pub fn expanded_draft(&self) -> String {
+        self.elements.expand(&self.draft)
+    }
+    /// How the large pastes in the draft are written on screen.
+    pub(super) fn labels(&self) -> Labels {
+        self.elements.labels(&self.draft)
+    }
+    /// `text` that was sent from this composer and came back, with each large
+    /// paste that is still in it unchanged collapsed again.
+    pub(super) fn collapse(&mut self, text: &str) -> String {
+        self.elements.collapse(text, |_| true)
     }
     pub fn cursor(&self) -> usize {
         self.cursor
@@ -432,6 +448,12 @@ impl Composer {
         self.new_draft_epoch();
         self.menu.close();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        // Only the pastes the draft holds now, as an external editor was
+        // given their full text.
+        let draft = &self.draft;
+        let text = self
+            .elements
+            .collapse(&text, |element| draft.contains(element));
         if text == self.draft {
             self.set_cursor(self.char_len());
             return false;
@@ -439,8 +461,10 @@ impl Composer {
         self.replace_range(0, self.char_len(), &text)
     }
 
+    /// Clear the draft and return its expanded text. Spaces at its end are
+    /// dropped, but never from a large paste.
     pub fn take_draft(&mut self) -> String {
-        let text = self.draft.trim_end().to_string();
+        let text = self.elements.expand(self.draft.trim_end());
         self.load_draft("", 0);
         text
     }
@@ -655,6 +679,12 @@ impl Composer {
             group.by_editor = true;
         }
         self.typing_run = false;
+    }
+
+    /// Paste `text` as one undo step. A large paste becomes one character.
+    pub fn paste(&mut self, text: &str) {
+        let text = self.elements.paste(text);
+        self.apply_default_key(&KeyStroke::named("paste", Some(text)));
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
@@ -921,6 +951,7 @@ impl Composer {
             self.cursor,
             cursor_width,
             self.editor_presentation.block_cursor,
+            self.elements.labels(&self.draft),
         );
         let (row, column) = layout.marker_position();
         let target = row as isize + delta;
@@ -971,6 +1002,7 @@ impl Composer {
             0 => usize::MAX / 4,
             width => width,
         };
+        let labels = self.elements.labels(&self.draft);
         let mut rows = Vec::new();
         let (mut start, mut offset, mut used) = (0usize, 0usize, 0usize);
         for grapheme in self.draft.graphemes(true) {
@@ -979,11 +1011,11 @@ impl Composer {
                 rows.push((start, offset));
                 (start, used) = (end, 0);
             } else {
-                let mut cells = layout_width(grapheme, used);
+                let mut cells = layout_width(grapheme, used, width, &labels);
                 if cells > 0 && used > 0 && used + cells > width {
                     rows.push((start, offset));
                     (start, used) = (offset, 0);
-                    cells = layout_width(grapheme, 0);
+                    cells = layout_width(grapheme, 0, width, &labels);
                 }
                 used += cells;
             }
@@ -1034,9 +1066,15 @@ impl Composer {
         ctx: &RouteContext,
     ) -> RouteOutcome {
         let key = normalize_key(&stroke.key);
+        // An editor gets the character that stands for a large paste, so it
+        // inserts, keeps and moves it like any other.
+        let text = match (key.as_str(), &stroke.text) {
+            ("paste", Some(text)) if ctx.focused_view.is_none() => Some(self.elements.paste(text)),
+            (_, text) => text.clone(),
+        };
         let stroke = KeyStroke {
             key: key.clone(),
-            text: stroke.text.clone(),
+            text,
         };
         let actions = loaded.action_registrations();
         if let Some(focused) = &ctx.focused_view {
@@ -1904,6 +1942,8 @@ pub struct ComposerTokens {
     pub cursor: String,
     pub border: String,
     pub continuation: String,
+    /// The label of a large paste.
+    pub element: String,
     pub selection_background: String,
     pub menu_marker: String,
     pub menu_label: String,
@@ -1920,6 +1960,7 @@ impl Default for ComposerTokens {
             cursor: "composer.prompt".to_string(),
             border: "composer.border".to_string(),
             continuation: "text.muted".to_string(),
+            element: "accent".to_string(),
             selection_background: "accent".to_string(),
             menu_marker: "accent".to_string(),
             menu_label: "text.primary".to_string(),
@@ -2120,6 +2161,7 @@ impl ComposerPresentation {
                     "cursor" => &mut config.tokens.cursor,
                     "border" => &mut config.tokens.border,
                     "continuation" => &mut config.tokens.continuation,
+                    "element" => &mut config.tokens.element,
                     "selection_background" => &mut config.tokens.selection_background,
                     "menu_marker" => &mut config.tokens.menu_marker,
                     "menu_label" => &mut config.tokens.menu_label,
@@ -2228,6 +2270,8 @@ struct LayoutCell {
     marker: bool,
     /// The cursor is drawn here: a marker, or the text under a block cursor.
     cursor: bool,
+    /// The label of an element, not text from the draft.
+    element: bool,
     width: usize,
 }
 
@@ -2238,6 +2282,7 @@ struct VisualRow {
 
 #[derive(Clone, Debug)]
 struct ComposerLayout {
+    labels: Labels,
     rows: Vec<VisualRow>,
     content_width: usize,
     cursor_width: usize,
@@ -2252,6 +2297,7 @@ impl ComposerLayout {
         cursor: usize,
         cursor_width: usize,
         block: bool,
+        labels: Labels,
     ) -> Self {
         let content_width = content_width.max(1);
         let cursor_width = cursor_width.max(1);
@@ -2289,13 +2335,13 @@ impl ComposerLayout {
                 used = 0;
                 continue;
             }
-            let (mut text, mut width) = layout_grapheme(grapheme, used);
+            let (mut text, mut width) = layout_grapheme(grapheme, used, content_width, &labels);
             if width > 0 && used > 0 && used + width > content_width {
                 rows.push(VisualRow {
                     cells: std::mem::take(&mut current),
                 });
                 used = 0;
-                (text, width) = layout_grapheme(grapheme, 0);
+                (text, width) = layout_grapheme(grapheme, 0, content_width, &labels);
             }
             current.push(LayoutCell {
                 start,
@@ -2303,6 +2349,7 @@ impl ComposerLayout {
                 text,
                 marker: false,
                 cursor: covered,
+                element: labels.of(grapheme, content_width).is_some(),
                 width,
             });
             cursor_inserted |= covered;
@@ -2331,6 +2378,7 @@ impl ComposerLayout {
         }
         rows.push(VisualRow { cells: current });
         Self {
+            labels,
             rows,
             content_width,
             cursor_width,
@@ -2378,11 +2426,11 @@ impl ComposerLayout {
                 row += 1;
                 used = 0;
             } else {
-                let mut width = layout_width(grapheme, used);
+                let mut width = layout_width(grapheme, used, self.content_width, &self.labels);
                 if width > 0 && used > 0 && used + width > self.content_width {
                     row += 1;
                     used = 0;
-                    width = layout_width(grapheme, 0);
+                    width = layout_width(grapheme, 0, self.content_width, &self.labels);
                 }
                 used += width;
             }
@@ -2412,6 +2460,7 @@ fn push_layout_marker(
         text: String::new(),
         marker: true,
         cursor: true,
+        element: false,
         width: cursor_width,
     });
     *used += cursor_width;
@@ -2479,7 +2528,10 @@ fn is_line_break(grapheme: &str) -> bool {
     grapheme == "\n" || grapheme == "\r" || grapheme == "\r\n"
 }
 
-fn layout_width(grapheme: &str, column: usize) -> usize {
+fn layout_width(grapheme: &str, column: usize, row: usize, labels: &Labels) -> usize {
+    if let Some(label) = labels.of(grapheme, row) {
+        return crate::terminal::frontend::styled::display_width(&label);
+    }
     if grapheme == "\t" {
         return 4 - (column % 4);
     }
@@ -2489,7 +2541,11 @@ fn layout_width(grapheme: &str, column: usize) -> usize {
     unicode_width::UnicodeWidthStr::width(grapheme)
 }
 
-fn layout_grapheme(grapheme: &str, column: usize) -> (String, usize) {
+fn layout_grapheme(grapheme: &str, column: usize, row: usize, labels: &Labels) -> (String, usize) {
+    if let Some(label) = labels.of(grapheme, row) {
+        let width = crate::terminal::frontend::styled::display_width(&label);
+        return (label, width);
+    }
     if grapheme == "\t" {
         let width = 4 - (column % 4);
         return (" ".repeat(width), width);
@@ -2535,6 +2591,8 @@ enum WordClass {
     Space,
     Word,
     Punctuation,
+    /// A large paste is a word of its own.
+    Element(char),
 }
 
 /// Grapheme ranges (char offsets) with the class word movement groups by.
@@ -2548,6 +2606,7 @@ fn word_graphemes(draft: &str) -> Vec<(usize, usize, WordClass)> {
             let class = match grapheme.chars().next() {
                 Some(c) if c.is_whitespace() => WordClass::Space,
                 Some(c) if c.is_alphanumeric() || c == '_' => WordClass::Word,
+                Some(c) if is_element_char(c) => WordClass::Element(c),
                 _ => WordClass::Punctuation,
             };
             (start, offset, class)
@@ -2762,6 +2821,7 @@ impl Composer {
             cursor_scalar,
             cursor_width,
             block_cursor,
+            self.elements.labels(draft),
         );
         self.layout_width.set(content_width);
         self.layout_cursor_width.set(cursor_width);
@@ -2847,7 +2907,11 @@ impl Composer {
                 }
                 let selected =
                     selected_range.is_some_and(|(start, end)| cell.start < end && cell.end > start);
-                let token = presentation.tokens.text.clone();
+                let token = if cell.element {
+                    presentation.tokens.element.clone()
+                } else {
+                    presentation.tokens.text.clone()
+                };
                 if run_text.is_empty() {
                     run_token = token;
                     run_selected = selected;

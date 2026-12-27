@@ -2,32 +2,24 @@
 
 **[Next round](README.md#next-round) · checked against `96ed416`, 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0077](../decisions/0077-context-input.md), [0078](../decisions/0078-request-budget.md) and [0093](../decisions/0093-editor-contract.md)
 
-**Goal:** paste a log and still see your prompt; drop in a screenshot and have the model see it.
+**Goal:** drop in a screenshot and have the model see it.
 
-Both features need one thing the composer lacks: a short placeholder that stands for larger content and behaves as a single unit. Build it for text first, then use it for images.
+[Large pastes are built](../design/frontend.md#composer): one private-use character in the draft stands for larger content. Images reuse it.
 
 ## Today
 
-- `insert_text` puts the whole paste into the draft (`src/frontend/composer.rs:563`). A 500-line log fills the live area.
 - A user entry is a plain string (`src/contracts.rs:408` `Entry::User`), and each adapter sends it as text (`src/providers/openai.rs:311`).
 - The `read` tool rejects files that are not UTF-8, so the model has no route to an image at all.
 
 ## Behaviour
 
-### Stage 1: large pastes
+### Left from large pastes
 
-A paste of more than 10 lines or 1,000 characters becomes a placeholder:
+None of these blocks images.
 
-```text
-> why does this fail? [Pasted text #1 +312 lines]
-```
-
-- The model, session history and transcript receive the full text in its original position.
-- The cursor steps over a placeholder. Backspace, Delete, a word deletion or a cut that touches it removes all of it. Undo and yank bring it back.
-- Pasting the same text again straight after replaces the placeholder with the full text, for people who want to edit it.
-- The external editor opens with the full text. Text that comes back is not collapsed again.
-- The transcript shows the first lines and a count, with in-place expansion.
-- Typing something that looks like a placeholder does nothing special. Only ranges the composer created count.
+- The transcript shows a long prompt in full, not its first lines with in-place expansion.
+- Pasting the same text again does not expand the placeholder. Ctrl+G opens the full text for editing.
+- The thresholds are constants, not composer options.
 
 ### Stage 2: images
 
@@ -56,27 +48,6 @@ A paste of more than 10 lines or 1,000 characters becomes a placeholder:
 Use Pi's thresholds. Three lines is too eager for short snippets that people want to read before sending.
 
 ## Design
-
-### Composer elements
-
-```rust
-// src/frontend/composer_elements.rs
-pub enum ElementContent { Text(String), Image(PendingImage) }
-pub struct Element { pub id: u32, pub range: Range<usize>, pub content: ElementContent } // scalar offsets
-pub struct ExpandedDraft { pub text: String, pub images: Vec<PendingImage> }
-
-impl Composer {
-    pub fn insert_element(&mut self, label: String, content: ElementContent);
-    pub fn expand(&self) -> ExpandedDraft;
-}
-```
-
-- The draft remains an ordinary string that contains the label. Existing editors and widgets keep working.
-- `splice` (`composer.rs`) is the only place text changes. It shifts later ranges and widens any edit that cuts into an element to cover all of it.
-- Undo snapshots (`Snapshot`) and the single Ctrl+Y slot (`killed`) carry the elements they contain.
-- `take_draft` becomes `take_expanded`. If submission is rejected, the core restores the unexpanded draft with its elements, not the expanded text.
-- Custom Lua editors receive `elements = { { start, stop, kind, label } }` in their input table, beside `rows`. Edits they return go through the same `splice`. A cursor or selection end they place inside an element moves to its nearer edge, so Vim motions need no changes. Add Vim cases for `x`, `dw` and `p` on a placeholder.
-- A paste arrives in two places, `apply_default_key` (`paste`) and `TerminalCore::on_input`. Both call one new method that decides whether to collapse.
 
 ### Images in history
 
@@ -116,7 +87,7 @@ pub struct StoredImage {
 
 | File | Change |
 | --- | --- |
-| `src/frontend/composer_elements.rs` (new), `composer.rs` | Elements and atomic edits |
+| `src/frontend/composer_elements.rs` | An image beside a paste behind the same kind of character |
 | `src/frontend/core.rs`, `input.rs` | Paste handling, submit, restore |
 | `src/attachments.rs` (new) | Detect, scale, hash, store, load |
 | `src/contracts.rs`, `src/session.rs`, `src/headless.rs`, `session_port.rs` | `UserInput` through every submission path |
@@ -127,23 +98,15 @@ pub struct StoredImage {
 
 | Order | Work | Needs |
 | --- | --- | --- |
-| A | Composer elements and collapsed text | — |
-| B | Attachment files, `UserInput`, session acceptance | A's types |
+| B | Attachment files, `UserInput`, session acceptance | — |
 | C | Loading, budget and one adapter at a time | B |
-| D | Path paste, mentions, clipboard | A, B |
+| D | Path paste, mentions, clipboard | B |
 | E | Transcript rendering, resume, rewind | B |
-
-**Order A ships alone.** It is useful without images and carries most of the composer risk.
 
 ## Tests
 
 | Test | File | Asserts |
 | --- | --- | --- |
-| `large_paste_collapses_and_submits_full_text` | `composer_elements.rs` | Thresholds on both sides; text in place |
-| `edits_touching_element_remove_it_whole` | `composer_elements.rs` | Every deleting edit, then undo and yank |
-| `typed_placeholder_text_is_plain` | `composer_elements.rs` | No expansion |
-| `rejected_submit_restores_elements` | `core.rs` | Collapsed draft returns intact |
-| `random_edits_keep_ranges_valid` | `composer_elements.rs` | A seeded edit sequence never leaves a bad range |
 | `image_type_comes_from_content` | `attachments.rs` | A text file named `.png` is refused |
 | `oversized_image_is_scaled` | `attachments.rs` | Longest side and aspect ratio |
 | `queued_and_returned_input_keeps_images` | `session.rs` | Steering, follow-ups and undelivered text |
@@ -157,9 +120,8 @@ Fixtures are tiny generated images. Clipboard access sits behind a trait, so tes
 
 ## Acceptance
 
-1. Paste a 500-line log. The live area stays small and the scripted request contains every line.
-2. Drag in a screenshot, send it, exit, resume and ask a follow-up. The request still includes the image.
-3. Record binary size and startup time before and after adding the image crates.
+1. Drag in a screenshot, send it, exit, resume and ask a follow-up. The request still includes the image.
+2. Record binary size and startup time before and after adding the image crates.
 
 ## Risks and open decisions
 

@@ -2174,6 +2174,7 @@ impl TerminalCore {
     /// cursor kept in the text the user typed. Used for every text that
     /// Mote hands back (undelivered steering, a refused submission).
     fn restore_before_draft(&mut self, restored: &str) {
+        let restored = &self.composer.collapse(restored);
         if self.composer.draft().is_empty() {
             self.set_draft(restored);
             return;
@@ -2629,7 +2630,7 @@ impl TerminalCore {
                 vec![self.live()]
             }
             InputEvent::Paste(text) => {
-                self.composer.insert_text(&text);
+                self.composer.paste(&text);
                 vec![self.live()]
             }
             InputEvent::Backspace => {
@@ -3296,12 +3297,14 @@ impl TerminalCore {
                 }
             };
         }
-        let text = self.composer.draft().trim_end().to_string();
+        // A large paste is never a command, whatever it starts with.
+        let typed_command = self.composer.draft().starts_with('/');
+        let text = self.composer.expanded_draft().trim_end().to_string();
         if text.trim().is_empty() {
             return Vec::new();
         }
         self.dismiss_startup();
-        if let Some(command) = text.strip_prefix('/') {
+        if let Some(command) = text.strip_prefix('/').filter(|_| typed_command) {
             return self.submit_command(command.trim(), &text);
         }
         // Literal prompt: never treated as a command.
@@ -3391,6 +3394,7 @@ impl TerminalCore {
                     .unwrap_or_default()
                     .trim_start()
                     .to_string();
+                let rest = self.composer.collapse(&rest);
                 self.set_draft(&rest);
                 self.open_external_editor()
             }
@@ -4184,13 +4188,14 @@ impl TerminalCore {
         };
         let chars: Vec<char> = self.composer.draft().chars().collect();
         let cursor = self.composer.cursor().min(chars.len());
+        let labels = self.composer.labels();
         let mut rendered = String::with_capacity(chars.len() + prefix.len() + 3);
         rendered.push_str(&prefix);
         for (index, c) in chars.iter().enumerate() {
             if index == cursor {
                 rendered.push('▏');
             }
-            rendered.push(*c);
+            rendered.push_str(&labels.show(c.encode_utf8(&mut [0; 4])));
         }
         if cursor == chars.len() {
             rendered.push('▏');
@@ -4987,6 +4992,65 @@ mod tests {
 
     /// `/remove-followup N` counts follow-ups only, as the queue numbers
     /// them, and the notice names the message removed.
+    /// A log long enough to collapse into one placeholder.
+    fn pasted_log() -> String {
+        (1..=500).map(|line| format!("log line {line}\n")).collect()
+    }
+
+    #[test]
+    fn a_large_paste_stays_small_on_screen_and_is_sent_in_full() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "why? ".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        let rows = core.live_frame();
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("why? [Pasted text #1, 500 lines]")),
+            "{rows:?}"
+        );
+        assert!(!rows.iter().any(|row| row.contains("log line")), "{rows:?}");
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(effects.contains(&Effect::Prompt(format!("why? {}", pasted_log()))));
+        assert_eq!(core.draft(), "");
+    }
+
+    #[test]
+    fn a_refused_prompt_comes_back_with_its_paste_collapsed() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        let collapsed = core.draft().to_string();
+        let _ = core.on_input(InputEvent::Enter);
+        let _ = core.on_control_reply(Err(Fault::extension("test", "refused")));
+        assert_eq!(core.draft(), collapsed);
+        assert_eq!(core.composer().expanded_draft(), pasted_log());
+    }
+
+    #[test]
+    fn a_paste_is_never_a_command_but_can_be_its_argument() {
+        let command = format!("/help\n{}", pasted_log());
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_input(InputEvent::Paste(command.clone()));
+        let effects = core.on_input(InputEvent::Enter);
+        assert!(
+            effects.contains(&Effect::Prompt(command.clone())),
+            "{effects:?}"
+        );
+
+        for c in "/followup ".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        let effects = core.on_input(InputEvent::Enter);
+        // A command's text is trimmed, as when typed.
+        let argument = pasted_log().trim_end().to_string();
+        assert!(effects.contains(&Effect::FollowUp(argument)), "{effects:?}");
+    }
+
     #[test]
     fn remove_followup_numbers_follow_ups_only_and_names_the_message() {
         let mut core = TerminalCore::new(60, 12);
