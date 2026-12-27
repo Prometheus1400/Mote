@@ -95,5 +95,7 @@ mod transcript_spacing;
 mod ui_hooks;
 #[path = "../ui_presets.rs"]
 mod ui_presets;
+#[path = "../web_search_plugin.rs"]
+mod web_search_plugin;
 #[path = "../widgets_plugin.rs"]
 mod widgets_plugin;

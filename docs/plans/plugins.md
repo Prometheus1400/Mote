@@ -133,7 +133,6 @@ Read from the source on 2026-12-26. Lua cannot do these today:
 | Need | Today | Used by |
 | --- | --- | --- |
 | Structured output from a headless run | Plain text | subagents |
-| HTTP requests | Nothing | web search |
 
 A subagent is a separate `mote --headless` process, because [a process runs one session](../decisions/0072-session-extension-lifetime.md). Rows reach the dock through [exports](../decisions/0027-extension-communication.md), so processes and subagents work without it.
 
@@ -150,9 +149,5 @@ Each stage ends with the full test suite passing and its design docs updated.
 5. **`mote.subagents`** (done). Agents defined in Markdown, foreground and background runs, follow-ups, a list above the composer, and opening an agent to talk to it. See [its README](../../plugins/subagents/README.md). Not built: how many agents an agent has started, progress inside the tool call (Lua tools cannot stream it), and permission prompts from an agent. Left out (Kaleb, 2026-12-27): Ctrl+B to send a waiting call to the background, `@name` in the composer, `/agents`, `/ps`, and finished agents in the dock.
 6. **`mote.stash`, `mote.queue` and `mote.history`** (done; see [the stash](../../plugins/stash/README.md), [the queue](../../plugins/queue/README.md) and [the history](../../plugins/history/README.md)). Lists match words, as all of Mote's do, not letters in between.
 7. **`mote.line` and `mote.widgets`** (done; see [the footer](../../plugins/line/README.md) and [the rows above the composer](../../plugins/widgets/README.md)). `mote.widgets` only places views, which stay with their plugins, because keys, focus and clicks belong to them.
-8. **`mote.todo`** (done; see [its README](../../plugins/todo/README.md)), **`mote.ask`, `mote.web-search`.**
+8. **`mote.todo` and `mote.ask`** (done; see [the list](../../plugins/todo/README.md) and [the questions](../../plugins/ask/README.md)). **`mote.web-search`** (done; see [its README](../../plugins/web-search/README.md); not yet tried with a real provider).
 9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
-
-## Open questions
-
-- Which search service should `mote.web-search` use?

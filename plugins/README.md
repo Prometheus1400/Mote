@@ -21,6 +21,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `todo/` | `mote.todo` | What is left to do, kept by the model and shown above the composer. See [its README](todo/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
+| `web-search/` | `mote.web-search` | The model searches the web. See [its README](web-search/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |
 | `examples/notice-footer/` | `mote.examples.notice-footer` | Example: shows each notice in the footer for four seconds instead of the transcript. Copy it as a starting point |
 

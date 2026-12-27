@@ -19,7 +19,7 @@ async fn look(name: &str) -> Arc<Loaded> {
         name => format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
     };
     let source = format!(
-        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents', 'mote.todo'{preset} }} }} }}",
+        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents', 'mote.todo', 'mote.ask', 'mote.web-search'{preset} }} }} }}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::write(&init, source).unwrap();
@@ -99,6 +99,11 @@ async fn draw(
 }
 
 type Case = (&'static str, Value, Option<(Status, &'static str)>);
+
+fn one_question() -> Value {
+    let options = json!([{"label": "In memory"}, {"label": "On disk"}]);
+    json!({"questions": [{"question": "Which cache?", "name": "Cache", "options": options}]})
+}
 
 fn cases() -> Vec<Case> {
     let ok = |text| Some((Status::Succeeded, text));
@@ -244,6 +249,38 @@ fn cases() -> Vec<Case> {
             json!({"done": [9]}),
             failed("there is no todo 9; call todo without arguments to see them"),
         ),
+        ("ask", one_question(), None),
+        ("ask", one_question(), ok("Cache: In memory")),
+        (
+            "ask",
+            one_question(),
+            ok(
+                "The user closed the question without an answer. Go on if you can do so safely, or ask in your reply.",
+            ),
+        ),
+        (
+            "ask",
+            json!({"questions": [
+                {"question": "Where to?", "name": "Place"}, {"question": "When?", "name": "Time"},
+            ]}),
+            ok("Place: Rome\nTime: May; June"),
+        ),
+        (
+            "ask",
+            one_question(),
+            failed("nobody is at the terminal to answer"),
+        ),
+        ("web_search", json!({"query": "newest Rust"}), None),
+        (
+            "web_search",
+            json!({"query": "newest Rust"}),
+            ok("It is 1.99.\n\nSources:\n1. Notes: https://a.example/\n2. https://b.example/"),
+        ),
+        (
+            "web_search",
+            json!({"query": "newest Rust"}),
+            failed("no search"),
+        ),
     ]
 }
 
@@ -306,6 +343,14 @@ async fn the_native_look_uses_the_tools_words() {
             " • removed 1 todo · 0 of 1 done",
             " • read todos · 0 of 1 done",
             " × could not update todos",
+            " · asking Which cache?",
+            " • asked Which cache? · In memory",
+            " • asked Which cache? · no answer",
+            " • asked 2 questions · Place: Rome, Time: May; June",
+            " × could not ask Which cache?",
+            " · searching the web for newest Rust",
+            " • searched the web for newest Rust · 2 sources",
+            " × could not search the web for newest Rust",
         ],
     );
 }
@@ -337,6 +382,9 @@ async fn codex_uses_the_tools_words() {
             "• Checked the memory cache (90% cached)",
             "• Finished Read the parser (now Write tests)",
             "• Added 2 todos",
+            "• Asked Which cache? (In memory)",
+            "• Asked 2 questions (Place: Rome, Time: May; June)",
+            "• Searched the web for newest Rust (2 sources)",
             "• Could not update todos",
         ],
     );
@@ -371,6 +419,10 @@ async fn claude_code_names_the_tool_and_says_what_it_did_below() {
             "⏺ Todo(Read the parser)",
             "  ⎿  Finished Read the parser (now Write tests)",
             "  ⎿  Added 2 todos",
+            "⏺ Ask(Which cache?)",
+            "  ⎿  Asked Which cache? (In memory)",
+            "  ⎿  Asked 2 questions (Place: Rome, Time: May; June)",
+            "  ⎿  Searched the web for newest Rust (2 sources)",
         ],
     );
 }
@@ -392,19 +444,22 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
         "checked memory",
         "updating todos",
         "could not update todos",
+        "asked Which cache? · In memory",
+        "asked 2 questions · Place: Rome",
+        "searched the web for newest Rust · 2 sources",
     ] {
         assert!(shown.contains(text), "no {text:?} in\n{shown}");
     }
     let together = draw(&loaded, 100, false, &cases()[1..]).await;
     let first = together.lines().next().unwrap();
     assert!(
-        ["process 7", "agent 8", "memory 7", "todo 2"]
+        ["process 7", "agent 8", "memory 7", "todo 2", "ask 5"]
             .iter()
             .all(|count| first.contains(count)),
         "{together}"
     );
     assert!(
-        first.contains("4 failed") && first.contains("3 running"),
+        first.contains("6 failed") && first.contains("5 running"),
         "{together}"
     );
 }

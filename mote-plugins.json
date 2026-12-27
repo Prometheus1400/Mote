@@ -57,6 +57,10 @@
       "path": "plugins/vim",
       "description": "Vim editing for the composer"
     },
+    "mote.web-search": {
+      "path": "plugins/web-search",
+      "description": "The model searches the web, with its provider's own search or a service you choose"
+    },
     "mote.widgets": {
       "path": "plugins/widgets",
       "description": "The order of what plugins show above the composer"
