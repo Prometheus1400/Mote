@@ -46,8 +46,8 @@ use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
-    PendingTurn, Pos, Preview, Request, ResultOf, Services, SessionBackend, SessionDescriptor,
-    Status, Tools,
+    PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
+    SessionBackend, SessionDescriptor, Status, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -2110,18 +2110,18 @@ impl HeadlessCore {
     }
 
     /// Drive `first` and then every follow-up turn the session
-    /// hands over, until no accepted turn is waiting, returning
-    /// the first error (a save fault has already retired the
+    /// hands over, until no accepted turn is waiting, returning how
+    /// the last one ended (a save fault has already retired the
     /// VM/session inside `run_driven_turn`; an interruption
     /// returns `Fault::Cancelled`). The session identity is
     /// re-checked per turn: if a switch replaced the session,
     /// the pending turn belongs to the old one and driving stops
-    /// successfully. On error the turn ended paused: a failed or
-    /// interrupted turn leaves queued follow-ups held in the session
-    /// until resumed, and a save fault starts nothing. `take_next_turn`
-    /// is not called on error, so nothing is started. Shared by `turn()` (which
-    /// surfaces the error) and the spawned port driver (which
-    /// ignores it: the failure was already published live).
+    /// successfully. A failed or interrupted turn leaves queued
+    /// follow-ups held in the session, so nothing follows it unless the
+    /// queue was resumed meanwhile, and a save fault starts nothing.
+    /// Shared by `turn()` (which surfaces the error) and the spawned
+    /// port driver (which ignores it: the failure was already published
+    /// live).
     async fn drive_loop(
         &self,
         _op: tokio::sync::OwnedMutexGuard<()>,
@@ -2155,15 +2155,16 @@ impl HeadlessCore {
             }
             first = false;
             let handle = Arc::clone(&pending.handle);
-            self.run_driven_turn(&loaded, &session, &tools, handle, pending.through)
-                .await?;
+            let ended = self
+                .run_driven_turn(&loaded, &session, &tools, handle, pending.through)
+                .await;
             if self.state.lock().unwrap().shutting_down {
-                return Ok(());
+                return ended;
             }
-            match session.take_next_turn().await {
-                Ok(Some(next)) => pending = next,
-                Ok(None) => return Ok(()),
-                Err(fault) => return Err(fault),
+            match (session.take_next_turn().await, ended) {
+                (Ok(Some(next)), _) => pending = next,
+                (_, Err(fault)) | (Err(fault), Ok(())) => return Err(fault),
+                (Ok(None), Ok(())) => return Ok(()),
             }
         }
     }
@@ -2270,8 +2271,24 @@ impl HeadlessCore {
             let core = weak.as_ref().and_then(Weak::upgrade);
             Box::pin(async move { core.ok_or(Fault::Cancelled)?.session_program(run).await })
         };
+        let weak = self.weak_self();
+        let queue = move || {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            core.map(|core| core.port_queue()).unwrap_or_default()
+        };
+        let weak = self.weak_self();
+        let change_queue = move |change: QueueChange| -> Pending<'static, ResultOf<Vec<String>>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move {
+                core.ok_or(Fault::Cancelled)?
+                    .port_change_queue(change)
+                    .await
+            })
+        };
         loaded.set_session_link(SessionLink {
             directory,
+            queue: Arc::new(queue),
+            change_queue: Arc::new(change_queue),
             send: Arc::new(send),
             programs: Arc::new(programs),
         });
@@ -2352,6 +2369,29 @@ impl HeadlessCore {
             self.kick_driver(Arc::clone(&session), pending);
         }
         Ok(())
+    }
+
+    fn port_queue(&self) -> Vec<PendingInput> {
+        self.session()
+            .map(|session| session.queue())
+            .unwrap_or_default()
+    }
+
+    /// Port `change_queue`. Only sending needs what a prompt needs.
+    async fn port_change_queue(&self, change: QueueChange) -> ResultOf<Vec<String>> {
+        let session = self.open_session_arc()?;
+        if matches!(change, QueueChange::Send { .. }) {
+            self.refuse_during_shell()?;
+            if !session.is_busy() {
+                self.require_model().await?;
+                self.record_choices(&session).await?;
+            }
+        }
+        let (texts, turn) = session.change_queue(change).await?;
+        if let Some(turn) = turn {
+            self.kick_driver(session, turn);
+        }
+        Ok(texts)
     }
 
     /// Manual compaction at idle: the selected manager summarizes
@@ -3615,12 +3655,13 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
+    fn queue(&self) -> Vec<PendingInput> {
+        self.core.port_queue()
+    }
+
+    fn change_queue(&self, change: QueueChange) -> Pending<'_, ResultOf<Vec<String>>> {
         let core = Arc::clone(&self.core);
-        Box::pin(async move {
-            let session = core.open_session_arc()?;
-            session.remove_follow_up(index, text).await
-        })
+        Box::pin(async move { core.port_change_queue(change).await })
     }
 
     fn provider_overview(&self, refresh: bool) -> Pending<'_, ResultOf<ProviderOverview>> {

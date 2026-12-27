@@ -22,8 +22,8 @@ use mote::{
     commands::FrontendInvokeOutcome,
     contracts::{
         Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
-        ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
-        Usage,
+        ModelAddress, ModelError, ModelResolver, Pending, QueueChange, Reply, Request, ResultOf,
+        Stop, TurnId, Usage,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -778,10 +778,12 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
 
     // Removing the second paused follow-up returns its text.
     assert_eq!(
-        within(hl.remove_followup(1, "queued B".to_string()))
-            .await
-            .unwrap(),
-        "queued B"
+        within(hl.change_queue(QueueChange::Take {
+            ids: vec![hl.queue()[1].id]
+        }))
+        .await
+        .unwrap(),
+        ["queued B"]
     );
 
     within(hl.resume_followups()).await.unwrap();

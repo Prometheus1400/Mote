@@ -27,8 +27,8 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
-    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record,
-    ResultOf,
+    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview,
+    QueueChange, Record, ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
 use crate::terminal::frontend::clock::{
@@ -1088,9 +1088,9 @@ where
                         let reply = port.resume_followups().await;
                         pending_effects.extend(core.on_followup_reply(reply, "resumed"));
                     }
-                    Effect::RemoveFollowUp(index, text) => {
-                        let reply = port.remove_followup(index, text).await;
-                        pending_effects.extend(core.on_removed_followup(index, reply));
+                    Effect::RemoveFollowUp { number, id } => {
+                        let reply = port.change_queue(QueueChange::Take { ids: vec![id] }).await;
+                        pending_effects.extend(core.on_removed_followup(number, reply));
                     }
                     Effect::Invoke { name, args } => {
                         let reply = port.invoke(&name, args).await;
@@ -2194,10 +2194,6 @@ mod tests {
         fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
             Box::pin(async move { Ok(()) })
         }
-
-        fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-            Box::pin(async move { Ok(String::new()) })
-        }
     }
 
     fn typed(text: &str) -> Vec<InputEvent> {
@@ -3010,6 +3006,7 @@ mod tests {
         let trace = sink.trace_handle();
         let mut initial = FakeState::default();
         initial.pending_input = vec![crate::contracts::PendingInput {
+            id: 1,
             kind: crate::contracts::PendingKind::FollowUp,
             text: "queued one".to_string(),
             held: false,

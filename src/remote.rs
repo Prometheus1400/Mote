@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::contracts::{
-    Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pos, ResultOf, SessionId, Snapshot, TurnId,
-    without_replay,
+    Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pos, QueueChange, ResultOf, SessionId, Snapshot,
+    TurnId, without_replay,
 };
 use crate::terminal::{Attached, LiveSource, SessionPort};
 
@@ -67,10 +67,11 @@ pub enum Action {
         turn: TurnId,
     },
     ResumeFollowUps {},
-    /// Take back the queued prompt at `index`, if it is still `text`.
-    RemoveFollowUp {
-        index: usize,
-        text: String,
+    /// The messages that wait.
+    Queue {},
+    /// Change them, by their ids.
+    ChangeQueue {
+        change: QueueChange,
     },
 }
 
@@ -337,8 +338,9 @@ impl Server {
                 port.resume_followups().await?;
                 return Ok(json!({}));
             }
-            Action::RemoveFollowUp { index, text } => {
-                return Ok(json!(port.remove_followup(index, text).await?));
+            Action::Queue {} => return Ok(json!(port.queue())),
+            Action::ChangeQueue { change } => {
+                return Ok(json!(port.change_queue(change).await?));
             }
             Action::Prompt { text } => port.prompt(text).await?,
             Action::Steer { turn, text } => port.steer(turn, text).await?,
@@ -542,6 +544,7 @@ mod tests {
             outcome: Some(Outcome::new("c1", Status::Failed, "no")),
         };
         let input = PendingInput {
+            id: 1,
             kind: PendingKind::FollowUp,
             text: "later".into(),
             held: true,

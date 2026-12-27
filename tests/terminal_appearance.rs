@@ -208,14 +208,6 @@ impl SessionPort for ScriptPort {
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
     }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
-    }
 }
 
 async fn load_scene_host(scene: &SceneFixture) -> Arc<host::Loaded> {

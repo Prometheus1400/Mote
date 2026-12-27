@@ -975,6 +975,7 @@ mod tests {
     #[test]
     fn queue_rows() {
         let item = |kind, text: &str, held| PendingInput {
+            id: 1,
             kind,
             text: text.to_string(),
             held,

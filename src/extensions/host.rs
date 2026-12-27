@@ -69,8 +69,9 @@ use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
     AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
     DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
-    OutcomeData, Pending, RecordData, RefreshRequest, ReplyData, ResultOf, StoreHandle,
-    TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration, ViewSnapshot,
+    OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
+    StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration,
+    ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -93,6 +94,7 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
+mod queue;
 mod sessions;
 pub use sessions::{SessionPrograms, SessionRun};
 
@@ -1534,6 +1536,9 @@ pub struct SessionLink {
     pub directory: PathBuf,
     /// Hand the agent a message. True lets it start or prolong a turn.
     pub send: Arc<dyn Fn(crate::contracts::AgentMessage, bool) + Send + Sync>,
+    /// The messages the user wrote that wait to be sent.
+    pub queue: Arc<dyn Fn() -> Vec<PendingInput> + Send + Sync>,
+    pub change_queue: queue::ChangeQueue,
     /// How to run another session.
     pub programs: SessionPrograms,
 }
@@ -5097,6 +5102,7 @@ end"#,
         )?;
         mote.raw_set("agent", agent_table)?;
         sessions::install(lua, &mote, ctx)?;
+        queue::install(lua, &mote, ctx)?;
     }
 
     // --- effort: session-scoped, never saves a default ---

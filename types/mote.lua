@@ -634,6 +634,7 @@
 
 ---@class MoteActionResult
 ---@field draft? string  put this in the composer instead of its text, as one step that can be undone
+---@field submit? "send"|"follow_up"  then send what is in the composer, as Enter or Alt+Enter would: commands run
 ---@field focus? string  give the keys to one of your focusable views, or `"composer"`. A view that draws no rows gives them back
 
 ---@alias MoteActionHandler fun(ctx: MoteActionContext): MoteActionResult|nil
@@ -1366,7 +1367,7 @@ function mote.process.spawn(spec) end
 ---@field fault? {code: string, detail?: any}  `failed`
 ---@field error? string  `failed`, `exit`: why, in words
 ---@field undelivered? {id: integer, texts: string[]}  `failed`, `interrupted`: corrections the turn never saw
----@field pending_input? {kind: string, text: string, held: boolean}[]  `pending_input`
+---@field pending_input? MoteQueued[]  `pending_input`
 
 ---How the last turn ended. `idle` means that there was none.
 ---@class MoteSessionRest
@@ -1443,6 +1444,50 @@ function mote.session.shown() end
 ---@param spec MoteSessionSpec
 ---@return MoteSession
 function mote.session.start(spec) end
+
+---A message that waits to be sent.
+---@class MoteQueued
+---@field id integer  unique in the session while Mote runs
+---@field kind "steering"|"follow_up"  `steering` goes to the running turn at its next step, `follow_up` starts a turn after it
+---@field text string
+---@field held boolean  the queue is paused, because the turn before it was stopped or failed
+
+---A view with the id `queue` gets this as `ctx.data`, and Mote then stops
+---drawing the queue itself.
+---@class MoteQueueViewData
+---@field pending_input MoteQueueRow[]
+---@field active boolean  a turn runs in the session on screen
+---@field draft_empty boolean
+
+---@class MoteQueueRow : MoteQueued
+---@field number? integer  its place among the follow-ups
+
+---The queue of the session on screen. Steering comes first, then follow-ups.
+---A change that names a message which is no longer there raises an error and
+---does nothing. Without `ids`, a change is about all of them.
+---@class MoteQueueApi
+mote.queue = {}
+---@return MoteQueued[]
+function mote.queue.list() end
+---Remove messages.
+---@param ids? integer[]
+---@return string[] texts
+function mote.queue.take(ids) end
+---Give messages to the running turn at its next step. Raises an error if none
+---runs.
+---@param ids? integer[]
+---@return nil
+function mote.queue.steer(ids) end
+---Send messages now, as one message with blank lines between them. Stops the
+---running turn. The rest of the queue follows.
+---@param ids? integer[]
+---@return nil
+function mote.queue.send(ids) end
+---Change the order.
+---@param id integer  a follow-up
+---@param place integer  among the follow-ups, from 1
+---@return nil
+function mote.queue.move(id, place) end
 
 ---@class MoteAgentSendOptions
 ---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
@@ -1718,6 +1763,10 @@ function mote.ui.split_span_lines(spans) end
 ---@field usage? MoteUsage  the whole turn
 ---@field error? string
 
+---The queue of the open session, also while another one is on screen.
+---@class MoteQueueChanged
+---@field items MoteQueued[]
+
 ---Listen for an event sent with `mote.emit`, or a session event.
 ---@param event string
 ---@param listener fun(payload: MoteJsonValue): nil
@@ -1726,6 +1775,7 @@ function mote.ui.split_span_lines(spans) end
 ---@overload fun(event: "reply_accepted", listener: fun(payload: MoteReplyAccepted): nil)
 ---@overload fun(event: "step_retrying", listener: fun(payload: MoteStepRetrying): nil)
 ---@overload fun(event: "turn_ended", listener: fun(payload: MoteTurnEnded): nil)
+---@overload fun(event: "queue_changed", listener: fun(payload: MoteQueueChanged): nil)
 function mote.on(event, listener) end
 
 ---@param event string

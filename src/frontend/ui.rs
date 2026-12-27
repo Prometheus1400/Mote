@@ -132,6 +132,7 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
                 json!({"kind": "follow_up", "number": number})
             }
         };
+        row["id"] = json!(item.id);
         row["text"] = json!(item.text);
         row["held"] = json!(item.held);
         rows.push(row);
@@ -851,6 +852,7 @@ pub struct UiBridge {
     ui_startup_key: Option<UiStartupKey>,
     startup_rows: Vec<StyledLine>,
     startup_was_active: bool,
+    draft_was_empty: bool,
     last_ui_diagnostic: Option<String>,
     /// Render warnings already posted for this host.
     posted_warnings: std::collections::BTreeSet<String>,
@@ -899,6 +901,7 @@ impl UiBridge {
             ui_startup_key: None,
             startup_rows: Vec::new(),
             startup_was_active: false,
+            draft_was_empty: true,
             last_ui_diagnostic: None,
             posted_warnings: Default::default(),
             appearance: SessionAppearance::default(),
@@ -1072,6 +1075,7 @@ impl UiBridge {
         self.dirty = true;
         core.set_footer_height(0);
         core.set_external_widgets(false);
+        core.set_external_queue(false);
         core.set_above_composer_styled_rows(Vec::new());
     }
 
@@ -1222,6 +1226,11 @@ impl UiBridge {
             Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
         };
+        let draft_empty = core.composer().draft().is_empty();
+        if self.draft_was_empty != draft_empty && !core.pending_input().is_empty() {
+            self.dirty = true;
+        }
+        self.draft_was_empty = draft_empty;
         let startup_active = core.startup_active();
         let startup_changed = self.startup_was_active != startup_active;
         if !self.dirty && !ui_input_changed && !startup_changed && core.active_turn().is_none() {
@@ -1275,7 +1284,11 @@ impl UiBridge {
                     core.add_countdown_data(&mut activity);
                     activity
                 }
-                QUEUE_VIEW => json!({ "pending_input": queue_data(core.pending_input()) }),
+                QUEUE_VIEW => json!({
+                    "pending_input": queue_data(core.pending_input()),
+                    "active": active,
+                    "draft_empty": draft_empty,
+                }),
                 _ => continue,
             };
             input = input.with_data(ViewKey::from_registration(registration), data);
@@ -1283,6 +1296,9 @@ impl UiBridge {
         let status_owned = registrations
             .iter()
             .any(|registration| registration.view_id == SPINNER_VIEW);
+        let queue_owned = registrations
+            .iter()
+            .any(|registration| registration.view_id == QUEUE_VIEW);
         let views_warning = self.refresh_ui_views(&loaded, core, active).await;
         input.placements = self
             .placements
@@ -1311,6 +1327,7 @@ impl UiBridge {
             .await;
         core.set_footer_height(self.style_rows.len());
         core.set_external_widgets(status_owned);
+        core.set_external_queue(queue_owned);
         self.frame = frame;
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
@@ -1886,6 +1903,22 @@ impl UiBridge {
                     );
                 }
             }
+        }
+        match result.get("submit") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(how) => match how.as_str() {
+                Some("send") => return core.submit_composer(false),
+                Some("follow_up") => return core.submit_composer(true),
+                _ => {
+                    return core.notify_text(
+                        NoticeLevel::Warning,
+                        format!(
+                            "action {}: submit is \"send\" or \"follow_up\", not {how}",
+                            action.action_name
+                        ),
+                    );
+                }
+            },
         }
         if action.action_name == "interrupt"
             && action.scope == crate::contracts::ActionScope::Global

@@ -28,7 +28,8 @@ mod shell;
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
     ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
-    PendingKind, Phase, Pos, Preview, Record, ResultOf, SessionId, Snapshot, TurnId, Undelivered,
+    PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot, TurnId,
+    Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -90,9 +91,11 @@ pub enum Effect {
     /// Ask the model again for the unanswered end of history (`/retry`).
     RetryTurn,
     ResumeFollowUps,
-    /// Remove the follow-up at this 0-based index; `text` is the text the
-    /// user saw there (the session refuses if it has changed).
-    RemoveFollowUp(usize, String),
+    /// Take back the follow-up the user saw at `number`.
+    RemoveFollowUp {
+        number: usize,
+        id: QueueId,
+    },
     Invoke {
         name: String,
         args: Vec<String>,
@@ -607,6 +610,8 @@ pub struct TerminalCore {
     /// working and queue rows: the core suppresses its own copies
     /// so no widget is ever drawn twice (decision 0025).
     external_widgets: bool,
+    /// A plugin draws the queue.
+    external_queue: bool,
     /// Rows reserved below the composer by the UI bridge's styled footer.
     footer_height: usize,
     /// True while the bridge's tool-group tracker owns call rows
@@ -760,6 +765,7 @@ impl TerminalCore {
             styled_commits: std::cell::RefCell::new(Vec::new()),
             styled_live: std::cell::RefCell::new(None),
             external_widgets: false,
+            external_queue: false,
             footer_height: 0,
             external_tools: false,
             tracker_active: false,
@@ -1628,6 +1634,7 @@ impl TerminalCore {
         self.above_composer_styled.clear();
         self.above_composer_tool_rows = 0;
         self.external_widgets = false;
+        self.external_queue = false;
         self.external_tools = false;
         self.tracker_active = false;
         self.last_above_start.set(None);
@@ -1668,6 +1675,10 @@ impl TerminalCore {
     /// live, the core stops drawing its own spinner/queue rows.
     pub fn set_external_widgets(&mut self, external: bool) {
         self.external_widgets = external;
+    }
+
+    pub fn set_external_queue(&mut self, external: bool) {
+        self.external_queue = external;
     }
 
     /// Reserve rows below the live input for the UI bridge's styled footer.
@@ -3696,11 +3707,11 @@ impl TerminalCore {
                         .iter()
                         .filter(|item| item.kind == PendingKind::FollowUp)
                         .nth(number - 1)
-                        .map(|item| item.text.clone());
+                        .map(|item| item.id);
                     match shown {
-                        Some(text) => {
+                        Some(id) => {
                             self.take_draft();
-                            vec![Effect::RemoveFollowUp(number - 1, text), self.live()]
+                            vec![Effect::RemoveFollowUp { number, id }, self.live()]
                         }
                         None => {
                             self.post_notice(
@@ -3780,13 +3791,18 @@ impl TerminalCore {
 
     /// Reply to `/remove-followup`: the notice names the message removed,
     /// shortened to one line. `index` is the 0-based follow-up index.
-    pub fn on_removed_followup(&mut self, index: usize, reply: ResultOf<String>) -> Vec<Effect> {
+    pub fn on_removed_followup(
+        &mut self,
+        number: usize,
+        reply: ResultOf<Vec<String>>,
+    ) -> Vec<Effect> {
         match reply {
-            Ok(text) => {
+            Ok(texts) => {
+                let text = texts.concat();
                 let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let shown = styled::truncate_text(&one_line, 60, true);
                 self.post_notice(
-                    format!("removed follow-up {}: {shown}", index + 1),
+                    format!("removed follow-up {number}: {shown}"),
                     NoticeLevel::Info,
                 );
             }
@@ -4122,13 +4138,18 @@ impl TerminalCore {
             true,
             true,
         ));
-        if !self.external_widgets {
-            let mut queue = self.countdown_rows(width);
-            queue.extend(native::queue_lines(
-                &self.pending_input,
-                width,
-                self.transcript_style.gutter,
-            ));
+        if !(self.external_widgets && self.external_queue) {
+            let mut queue = Vec::new();
+            if !self.external_widgets {
+                queue = self.countdown_rows(width);
+            }
+            if !self.external_queue {
+                queue.extend(native::queue_lines(
+                    &self.pending_input,
+                    width,
+                    self.transcript_style.gutter,
+                ));
+            }
             if !queue.is_empty() && newest.is_some() {
                 live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
             }
@@ -5011,6 +5032,7 @@ mod tests {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
         let effects = core.on_pending_input(vec![PendingInput {
+            id: 1,
             kind: PendingKind::FollowUp,
             text: "run the tests".to_string(),
             held: false,
@@ -5107,6 +5129,7 @@ mod tests {
 
     fn queued(kind: PendingKind, text: &str, held: bool) -> PendingInput {
         PendingInput {
+            id: 1,
             kind,
             text: text.to_string(),
             held,
@@ -5290,7 +5313,10 @@ mod tests {
         let _ = core.on_pending_input(vec![
             queued(PendingKind::Steering, "next step", false),
             queued(PendingKind::FollowUp, "first", false),
-            queued(PendingKind::FollowUp, "second\n  with a long tail", false),
+            PendingInput {
+                id: 13,
+                ..queued(PendingKind::FollowUp, "second\n  with a long tail", false)
+            },
         ]);
         let rows = core.live_frame();
         assert!(rows.iter().any(|l| l.contains("↳ next step")), "{rows:?}");
@@ -5300,11 +5326,8 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::RemoveFollowUp(
-            1,
-            "second\n  with a long tail".to_string()
-        )));
-        let _ = core.on_removed_followup(1, Ok("second\n  with a long tail".to_string()));
+        assert!(effects.contains(&Effect::RemoveFollowUp { number: 2, id: 13 }));
+        let _ = core.on_removed_followup(2, Ok(vec!["second\n  with a long tail".to_string()]));
         let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
         assert_eq!(
             posted,
@@ -5324,7 +5347,7 @@ mod tests {
         assert!(
             !effects
                 .iter()
-                .any(|e| matches!(e, Effect::RemoveFollowUp(..))),
+                .any(|e| matches!(e, Effect::RemoveFollowUp { .. })),
             "steering is not a follow-up: {effects:?}"
         );
         let posted: Vec<String> = core.pending_notices.drain(..).map(|n| n.text).collect();
@@ -5427,16 +5450,19 @@ mod tests {
         // Follow-up queue management builtins.
         let _ = core.on_pending_input(vec![
             PendingInput {
+                id: 1,
                 kind: PendingKind::Steering,
                 text: "steer".to_string(),
                 held: false,
             },
             PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "first".to_string(),
                 held: false,
             },
             PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "second".to_string(),
                 held: false,
@@ -5446,7 +5472,7 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::RemoveFollowUp(1, "second".to_string())));
+        assert!(effects.contains(&Effect::RemoveFollowUp { number: 2, id: 1 }));
     }
 
     #[test]
@@ -5543,6 +5569,7 @@ mod tests {
         });
         let _ = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![PendingInput {
+                id: 1,
                 kind: PendingKind::FollowUp,
                 text: "after this".to_string(),
                 held: false,
@@ -5738,11 +5765,13 @@ mod tests {
         let effects = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![
                 PendingInput {
+                    id: 1,
                     kind: PendingKind::Steering,
                     text: "steer this".to_string(),
                     held: false,
                 },
                 PendingInput {
+                    id: 1,
                     kind: PendingKind::FollowUp,
                     text: "later".to_string(),
                     held: true,

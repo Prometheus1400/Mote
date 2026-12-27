@@ -12,8 +12,9 @@ use crate::contracts::{
     ChildCallRecord, CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault,
     HistoryView, InvokeOutcome, JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver,
     MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
-    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf, RetryWait,
-    SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, ToolPreview, TurnId, Undelivered,
+    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, QueueChange, QueueId, Record,
+    ResultOf, RetryWait, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, ToolPreview,
+    TurnId, Undelivered,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -84,13 +85,9 @@ enum Command {
     TakeNextTurn {
         reply: oneshot::Sender<ResultOf<Option<PendingTurn>>>,
     },
-    RemoveFollowUp {
-        index: usize,
-        text: String,
-        reply: oneshot::Sender<ResultOf<String>>,
-    },
-    ClearFollowUps {
-        reply: oneshot::Sender<ResultOf<usize>>,
+    ChangeQueue {
+        change: QueueChange,
+        reply: oneshot::Sender<ResultOf<(Vec<String>, Option<PendingTurn>)>>,
     },
     SetPhase {
         turn: TurnId,
@@ -184,6 +181,7 @@ pub struct Session {
     session_id: Option<SessionId>,
     active: Arc<AtomicBool>,
     context_use: Arc<Mutex<ContextUse>>,
+    queue: Arc<Mutex<Vec<PendingInput>>>,
     /// Last position copied from the session this one was forked from, or 0.
     inherited: Pos,
     command_handler: Arc<Mutex<Option<Arc<dyn CommandHandler>>>>,
@@ -259,6 +257,7 @@ fn start_inner(
     let confirmed = Arc::new(AtomicU64::new(start_confirmed));
     let active = Arc::new(AtomicBool::new(false));
     let context_use = Arc::default();
+    let queue = Arc::default();
     let state = InboxState::new(
         Arc::clone(&history),
         Arc::clone(&confirmed),
@@ -270,6 +269,7 @@ fn start_inner(
         session_id.clone(),
         Arc::clone(&active),
         Arc::clone(&context_use),
+        Arc::clone(&queue),
         confirmed_tx,
     );
     let inbox = tokio::spawn(inbox_task(
@@ -295,6 +295,7 @@ fn start_inner(
         backend,
         session_id,
         active,
+        queue,
         context_use,
         inherited: 0,
         command_handler: Arc::new(Mutex::new(None)),
@@ -453,30 +454,27 @@ impl Session {
         reply_rx.await.map_err(|_| self.closed_fault())?
     }
 
-    /// Remove the follow-up at `index` (0-based among follow-ups only)
-    /// from the in-memory queue and return its text. `text` is the text
-    /// the caller saw at that index: if the queue no longer holds it,
-    /// nothing is removed. Follow-ups already accepted as a turn are not
-    /// removable; cancel that turn instead.
-    pub async fn remove_follow_up(&self, index: usize, text: String) -> ResultOf<String> {
+    /// Change the messages that wait. Returns the texts [`QueueChange::Take`]
+    /// took out, and the turn a [`QueueChange::Send`] started at once, which
+    /// the caller has to drive. When a turn has to stop first, it is ready
+    /// for [`Session::take_next_turn`] after that.
+    pub async fn change_queue(
+        &self,
+        change: QueueChange,
+    ) -> ResultOf<(Vec<String>, Option<PendingTurn>)> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
-            .send(Command::RemoveFollowUp {
-                index,
-                text,
+            .send(Command::ChangeQueue {
+                change,
                 reply: reply_tx,
             })
             .map_err(|_| self.closed_fault())?;
         reply_rx.await.map_err(|_| self.closed_fault())?
     }
 
-    /// Drop every queued follow-up, returning how many were removed.
-    pub async fn clear_follow_ups(&self) -> ResultOf<usize> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::ClearFollowUps { reply: reply_tx })
-            .map_err(|_| self.closed_fault())?;
-        reply_rx.await.map_err(|_| self.closed_fault())?
+    /// The messages that wait, as last published.
+    pub fn queue(&self) -> Vec<PendingInput> {
+        self.queue.lock().unwrap().clone()
     }
 
     /// Atomically capture the attach snapshot and register a bounded
@@ -1233,14 +1231,17 @@ struct InboxState {
     turn_cancel: Option<CancelToken>,
     cancelling: bool,
     /// Steering queued for the active turn's next boundary.
-    steering: VecDeque<String>,
+    steering: VecDeque<Queued>,
     /// Undelivered steering of the last ended turn (see `Snapshot`).
     ended_undelivered: Option<Undelivered>,
     /// Messages from plugins and whether each may start or prolong a turn.
     /// Apart from the user's queue, so they never return to the composer.
     messages: VecDeque<(AgentMessage, bool)>,
     /// Follow-ups waiting for a later turn (in memory only).
-    follow_ups: VecDeque<String>,
+    follow_ups: VecDeque<Queued>,
+    next_queue_id: QueueId,
+    /// What was last published of both, for [`Session::queue`].
+    queue: Arc<Mutex<Vec<PendingInput>>>,
     follow_ups_paused: bool,
     /// A resume arrived while this turn was cancelling; the pending
     /// interruption must not re-pause the queue.
@@ -1255,6 +1256,12 @@ struct InboxState {
     /// Resolved settings of the request currently being prepared or run.
     effort_active: Option<ResolvedEffort>,
     subscribers: Vec<Subscriber>,
+}
+
+/// A message the user wrote that waits to be sent.
+struct Queued {
+    id: QueueId,
+    text: String,
 }
 
 struct Subscriber {
@@ -1275,6 +1282,7 @@ impl InboxState {
         session_id: Option<SessionId>,
         active_flag: Arc<AtomicBool>,
         context_use: Arc<Mutex<ContextUse>>,
+        queue: Arc<Mutex<Vec<PendingInput>>>,
         confirmed_tx: watch::Sender<Pos>,
     ) -> InboxState {
         InboxState {
@@ -1308,6 +1316,8 @@ impl InboxState {
             ended_undelivered: None,
             messages: VecDeque::new(),
             follow_ups: VecDeque::new(),
+            next_queue_id: 1,
+            queue,
             follow_ups_paused: false,
             resume_requested: false,
             ready_turn: None,
@@ -1343,23 +1353,143 @@ impl InboxState {
         let held = self.follow_ups_paused;
         self.steering
             .iter()
-            .map(|text| PendingInput {
+            .map(|queued| PendingInput {
+                id: queued.id,
                 kind: PendingKind::Steering,
-                text: text.clone(),
+                text: queued.text.clone(),
                 held: false,
             })
-            .chain(self.follow_ups.iter().map(|text| PendingInput {
+            .chain(self.follow_ups.iter().map(|queued| PendingInput {
+                id: queued.id,
                 kind: PendingKind::FollowUp,
-                text: text.clone(),
+                text: queued.text.clone(),
                 held,
             }))
             .collect()
     }
 
     fn publish_pending(&mut self) {
-        self.broadcast_reliable(LiveEvent::PendingInput {
-            pending_input: self.pending_snapshot(),
-        });
+        let pending_input = self.pending_snapshot();
+        self.queue.lock().unwrap().clone_from(&pending_input);
+        self.broadcast_reliable(LiveEvent::PendingInput { pending_input });
+    }
+
+    fn enqueue(&mut self, text: String) -> Queued {
+        let id = self.next_queue_id;
+        self.next_queue_id += 1;
+        Queued { id, text }
+    }
+
+    /// Take the messages with these ids out of the queue, in queue order.
+    fn unqueue(&mut self, ids: &[QueueId]) -> Vec<Queued> {
+        let mut taken = Vec::new();
+        for queue in [&mut self.steering, &mut self.follow_ups] {
+            let (out, stay) = std::mem::take(queue)
+                .into_iter()
+                .partition::<VecDeque<_>, _>(|queued| ids.contains(&queued.id));
+            taken.extend(out);
+            *queue = stay;
+        }
+        taken
+    }
+
+    /// See [`Session::change_queue`]. Starting a turn is left to the caller.
+    fn change_queue(&mut self, change: QueueChange) -> ResultOf<Vec<String>> {
+        if let Some(fault) = self.save_fault.clone() {
+            return Err(fault);
+        }
+        let one;
+        let ids = match &change {
+            QueueChange::Take { ids } | QueueChange::Steer { ids } | QueueChange::Send { ids } => {
+                ids.as_slice()
+            }
+            QueueChange::Move { id, .. } => {
+                one = [*id];
+                &one
+            }
+        };
+        let waiting = |id: &QueueId| {
+            let mut all = self.steering.iter().chain(&self.follow_ups);
+            all.any(|queued| queued.id == *id)
+        };
+        if !ids.iter().all(waiting) {
+            return Err(Fault::Invalid(
+                "the queue changed; that message is no longer in it".to_string(),
+            ));
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut texts = Vec::new();
+        match &change {
+            QueueChange::Take { .. } => {
+                texts.extend(self.unqueue(ids).into_iter().map(|queued| queued.text));
+            }
+            QueueChange::Steer { .. } => {
+                if self.active.is_none() || self.held.is_some() || self.cancelling {
+                    return Err(Fault::Invalid(
+                        "no turn is running that could take it".to_string(),
+                    ));
+                }
+                let ids: Vec<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| self.follow_ups.iter().any(|queued| queued.id == *id))
+                    .collect();
+                let steering = self.unqueue(&ids);
+                self.steering.extend(steering);
+            }
+            QueueChange::Move { id, to } => {
+                let from = self.follow_ups.iter().position(|queued| queued.id == *id);
+                let Some(moved) = from.and_then(|from| self.follow_ups.remove(from)) else {
+                    return Err(Fault::Invalid(
+                        "the running turn gets that message next; it has no place to change"
+                            .to_string(),
+                    ));
+                };
+                self.follow_ups
+                    .insert((*to).min(self.follow_ups.len()), moved);
+            }
+            QueueChange::Send { .. } => {
+                let sent = self.unqueue(ids);
+                let texts: Vec<_> = sent.iter().map(|queued| queued.text.as_str()).collect();
+                let first = Queued {
+                    id: sent[0].id,
+                    text: texts.join("\n\n"),
+                };
+                self.follow_ups.push_front(first);
+                self.follow_ups_paused = false;
+                if let Some(turn) = self.active {
+                    self.resume_requested = true;
+                    // A turn that is already ending is not stopped.
+                    let _ = self.cancel(turn);
+                }
+            }
+        }
+        self.publish_pending();
+        Ok(texts)
+    }
+
+    fn cancel(&mut self, turn: TurnId) -> ResultOf<ControlReply> {
+        if let Some(fault) = self.save_fault.clone() {
+            return Err(fault);
+        }
+        if self.active != Some(turn) {
+            return Err(Fault::Invalid(format!("unmatched turn {turn}")));
+        }
+        if self.held.is_some() {
+            // Final saving has begun: the original outcome stands and the
+            // token is not fired.
+            return Err(Fault::Invalid(format!(
+                "turn {turn} is already finishing; cancellation is ignored"
+            )));
+        }
+        self.cancelling = true;
+        self.phase = Phase::Cancelling;
+        if let Some(token) = &self.turn_cancel {
+            token.cancel();
+        }
+        Ok(ControlReply::Stopping(turn))
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1484,7 +1614,7 @@ impl InboxState {
     /// never both. The caller publishes the queue after the turn's
     /// terminal event, when the queue has changed.
     fn take_undelivered(&mut self) -> Option<Undelivered> {
-        let texts: Vec<String> = self.steering.drain(..).collect();
+        let texts: Vec<String> = self.steering.drain(..).map(|queued| queued.text).collect();
         (!texts.is_empty()).then(|| Undelivered::new(texts))
     }
 
@@ -1497,8 +1627,8 @@ impl InboxState {
     ) -> ResultOf<Pos> {
         let mut through = self.accepted_max();
         let mut drained = false;
-        while let Some(text) = self.steering.pop_front() {
-            through = self.accept(turn, turn, Entry::User(text), writer_tx)?;
+        while let Some(queued) = self.steering.pop_front() {
+            through = self.accept(turn, turn, Entry::User(queued.text), writer_tx)?;
             drained = true;
         }
         if drained {
@@ -1548,7 +1678,9 @@ impl InboxState {
             return false;
         };
         let entry = if !self.follow_ups_paused && !self.follow_ups.is_empty() {
-            self.follow_ups.pop_front().map(Entry::User)
+            self.follow_ups
+                .pop_front()
+                .map(|queued| Entry::User(queued.text))
         } else if self.has_waking_message() {
             self.messages
                 .pop_front()
@@ -2354,7 +2486,8 @@ async fn inbox_task(
                                 "turn {turn} is stopping; steering is not accepted"
                             )))
                         } else if state.active == Some(turn) {
-                            state.steering.push_back(text);
+                            let queued = state.enqueue(text);
+                            state.steering.push_back(queued);
                             state.publish_pending();
                             Ok(ControlReply::Queued(turn))
                         } else {
@@ -2371,7 +2504,8 @@ async fn inbox_task(
                             if state.follow_ups.is_empty() {
                                 state.follow_ups_paused = false;
                             }
-                            state.follow_ups.push_back(text);
+                            let queued = state.enqueue(text);
+                            state.follow_ups.push_back(queued);
                             state.publish_pending();
                             Ok(ControlReply::QueuedForLater)
                         };
@@ -2392,25 +2526,7 @@ async fn inbox_task(
                         let _ = reply.send(result);
                     }
                     Command::Cancel { turn, reply } => {
-                        let result = if let Some(fault) = state.save_fault.clone() {
-                            Err(fault)
-                        } else if state.active != Some(turn) {
-                            Err(Fault::Invalid(format!("unmatched turn {turn}")))
-                        } else if state.held.is_some() {
-                            // Final saving has begun: the original
-                            // outcome stands and the token is not fired.
-                            Err(Fault::Invalid(format!(
-                                "turn {turn} is already finishing; cancellation is ignored"
-                            )))
-                        } else {
-                            state.cancelling = true;
-                            state.phase = Phase::Cancelling;
-                            if let Some(token) = &state.turn_cancel {
-                                token.cancel();
-                            }
-                            Ok(ControlReply::Stopping(turn))
-                        };
-                        let _ = reply.send(result);
+                        let _ = reply.send(state.cancel(turn));
                     }
                     Command::ResumeFollowUps { reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
@@ -2439,35 +2555,15 @@ async fn inbox_task(
                         };
                         let _ = reply.send(result);
                     }
-                    Command::RemoveFollowUp { index, text, reply } => {
-                        let result = if let Some(fault) = state.save_fault.clone() {
-                            Err(fault)
-                        } else if index >= state.follow_ups.len() {
-                            Err(Fault::Invalid(format!(
-                                "no follow-up at index {index}"
-                            )))
-                        } else if state.follow_ups[index] != text {
-                            Err(Fault::Invalid(
-                                "the follow-up queue changed; nothing was removed".to_string(),
-                            ))
-                        } else {
-                            let removed = state.follow_ups.remove(index).expect("index checked");
-                            state.publish_pending();
-                            Ok(removed)
-                        };
-                        let _ = reply.send(result);
-                    }
-                    Command::ClearFollowUps { reply } => {
-                        let result = if let Some(fault) = state.save_fault.clone() {
-                            Err(fault)
-                        } else {
-                            let removed = state.follow_ups.len();
-                            state.follow_ups.clear();
-                            if removed > 0 {
-                                state.publish_pending();
-                            }
-                            Ok(removed)
-                        };
+                    Command::ChangeQueue { change, reply } => {
+                        let send = matches!(change, QueueChange::Send { .. });
+                        let result = state.change_queue(change).map(|texts| {
+                            let started = send
+                                && state.active.is_none()
+                                && state.start_next_followup(&writer_tx, &turn_tx);
+                            let turn = started.then(|| state.ready_turn.take()).flatten();
+                            (texts, turn)
+                        });
                         let _ = reply.send(result);
                     }
                     Command::SetPhase { turn, phase } => {
@@ -2726,8 +2822,17 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// With every id 1, as [`steering`] and [`follow_up`] make them.
+    fn unnumbered(mut inputs: Vec<PendingInput>) -> Vec<PendingInput> {
+        for input in &mut inputs {
+            input.id = 1;
+        }
+        inputs
+    }
+
     fn steering(text: &str) -> PendingInput {
         PendingInput {
+            id: 1,
             kind: PendingKind::Steering,
             text: text.to_string(),
             held: false,
@@ -2736,6 +2841,7 @@ mod tests {
 
     fn follow_up(text: &str, held: bool) -> PendingInput {
         PendingInput {
+            id: 1,
             kind: PendingKind::FollowUp,
             text: text.to_string(),
             held,
@@ -4664,7 +4770,7 @@ mod tests {
         .await;
         let mut attachment = session.attach().await.unwrap();
         assert_eq!(
-            attachment.snapshot.pending_input,
+            unnumbered(attachment.snapshot.pending_input.clone()),
             vec![steering("use the other file")]
         );
         assert_eq!(turn.end_step(StepEnd::Tools).await, Ok(Next::Continue(4)));
@@ -4978,7 +5084,10 @@ mod tests {
         assert!(turn.cancel_token().is_cancelled());
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.phase, Phase::Cancelling);
-        assert_eq!(snapshot.pending_input, vec![follow_up("later", false)]);
+        assert_eq!(
+            unnumbered(snapshot.pending_input),
+            vec![follow_up("later", false)]
+        );
         assert_eq!(turn.check_active().await, Err(Fault::Cancelled));
 
         // The undispatched second edit gets its single synthetic
@@ -5038,7 +5147,10 @@ mod tests {
         // Follow-ups are paused: no automatic next turn.
         assert!(matches!(session.take_next_turn().await, Ok(None)));
         let snapshot = session.attach().await.unwrap().snapshot;
-        assert_eq!(snapshot.pending_input, vec![follow_up("later", true)]);
+        assert_eq!(
+            unnumbered(snapshot.pending_input),
+            vec![follow_up("later", true)]
+        );
         let pending = session
             .resume_follow_ups()
             .await
@@ -5203,7 +5315,10 @@ mod tests {
             Some(vec!["first".to_string(), "second  line\n  two".to_string()])
         );
         let snapshot = session.attach().await.unwrap().snapshot;
-        assert_eq!(snapshot.pending_input, vec![follow_up("later", true)]);
+        assert_eq!(
+            unnumbered(snapshot.pending_input),
+            vec![follow_up("later", true)]
+        );
         assert_eq!(session.shutdown().await, Ok(()));
     }
 
@@ -5367,7 +5482,7 @@ mod tests {
         assert!(matches!(session.take_next_turn().await, Ok(None)));
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(
-            snapshot.pending_input,
+            unnumbered(snapshot.pending_input),
             vec![follow_up("old", true), follow_up("new", true)]
         );
         let resumed = session
@@ -5459,39 +5574,129 @@ mod tests {
         assert_eq!(session.shutdown().await, Err(fault));
     }
 
-    /// The text removed must be the text the caller saw at that index. A
-    /// queue that has moved on is refused, and nothing is removed.
-    #[tokio::test]
-    async fn remove_followup_refuses_when_the_queue_changed() {
-        let (store, _store_rx) = controlled_store();
-        let (session, _event_rx) = test_session(store);
-        assert_eq!(
-            session.follow_up("a".into()).await,
-            Ok(ControlReply::QueuedForLater)
-        );
-        assert_eq!(
-            session.follow_up("b".into()).await,
-            Ok(ControlReply::QueuedForLater)
-        );
-        match session.remove_follow_up(0, "b".into()).await {
-            Err(Fault::Invalid(message)) => {
-                assert!(message.contains("queue changed"), "{message}")
-            }
-            other => panic!("stale removal must be refused, got {other:?}"),
+    /// What waits: steering as `+text`, held follow-ups as `(text)`.
+    fn waiting(session: &Session) -> Vec<String> {
+        let shown = |item: PendingInput| match (item.kind, item.held) {
+            (PendingKind::Steering, _) => format!("+{}", item.text),
+            (PendingKind::FollowUp, true) => format!("({})", item.text),
+            (PendingKind::FollowUp, false) => item.text,
+        };
+        session.queue().into_iter().map(shown).collect()
+    }
+
+    fn id_of(session: &Session, text: &str) -> QueueId {
+        let queue = session.queue();
+        queue.iter().find(|item| item.text == text).unwrap().id
+    }
+
+    async fn queue_all(session: &Session, texts: &[&str]) {
+        for text in texts {
+            let queued = session.follow_up(text.to_string()).await;
+            assert_eq!(queued, Ok(ControlReply::QueuedForLater));
         }
-        assert_eq!(
-            session.attach().await.unwrap().snapshot.pending_input,
-            vec![follow_up("a", false), follow_up("b", false)]
-        );
-        assert_eq!(
-            session.remove_follow_up(0, "a".into()).await,
-            Ok("a".to_string())
-        );
-        assert_eq!(session.shutdown().await, Ok(()));
     }
 
     #[tokio::test]
-    async fn unmatched_controls_error_and_followup_removal() {
+    async fn queued_messages_are_steered_moved_and_taken_by_id() {
+        let (store, _store_rx) = controlled_store();
+        let (session, _event_rx) = test_session(store);
+        let (turn_id, _, _turn) = session.submit("go".into()).await.unwrap();
+        queue_all(&session, &["a", "b", "c", "d"]).await;
+        session.steer(turn_id, "now".into()).await.unwrap();
+        let id = |text: &str| id_of(&session, text);
+        let (a, b, c, d) = (id("a"), id("b"), id("c"), id("d"));
+
+        // In queue order, whatever order the ids come in.
+        let steer = QueueChange::Steer { ids: vec![c, b] };
+        assert!(session.change_queue(steer.clone()).await.is_ok());
+        assert_eq!(waiting(&session), ["+now", "+b", "+c", "a", "d"]);
+        assert!(session.change_queue(steer).await.is_ok(), "already there");
+        assert_eq!(waiting(&session), ["+now", "+b", "+c", "a", "d"]);
+
+        let first = QueueChange::Move { id: d, to: 0 };
+        assert!(session.change_queue(first).await.is_ok());
+        assert_eq!(waiting(&session), ["+now", "+b", "+c", "d", "a"]);
+        let last = QueueChange::Move { id: d, to: 9 };
+        assert!(session.change_queue(last).await.is_ok());
+        assert_eq!(waiting(&session), ["+now", "+b", "+c", "a", "d"]);
+
+        let take = QueueChange::Take { ids: vec![d, b] };
+        let (texts, turn) = session.change_queue(take).await.unwrap();
+        assert_eq!((texts.concat().as_str(), turn.is_none()), ("bd", true));
+        assert_eq!(waiting(&session), ["+now", "+c", "a"]);
+
+        // One message that is gone refuses the whole change.
+        for change in [
+            QueueChange::Take { ids: vec![a, b] },
+            QueueChange::Steer { ids: vec![a, b] },
+            QueueChange::Send { ids: vec![a, b] },
+            QueueChange::Move { id: b, to: 0 },
+            QueueChange::Move { id: c, to: 0 },
+        ] {
+            let refused = session.change_queue(change.clone()).await;
+            assert!(matches!(refused, Err(Fault::Invalid(_))), "{change:?}");
+        }
+        assert_eq!(waiting(&session), ["+now", "+c", "a"]);
+        let seen = session.attach().await.unwrap().snapshot;
+        assert_eq!(seen.pending_input, session.queue());
+        assert_eq!(seen.phase, Phase::Preparing, "the turn was not stopped");
+    }
+
+    #[tokio::test]
+    async fn sending_queued_messages_stops_the_turn_and_goes_first() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        queue_all(&session, &["a", "b"]).await;
+        session.steer(turn_id, "now".into()).await.unwrap();
+        let ids = vec![id_of(&session, "b"), id_of(&session, "now")];
+        let (_, started) = session
+            .change_queue(QueueChange::Send { ids })
+            .await
+            .unwrap();
+        assert!(started.is_none(), "the turn has to stop first");
+        assert!(turn.cancel_token().is_cancelled());
+        assert_eq!(waiting(&session), ["now\n\nb", "a"]);
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        assert_eq!(waiting(&session), ["now\n\nb", "a"], "nothing is held");
+        let next = session.take_next_turn().await.unwrap().unwrap();
+        assert_eq!(
+            next_append(&mut store_rx).await.record.entry,
+            Entry::User("now\n\nb".into())
+        );
+        assert_ne!(next.turn, turn_id);
+        assert_eq!(waiting(&session), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn sending_while_idle_starts_a_turn_and_ends_a_pause() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        queue_all(&session, &["a", "b", "c"]).await;
+        session.cancel(turn_id).await.unwrap();
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        assert_eq!(waiting(&session), ["(a)", "(b)", "(c)"]);
+        let idle = QueueChange::Steer {
+            ids: vec![id_of(&session, "a")],
+        };
+        assert!(session.change_queue(idle).await.is_err(), "no turn runs");
+
+        let ids = vec![id_of(&session, "b")];
+        let (texts, started) = session
+            .change_queue(QueueChange::Send { ids })
+            .await
+            .unwrap();
+        assert!(texts.is_empty() && started.is_some());
+        assert_eq!(
+            next_append(&mut store_rx).await.record.entry,
+            Entry::User("b".into())
+        );
+        assert_eq!(waiting(&session), ["a", "c"]);
+    }
+
+    #[tokio::test]
+    async fn unmatched_controls_error() {
         let (store, _store_rx) = controlled_store();
         let (session, _event_rx) = test_session(store);
         match session.steer(99, "x".into()).await {
@@ -5502,41 +5707,6 @@ mod tests {
             Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
             other => panic!("expected unmatched cancel error, got {other:?}"),
         }
-        assert_eq!(
-            session.follow_up("a".into()).await,
-            Ok(ControlReply::QueuedForLater)
-        );
-        assert_eq!(
-            session.followup("b".into()).await,
-            Ok(ControlReply::QueuedForLater)
-        );
-        assert_eq!(
-            session.attach().await.unwrap().snapshot.pending_input,
-            vec![follow_up("a", false), follow_up("b", false)]
-        );
-        assert_eq!(
-            session.remove_follow_up(0, "a".into()).await,
-            Ok("a".to_string())
-        );
-        assert_eq!(
-            session.attach().await.unwrap().snapshot.pending_input,
-            vec![follow_up("b", false)]
-        );
-        assert!(matches!(
-            session.remove_follow_up(5, "x".into()).await,
-            Err(Fault::Invalid(_))
-        ));
-        assert_eq!(session.clear_follow_ups().await, Ok(1));
-        assert_eq!(session.clear_follow_ups().await, Ok(0));
-        assert!(
-            session
-                .attach()
-                .await
-                .unwrap()
-                .snapshot
-                .pending_input
-                .is_empty()
-        );
         assert_eq!(session.shutdown().await, Ok(()));
     }
 

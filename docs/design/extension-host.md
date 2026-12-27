@@ -93,6 +93,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | `tool_result_accepted` | A tool's result is in history | The call and its outcome |
 | `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
+| `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
 
 The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
 
@@ -120,6 +121,22 @@ server:stop()
 `mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
 
 A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+
+## The queue
+
+`mote.queue` changes the messages that wait in [the session on screen](frontend.md#another-session-on-screen).
+
+| Call | Result |
+| --- | --- |
+| `list()` | `{ id, kind, text, held }` for each: steering first, then follow-ups |
+| `take(ids)` | Removes them and returns their texts |
+| `steer(ids)` | The running turn gets them at its next step |
+| `send(ids)` | Stops the running turn and starts one with them, joined by blank lines. The rest of the queue follows |
+| `move(id, place)` | Changes the order of the follow-ups |
+
+Leave out `ids` for all of them. Messages are named by `id`, because the queue can move between a look at it and a key press. A change that names one that is gone does nothing and raises an error.
+
+A view with the id `queue` gets the rows as `ctx.data.pending_input`, and replaces Mote's own queue rows.
 
 ## Sessions of a plugin
 

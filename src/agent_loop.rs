@@ -2061,6 +2061,7 @@ mod tests {
         assert_eq!(
             snapshot.pending_input,
             vec![crate::contracts::PendingInput {
+                id: 1,
                 kind: crate::contracts::PendingKind::Steering,
                 text: "steer now".to_string(),
                 held: false,

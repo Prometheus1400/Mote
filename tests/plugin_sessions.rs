@@ -243,6 +243,61 @@ async fn a_shown_session_stays_until_something_else_is_shown() {
 }
 
 #[tokio::test]
+async fn the_queue_is_that_of_the_session_on_screen() {
+    let runner = with_program(mote).await;
+    hold(&runner, true);
+    run(
+        &runner,
+        r#"
+        local function queue()
+            local rows = mote.json.array()
+            for i, item in ipairs(mote.queue.list()) do rows[i] = item.kind .. " " .. item.text end
+            return rows
+        end
+        local session = start({})
+        session:prompt("long")
+        for _, text in ipairs({ "a", "b", "c" }) do session:follow_up(text) end
+        out.main = queue()
+        session:show()
+        while not mote.session.shown() do mote.process.spawn({ command = "sleep 0.05" }):wait() end
+        local a, b, c = table.unpack(mote.queue.list())
+        mote.queue.move(c.id, 1)
+        out.moved = queue()
+        out.taken = mote.queue.take({ a.id })
+        out.again = refusal(mote.queue.take, { b.id, a.id })
+        out.place = refusal(mote.queue.move, b.id, 0)
+        mote.queue.steer({ b.id })
+        out.steered = queue()
+        os.remove("HOLD")
+        mote.queue.send()
+        while #session:read(1, 1000) < 3 do mote.process.spawn({ command = "sleep 0.05" }):wait() end
+        out.rest = session:wait()
+        out.records, out.empty = session:read(1, 1000), queue()
+        session:stop()
+        "#
+        .replace(
+            "HOLD",
+            runner.root.path().join("work/hold").to_str().unwrap(),
+        )
+        .as_str(),
+    )
+    .await;
+    let out = runner.out().await;
+    assert_eq!(out["main"], json!([]), "{out}");
+    assert_eq!(
+        out["moved"],
+        json!(["follow_up c", "follow_up a", "follow_up b"])
+    );
+    assert_eq!(out["taken"], json!(["a"]));
+    // One unknown message refuses the whole change.
+    assert!(text(&out["again"]).contains("the queue changed"), "{out}");
+    assert!(text(&out["place"]).contains("counted from 1"), "{out}");
+    assert_eq!(out["steered"], json!(["steering b", "follow_up c"]));
+    assert_eq!(out["rest"]["text"], "echo: b\n\nc", "{out}");
+    assert_eq!(out["empty"], json!([]));
+}
+
+#[tokio::test]
 async fn a_running_turn_takes_corrections_and_can_be_interrupted() {
     let runner = with_program(mote).await;
     hold(&runner, true);

@@ -44,7 +44,8 @@ A client attaches by getting [the current state and a subscription together](../
 | `steer` | `turn`, `text` | The same |
 | `interrupt` | `turn` | `state`: `stopping` |
 | `resume_follow_ups` | | `{}` |
-| `remove_follow_up` | `index` (from 0), `text` | The text removed. Refused if the queue holds something else there |
+| `queue` | | The waiting messages: `id`, `kind` (`steering` or `follow_up`), `text`, `held` |
+| `change_queue` | `change` | The texts that a `take` removed, else `[]`. Refused as a whole if a message is no longer there. `change` is one of `{"kind": "take", "ids": [1]}`, `steer` and `send` with the same field, and `{"kind": "move", "id": 1, "to": 0}` |
 
 - **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
 - **Events** are the ones the terminal draws. `preview` holds the whole reply so far, and a slow reader gets only the newest. After `overflow`, attach again. Records have the [Lua shape](../../types/mote.lua), without data that only the provider can read.

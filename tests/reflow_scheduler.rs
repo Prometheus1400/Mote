@@ -232,10 +232,6 @@ impl SessionPort for FakePort {
         Box::pin(async { Ok(()) })
     }
 
-    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-        Box::pin(async { Ok(String::new()) })
-    }
-
     fn ui_host(&self) -> Option<Arc<Loaded>> {
         self.host.clone()
     }

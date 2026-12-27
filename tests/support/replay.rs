@@ -215,12 +215,4 @@ impl SessionPort for ReplayPort {
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         panic!("replay must not resume follow-ups")
     }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        panic!("replay must not mutate follow-ups")
-    }
 }

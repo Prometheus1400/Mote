@@ -75,6 +75,7 @@ async fn a_shortcut_matches_only_while_its_conditions_hold() {
     );
 
     screen.core.on_pending_input(vec![PendingInput {
+        id: 1,
         kind: PendingKind::FollowUp,
         text: "later".into(),
         held: false,

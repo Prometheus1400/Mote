@@ -17,6 +17,7 @@ pub const TURN_STARTED: &str = "turn_started";
 pub const REPLY_ACCEPTED: &str = "reply_accepted";
 pub const STEP_RETRYING: &str = "step_retrying";
 pub const TURN_ENDED: &str = "turn_ended";
+pub const QUEUE_CHANGED: &str = "queue_changed";
 
 /// The turn being counted.
 struct Turn {
@@ -114,6 +115,9 @@ fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static 
                 payload["delay_ms"] = json!(wait.delay.as_millis() as u64);
             }
             Some((STEP_RETRYING, payload))
+        }
+        LiveEvent::PendingInput { pending_input } => {
+            Some((QUEUE_CHANGED, json!({ "items": pending_input })))
         }
         LiveEvent::Completed { turn, .. } => end(current, *turn, "completed", None),
         LiveEvent::Interrupted { turn, .. } => end(current, *turn, "interrupted", None),

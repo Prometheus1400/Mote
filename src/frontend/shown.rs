@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, Page, Pending, Pos, ResultOf,
-    SessionId, TurnId,
+    CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, Page, Pending, PendingInput,
+    Pos, QueueChange, ResultOf, SessionId, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
@@ -155,9 +155,13 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         Box::pin(async move { current.resume_followups().await })
     }
 
-    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
+    fn queue(&self) -> Vec<PendingInput> {
+        self.current().queue()
+    }
+
+    fn change_queue(&self, change: QueueChange) -> Pending<'_, ResultOf<Vec<String>>> {
         let current = self.current();
-        Box::pin(async move { current.remove_followup(index, text).await })
+        Box::pin(async move { current.change_queue(change).await })
     }
 
     fn session_id(&self) -> Option<SessionId> {

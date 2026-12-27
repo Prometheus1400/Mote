@@ -323,10 +323,15 @@ async fn a_numbered_stream_comes_and_goes_beside_the_first() {
 
     run.ask(json!({ "id": 4, "do": "follow_up", "text": "later" }))
         .await;
-    let wrong = json!({ "id": 5, "do": "remove_follow_up", "index": 0, "text": "sooner" });
-    assert!(!run.ask(wrong).await["error"].is_null());
-    let right = json!({ "id": 6, "do": "remove_follow_up", "index": 0, "text": "later" });
-    assert_eq!(run.ask(right).await["result"], "later");
+    let queue = run.ask(json!({ "id": 5, "do": "queue" })).await;
+    let id = queue["result"][0]["id"].as_u64().unwrap();
+    assert_eq!(
+        queue["result"],
+        json!([{ "id": id, "kind": "follow_up", "text": "later", "held": false }])
+    );
+    let take = |id: u64| json!({ "id": 6, "do": "change_queue", "change": { "kind": "take", "ids": [id] } });
+    assert!(!run.ask(take(id + 1)).await["error"].is_null());
+    assert_eq!(run.ask(take(id)).await["result"], json!(["later"]));
 
     let detached = run
         .ask(json!({ "id": 8, "do": "detach", "stream": 7 }))

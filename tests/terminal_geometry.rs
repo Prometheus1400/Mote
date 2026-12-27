@@ -2308,9 +2308,6 @@ impl SessionPort for RefusingPort {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         refused()
     }
-    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
-        refused()
-    }
 }
 
 #[tokio::test]
@@ -2447,9 +2444,6 @@ impl SessionPort for RecordsPort {
         refused()
     }
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
-        refused()
-    }
-    fn remove_followup(&self, _index: usize, _text: String) -> Pending<'_, ResultOf<String>> {
         refused()
     }
 }

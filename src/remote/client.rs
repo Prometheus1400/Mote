@@ -20,7 +20,7 @@ use super::{Action, Line, Ready};
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, Page, PageData, Pending,
-    PendingInput, PendingKind, Pos, RecordData, ResultOf, Snapshot, TurnId,
+    PendingInput, PendingKind, Pos, QueueChange, RecordData, ResultOf, Snapshot, TurnId,
 };
 use crate::contracts::{InvokeOutcome, SessionId};
 use crate::extensions::process::{self, Exit, Hears, Process, Spec};
@@ -93,7 +93,8 @@ struct State {
     ready: Option<Ready>,
     turn: Option<TurnId>,
     /// A follow-up waits and will start by itself.
-    queued: bool,
+    /// The messages that wait there.
+    queue: Vec<PendingInput>,
     /// The newest reply of the running turn.
     text: String,
     last: Option<TurnEnd>,
@@ -115,7 +116,7 @@ struct State {
 impl State {
     /// Nothing runs, nothing will start by itself and no request is open.
     fn at_rest(&self) -> bool {
-        self.ending.is_some() || (self.turn.is_none() && !self.queued && self.asked.is_empty())
+        self.ending.is_some() || (self.turn.is_none() && !self.queued() && self.asked.is_empty())
     }
 
     fn turn_ended(&mut self, turn: TurnId, outcome: Outcome) {
@@ -128,9 +129,13 @@ impl State {
     }
 
     fn pending(&mut self, inputs: &[PendingInput]) {
-        self.queued = inputs
-            .iter()
-            .any(|input| input.kind == PendingKind::FollowUp && !input.held);
+        self.queue = inputs.to_vec();
+    }
+
+    /// Whether another turn follows by itself.
+    fn queued(&self) -> bool {
+        let mut waiting = self.queue.iter();
+        waiting.any(|input| input.kind == PendingKind::FollowUp && !input.held)
     }
 
     fn attached(&mut self, snapshot: &Snapshot) {
@@ -571,8 +576,13 @@ impl Client {
         Ok(())
     }
 
-    pub async fn remove_follow_up(&self, index: usize, text: String) -> ResultOf<String> {
-        self.call(Action::RemoveFollowUp { index, text }).await
+    /// The messages that wait there, as last heard.
+    pub fn queue(&self) -> Vec<PendingInput> {
+        self.shared.state.borrow().queue.clone()
+    }
+
+    pub async fn change_queue(&self, change: QueueChange) -> ResultOf<Vec<String>> {
+        self.call(Action::ChangeQueue { change }).await
     }
 
     /// Wait until the session is open.
@@ -686,8 +696,12 @@ impl SessionPort for Viewer {
         Box::pin(self.0.resume_follow_ups())
     }
 
-    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
-        Box::pin(self.0.remove_follow_up(index, text))
+    fn queue(&self) -> Vec<PendingInput> {
+        self.0.queue()
+    }
+
+    fn change_queue(&self, change: QueueChange) -> Pending<'_, ResultOf<Vec<String>>> {
+        Box::pin(self.0.change_queue(change))
     }
 
     fn session_id(&self) -> Option<SessionId> {

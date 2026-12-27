@@ -1581,9 +1581,30 @@ pub enum PendingKind {
 /// `held` is true for follow-ups paused by an interrupted or failed turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingInput {
+    /// Names this message until it is sent or taken back. Never used again
+    /// in the same session run.
+    pub id: QueueId,
     pub kind: PendingKind,
     pub text: String,
     pub held: bool,
+}
+
+pub type QueueId = u64;
+
+/// What can be done to messages that wait. A change names each message by its
+/// id. If one of them is no longer waiting, nothing is changed at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueChange {
+    /// Take them out of the queue and return their texts.
+    Take { ids: Vec<QueueId> },
+    /// Give them to the running turn at its next step.
+    Steer { ids: Vec<QueueId> },
+    /// Put a follow-up at `to`, counted from 0 among the follow-ups.
+    Move { id: QueueId, to: usize },
+    /// Send them as one message now, before anything else that waits. A
+    /// running turn is stopped first. The queue then goes on by itself.
+    Send { ids: Vec<QueueId> },
 }
 
 /// Atomic attach snapshot. `through` is the accepted maximum at capture;

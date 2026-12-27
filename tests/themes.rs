@@ -1508,6 +1508,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         through: 0,
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
+            id: 1,
             kind: mote::contracts::PendingKind::FollowUp,
             text: "queued".to_string(),
             held: false,
@@ -1708,14 +1709,6 @@ impl SessionPort for ScriptPort {
 
     fn resume_followups(&self) -> mote::contracts::Pending<'_, ResultOf<()>> {
         Box::pin(async move { Ok(()) })
-    }
-
-    fn remove_followup(
-        &self,
-        _index: usize,
-        _text: String,
-    ) -> mote::contracts::Pending<'_, ResultOf<String>> {
-        Box::pin(async move { Ok(String::new()) })
     }
 }
 
