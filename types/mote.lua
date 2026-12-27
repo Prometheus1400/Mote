@@ -202,6 +202,7 @@
 ---@field parent string
 ---@field through number
 ---@field directory_override? string
+---@field id? string Use this id for the fork. `/rewind` chooses it before the fork is saved.
 
 ---@class MoteStoreFile
 ---@field name string
@@ -285,7 +286,7 @@
 ---@field create? fun(id: string, directory: string): MoteSessionDescriptor Usually called just before the first `append`, followed by `open`.
 ---@field open? fun(id: string): MoteOpenedSession
 ---@field read? fun(id: string, first: number, last: number): MotePageData
----@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor
+---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor After `/rewind`, called just before the first `append` to the fork, followed by `open`.
 ---@field latest? fun(id: string, through: number, owner: string, key: string): MoteRecordData|nil Newest extension with this top-level payload key through the given position.
 ---@field fork_metadata? fun(parent: string, through: number): MoteForkMetadata[]
 ---@field append? fun(record: MoteRecordData): number

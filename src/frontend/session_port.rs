@@ -20,6 +20,7 @@ use crate::contracts::{
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
+use crate::rewind::{RewindTarget, Rewound};
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
@@ -205,6 +206,15 @@ pub trait SessionPort: Send + Sync {
     }
     /// What `/session` shows.
     fn session_info(&self) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// The open session's prompts, oldest first, for `/rewind`.
+    fn rewind_targets(&self) -> Pending<'_, ResultOf<Vec<RewindTarget>>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// Leave the open session for a fork of it from before the prompt at
+    /// `prompt`. Fails like [`Self::session_switch`].
+    fn session_rewind(&self, _prompt: Pos) -> Pending<'_, ResultOf<Rewound>> {
         Box::pin(async { sessions_unavailable() })
     }
     /// The filter of a session list asked for at launch. Returned once.

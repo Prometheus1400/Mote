@@ -25,6 +25,8 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
+mod rewind;
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -52,6 +54,7 @@ use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use crate::rewind::{RewindTarget, Rewound};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::session_list::{
@@ -428,6 +431,11 @@ struct State {
     launch_effort: Option<EffortChoice>,
     /// Selection carried across a reload of the same session.
     effort_carry: Option<EffortChoice>,
+    /// Model carried into the next session entered, over what its history says.
+    model_carry: Option<ModelKey>,
+    /// A session started by `/rewind` whose history does not yet record the
+    /// model and effort carried into it.
+    unrecorded_choices: Option<String>,
 }
 
 /// Persistent headless host. Public operations take `&self` and are
@@ -482,6 +490,8 @@ impl PersistentHeadless {
                 shutting_down: false,
                 launch_effort: None,
                 effort_carry: None,
+                model_carry: None,
+                unrecorded_choices: None,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             session_cell: Arc::new(Mutex::new(None)),
@@ -1188,21 +1198,20 @@ impl HeadlessCore {
     /// closing Mote without a prompt leaves nothing behind.
     pub async fn start(&self) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        self.enter_unsaved(&generated_session_id(), &self.cfg.directory)
+        self.enter_unsaved(unsaved(generated_session_id(), self.cfg.directory.clone()))
             .await
     }
 
-    /// Internal start: as [`Self::enter_new`], without creating it yet.
-    async fn enter_unsaved(
-        &self,
-        id: &str,
-        directory: &std::path::Path,
-    ) -> ResultOf<SessionDescriptor> {
+    /// Internal start: as [`Self::enter_new`], without saving it yet. A
+    /// session with a parent in its lineage is a fork the store has not copied.
+    async fn enter_unsaved(&self, session: SessionDescriptor) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
-        self.backend().open_unsaved(id, directory).await?;
-        self.open_session(id, true, false).await
+        let id = session.id.clone();
+        let new = session.lineage.parent.is_none();
+        self.backend().open_unsaved(session).await?;
+        self.open_session(&id, new, !new).await
     }
 
     /// The open session, to enter again after its VM is retired.
@@ -1210,8 +1219,8 @@ impl HeadlessCore {
         let state = self.state.lock().unwrap();
         Some(OpenNow {
             id: state.session_id.clone()?,
-            directory: state.directory.clone(),
             fresh: state.session_fresh,
+            choices: None,
             unsaved: state
                 .backend
                 .as_ref()
@@ -1223,12 +1232,14 @@ impl HeadlessCore {
     async fn enter_again(&self, open: &OpenNow) -> ResultOf<SessionDescriptor> {
         // Closing first saves what is still on its way to the store.
         self.shutdown_session().await;
-        let unsaved = open.unsaved.lock().unwrap().is_some();
-        if unsaved {
-            self.enter_unsaved(&open.id, &open.directory).await
-        } else {
-            self.enter(&open.id, open.fresh).await
-        }
+        self.carry(open.choices.as_ref());
+        let unsaved = open.unsaved.lock().unwrap().clone();
+        let entered = match unsaved {
+            Some(session) => self.enter_unsaved(session).await,
+            None => self.enter(&open.id, open.fresh).await,
+        };
+        self.carry(None);
+        entered
     }
 
     /// The store of the open VM.
@@ -1275,7 +1286,9 @@ impl HeadlessCore {
             if descriptor.title.is_none() && descriptor.preview.is_none() && !unreadable {
                 continue;
             }
+            let branch = first_own_prompt(backend.as_ref(), &descriptor).await;
             rows.push(SessionRow {
+                branch,
                 current: current.as_deref() == Some(descriptor.id.as_str()),
                 missing_directory: !descriptor.directory.is_dir(),
                 descriptor,
@@ -1315,7 +1328,7 @@ impl HeadlessCore {
                 target.directory.display()
             )));
         }
-        let previous = self.open_now();
+        let previous = self.open_to_return_to().await;
         match self.enter(id, false).await {
             Ok(descriptor) => Ok(descriptor),
             Err(fault) => Err(self.reopen(previous, fault).await),
@@ -1325,10 +1338,9 @@ impl HeadlessCore {
     /// Start a fresh session in the current session's directory.
     pub async fn new_session(&self, title: Option<String>) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        let previous = self.open_now();
-        let directory = self.directory();
-        let id = generated_session_id();
-        let descriptor = match self.enter_unsaved(&id, &directory).await {
+        let previous = self.open_to_return_to().await;
+        let session = unsaved(generated_session_id(), self.directory());
+        let descriptor = match self.enter_unsaved(session).await {
             Ok(descriptor) => descriptor,
             Err(fault) => return Err(self.reopen(previous, fault).await),
         };
@@ -1381,14 +1393,15 @@ impl HeadlessCore {
         Ok(record.as_ref().and_then(title_of))
     }
 
-    /// The command that opens this session again from the same directory.
-    /// `None` while the session is not saved.
+    /// The command that opens this session again from the same directory, or
+    /// the original of a rewound session nothing is saved in. `None` when
+    /// there is nothing saved to come back to.
     pub fn resume_command(&self) -> Option<String> {
         let open = self.open_now()?;
-        if open.unsaved.lock().unwrap().is_some() {
-            return None;
-        }
-        let id = open.id;
+        let id = match open.unsaved.lock().unwrap().as_ref() {
+            Some(unsaved) => unsaved.lineage.parent.clone()?,
+            None => open.id,
+        };
         let mut command = format!("mote --session {}", shell_word(&id));
         if self.cfg.store_root != std::path::Path::new(DEFAULT_STORE_ROOT) {
             command.push_str(" --store ");
@@ -1414,10 +1427,16 @@ impl HeadlessCore {
             format!(
                 "resume     {}",
                 self.resume_command()
+                    .filter(|_| !self.is_unsaved())
                     .unwrap_or_else(|| "nothing saved yet".to_string())
             ),
         ]
         .join("\n"))
+    }
+
+    fn is_unsaved(&self) -> bool {
+        self.open_now()
+            .is_some_and(|open| open.unsaved.lock().unwrap().is_some())
     }
 
     /// Whether the open session holds a prompt, so is worth coming back to.
@@ -1478,6 +1497,7 @@ impl HeadlessCore {
                 parent: parent.clone(),
                 through,
                 directory_override,
+                id: None,
             })
             .await?;
         self.enter(&child.id, false).await
@@ -1489,7 +1509,8 @@ impl HeadlessCore {
     pub async fn reload(&self) -> ResultOf<()> {
         let _op = self.try_op()?;
         let open = self
-            .open_now()
+            .open_to_return_to()
+            .await
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
         // Reload preserves the in-memory selection, including launch-only
         // values that have no history record.
@@ -1718,6 +1739,7 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             session
         };
+        self.record_choices(&session).await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -2040,6 +2062,7 @@ impl HeadlessCore {
             Err(fault) => return Err(fault),
         };
         let session = self.open_session_arc()?;
+        self.record_choices(&session).await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -2062,6 +2085,9 @@ impl HeadlessCore {
     /// driver for the first accepted follow-up.
     async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
         let session = self.open_session_arc()?;
+        if !session.is_busy() {
+            self.record_choices(&session).await?;
+        }
         let reply = session.follow_up(text).await?;
         if !session.is_busy()
             && let Ok(Some(pending)) = session.take_next_turn().await
@@ -2349,6 +2375,12 @@ impl HeadlessCore {
         read_history: bool,
     ) -> ResultOf<()> {
         if self.launch_model.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let carried = self.state.lock().unwrap().model_carry.take();
+        if let (Some(key), Some(actions)) = (carried, self.provider_actions()) {
+            let prepared = actions.prepare_route(&key).await?;
+            self.install_route(prepared, key);
             return Ok(());
         }
         let record = if !read_history {
@@ -3005,9 +3037,19 @@ impl HeadlessCore {
 /// The open session, as needed to enter it again.
 struct OpenNow {
     id: String,
-    directory: PathBuf,
     fresh: bool,
     unsaved: UnsavedSession,
+    /// Model and effort its history does not record yet.
+    choices: Option<rewind::Choices>,
+}
+
+/// An empty session, not saved yet.
+fn unsaved(id: String, directory: PathBuf) -> SessionDescriptor {
+    SessionDescriptor {
+        id,
+        directory,
+        ..SessionDescriptor::default()
+    }
 }
 
 /// Fill in the name and preview of a session whose store does not list them.
@@ -3035,6 +3077,30 @@ async fn read_labels(
             _ => None,
         });
     Ok(())
+}
+
+/// The first prompt a fork added after its fork point. Forks of one
+/// conversation share its name and first prompt, so this tells them apart.
+async fn first_own_prompt(
+    backend: &LuaSessionBackend,
+    descriptor: &SessionDescriptor,
+) -> Option<String> {
+    let lineage = &descriptor.lineage;
+    let first = lineage
+        .forked_through
+        .filter(|_| lineage.parent.is_some())?
+        + 1;
+    if first > descriptor.confirmed {
+        return None;
+    }
+    let last = descriptor.confirmed.min(first + 7);
+    let page = backend.read(&descriptor.id, first, last).await.ok()?;
+    page.records
+        .into_iter()
+        .find_map(|record| match record.entry {
+            Entry::User(text) => first_line(&text),
+            _ => None,
+        })
 }
 
 fn title_of(record: &crate::contracts::Record) -> Option<String> {
@@ -3341,6 +3407,16 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn session_info(&self) -> Pending<'_, ResultOf<String>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.session_info().await })
+    }
+
+    fn rewind_targets(&self) -> Pending<'_, ResultOf<Vec<RewindTarget>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.rewind_targets().await })
+    }
+
+    fn session_rewind(&self, prompt: Pos) -> Pending<'_, ResultOf<Rewound>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.rewind(prompt).await })
     }
 
     fn take_session_picker(&self) -> Option<String> {

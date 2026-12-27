@@ -14,6 +14,8 @@ pub const LABEL_MAX_CHARS: usize = 200;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
     pub descriptor: SessionDescriptor,
+    /// The first prompt a fork added after its fork point.
+    pub branch: Option<String>,
     /// The session open now.
     pub current: bool,
     /// The working directory no longer exists, so it cannot be opened.
@@ -21,11 +23,13 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    /// The name, else the first prompt, else the ID.
+    /// The name, else the prompt a fork added, else the first prompt, else
+    /// the ID.
     pub fn label(&self) -> &str {
         self.descriptor
             .title
             .as_deref()
+            .or(self.branch.as_deref())
             .or(self.descriptor.preview.as_deref())
             .unwrap_or(&self.descriptor.id)
     }
@@ -122,6 +126,7 @@ mod tests {
                 updated_at,
                 ..SessionDescriptor::default()
             },
+            branch: None,
             current: false,
             missing_directory: false,
         }

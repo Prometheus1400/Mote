@@ -158,10 +158,15 @@ local function fork(req, boundary_checked)
 	if not source then error('unknown session: ' .. parent) end
 	if boundary_checked ~= true then mote.store.fork_check(metadata(parent, through), through) end
 	if through > source.confirmed then error('fork through ' .. through .. ' unconfirmed position ' .. through) end
-	local base = parent .. '-f' .. through
-	local id, suffix = base, 2
-	while d:query_one('SELECT id FROM sessions WHERE id=?', {id}) do
-		id, suffix = base .. '-' .. suffix, suffix + 1
+	local id = req.id
+	if id ~= nil then
+		check_id(id)
+	else
+		local base, suffix = parent .. '-f' .. through, 2
+		id = base
+		while d:query_one('SELECT id FROM sessions WHERE id=?', {id}) do
+			id, suffix = base .. '-' .. suffix, suffix + 1
+		end
 	end
 	local directory = req.directory_override or source.directory
 	d:transaction({
