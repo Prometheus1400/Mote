@@ -1,168 +1,28 @@
 //! `mote.processes` and `mote.dock` together, in a real session with a
 //! scripted model and real shell commands.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::contracts::{
-    Call, CancelToken, Entry, InvokeOutcome, Limits, Message, Model, ModelAddress, ModelError,
-    ModelResolver, Pending, Preview, Reply, Request, ResultOf, Status,
-};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::InputEvent;
+use mote::contracts::{Call, Fault, InvokeOutcome, Status};
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::ui::UiBridge;
-use serde_json::{Value, json};
+use mote::terminal::{InputEvent, SessionPort};
+use serde_json::json;
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+#[path = "support/plugin_session.rs"]
+mod plugin_session;
+use plugin_session::Session;
 
-/// Replies in order, then plain answers. Keeps what the model was sent.
-#[derive(Default)]
-struct Script {
-    replies: Mutex<VecDeque<Vec<Call>>>,
-    requests: Mutex<Vec<Vec<Message>>>,
-}
-
-impl Model for Script {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        self.requests.lock().unwrap().push(req.input.clone());
-        let calls = self.replies.lock().unwrap().pop_front().unwrap_or_default();
-        Box::pin(async move {
-            Ok(Reply {
-                text: "ok".into(),
-                effort: None,
-                replay: None,
-                calls,
-                usage: None,
-                metadata: None,
-            })
-        })
-    }
-}
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
-}
-
-struct Session {
-    _root: tempfile::TempDir,
-    model: Arc<Script>,
-    headless: Arc<PersistentHeadless>,
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-impl Session {
-    async fn open(processes: &str, dock: &str) -> Session {
-        let root = tempfile::tempdir().unwrap();
-        let path = |name: &str| -> PathBuf { root.path().join(name) };
-        for dir in ["work", "store", "home"] {
-            std::fs::create_dir_all(path(dir)).unwrap();
-        }
-        std::fs::write(
-            path("user.lua"),
-            format!(
-                "return {{ {{ dir = {:?}, plugins = {{ {{ 'mote.processes', opts = {processes} }}, {{ 'mote.dock', opts = {dock} }} }} }} }}",
-                env!("CARGO_MANIFEST_DIR")
-            ),
-        )
-        .unwrap();
-        let model = Arc::new(Script::default());
-        let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&path("store"), Some(path("user.lua")))),
-            home: Some(path("home")),
-            store_root: path("store"),
-            directory: path("work"),
-            model: Arc::clone(&model) as Arc<dyn Model>,
-            resolver: Arc::new(Resolver),
-            model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
-            observe: Arc::new(|_, _| {}),
-        }));
-        headless.create("s1").await.unwrap();
-        let problems = headless.ui_host().unwrap().live_diagnostics();
-        assert!(problems.is_empty(), "{problems:?}");
-        Session {
-            _root: root,
-            model,
-            headless,
-            calls: Default::default(),
-        }
-    }
-
-    /// Run one turn in which the model calls `name`, and return the result.
-    async fn call(&self, name: &str, args: Value) -> (Status, String) {
-        let id = format!(
-            "c{}",
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        );
-        self.model.replies.lock().unwrap().push_back(vec![Call {
-            id: id.clone(),
-            name: name.into(),
-            args: args.to_string(),
-        }]);
-        self.headless.turn("go".into()).await.unwrap();
-        let requests = self.model.requests.lock().unwrap();
-        requests
-            .iter()
-            .flatten()
-            .find_map(|message| match message {
-                Message::Conversation(Entry::Tool(outcome)) if outcome.id == id => {
-                    Some((outcome.status.clone(), outcome.content.clone()))
-                }
-                _ => None,
-            })
-            .expect("the call has a result")
-    }
-
-    /// Messages the model has read from plugins.
-    fn messages(&self) -> Vec<String> {
-        let requests = self.model.requests.lock().unwrap();
-        let newest = requests.last().into_iter().flatten();
-        newest
-            .filter_map(|message| match message {
-                Message::Conversation(Entry::Message(message)) => Some(message.text.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    async fn message(&self, containing: &str) -> String {
-        for _ in 0..800 {
-            if let Some(found) = self.messages().iter().find(|m| m.contains(containing)) {
-                while self.headless.is_busy() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                return found.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("no message with {containing}: {:?}", self.messages());
-    }
+async fn open(processes: &str, dock: &str) -> Session {
+    let plugins =
+        format!("{{ 'mote.processes', opts = {processes} }}, {{ 'mote.dock', opts = {dock} }}");
+    Session::open(&plugins, |_, headless| headless).await
 }
 
 #[tokio::test]
 async fn the_agent_is_told_when_a_process_prints_or_ends() {
-    let session = Session::open("{ grace_ms = 0 }", "{}").await;
+    let session = open("{ grace_ms = 0 }", "{}").await;
     let (status, text) = session
         .call(
             "process",
@@ -195,7 +55,7 @@ async fn the_agent_is_told_when_a_process_prints_or_ends() {
 
 #[tokio::test]
 async fn a_call_that_waits_reports_the_end_itself() {
-    let session = Session::open("{ max_running = 1 }", "{}").await;
+    let session = open("{ max_running = 1 }", "{}").await;
     let start = |command: &str, wait: u32| json!({ "action": "start", "command": command, "wait_seconds": wait });
     let (status, text) = session.call("process", start("echo no; exit 2", 5)).await;
     assert_eq!(status, Status::Failed);
@@ -227,7 +87,7 @@ async fn a_call_that_waits_reports_the_end_itself() {
 
 #[tokio::test]
 async fn shell_commands_may_not_leave_something_behind() {
-    let session = Session::open("{}", "{}").await;
+    let session = open("{}", "{}").await;
     for command in [
         "sleep 1 &",
         "nohup sleep 1",
@@ -253,7 +113,7 @@ async fn shell_commands_may_not_leave_something_behind() {
 
 #[tokio::test]
 async fn notify_decides_what_the_agent_hears() {
-    let session = Session::open(
+    let session = open(
         r#"{ grace_ms = 0, notify = function(process, event)
             if process.name == "silent" then return false end
             if process.name == "calm" then return "quiet" end
@@ -276,7 +136,7 @@ async fn notify_decides_what_the_agent_hears() {
 
 #[tokio::test]
 async fn the_dock_lists_opens_and_stops_a_process() {
-    let session = Session::open("{ grace_ms = 0 }", "{ marker = '> ' }").await;
+    let session = open("{ grace_ms = 0 }", "{ marker = '> ' }").await;
     let mut core = TerminalCore::new(80, 24);
     let mut bridge = UiBridge::new();
     bridge.sync_host(session.headless.ui_host(), &mut core);
@@ -348,4 +208,41 @@ async fn the_dock_lists_opens_and_stops_a_process() {
             "The user stopped process one (p1)."
         ]
     );
+}
+
+#[tokio::test]
+async fn a_process_whose_call_was_stopped_still_reports_its_end() {
+    let session = open("{}", "{}").await;
+    let args = json!({ "action": "start", "name": "job", "command": "sleep 0.6; echo done", "wait_seconds": 60 });
+    session.model.replies.lock().unwrap().push_back(vec![Call {
+        id: "held".into(),
+        name: "process".into(),
+        args: args.to_string(),
+    }]);
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        SessionPort::interrupt(&*session.headless, 1).await.unwrap();
+    };
+    let (turn, ()) = tokio::join!(session.headless.turn("go".into()), stop);
+    assert_eq!(turn, Err(Fault::Cancelled));
+    let told = session.message("Process job (p1) succeeded").await;
+    assert!(told.ends_with("Last output:\ndone"), "{told}");
+}
+
+#[tokio::test]
+async fn a_refused_command_names_the_process_tool_only_where_there_is_one() {
+    let session = Session::open("'mote.processes'", |root, headless| {
+        let init = std::fs::read_to_string(root.join("user.lua")).unwrap();
+        let hide = "return { { name = 'hide', setup = function() \
+            mote.register_tool_filter(function(info) return info.name ~= 'process' end) end }, ";
+        std::fs::write(root.join("user.lua"), init.replacen("return { ", hide, 1)).unwrap();
+        headless
+    })
+    .await;
+    let (status, text) = session
+        .call("shell", json!({ "command": "sleep 1 &" }))
+        .await;
+    assert_eq!(status, Status::Rejected);
+    assert!(!text.contains("process tool"), "{text}");
+    assert!(text.contains("in the foreground"), "{text}");
 }

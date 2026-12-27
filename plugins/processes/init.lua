@@ -191,15 +191,33 @@ return {
 			changed(item, "ended")
 		end
 
-		local function on_exit(item, exit)
-			finish(item, exit)
-			if item.waiting or item.told or item.stopped_by == "agent" then return end
+		local function tell_end(item)
+			local exit = item.exit
 			local kind = item.stopped_by and "stopped" or exit.code == 0 and "succeeded" or "failed"
 			local text = kind == "stopped" and ("The user stopped process %s."):format(label(item))
 				or ("Process %s %s after %s.\n%s"):format(
 					label(item), status(item), duration(item.ended - item.started), tail(item, opts.tail_lines))
 			tell(item, { kind = kind, exit = exit }, text)
 		end
+
+		local function on_exit(item, exit)
+			finish(item, exit)
+			-- A call that is waiting reports this itself.
+			item.unheard = item.waiting
+			if item.waiting or item.told or item.stopped_by == "agent" then return end
+			tell_end(item)
+		end
+
+		-- Stopping a turn stops the call that waits, and not the process.
+		mote.on("turn_ended", function(turn)
+			if turn.status == "completed" then return end
+			for _, item in ipairs({ table.unpack(items) }) do
+				if item.waiting then
+					item.waiting = false
+					if item.unheard then tell_end(item) end
+				end
+			end
+		end)
 
 		-- Wait for a watched text or the end. What happens meanwhile is
 		-- reported by the caller and not in a message.
@@ -340,11 +358,18 @@ return {
 		})
 
 		if opts.block_background then
+			-- The tool may be hidden here, as it is from the agents of mote.subagents.
+			local offered = true
+			mote.register_prompt_contributor(function(ctx)
+				offered = false
+				for _, tool in ipairs(ctx.tools or {}) do offered = offered or tool.name == "process" end
+			end)
 			mote.register_tool_check("shell", function(ctx)
 				local command = ctx.tool.args and ctx.tool.args.command
 				if type(command) == "string" and leaves_background(command) then
 					return { rejected = true, reason = "This leaves a command running in the background, where nobody sees "
-						.. "its output or its end. Use the process tool's start action, without &, nohup, setsid or disown." }
+						.. "its output or its end. " .. (offered and "Use the process tool's start action, without &, nohup, setsid or disown."
+						or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command.") }
 				end
 			end)
 		end

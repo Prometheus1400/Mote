@@ -23,7 +23,7 @@ These are the defaults. Give only what you want to change.
     grace_ms = 1000,          -- `start` waits this long for a command that fails at once
     tail_lines = 10,          -- last lines in a message about the end
     output_lines = 40,
-    block_background = true,  -- refuse & and nohup in the shell tool, and say to use this instead
+    block_background = true,  -- refuse & and nohup in the shell tool, and say what to do instead
     dock = {
         singular = "process", plural = "processes",
         tokens = { running = "accent", stopping = "warning" },
