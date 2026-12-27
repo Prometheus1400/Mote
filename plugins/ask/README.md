@@ -10,7 +10,8 @@ Lets the model ask you something while it works, and go on with your answer.
 ? Where should the client keep its cache?
   ▸ 1 In memory  Fast, and gone after a restart
     2 On disk    Survives a restart, needs cleaning up
-  ↑/↓ select · enter answer · or type · esc skip
+      Type your own answer
+  ↑/↓ select · enter answer · esc skip
 ```
 
 An option can have a preview: a mockup, some code or a config, for choices you have to see. It shows the option under the cursor, beside the options or, in a narrow terminal, below them:
@@ -22,27 +23,28 @@ An option can have a preview: a mockup, some code or a config, for choices you h
     2 Single                │ │files│ editor │ │
       More room for code    │ └─────┴────────┘ │
                             ╰──────────────────╯
-  ↑/↓ select · enter answer · or type · esc skip
+      Type your own answer
+  ↑/↓ select · enter answer · esc skip
 ```
 
-The question sits above the composer and does not take your keyboard. What you type is an answer in your own words, and the keys below work while the composer is empty.
+The question takes the place of the composer. Whatever you type is an answer in your own words and goes into the last row, from any option, with the keys you have in the composer. A message you had begun is put aside and comes back with its cursor when the question closes.
 
 | Key | Result |
 | --- | --- |
-| Up, Down | Select an option |
-| Enter | Answers with it. With text in the composer, answers with the text. `2` stands for the second option |
+| Up, Down | Select an option, or the row for your own words |
+| Enter | Answers with it, or with what you typed. `2` stands for the second option |
 | Space | Checks an option, where several can be chosen |
-| Left | Goes back to the question before |
+| Left | Goes back to the question before, and to the answer you gave |
 | Esc | Closes the question. The model is told, and goes on |
 | Click | Answers with that option, or checks it |
+
+With something typed, Space and the arrows edit it.
 
 A model can ask up to four questions in one call, and they come one after the other. Text you add to checked options goes along with them. Commands such as `/steer` still work, and Alt+Enter queues a message as before.
 
 For its first 400 ms a question ignores Enter, which may have been meant for something else. To stop the turn, press Esc twice, or Ctrl+C. With `mote.vim` in Insert mode, the first Esc goes to Normal mode as usual. While an [agent's conversation](../subagents/README.md#open-an-agent) is on screen, the question waits out of sight.
 
 The tool exists only where there is a terminal. Without one, and in the agents of `mote.subagents`, the model asks in its reply instead.
-
-With [`mote.widgets`](../widgets/README.md), put `"mote.ask"` last in `order`, so the question is right above the composer. Otherwise its place is the one it has in your `init.lua`.
 
 If you hide the view, you cannot answer, and only stopping the turn ends the question.
 
@@ -61,6 +63,11 @@ These are the defaults. Give only what you want to change.
         mark = "? ",
         marker = "▸ ",
         margin = nil,           -- blank columns, as in mote.widgets
+        frame = {               -- false: none
+            top = "", bottom = "",      -- repeated from side to side; "" is a blank row, false none
+            background = "message.userBackground",
+        },
+        cursor = "▏",
         indent = "  ",          -- before an option
         numbers = true,
         preview = {             -- false: none
@@ -72,7 +79,7 @@ These are the defaults. Give only what you want to change.
         separator = " · ",
         words = {
             progress = "%d of %d", select = "↑/↓ select", check = "space check", answer = "enter answer",
-            own = "or type", open = "type your answer", back = "← back", skip = "esc skip",
+            own = "Type your own answer", open = "Type your answer", back = "← back", skip = "esc skip",
             waiting = "waiting for you",    -- in the row of mote.activity
             more = "%d more rows", no_preview = "no preview",
         },
@@ -80,7 +87,8 @@ These are the defaults. Give only what you want to change.
         tokens = {
             mark = "accent", question = "text.primary", answered = "text.muted", marker = "accent",
             selected = "accent", option = "text.primary", description = "text.muted", hint = "text.muted",
-            preview = "text.secondary", border = "text.muted",
+            preview = "text.secondary", border = "text.muted", frame = "composer.border",
+            text = "text.primary", placeholder = "composer.placeholder",
         },
         render = nil,           -- function(shown, ctx, default) draws it yourself
     },

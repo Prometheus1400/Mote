@@ -367,6 +367,7 @@ return function(mote, opts)
             marker = "❯ ",
             tokens = { selected = "text.primary", title = "text.primary" },
         }, ask = { widget = {
+            frame = { top = "─", bottom = "─", background = false },
             preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
             words = { waiting = "Waiting for you" }, tokens = { mark = "text.primary" },
             mark = "⏺ ", marker = "❯ ", icons = { checked = "☒", unchecked = "☐" },

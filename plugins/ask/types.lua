@@ -30,7 +30,7 @@
 ---@field question MoteAskQuestion
 ---@field index integer
 ---@field count integer
----@field cursor integer the option that `answer` takes
+---@field cursor integer the option that `answer` takes, or one more than there are for the user's own words
 ---@field checked string[] labels
 
 ---@class MoteAskKeys false binds none
@@ -46,7 +46,7 @@
 ---@field select? string
 ---@field check? string
 ---@field answer? string
----@field own? string
+---@field own? string in the row for the user's own words
 ---@field open? string instead of it, for a question without options
 ---@field back? string
 ---@field skip? string
@@ -59,7 +59,14 @@
 ---@field max_rows? integer
 ---@field border? string[] top left, line, top right, side, bottom left, bottom right
 
+---@class MoteAskFrame
+---@field top? string|false repeated over the row above the question; "" is a blank row
+---@field bottom? string|false
+---@field background? MoteSemanticToken|false
+
 ---@class MoteAskWidget
+---@field frame? MoteAskFrame|false what sets it apart, from side to side
+---@field cursor? string in the row for the user's own words
 ---@field preview? MoteAskPreview|false `false` shows none
 ---@field mark? string before the question
 ---@field marker? string before the option under the cursor
@@ -70,8 +77,8 @@
 ---@field separator? string
 ---@field words? MoteAskWords
 ---@field hint? boolean the row that names the keys
----@field tokens? table<"mark"|"question"|"answered"|"marker"|"selected"|"option"|"description"|"hint"|"preview"|"border", MoteSemanticToken>
----@field render? fun(shown: MoteAskShown, ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself
+---@field tokens? table<"mark"|"question"|"answered"|"marker"|"selected"|"option"|"description"|"hint"|"preview"|"border"|"frame"|"text"|"placeholder", MoteSemanticToken>
+---@field render? fun(shown: MoteAskShown, ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself; `default.input` is the row for the user's own words
 
 ---@class MoteAskPluginOptions
 ---@field about? string what the model reads about when and how to ask

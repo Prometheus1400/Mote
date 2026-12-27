@@ -1,5 +1,5 @@
--- mote.ask: questions the model asks while it works. They show above the
--- composer, which keeps the keys, so that what you type is an answer too. See
+-- mote.ask: questions the model asks while it works. A question takes the place
+-- of the composer, and the last row is for an answer in your own words. See
 -- README.md for the options and types.lua for the types.
 
 local VIEW = "ask"
@@ -20,19 +20,22 @@ local DEFAULTS = {
 		marker = "▸ ",
 		indent = "  ",
 		numbers = true,
+		frame = { top = "", bottom = "", background = "message.userBackground" },
+		cursor = "▏",
 		preview = { beside = 90, max_rows = 12, border = { "╭", "─", "╮", "│", "╰", "╯" } },
 		icons = { answered = "✓", checked = "◉", unchecked = "○" },
 		separator = " · ",
 		words = {
 			progress = "%d of %d", select = "↑/↓ select", check = "space check", answer = "enter answer",
-			own = "or type", open = "type your answer", back = "← back", skip = "esc skip",
+			own = "Type your own answer", open = "Type your answer", back = "← back", skip = "esc skip",
 			waiting = "waiting for you", more = "%d more rows", no_preview = "no preview",
 		},
 		hint = true,
 		tokens = {
 			mark = "accent", question = "text.primary", answered = "text.muted",
 			marker = "accent", selected = "accent", option = "text.primary", description = "text.muted", hint = "text.muted",
-			preview = "text.secondary", border = "text.muted",
+			preview = "text.secondary", border = "text.muted", frame = "composer.border",
+			text = "text.primary", placeholder = "composer.placeholder",
 		},
 		render = nil,
 	},
@@ -218,7 +221,8 @@ return {
 
 		local function refresh() mote.ui.request_refresh(VIEW) end
 
-		-- Show question `index`, with the answer it had before.
+		-- Show question `index`, with the answer it had before. Returns what goes
+		-- into the row for the user's own words.
 		local function look_at(index)
 			local before = open.answers[index]
 			open.index, open.cursor, open.checked = index, 1, {}
@@ -231,6 +235,7 @@ return {
 				end
 			end
 			refresh()
+			return { draft = before and before.text or "" }
 		end
 
 		-- Ask, and wait for the answers. Calls take turns.
@@ -261,12 +266,13 @@ return {
 				end
 			end
 			open.result:resolve({ skipped = skipped, answers = answers })
+			return { draft = "" }
 		end
 
 		local function answer(chosen, text)
 			open.answers[open.index] = { chosen = chosen, text = text }
 			if open.index == #open.questions then return finish(false) end
-			look_at(open.index + 1)
+			return look_at(open.index + 1)
 		end
 
 		local function labels(numbers)
@@ -317,7 +323,7 @@ return {
 		end)
 
 		-- ---------------------------------------------------------------
-		-- The question above the composer
+		-- The question in place of the composer
 		-- ---------------------------------------------------------------
 
 		-- The options now: a look can offer some, and the user's win.
@@ -334,13 +340,18 @@ return {
 			return with_defaults(out, type(given) == "table" and given.widget or nil)
 		end
 
-		local function draw(ctx)
+		local function draw(ctx, look)
 			-- The question is of the open session, and not of one on screen instead.
 			if not open or ctx.shown then return nil end
-			local look, question = style(), open.questions[open.index]
+			local question = open.questions[open.index]
 			local tokens, words, icons = look.tokens, look.words, look.icons
 			local width_of = mote.ui.display_width
 			local lines, room = {}, ctx.width
+			-- The row after the options is for the user's own words. It has the
+			-- cursor as soon as there are some.
+			local own = #question.options + 1
+			local typing = (ctx.data or {}).draft_empty == false
+			local cursor = typing and own or open.cursor
 			local function add(spans, option)
 				local line = { spans = mote.ui.truncate_spans(spans, room, true) }
 				if option then line.key, line.action = tostring(option), "pick" end
@@ -367,7 +378,7 @@ return {
 			add_text(asked, { { text = look.mark, token = tokens.mark } }, (" "):rep(width_of(look.mark)), tokens.question, nil, true)
 
 			local function start_of(number, option)
-				local chosen = number == open.cursor
+				local chosen = number == cursor
 				local token = chosen and tokens.selected or tokens.option
 				local spans = {
 					{ text = look.indent },
@@ -378,6 +389,23 @@ return {
 				end
 				if look.numbers then spans[#spans + 1] = { text = number .. " ", token = tokens.description } end
 				return spans, { text = option.label, token = token }
+			end
+			-- Mote draws the text itself, after what every option starts with. The
+			-- cursor and the blank after it are as wide as a number.
+			local input
+			local function add_input()
+				local prompt = look.indent .. (cursor == own and look.marker or (" "):rep(width_of(look.marker)))
+				if question.multiple then prompt = prompt .. (typing and icons.checked or icons.unchecked) .. " " end
+				input = {
+					after = #lines,
+					prompt = prompt:gsub(" $", ""),
+					placeholder = own > 1 and words.own or words.open,
+					cursor = cursor == own and look.cursor or " ",
+					tokens = {
+						prompt = cursor == own and tokens.marker or tokens.option,
+						cursor = tokens.marker, text = tokens.text, placeholder = tokens.placeholder,
+					},
+				}
 			end
 			-- Descriptions go beside the labels if all of them fit there.
 			local column, longest, needed = 0, 0, 0
@@ -405,6 +433,7 @@ return {
 			end
 			boxed = tallest > 0
 			tallest = math.min(tallest, boxed and look.preview.max_rows or 0)
+			open.preview_rows = tallest
 			for number = 1, boxed and #question.options or 0 do
 				local rows = previews[number]
 				local note = not rows and words.no_preview or #rows > tallest and words.more:format(#rows - tallest + 1) or ""
@@ -468,7 +497,9 @@ return {
 					for _, span in ipairs(row) do line.spans[#line.spans + 1] = span end
 					lines[at] = line
 				end
-			elseif boxed then
+			end
+			add_input()
+			if boxed and not split then
 				local inset = { text = look.indent }
 				for _, row in ipairs(box(ctx.width - width_of(look.indent))) do add({ inset, table.unpack(row) }) end
 			end
@@ -476,13 +507,12 @@ return {
 			if look.hint then
 				local parts = {}
 				if #open.questions > 1 then parts[1] = words.progress:format(open.index, #open.questions) end
-				if #question.options > 0 then
+				if own > 1 and not typing then
 					parts[#parts + 1] = words.select
 					if question.multiple then parts[#parts + 1] = words.check end
-					parts[#parts + 1] = words.answer
 				end
-				parts[#parts + 1] = #question.options > 0 and words.own or words.open
-				if open.index > 1 then parts[#parts + 1] = words.back end
+				parts[#parts + 1] = words.answer
+				if open.index > 1 and not typing then parts[#parts + 1] = words.back end
 				parts[#parts + 1] = words.skip
 				-- Rows end between two keys.
 				local row = look.indent
@@ -496,25 +526,63 @@ return {
 				end
 				add({ { text = row, token = tokens.hint } })
 			end
-			local out = { lines = lines }
+			local out = { lines = lines, input = input }
 			if look.render then
 				out = look.render({
 					question = question, index = open.index, count = #open.questions,
-					cursor = open.cursor, checked = labels(open.checked),
+					cursor = cursor, checked = labels(open.checked),
 				}, ctx, out)
 			end
 			return out
 		end
-		mote.register_view({ id = VIEW, area = "above-composer", render = function(ctx)
-			return in_margin(mote, style().margin, ctx, draw)
+
+		-- The margin, and the frame around it from side to side.
+		local function framed(ctx, look)
+			local out = in_margin(mote, look.margin, ctx, function(inner) return draw(inner, look) end)
+			if type(out) ~= "table" or not out.lines then return out end
+			local frame, lines = look.frame or {}, {}
+			local function edge(glyph)
+				if not glyph then return end
+				lines[#lines + 1] = { text = glyph:rep(ctx.width), token = look.tokens.frame }
+			end
+			edge(frame.top)
+			local above = #lines
+			table.move(out.lines, 1, #out.lines, #lines + 1, lines)
+			edge(frame.bottom)
+			if frame.background then
+				for index, line in ipairs(lines) do
+					if type(line) == "string" then line = { text = line } end
+					line.background = line.background or frame.background
+					lines[index] = line
+				end
+			end
+			out.lines = lines
+			if out.input then
+				local left, right = margins(mote, look.margin)
+				out.input = with_defaults({ padding = { left = left, right = right }, background = frame.background or nil }, out.input)
+				out.input.after = out.input.after + above
+			end
+			return out
+		end
+		mote.register_view({ id = VIEW, area = "composer", render = function(ctx)
+			local look = style()
+			local out = framed(ctx, look)
+			-- In a low terminal the preview makes room for the options.
+			local excess = out and out.lines and ctx.height > 0 and #out.lines - ctx.height or 0
+			if excess > 0 and look.preview and look.preview.max_rows > 0 then
+				local rows = math.min(look.preview.max_rows, open.preview_rows or 0) - excess
+				look = with_defaults(look, { preview = { max_rows = math.max(rows, 0) } })
+				out = framed(ctx, look)
+			end
+			return out
 		end })
 
 		-- ---------------------------------------------------------------
 		-- Keys
 		-- ---------------------------------------------------------------
 
-		-- The composer keeps the keys, so these count only while the question is
-		-- on screen, and most of them only while nothing is typed.
+		-- The keys are still those of the composer, so these count only while the
+		-- question is on screen, and most of them only while nothing is typed.
 		local function bind(name, key, run, ...)
 			if not key then return end
 			mote.register_action(name, function(ctx)
@@ -523,8 +591,8 @@ return {
 		end
 		local function step(by)
 			return function()
-				local count = #open.questions[open.index].options
-				if count > 0 then open.cursor = (open.cursor - 1 + by) % count + 1 end
+				local count = #open.questions[open.index].options + 1
+				open.cursor = (open.cursor - 1 + by) % count + 1
 				refresh()
 			end
 		end
@@ -537,17 +605,19 @@ return {
 		bind("up", opts.keys.up, step(-1), "draft_empty")
 		bind("down", opts.keys.down, step(1), "draft_empty")
 		bind("check", opts.keys.check, function()
-			if open.questions[open.index].multiple then return check(open.cursor) end
+			local question = open.questions[open.index]
+			if question.multiple and question.options[open.cursor] then return check(open.cursor) end
 			return { draft = " " }
 		end, "draft_empty")
 		bind("back", opts.keys.back, function()
-			if open.index > 1 then look_at(open.index - 1) end
+			if open.index > 1 then return look_at(open.index - 1) end
 		end, "draft_empty")
 		bind("answer", opts.keys.answer, function()
 			-- The question may have come just as the user pressed Enter.
-			if not open.ready or #open.questions[open.index].options == 0 then return end
+			if not open.ready then return end
 			local chosen = labels(open.checked)
-			answer(#chosen > 0 and chosen or labels({ [open.cursor] = true }))
+			if #chosen == 0 then chosen = labels({ [open.cursor] = true }) end
+			if #chosen > 0 then return answer(chosen) end
 		end, "draft_empty")
 		bind("write", opts.keys.answer, function(ctx)
 			if not open.ready then return end
@@ -556,16 +626,15 @@ return {
 			if text:find("^/[%w-]+$") or text:find("^/[%w-]+%s") then return { submit = "send" } end
 			if text == "" then return { draft = "" } end
 			local numbers = numbers_in(text)
-			answer(labels(numbers or open.checked), not numbers and text or nil)
-			return { draft = "" }
+			return answer(labels(numbers or open.checked), not numbers and text or nil)
 		end, "draft_present")
-		bind("skip", opts.keys.skip, function() finish(true) end)
+		bind("skip", opts.keys.skip, function() return finish(true) end)
 		-- A click.
 		mote.register_action("pick", function(ctx)
 			local number = open and math.tointeger(tonumber(ctx.target_id))
 			if not number then return end
 			if open.questions[open.index].multiple then return check(number) end
-			answer(labels({ [number] = true }))
+			return answer(labels({ [number] = true }))
 		end, { view = VIEW })
 
 		mote.register_export("ask", ask)

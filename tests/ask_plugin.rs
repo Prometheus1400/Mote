@@ -95,6 +95,7 @@ async fn an_option_is_chosen_with_the_arrows_or_by_its_number() {
                     "? Where should it keep the cache?",
                     "  ▸ 1 In memory  Fast",
                     "    2 On disk    Survives a restart",
+                    "      Type your own answer",
                     "enter answer",
                 ],
                 &["space check", "1 of"],
@@ -133,7 +134,10 @@ async fn what_the_user_types_is_an_answer_and_a_command_is_not() {
     let free = json!({ "question": "What is it called?", "name": "Name" });
     let text = answered(&session, &terminal, &[free], async {
         terminal
-            .shows(&["  type your answer · esc skip"], &["select", "or type"])
+            .shows(
+                &["▸ ▏ Type your answer", "  enter answer · esc skip"],
+                &["select", "own"],
+            )
             .await;
         terminal.press(&["enter"]);
         terminal.send("Mote");
@@ -156,6 +160,11 @@ async fn several_questions_come_in_order_with_a_way_back() {
             .await;
         terminal.press(&["left"]);
         terminal.shows(&["▸ 1 In memory"], &["✓ Cache"]).await;
+        terminal.send("on tape");
+        terminal.shows(&["✓ Cache · on tape"], &[]).await;
+        terminal.press(&["left"]);
+        terminal.shows(&["▸ on tape"], &["✓ Cache"]).await;
+        terminal.press(&["ctrl+u"]);
         terminal.press(&["down", "enter"]);
         terminal
             .shows(&["✓ Cache · On disk", "space check"], &[])
@@ -246,7 +255,7 @@ async fn it_works_with_the_queue_the_history_and_vim() {
     let others = "'mote.queue', 'mote.history', 'mote.vim', 'mote.widgets', 'mote.activity'";
     let (session, terminal) = open(&format!("{QUICK}, {others}")).await;
     let text = answered(&session, &terminal, &[cache()], async {
-        terminal.press(&["up"]);
+        terminal.press(&["up", "up"]);
         terminal
             .shows(&["waiting for you", "▸ 2 On disk"], &["Prompt history"])
             .await;
@@ -376,4 +385,35 @@ async fn an_option_can_have_a_preview() {
         terminal.press(&["enter"]);
     })
     .await;
+}
+
+#[tokio::test]
+async fn it_takes_the_place_of_the_composer_and_gives_it_back() {
+    let (session, terminal) = open(QUICK).await;
+    terminal
+        .input
+        .push(InputEvent::Paste("half a message".into()));
+    terminal.press(&["left", "left"]);
+    terminal.shows(&["half a messa▏ge"], &[]).await;
+    let text = answered(&session, &terminal, &[cache()], async {
+        terminal
+            .shows(&["▸ 1 In memory", "Type your own answer"], &["half a"])
+            .await;
+        // Up from the first option is the row for the user's own words.
+        terminal.press(&["up", "enter"]);
+        terminal
+            .shows(&["▸ ▏ Type your own answer", "  1 In memory"], &[])
+            .await;
+        terminal.press(&["down"]);
+        terminal.input.push(InputEvent::Paste("on tape".into()));
+        terminal
+            .shows(&["▸ on tape▏", "    1 In memory"], &["select", "▸ 1"])
+            .await;
+        terminal.press(&["escape"]);
+    })
+    .await;
+    assert!(text.starts_with("The user closed"), "{text}");
+    terminal
+        .shows(&["half a messa▏ge"], &["on tape", "own answer"])
+        .await;
 }
