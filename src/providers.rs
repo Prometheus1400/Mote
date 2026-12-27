@@ -24,6 +24,7 @@ pub mod auth;
 pub mod catalog;
 pub mod chat_completions;
 pub mod endpoints;
+pub mod model_sizes;
 pub mod openai;
 pub mod opencode_go;
 pub mod shared_crate;

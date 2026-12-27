@@ -370,6 +370,71 @@ async fn attempt_ok(
         .await
 }
 
+/// Each route is budgeted by its own model, and `connections.json` can change
+/// one model on a built-in connection.
+#[tokio::test]
+async fn routes_take_the_size_of_their_model_and_the_users_override() {
+    use mote::context_usage::WindowSource::{Budget, Stated};
+    for headless in [false, true] {
+        let auth = FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]);
+        auth.set_discovery(
+            "acct-1",
+            Ok(vec!["gpt-6.2-sol".to_string(), "gpt-new".to_string()]),
+        );
+        let root = TempDir::new().unwrap();
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let endpoints = Endpoints::parse(
+            r#"{
+                "anthropic": {"models": [{"id": "claude-opus-5-6", "context_window": 1000000}]},
+                "chatgpt": {"models": [{"id": "gpt-new", "context_window": 400000}]}
+            }"#,
+        )
+        .unwrap();
+        let transport = TestTransport::new();
+        let runtime = Runtime::open(
+            root.path().join("store"),
+            sessions,
+            "sizes".to_string(),
+            headless,
+            RuntimeDeps {
+                accounts: auth.clone(),
+                discovery: auth.clone(),
+                sign_out: auth.clone(),
+                refresher: auth.clone(),
+                env: Arc::new(|name| name.ends_with("_API_KEY").then(|| "sk-test".to_string())),
+                client: launcher::ClientDeps {
+                    transport: transport.clone(),
+                    decoder: Arc::new(OpenAiDecoder::new()),
+                },
+                endpoints: Arc::new(endpoints),
+                anthropic_http: Arc::new(|_| Ok(reqwest::Client::new())),
+                browser: auth.clone(),
+            },
+        )
+        .unwrap();
+        for (connection, model, window, source) in [
+            ("anthropic", "claude-opus-5-6", 1_000_000, Stated),
+            ("anthropic", "claude-sonnet-5-6", 272_000, Budget),
+            ("anthropic", "claude-haiku-5-5", 100_000, Budget),
+            (API_KEY, "gpt-4o", 128_000, Stated),
+            (API_KEY, "gpt-unlisted", 100_000, Budget),
+            (CHATGPT, "gpt-6.2-sol", 272_000, Budget),
+            (CHATGPT, "gpt-new", 400_000, Stated),
+        ] {
+            let key = ModelKey::new(connection, None, model);
+            let route = within(runtime.prepare_route(&key)).await.unwrap().unwrap();
+            assert_eq!(
+                (route.limits.window, runtime.window_source(&key)),
+                (window, source),
+                "{model}, headless {headless}"
+            );
+        }
+        assert!(transport.captures().is_empty(), "sizes are never fetched");
+        runtime.close().await;
+    }
+}
+
 #[test]
 fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
     block_on(async {
@@ -1360,7 +1425,7 @@ mod terminal_management {
             route: Some(PreparedRoute {
                 model: Arc::new(UnusedModel),
                 resolver: Arc::new(InitialResolver),
-                limits: launcher::PRODUCTION_LIMITS,
+                limits: mote::providers::model_sizes::UNLISTED_LIMITS,
             }),
             model_alias: None,
             observe: Arc::new(|_, _| {}),

@@ -27,10 +27,10 @@ A **connection** is an account or key for one provider. A **route** is a connect
 
 [`endpoints.rs`](../../src/providers/endpoints.rs) reads `connections.json` once at startup. The [README](../../README.md#your-own-endpoint) lists its fields. The user [owns the file](../decisions/0099-configured-endpoints.md) and Mote never writes it. An invalid file stops the launch with the connection's name and the problem.
 
-- **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. Built-in names are reserved.
+- **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. An entry with a built-in name can only [set model sizes](#context-windows).
 - **Destination.** The transport sends a connection's requests only to its own URL, and follows no redirect. Plain `http` is allowed, because local servers use it.
 - **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent.
-- **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [built-in defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
+- **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Mote does not know what these models support, so only the provider's default is available.
 
@@ -38,7 +38,15 @@ Compatible servers differ from the documented format. [`chat_completions.rs`](..
 
 ## Context windows
 
-Mote does not ask providers how large a model's context is. Every built-in model is budgeted at 100,000 tokens with 1,000 kept for the reply, whatever it can hold. A configured endpoint's model uses its `context_window`. Without one it is budgeted the same way, but the server may hold far less, so Mote [shows no percentage](frontend.md#context-use) for it.
+Each model has its own [request budget](session-runtime-and-agent-loop.md#a-step). Mote takes the first of these that is known:
+
+1. The `context_window` in `connections.json`. For a built-in connection an entry can hold only this: `{"anthropic": {"models": [{"id": "claude-opus-5-6", "context_window": 1000000}]}}`.
+2. For a built-in connection, the size in Mote's own list, up to 272,000 tokens and never past the point where the provider starts to charge more for the whole request. OpenAI does that above 272,000 tokens and Claude Haiku 5.5 above 100,000. An entry in `connections.json` goes past both.
+3. 100,000 tokens.
+
+A model with a known size keeps 8,000 tokens free for the reply, or a quarter of a small window. Others keep 1,000. When a configured endpoint gives no size, the server may hold far less than 100,000, so Mote [shows no percentage](frontend.md#context-use).
+
+The [list](../../src/providers/model_sizes.json) ships with Mote, which never fetches one while it runs. It comes from [models.dev](../../third_party/models.dev/README.md), and a script there refreshes it. models.dev does not cover ChatGPT accounts, so [`model_sizes.rs`](../../src/providers/model_sizes.rs) holds the sizes Pi lists for them. A model released after the last refresh gets 100,000 until it is added or set by hand. No size has been checked against a live service.
 
 ## Choosing a model
 

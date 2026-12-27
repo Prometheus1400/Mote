@@ -376,7 +376,7 @@ impl ConfiguredCatalog {
         connection_id: impl Into<String>,
         kind: ConnectionKind,
         model_ids: &[String],
-        limits: Limits,
+        limits: impl Fn(&str) -> Limits,
         default_model: Option<&str>,
     ) -> Result<ConfiguredCatalog, CatalogError> {
         let connection_id = connection_id.into();
@@ -390,7 +390,7 @@ impl ConfiguredCatalog {
                 &connection_id,
                 model_id.clone(),
                 model_id.clone(),
-                limits.clone(),
+                limits(model_id),
             )?;
         }
         let default = default_model.unwrap_or(&model_ids[0]);
@@ -649,7 +649,7 @@ mod tests {
             CHATGPT_CONNECTION_ID,
             ConnectionKind::ChatGptSubscription,
             &ids,
-            limits(),
+            |_| limits(),
             Some("gpt-b"),
         )
         .unwrap();
@@ -660,7 +660,7 @@ mod tests {
                 CHATGPT_CONNECTION_ID,
                 ConnectionKind::ChatGptSubscription,
                 &[],
-                limits(),
+                |_| limits(),
                 None,
             )
             .unwrap_err(),

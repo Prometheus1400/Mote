@@ -23,13 +23,7 @@
 
 ## Gaps
 
-- **Use each model's real context size.** Models on the four known connections (ChatGPT, OpenAI API key, Anthropic API key and OpenCode Go) are all budgeted at 100,000 tokens (`PRODUCTION_LIMITS` in `src/launcher.rs`). Mote therefore compacts near 85,000 even when a model holds far more, and the [context percentage](design/providers.md#context-windows) is of that budget. Agreed with Kaleb on 2026-12-27, to start once the finished UX branches are merged:
-  1. Ship a list of real sizes for those connections, taken from [models.dev](https://models.dev) and corrected by hand where needed.
-  2. Let a user override the size of one model, as `context_window` does for a configured endpoint.
-  3. Cap the default at 272,000 tokens, which an override can raise. Larger requests cost more, and OpenAI charges a higher rate above that size.
-  4. Keep 100,000 for a model that is not listed.
-
-  [Pi](https://github.com/earendil-works/pi) works this way (1.10.0, and source at `295ba95`), but caps only some OpenAI models. It lists ChatGPT sizes by hand, because models.dev does not have them. Still to settle: where the override is written, and how the list is kept up to date.
+- [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.
 - Plugins are not told when the effort level changes.
 - ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
 - API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
