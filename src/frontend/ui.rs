@@ -2024,8 +2024,8 @@ mod tests {
         let item = StatusItem::new(StatusField::Context);
         for (used, text, token) in [
             (0, "0% context", "text.muted"),
-            (69_999, "69% context", "text.muted"),
-            (70_000, "70% context", "warning"),
+            (79_999, "79% context", "text.muted"),
+            (80_000, "80% context", "warning"),
             (89_999, "89% context", "warning"),
             (90_000, "90% context · /compact", "error"),
             (130_000, "130% context · /compact", "error"),

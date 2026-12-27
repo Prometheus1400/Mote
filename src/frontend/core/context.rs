@@ -87,20 +87,20 @@ mod tests {
         // Nothing before the session is attached.
         assert!(!says(&mut core, Some(80_000), 100_000));
         core.on_attached(snapshot("a"));
-        assert!(!says(&mut core, Some(69_999), 100_000));
-        assert!(says(&mut core, Some(70_000), 100_000));
+        assert!(!says(&mut core, Some(79_999), 100_000));
+        assert!(says(&mut core, Some(80_000), 100_000));
         assert!(!says(&mut core, Some(95_000), 100_000));
         // Unknown, as after a compaction, is not a drop.
         assert!(!says(&mut core, None, 100_000));
-        assert!(!says(&mut core, Some(75_000), 100_000));
+        assert!(!says(&mut core, Some(85_000), 100_000));
         assert!(!says(&mut core, Some(20_000), 100_000));
-        assert!(says(&mut core, Some(75_000), 100_000));
+        assert!(says(&mut core, Some(85_000), 100_000));
         // A larger window brings it under the mark, a smaller one back over.
-        assert!(!says(&mut core, Some(75_000), 200_000));
-        assert!(says(&mut core, Some(75_000), 100_000));
+        assert!(!says(&mut core, Some(85_000), 200_000));
+        assert!(says(&mut core, Some(85_000), 100_000));
         // Another session is told for itself.
         core.on_attached(snapshot("b"));
-        assert!(says(&mut core, Some(75_000), 100_000));
+        assert!(says(&mut core, Some(85_000), 100_000));
     }
 
     #[test]

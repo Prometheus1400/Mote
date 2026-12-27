@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::contracts::{Entry, HistoryView, Pos, Reply, ResultOf, SUMMARY_KIND};
 
 /// Share of the window from which Mote says that the context is filling up.
-pub const FILLING_PERCENT: u64 = 70;
+pub const FILLING_PERCENT: u64 = 80;
 /// Share of the window from which the footer suggests `/compact`.
 pub const NEARLY_FULL_PERCENT: u64 = 90;
 

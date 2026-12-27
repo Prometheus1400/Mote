@@ -12,19 +12,20 @@ Providers report token counts with every reply, but nothing showed them. The nat
 
 This adds one notice to 0089's native look; the rest of that record stands.
 
-When the context passes 70% of the window and the look has no footer, Mote posts one notice after the turn ends:
+When the context passes 80% of the window and the look has no footer, Mote posts one notice after the turn ends:
 
 ```text
-context 72% full (72k of 100k) · /compact shortens it, /new starts fresh
+context 82% full (82k of 100k) · /compact shortens it, /new starts fresh
 ```
 
-It is not repeated until the number has been under 70% again, after a compaction or a model switch. Resuming a session that is past 70% posts it once. Nothing is posted when the count or the window is unknown. `/session` shows the number at any time.
+It is not repeated until the number has been under 80% again, after a compaction or a model switch. Resuming a session that is past 80% posts it once. Nothing is posted when the count or the window is unknown. `/session` shows the number at any time.
 
 Alternatives:
 
 - **A footer in the native look.** Always visible, but it undoes 0089.
 - **Only `/session`.** No change to 0089, but a user has to know to ask.
 - **A notice for every look.** Simpler, but a footer already shows the number.
+- **70%.** The first version. Kaleb found it too early. 80% still leaves time to act before the default manager compacts, near 85%.
 - **Turn it off only for footers that draw the `context` field.** Mote cannot tell what a footer made of plain lines draws.
 
 ## Consequences

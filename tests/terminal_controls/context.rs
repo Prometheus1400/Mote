@@ -30,8 +30,8 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.reply_using("first answer", 40_000);
-    model.reply_using("second answer", 72_000);
-    model.reply_using("third answer", 80_000);
+    model.reply_using("second answer", 82_000);
+    model.reply_using("third answer", 84_000);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
@@ -52,7 +52,7 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
         said[0]
-            .contains("context 72% full (72.1k of 100k) · /compact shortens it, /new starts fresh"),
+            .contains("context 82% full (82.1k of 100k) · /compact shortens it, /new starts fresh"),
         "{said:?}"
     );
     finish_terminal(input, handle).await.unwrap();
@@ -62,7 +62,7 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     let resumed = fx.headless(model.clone(), None);
     within(resumed.resume("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&resumed);
-    wait_for(|| trace_contains(&trace, "context 80% full (80.1k of 100k)")).await;
+    wait_for(|| trace_contains(&trace, "context 84% full (84.1k of 100k)")).await;
     finish_terminal(input, handle).await.unwrap();
     within(resumed.shutdown()).await;
     model.check_exhausted();

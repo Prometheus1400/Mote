@@ -56,8 +56,8 @@ The window is the one the [request budget](session-runtime-and-agent-loop.md#a-s
 It appears in three places:
 
 - `/session`, with the totals of the replies in the session: input, how much of it was cached, and output. A fork counts from the fork. Summaries, failed attempts and requests that plugins make are not in history, so not in the totals.
-- The `context` status field of a footer: `42% context`, in the warning color from 70%, and with `· /compact` in the error color from 90%. A color the look chose for the field stays. Hooks get `context_used`, `context_window` and `context_unknown`.
-- Without a footer, [one notice](../decisions/0107-context-notice.md) when the context passes 70%, after the turn ends. It is not repeated until the number has been under 70% again. Resuming a session that is past it says it once.
+- The `context` status field of a footer: `42% context`, in the warning color from 80%, and with `· /compact` in the error color from 90%. A color the look chose for the field stays. Hooks get `context_used`, `context_window` and `context_unknown`.
+- Without a footer, [one notice](../decisions/0107-context-notice.md) when the context passes 80%, after the turn ends. It is not repeated until the number has been under 80% again. Resuming a session that is past it says it once.
 
 Mote shows no prices.
 
