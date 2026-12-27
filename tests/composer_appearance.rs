@@ -578,6 +578,7 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
         model: Some("gpt-5".to_string()),
         context_window: Some(200_000),
         context_used: Some(50_000),
+        context_unknown: None,
         active: true,
         phase: "running".to_string(),
         elapsed_millis: 62_300,
@@ -642,6 +643,7 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
         &presentation,
         &StatusDisplay {
             context_used: Some(12_500),
+            context_unknown: None,
             ..StatusDisplay::default()
         },
         80,
@@ -727,6 +729,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
         model: Some("gpt-5".to_string()),
         context_window: Some(200_000),
         context_used: Some(50_000),
+        context_unknown: None,
         effort: Default::default(),
     });
     bridge.sync_host(Some(loaded.clone()), &mut core);
@@ -772,6 +775,7 @@ async fn ui_bridge_places_default_footer_below_composer_and_tracks_safe_appearan
         model: Some("gpt-5".to_string()),
         context_window: Some(128_000),
         context_used: None,
+        context_unknown: None,
         effort: Default::default(),
     });
     assert!(bridge.refresh(&mut core).await);
@@ -811,6 +815,7 @@ async fn native_look_draws_no_footer_without_a_ui_plugin() {
         model: Some("gpt-5".to_string()),
         context_window: Some(200_000),
         context_used: Some(50_000),
+        context_unknown: None,
         effort: Default::default(),
     });
     bridge.sync_host(Some(loaded), &mut core);

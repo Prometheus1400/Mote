@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
 
+use mote::context_usage::WindowSource;
 use mote::contracts::{
     CancelToken, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
     ResultOf, Stop,
@@ -1597,6 +1598,14 @@ impl ProviderActions for Runtime {
 
     fn selection_committed(&self, _session_id: &str, key: &ModelKey) {
         self.state.remember(key);
+    }
+
+    fn window_source(&self, key: &ModelKey) -> WindowSource {
+        match self.state.endpoints.get(&key.connection) {
+            Some(endpoint) if endpoint.context_window(&key.model).is_some() => WindowSource::Stated,
+            Some(_) => WindowSource::Unknown,
+            None => WindowSource::Budget,
+        }
     }
 
     fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {

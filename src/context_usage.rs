@@ -11,6 +11,20 @@ pub const FILLING_PERCENT: u64 = 70;
 /// Share of the window from which the footer suggests `/compact`.
 pub const NEARLY_FULL_PERCENT: u64 = 90;
 
+/// Where the window a route is budgeted against comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowSource {
+    /// Someone said how big this model's context is.
+    #[default]
+    Stated,
+    /// Mote's own budget, the same for every built-in model. Mote compacts
+    /// against it, so the share of it is real, but the model may hold more.
+    Budget,
+    /// A configured endpoint's model with no `context_window`. Its server may
+    /// hold far less than Mote budgets, so there is no share to show.
+    Unknown,
+}
+
 /// What is known about the size of the context.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ContextUse {
@@ -97,11 +111,16 @@ impl ContextUse {
 
     /// The `/session` line, for a model with a window of `window` tokens that
     /// is asked for as `model`.
-    pub fn describe(&self, window: Option<u64>, model: Option<&str>) -> String {
+    pub fn describe(
+        &self,
+        window: Option<u64>,
+        source: WindowSource,
+        model: Option<&str>,
+    ) -> String {
         let of_window = window
             .map(|window| format!(" · {} window", short_count(window)))
             .unwrap_or_default();
-        match self {
+        let mut text = match self {
             ContextUse::Empty => format!("no reply yet{of_window}"),
             ContextUse::Uncounted => {
                 format!("unknown · the provider sent no token count with the last reply{of_window}")
@@ -130,7 +149,11 @@ impl ContextUse {
                 }
                 text
             }
+        };
+        if source == WindowSource::Budget && window.is_some() {
+            text.push_str(" · Mote's budget, not the model's own window");
         }
+        text
     }
 }
 
@@ -283,8 +306,7 @@ mod tests {
 
     #[test]
     fn session_line_says_what_is_not_known() {
-        let window = Some(200_000);
-        let line = |used: ContextUse| used.describe(window, Some("m"));
+        let line = |used: ContextUse| used.describe(Some(200_000), WindowSource::Stated, Some("m"));
         assert_eq!(line(ContextUse::Empty), "no reply yet · 200k window");
         assert_eq!(line(counted(84_000)), "84k of 200k (42%)");
         assert_eq!(
@@ -296,10 +318,17 @@ mod tests {
             "unknown · the provider sent no token count with the last reply · 200k window"
         );
         assert_eq!(
-            counted(84_000).describe(Some(64_000), Some("small")),
+            counted(84_000).describe(Some(64_000), WindowSource::Stated, Some("small")),
             "84k of 64k (131%) · counted by m"
         );
-        assert_eq!(counted(84_000).describe(None, None), "84k · window unknown");
+        assert_eq!(
+            counted(84_000).describe(Some(100_000), WindowSource::Budget, Some("m")),
+            "84k of 100k (84%) · Mote's budget, not the model's own window"
+        );
+        assert_eq!(
+            counted(84_000).describe(None, WindowSource::Unknown, Some("m")),
+            "84k · window unknown"
+        );
     }
 
     #[test]

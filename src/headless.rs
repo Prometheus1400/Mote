@@ -37,6 +37,7 @@ use crate::commands::{
     LifecycleFn,
 };
 use crate::context::{fn_appender, turn_appender};
+use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler, ControlReply,
     DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest, InvokeOutcome, Limits,
@@ -206,6 +207,10 @@ pub trait ProviderActions: Send + Sync {
     fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
+    /// Where the window of `key`'s limits comes from, for what is shown.
+    fn window_source(&self, _key: &ModelKey) -> WindowSource {
+        WindowSource::Stated
+    }
     /// Choice persisted for a session, restored on resume. Default
     /// implementations keep in-process tests and unwired hosts working.
     fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
@@ -1408,9 +1413,11 @@ impl HeadlessCore {
         let id = self.session_id().unwrap_or_default();
         let session = self.open_session_arc()?;
         let appearance = self.session_appearance();
-        let context = session
-            .context_use()
-            .describe(appearance.context_window, appearance.model.as_deref());
+        let context = session.context_use().describe(
+            appearance.context_window,
+            self.window_source(),
+            appearance.model.as_deref(),
+        );
         let (totals, forked) = session.usage_totals().await?;
         let since = if forked { " · since the fork" } else { "" };
         Ok([
@@ -2966,11 +2973,26 @@ impl HeadlessCore {
         }
     }
 
+    fn window_source(&self) -> WindowSource {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|route| route.key.clone());
+        match (self.provider_actions(), key) {
+            (Some(actions), Some(key)) => actions.window_source(&key),
+            _ => WindowSource::Stated,
+        }
+    }
+
     /// Cached read-only appearance metadata for the live terminal footer:
     /// the current directory, git branch (cached per directory), route
     /// identity, configured context window and how much of it the last
     /// request used, as far as its provider said.
     pub fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
+        let window_source = self.window_source();
         let (directory, provider, model, context_window) = {
             let state = self.state.lock().unwrap();
             let directory = state.directory.clone();
@@ -2991,7 +3013,7 @@ impl HeadlessCore {
             });
             let context_window = route
                 .map(|route| route.limits.window as u64)
-                .filter(|window| *window > 0);
+                .filter(|window| *window > 0 && window_source != WindowSource::Unknown);
             (directory, provider, model, context_window)
         };
         let branch = {
