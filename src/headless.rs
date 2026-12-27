@@ -1144,6 +1144,11 @@ impl HeadlessCore {
             self.finish_retirement().await;
             return Err(fault);
         }
+        if read_history && let Err(fault) = session.restore_context_use().await {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
         // Install this generation's fresh registry on the new
         // session. The registry captures the headless only weakly,
         // so this edge cannot keep the session (or the headless)
@@ -1401,10 +1406,19 @@ impl HeadlessCore {
     pub async fn session_info(&self) -> ResultOf<String> {
         let title = self.session_title().await?;
         let id = self.session_id().unwrap_or_default();
+        let session = self.open_session_arc()?;
+        let appearance = self.session_appearance();
+        let context = session
+            .context_use()
+            .describe(appearance.context_window, appearance.model.as_deref());
+        let (totals, forked) = session.usage_totals().await?;
+        let since = if forked { " · since the fork" } else { "" };
         Ok([
             format!("name       {}", title.as_deref().unwrap_or("none")),
             format!("session    {id}"),
             format!("directory  {}", self.directory().display()),
+            format!("context    {context}"),
+            format!("tokens     {}{since}", totals.describe()),
             format!(
                 "store      {}",
                 std::path::absolute(&self.cfg.store_root)
@@ -2952,10 +2966,10 @@ impl HeadlessCore {
         }
     }
 
-    /// Cached read-only appearance metadata for the live terminal footer.
-    /// Only the current directory, git branch (cached per directory), route
-    /// identity and configured context window are known; token usage is not
-    /// tracked by this core and is reported as `None` rather than invented.
+    /// Cached read-only appearance metadata for the live terminal footer:
+    /// the current directory, git branch (cached per directory), route
+    /// identity, configured context window and how much of it the last
+    /// request used, as far as its provider said.
     pub fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
         let (directory, provider, model, context_window) = {
             let state = self.state.lock().unwrap();
@@ -2990,13 +3004,18 @@ impl HeadlessCore {
             }
             cache.as_ref().and_then(|(_, branch)| branch.clone())
         };
+        let context = self
+            .session()
+            .map(|session| session.context_use())
+            .unwrap_or_default();
         crate::terminal::frontend::session_port::SessionAppearance {
             cwd: Some(directory.to_string_lossy().into_owned()),
             branch,
             provider,
             model,
             context_window,
-            context_used: None,
+            context_used: context.tokens(),
+            context_unknown: context.unknown(),
             effort: Default::default(),
         }
     }

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod context;
 mod reflow;
 mod sessions;
 
@@ -609,6 +610,7 @@ pub struct TerminalCore {
     picker: Option<ModelPicker>,
     /// The `/resume` list; while open it owns keyboard input.
     session_picker: Option<sessions::SessionPicker>,
+    context_notice: context::ContextNotice,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -727,6 +729,7 @@ impl TerminalCore {
             picker: None,
             theme_picker: None,
             session_picker: None,
+            context_notice: Default::default(),
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,

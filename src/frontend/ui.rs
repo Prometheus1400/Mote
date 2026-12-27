@@ -55,6 +55,7 @@ use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
 };
+use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::{
     CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
 };
@@ -167,6 +168,7 @@ pub struct StatusDisplay {
     pub model: Option<String>,
     pub context_window: Option<u64>,
     pub context_used: Option<u64>,
+    pub context_unknown: Option<&'static str>,
     pub active: bool,
     pub phase: String,
     pub elapsed_millis: u64,
@@ -448,26 +450,6 @@ pub enum StatusStyle {
     Legacy(Vec<StyledLine>),
 }
 
-fn compact_count(value: u64) -> String {
-    if value >= 1_000_000 {
-        let tenths = value / 100_000;
-        if tenths % 10 == 0 {
-            format!("{}M", tenths / 10)
-        } else {
-            format!("{}.{}M", tenths / 10, tenths % 10)
-        }
-    } else if value >= 1_000 {
-        let tenths = value / 100;
-        if tenths % 10 == 0 {
-            format!("{}k", tenths / 10)
-        } else {
-            format!("{}.{}k", tenths / 10, tenths % 10)
-        }
-    } else {
-        value.to_string()
-    }
-}
-
 fn format_elapsed(elapsed_millis: u64) -> String {
     let millis = elapsed_millis.max(0);
     if millis < 60_000 {
@@ -478,21 +460,52 @@ fn format_elapsed(elapsed_millis: u64) -> String {
     }
 }
 
+fn context_percent(display: &StatusDisplay) -> Option<u64> {
+    percent(display.context_used?, display.context_window?)
+}
+
+fn context_text(display: &StatusDisplay) -> Option<String> {
+    if let Some(percent) = context_percent(display) {
+        // Colour alone would not say that it is nearly full.
+        let hint = if percent >= NEARLY_FULL_PERCENT {
+            " · /compact"
+        } else {
+            ""
+        };
+        return Some(format!("{percent}% context used{hint}"));
+    }
+    match display.context_unknown {
+        Some("compacted") => return Some("context compacted".to_string()),
+        Some(_) => return Some("context unknown".to_string()),
+        None => {}
+    }
+    match (display.context_window, display.context_used) {
+        (_, Some(used)) => Some(format!("{} used", short_count(used))),
+        (Some(window), None) if window > 0 => Some(format!("{} window", short_count(window))),
+        _ => None,
+    }
+}
+
+/// The token of one status item. The context field warns as it fills, unless
+/// the look chose its own colour for it.
+fn status_token<'a>(item: &'a StatusItem, display: &StatusDisplay) -> &'a str {
+    if item.field == StatusField::Context && item.token == item.field.default_token() {
+        match context_percent(display) {
+            Some(percent) if percent >= NEARLY_FULL_PERCENT => return "error",
+            Some(percent) if percent >= FILLING_PERCENT => return "warning",
+            _ => {}
+        }
+    }
+    &item.token
+}
+
 fn status_field_text(field: StatusField, display: &StatusDisplay) -> Option<String> {
     match field {
         StatusField::Cwd => display.cwd.clone().filter(|text| !text.is_empty()),
         StatusField::Branch => display.branch.clone().filter(|text| !text.is_empty()),
         StatusField::Provider => display.provider.clone().filter(|text| !text.is_empty()),
         StatusField::Model => display.model.clone().filter(|text| !text.is_empty()),
-        StatusField::Context => match (display.context_window, display.context_used) {
-            (Some(window), Some(used)) if window > 0 => {
-                let percent = used.saturating_mul(100) / window;
-                Some(format!("{percent}% context"))
-            }
-            (Some(window), _) if window > 0 => Some(format!("{} window", compact_count(window))),
-            (_, Some(used)) => Some(format!("{} used", compact_count(used))),
-            _ => None,
-        },
+        StatusField::Context => context_text(display),
         StatusField::Elapsed if display.active => Some(format_elapsed(display.elapsed_millis)),
         StatusField::Elapsed => None,
         StatusField::Queued if display.queued_count > 0 => {
@@ -519,7 +532,7 @@ fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
         super::styled::sanitize_text(&item.label),
         super::styled::sanitize_text(&value)
     );
-    vec![Span::new(text, Token::new(item.token.clone()))]
+    vec![Span::new(text, Token::new(status_token(item, display)))]
 }
 
 /// Pure Rust footer layout: the `status` hook selects fields/order/tokens, Rust formats
@@ -676,6 +689,7 @@ impl StyleStatusSnapshot {
             model: self.appearance.model.clone(),
             context_window: self.appearance.context_window,
             context_used: self.appearance.context_used,
+            context_unknown: self.appearance.context_unknown,
             active: self.active,
             phase: self.phase.clone(),
             elapsed_millis: self.elapsed_millis,
@@ -1316,6 +1330,7 @@ impl UiBridge {
             "model": self.appearance.model,
             "context_window": self.appearance.context_window,
             "context_used": self.appearance.context_used,
+            "context_unknown": self.appearance.context_unknown,
         });
         let owner = component.owner().map(str::to_string);
         let result = loaded
@@ -1408,6 +1423,7 @@ impl UiBridge {
                 "model": snapshot.appearance.model,
                 "context_window": snapshot.appearance.context_window,
                 "context_used": snapshot.appearance.context_used,
+                "context_unknown": snapshot.appearance.context_unknown,
                 "queued_count": snapshot.queued_count,
                 "effort": snapshot.appearance.effort.badge,
                 "effort_requested": snapshot.appearance.effort.requested,
