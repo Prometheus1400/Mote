@@ -65,8 +65,8 @@ use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
 use super::tool_presentation::{
-    PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
-    ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
+    GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
+    ToolState, ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
@@ -791,12 +791,12 @@ impl OpenGroup {
             .iter()
             .map(|entry| &entry.presentation)
             .collect();
-        if let Some(lines) =
-            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await
-        {
+        let drawn =
+            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await;
+        if let GroupRows::Drawn(lines) = drawn {
             return lines;
         }
-        if !tools_hook_registered(loaded) {
+        if matches!(drawn, GroupRows::Native) || !tools_hook_registered(loaded) {
             let mut presentations = Vec::with_capacity(snapshot.calls.len());
             for entry in &snapshot.calls {
                 presentations.push(present(loaded, &entry.presentation, expanded).await);
@@ -3271,28 +3271,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bundled_status_widget_renders_spinner_and_queue_from_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let init = dir.path().join("init.lua");
-        std::fs::write(
-            &init,
-            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote' } } } } }",
-        )
-        .unwrap();
-        let loaded = load(Some(&init), Vec::new()).await.unwrap();
-        let registrations = loaded.view_registrations();
-        assert_eq!(registrations.len(), 2, "{registrations:?}");
-        assert!(
-            registrations
-                .iter()
-                .all(|r| r.owner == "mote.ui.presets" && r.area == "above-composer")
-        );
-        assert!(registrations.iter().any(|r| r.view_id == "spinner"));
-        assert!(registrations.iter().any(|r| r.view_id == "queue"));
+    async fn views_with_activity_ids_render_from_data() {
+        const OWNER: &str = "test.activity";
+        let source = include_str!("../../tests/fixtures/activity_views.lua");
+        let loaded = load(None, vec![(OWNER.to_string(), source.to_string())])
+            .await
+            .unwrap();
 
         let mut manager = ViewManager::new();
-        let spinner = key("mote.ui.presets", "spinner");
-        let queue = key("mote.ui.presets", "queue");
+        let spinner = key(OWNER, "spinner");
+        let queue = key(OWNER, "queue");
         let inp = input(80)
             .with_data(
                 spinner.clone(),

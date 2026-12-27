@@ -924,7 +924,8 @@
 ---@field nested boolean
 ---@field exit? string
 
----@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn
+--- `nil` leaves the call to the native look.
+---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn|nil
 ---@alias MoteToolsRegistration MoteToolsHandler|MoteUiValue
 
 ---@class MoteGroupSpan: MoteStyledSpan
@@ -980,7 +981,8 @@
 ---@field expanded boolean True when the group is shown in full; every call then carries its whole output, diff and `detail`.
 ---@field calls MoteToolGroupCall[]
 
----@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn
+--- `nil` leaves the group to the native look.
+---@alias MoteToolGroupHandler fun(ctx: MoteToolGroupContext): MoteUiReturn|nil
 ---@alias MoteToolGroupRegistration MoteToolGroupHandler|MoteUiValue
 
 ---@class MoteStartupContext

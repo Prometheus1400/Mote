@@ -1754,14 +1754,25 @@ pub(crate) fn tools_hook_registered(loaded: &Loaded) -> bool {
     loaded.ui_component("tools").is_some()
 }
 
+/// What the `tool_group` hook gave for one group.
+pub(crate) enum GroupRows {
+    Drawn(Vec<StyledLine>),
+    /// It returned `nil`, which asks for the native look.
+    Native,
+    /// There is no hook, or it failed. The `tools` hook is next.
+    Failed,
+}
+
 pub(crate) async fn render_timed_tool_group(
     loaded: &Loaded,
     calls: &[&ToolPresentation],
     width: usize,
     elapsed_ms: &HashMap<String, u64>,
     expanded: bool,
-) -> Option<Vec<StyledLine>> {
-    let component = loaded.ui_component("tool_group")?;
+) -> GroupRows {
+    let Some(component) = loaded.ui_component("tool_group") else {
+        return GroupRows::Failed;
+    };
     let width = width.max(1);
     let limits = if expanded {
         PresentationLimits::expanded()
@@ -1805,9 +1816,12 @@ pub(crate) async fn render_timed_tool_group(
                 component.owner(),
                 format!("ui.tool_group callback failed: {error:?}"),
             );
-            return None;
+            return GroupRows::Failed;
         }
     };
+    if value.is_null() {
+        return GroupRows::Native;
+    }
     let lines = match parse_ui_lines(&value) {
         Ok(lines) => lines,
         Err(error) => {
@@ -1815,7 +1829,7 @@ pub(crate) async fn render_timed_tool_group(
                 component.owner(),
                 format!("ui.tool_group callback returned invalid data: {error}"),
             );
-            return None;
+            return GroupRows::Failed;
         }
     };
     let text_bytes: usize = lines
@@ -1830,9 +1844,9 @@ pub(crate) async fn render_timed_tool_group(
                 lines.len()
             ),
         );
-        return None;
+        return GroupRows::Failed;
     }
-    Some(
+    GroupRows::Drawn(
         lines
             .iter()
             .flat_map(|line| wrap_styled_line(line, width))
@@ -1845,7 +1859,7 @@ pub(crate) async fn render_tool_group(
     calls: &[&ToolPresentation],
     width: usize,
     expanded: bool,
-) -> Option<Vec<StyledLine>> {
+) -> GroupRows {
     render_timed_tool_group(loaded, calls, width, &HashMap::new(), expanded).await
 }
 
@@ -1907,6 +1921,8 @@ impl ToolStyleCache {
                 .invoke_ui_component(&component, vec![value], None)
                 .await
             {
+                // `nil` asks for the native look.
+                Ok(value) if value.is_null() => Ok(vec![fallback_header(tool, &context)]),
                 Ok(value) => parse_ui_lines(&value)
                     .map_err(|error| format!("ui.tools callback returned invalid data: {error}")),
                 Err(error) => Err(format!("ui.tools callback failed: {error:?}")),
@@ -2455,10 +2471,11 @@ impl ToolHistorySummaryState {
             return rows;
         }
         let refs: Vec<&ToolPresentation> = tools.iter().collect();
-        if let Some(rows) = render_tool_group(loaded, &refs, width, self.expanded).await {
+        let drawn = render_tool_group(loaded, &refs, width, self.expanded).await;
+        if let GroupRows::Drawn(rows) = drawn {
             return rows;
         }
-        if !tools_hook_registered(loaded) {
+        if matches!(drawn, GroupRows::Native) || !tools_hook_registered(loaded) {
             let mut presentations = Vec::with_capacity(tools.len());
             for tool in &tools {
                 presentations.push(present(loaded, tool, self.expanded).await);
@@ -2913,6 +2930,52 @@ mod tests {
         assert_eq!(all.matches(" • read after-notice.rs").count(), 1, "{all:?}");
         assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
         assert!(!all.contains("pending-call"), "orphan outcome: {all:?}");
+    }
+
+    /// Hooks that return nil leave the calls to the native look, folded and
+    /// in full, with no diagnostic.
+    #[tokio::test]
+    async fn tool_hooks_that_return_nil_leave_calls_to_the_native_look() {
+        let hooks = "return { setup = function()
+            mote.register_ui_tool_group(function() return nil end)
+            mote.register_ui_tools(function() return nil end)
+        end }";
+        let records = vec![
+            assistant_calls(
+                1,
+                vec![
+                    recorded_call("a", "read", json!({"path": "one.rs"})),
+                    recorded_call("b", "shell", json!({"command": "make check"})),
+                ],
+            ),
+            outcome_record(2, "a", "first"),
+            outcome_record(3, "b", "second"),
+        ];
+        for expanded in [false, true] {
+            let mut drawn = Vec::new();
+            for specs in [vec![], vec![("test.nil".to_string(), hooks.to_string())]] {
+                let loaded = host::load_with_home(None, specs, None).await.unwrap();
+                let mut state = ToolHistorySummaryState::new().with_expanded(expanded);
+                let blocks = state
+                    .render_page_styled(
+                        &loaded,
+                        &records,
+                        80,
+                        &MarkdownStyle::default(),
+                        &MessagePrefixes::default(),
+                    )
+                    .await;
+                assert!(loaded.live_diagnostics().is_empty());
+                drawn.push(blocks.into_iter().map(|b| b.rows).collect::<Vec<_>>());
+            }
+            assert!(
+                drawn[0]
+                    .iter()
+                    .flatten()
+                    .any(|row| row.plain_text().contains("make check"))
+            );
+            assert_eq!(drawn[0], drawn[1], "expanded: {expanded}");
+        }
     }
 
     #[tokio::test]

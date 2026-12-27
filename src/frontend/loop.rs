@@ -2691,19 +2691,12 @@ mod tests {
         )
     }
 
-    async fn load_mote_look() -> Arc<crate::extensions::host::Loaded> {
-        let dir = tempfile::tempdir().unwrap();
-        let init = dir.path().join("init.lua");
-        std::fs::write(
-            &init,
-            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote' } } } } }",
-        )
-        .unwrap();
-        Arc::new(
-            crate::extensions::host::load(Some(&init), Vec::new())
-                .await
-                .expect("fixture host loads"),
-        )
+    async fn load_activity_views() -> Arc<crate::extensions::host::Loaded> {
+        load_host(&[(
+            "test.activity",
+            include_str!("../../tests/fixtures/activity_views.lua"),
+        )])
+        .await
     }
 
     fn fake_port(state: &Arc<StdMutex<FakeState>>, live_events: Vec<LiveEvent>) -> FakePort {
@@ -3053,7 +3046,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loop_bundled_status_owns_spinner_and_queue_rows() {
+    async fn loop_views_with_activity_ids_own_the_spinner_and_queue_rows() {
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
         let trace = sink.trace_handle();
         let mut initial = FakeState::default();
@@ -3063,7 +3056,7 @@ mod tests {
             text: "queued one".to_string(),
             held: false,
         }];
-        initial.host = Some(load_mote_look().await);
+        initial.host = Some(load_activity_views().await);
         let state = Arc::new(StdMutex::new(initial));
         let port = Arc::new(fake_port(
             &state,
@@ -3107,7 +3100,7 @@ mod tests {
             .count();
         assert_eq!(
             spinners, 1,
-            "only the bundled spinner renders (core copy suppressed): {:?}",
+            "only the spinner of the plugin renders (core copy suppressed): {:?}",
             last_live.lines
         );
     }

@@ -200,7 +200,7 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `picker` and `markdown` through the root `mote.register_ui_*` functions. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `picker` and `markdown` through the root `mote.register_ui_*` functions. When a `tools`, `tool_group` or `notice` callback returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.register_ui_status(function(ctx)
