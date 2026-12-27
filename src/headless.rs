@@ -2364,7 +2364,7 @@ impl HeadlessCore {
     /// A restored choice is prepared without consulting the local
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
-    /// providers, spending credit or returning scripted answers.
+    /// providers or spending credit.
     async fn restore_session_route(
         &self,
         session: &Session,

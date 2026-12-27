@@ -1,8 +1,7 @@
 //! Startup with `--mcp` servers, run through the real `mote` binary.
 //!
-//! Servers are the shared POSIX-sh fake in `tests/support/mcp_stdio.sh`
-//! (no network, no model: headless `--prompt` uses the offline scripted
-//! model). Each test runs under a scratch HOME/XDG tree and kills every
+//! Servers are the shared POSIX-sh fake in `tests/support/mcp_stdio.sh`.
+//! A turn is answered by a fixture provider on loopback; no model is called. Each test runs under a scratch HOME/XDG tree and kills every
 //! process it started, also when it fails.
 
 use std::path::Path;
@@ -10,6 +9,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
+
+#[path = "support/fixture_provider.rs"]
+mod fixture_provider;
+use fixture_provider::{FixtureProvider, SELECT};
 
 const SCRIPT: &str = include_str!("support/mcp_stdio.sh");
 
@@ -144,6 +147,9 @@ fn read_pid(path: &Path, deadline: Duration) -> Option<i32> {
 #[test]
 fn broken_mcp_servers_are_reported_and_mote_still_runs() {
     let dir = scratch("broken");
+    let provider = FixtureProvider::start();
+    provider.connect(&dir.path().join("home/cfg"));
+    provider.reply("turn answered");
     let args: Vec<String> = [
         "--headless",
         "--prompt",
@@ -156,6 +162,7 @@ fn broken_mcp_servers_are_reported_and_mote_still_runs() {
         &mcp_arg(dir.path(), "good", "ok", None),
     ]
     .iter()
+    .chain(&SELECT)
     .map(|arg| arg.to_string())
     .collect();
     let mut guard = Cleanup {
@@ -177,7 +184,8 @@ fn broken_mcp_servers_are_reported_and_mote_still_runs() {
         "{stderr}"
     );
     assert!(!stderr.contains("Invalid("), "{stderr}");
-    assert!(!stdout.trim().is_empty(), "no turn output");
+    assert!(stdout.contains("turn answered"), "{stdout}");
+    provider.check_exhausted();
 }
 
 /// Startup waiting on a silent server is interrupted by `signal`: Mote
@@ -187,8 +195,6 @@ fn interrupted_startup_leaves_no_server(name: &str, signal: libc::c_int) {
     let pid_file = dir.path().join("server.pid");
     let args: Vec<String> = [
         "--headless",
-        "--prompt",
-        "hello",
         "--mcp",
         &mcp_arg(dir.path(), "silent", "silent", Some(&pid_file)),
     ]

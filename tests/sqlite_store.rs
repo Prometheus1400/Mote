@@ -7,6 +7,10 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "support/fixture_provider.rs"]
+mod fixture_provider;
+use fixture_provider::{FixtureProvider, SELECT};
+
 fn compile_native_module(dir: &Path) {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -66,6 +70,7 @@ struct TestEnv {
     init: PathBuf,
     marker: PathBuf,
     db: PathBuf,
+    provider: FixtureProvider,
 }
 
 impl TestEnv {
@@ -420,6 +425,8 @@ return {
             .replace("__DB__", &lua_quote(db.to_str().unwrap()))
             .replace("__MARKER__", &lua_quote(marker.to_str().unwrap()));
         std::fs::write(&init, source).unwrap();
+        let provider = FixtureProvider::start();
+        provider.connect(&config_home);
 
         Self {
             root,
@@ -433,6 +440,7 @@ return {
             init,
             marker,
             db,
+            provider,
         }
     }
 
@@ -474,6 +482,12 @@ return {
         stdout.into_owned()
     }
 
+    /// `args` with the fixture's model selected, answered by `reply`.
+    fn run_turn(&self, reply: &str, args: &[&str]) -> String {
+        self.provider.reply(reply);
+        self.run_ok(&[args, &SELECT].concat())
+    }
+
     fn read_marker(&self) -> Value {
         let text = std::fs::read_to_string(&self.marker).unwrap();
         serde_json::from_str(&text)
@@ -512,8 +526,9 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
 
     let env = TestEnv::new();
 
-    // First offline turn creates session s1 and appends records 1..2.
-    let output = env.run_raw(&["--new", "s1", "--prompt", "hello SQLite"]);
+    // First turn creates session s1 and appends records 1..2.
+    env.provider.reply("hello from the fixture");
+    let output = env.run_raw(&[&["--new", "s1", "--prompt", "hello SQLite"][..], &SELECT].concat());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -521,12 +536,12 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         "initial turn failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("(scripted) hello SQLite"),
-        "missing offline echo\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        stdout.contains("hello from the fixture"),
+        "missing reply\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("offline scripted model") && stderr.contains("session s1"),
-        "expected offline scripted model and session id\nstderr:\n{stderr}"
+        stderr.contains("fixture:m") && stderr.contains("session s1"),
+        "expected the fixture model and session id\nstderr:\n{stderr}"
     );
     assert!(
         !stderr.contains("init.lua failed") && !stderr.contains("module 'lsqlite3'"),
@@ -580,7 +595,7 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
     assert_eq!(parent_records[1]["entry"]["kind"], json!("assistant"));
     assert_eq!(
         parent_records[1]["entry"]["reply"]["text"],
-        json!("(scripted) hello SQLite")
+        json!("hello from the fixture")
     );
     assert_eq!(parent_records[1]["entry"]["reply"]["calls"], json!([]));
     assert_eq!(parent_records[2]["pos"], json!(3));
@@ -642,13 +657,19 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
     );
 
     // Resume the child and append more records in a new process.
-    let child_turn = env.run_ok(&["--session", "s1-f3", "--prompt", "child turn"]);
-    assert!(child_turn.contains("(scripted) child turn"), "{child_turn}");
+    let child_turn = env.run_turn(
+        "child answer",
+        &["--session", "s1-f3", "--prompt", "child turn"],
+    );
+    assert!(child_turn.contains("child answer"), "{child_turn}");
 
     // Manual compaction appends a bundled context summary extension; fork the
     // child through that extension and verify the context record is copied
     // byte-for-byte as JSON data.
-    let compact_out = env.run_ok(&["--session", "s1-f3", "--invoke", "compact"]);
+    let compact_out = env.run_turn(
+        "summary of the earlier conversation",
+        &["--session", "s1-f3", "--invoke", "compact"],
+    );
     assert!(compact_out.contains("/compact: handled"), "{compact_out}");
     env.run_ok(&[
         "--session",
@@ -774,11 +795,12 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
 
     // The parent remains intact after child and grandchild forks and can still
     // be resumed and appended.
-    let parent_turn = env.run_ok(&["--session", "s1", "--prompt", "parent again"]);
-    assert!(
-        parent_turn.contains("(scripted) parent again"),
-        "{parent_turn}"
+    let parent_turn = env.run_turn(
+        "parent answer",
+        &["--session", "s1", "--prompt", "parent again"],
     );
+    assert!(parent_turn.contains("parent answer"), "{parent_turn}");
+    env.provider.check_exhausted();
     env.run_ok(&[
         "--session",
         "s1",
