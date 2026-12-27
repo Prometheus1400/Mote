@@ -1952,8 +1952,12 @@ where
             _ = std::future::ready(()), if !pending_effects.is_empty() => {}
             _ = &mut plugin_timer => {
                 plugin_wake = None;
-                bridge.mark_dirty();
-                pending_effects.push(core.render_live());
+                // The clock of the interface decides. If it is behind, the next
+                // pass waits again.
+                if bridge.next_timer().is_some_and(|due| due <= clock.now()) {
+                    bridge.mark_dirty();
+                    pending_effects.push(core.render_live());
+                }
             }
             _ = &mut tick_sleep, if want_tick => {
                 tick_sleep
