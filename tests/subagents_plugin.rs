@@ -849,11 +849,12 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     )
     .await;
     let host = session.headless.ui_host().unwrap();
-    let drawn = async |width: usize| -> Value {
-        let ctx = json!({ "width": width, "now_ms": 0 });
+    let drawn_in = async |width: usize, height: usize| -> Value {
+        let ctx = json!({ "width": width, "height": height, "now_ms": 0 });
         let view = host.refresh_view("mote.subagents", "agents", vec![ctx], None);
         view.await.unwrap().tree
     };
+    let drawn = async |width: usize| drawn_in(width, 0).await;
     let rows = |tree: &Value| -> Vec<String> {
         let lines = tree["lines"].as_array().cloned().unwrap_or_default();
         let row = |line: &Value| {
@@ -900,6 +901,16 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     assert_eq!(many.len(), 4, "{many:?}");
     assert!(many[2].starts_with("│ * Look around · "), "{many:?}");
     assert_eq!(many[3], "╰ +1 more");
+
+    // With less room, the last row still says how many there are.
+    for (height, more) in [(3, "╰ +2 more"), (2, "╰ +3 more"), (1, "╰ +3 more")] {
+        let few = rows(&drawn_in(80, height).await);
+        assert_eq!(
+            (few.len(), few[height - 1].as_str()),
+            (height, more),
+            "{few:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -915,7 +926,7 @@ async fn the_list_of_agents_takes_other_parts_words_and_a_drawing_of_its_own() {
         let session = open(&endpoint, opts, &[]).await;
         session.call("agent", start("HOLD one")).await;
         let host = session.headless.ui_host().unwrap();
-        let ctx = json!({ "width": 60, "now_ms": 0 });
+        let ctx = json!({ "width": 60, "height": 0, "now_ms": 0 });
         let view = host.refresh_view("mote.subagents", "agents", vec![ctx], None);
         drawn.push(view.await.map(|view| view.tree).ok());
     }

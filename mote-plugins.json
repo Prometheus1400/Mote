@@ -40,6 +40,10 @@
     "mote.vim": {
       "path": "plugins/vim",
       "description": "Vim editing for the composer"
+    },
+    "mote.widgets": {
+      "path": "plugins/widgets",
+      "description": "The order of what plugins show above the composer"
     }
   }
 }

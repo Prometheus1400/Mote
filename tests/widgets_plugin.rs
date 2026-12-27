@@ -1,0 +1,247 @@
+//! The order of the views above the composer: the hook that chooses it, and
+//! `mote.widgets`, which is built on it. Both through the real UI bridge.
+
+use std::sync::Arc;
+
+use mote::extensions::assets::BundledSources;
+use mote::extensions::host::{self, Loaded};
+use mote::terminal::InputEvent;
+use mote::terminal::frontend::TerminalCore;
+use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::frontend::ui::UiBridge;
+
+/// Three plugins with views. `me.list` can have the keys, counts how often it
+/// was drawn, and shows nothing after `ctrl+e`.
+const VIEWS: &str = r#"
+local function plugin(name, setup) return { name = name, setup = setup } end
+-- A helper has to be given the plugin's own `mote`.
+local function rows(mote, id, lines)
+    mote.register_view({ id = id, area = "above-composer", render = function() return { lines = lines } end })
+end
+return {
+    plugin("me.first", function() rows(mote, "one", { "first one" }) rows(mote, "two", { "first two" }) end),
+    plugin("me.list", function()
+        local drawn, empty = 0, false
+        mote.register_view({ id = "list", area = "above-composer", focusable = true, render = function(ctx)
+            drawn = drawn + 1
+            if empty then return nil end
+            local state = ctx.focused and "keys" or "idle"
+            return { lines = { "list " .. state .. " height " .. ctx.height, "list b", "list c" } }
+        end })
+        mote.register_action("open", function() return { focus = "list" } end, { scope = "global", shortcut = "ctrl+t" })
+        mote.register_action("close", function() return { focus = "composer" } end, { view = "list", shortcut = "q" })
+        mote.register_action("empty", function() empty = true mote.ui.request_refresh("list") end,
+            { scope = "global", shortcut = "ctrl+e" })
+        mote.register_action("count", function() return { draft = "drawn " .. drawn } end, { scope = "global", shortcut = "ctrl+y" })
+    end),
+    plugin("me.last", function() rows(mote, "last", { "last" }) end),
+    EXTRA
+}
+"#;
+
+struct Screen {
+    loaded: Arc<Loaded>,
+    core: TerminalCore,
+    bridge: UiBridge,
+}
+
+impl Screen {
+    async fn new(extra: &str) -> Screen {
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.lua");
+        std::fs::write(&init, VIEWS.replace("EXTRA", extra)).unwrap();
+        let specs = BundledSources::embedded_only().specs_for(&["bundled.theme.default-dark"]);
+        let loaded = host::load_with_home(Some(&init), specs, None)
+            .await
+            .unwrap();
+        let loaded = Arc::new(loaded);
+        let mut core = TerminalCore::new(80, 24);
+        let mut bridge = UiBridge::new();
+        bridge.sync_host(Some(Arc::clone(&loaded)), &mut core);
+        bridge.refresh(&mut core).await;
+        Screen {
+            loaded,
+            core,
+            bridge,
+        }
+    }
+
+    /// With `mote.widgets` and these options.
+    async fn with(opts: &str) -> Screen {
+        let folder = env!("CARGO_MANIFEST_DIR");
+        let plugin = format!("{{ 'mote.widgets', opts = {opts} }}");
+        Screen::new(&format!("{{ dir = {folder:?}, plugins = {{ {plugin} }} }}")).await
+    }
+
+    /// With this body of the hook itself.
+    async fn hook(body: &str) -> Screen {
+        let setup = format!("mote.register_ui_views(function(ctx) {body} end)");
+        Screen::new(&format!("plugin('me.order', function() {setup} end)")).await
+    }
+
+    /// What the views show, joined, with `_` for a blank row.
+    fn views(&self) -> String {
+        let live = self.bridge.compose_live_frame(&self.core);
+        let rows = live.iter().map(|line| line.plain_text());
+        let rows = rows.take_while(|row| !row.contains("Write a message"));
+        let rows = rows.map(|row| if row.is_empty() { "_".into() } else { row });
+        let rows = rows.collect::<Vec<_>>().join("|");
+        // The space above the composer is not theirs.
+        rows.trim_end_matches("|_").trim_end_matches('_').into()
+    }
+
+    async fn press(&mut self, key: &str) -> String {
+        let event = InputEvent::Key(KeyStroke::new(key));
+        self.bridge.route_input(&mut self.core, &event).await;
+        self.bridge.refresh(&mut self.core).await;
+        // Once more, because a view that has gone gives the keys back.
+        self.bridge.mark_dirty();
+        self.bridge.refresh(&mut self.core).await;
+        self.views()
+    }
+}
+
+const LIST: &str = "list idle height 0|list b|list c";
+
+#[tokio::test]
+async fn the_hook_orders_hides_spaces_and_limits_views() {
+    let plain = Screen::new("").await.views();
+    assert_eq!(plain, format!("first one|first two|{LIST}|last"));
+    assert_eq!(Screen::hook("return nil").await.views(), plain);
+    assert_eq!(Screen::hook("return {}").await.views(), "");
+
+    // One that is not there and one named twice are passed over.
+    let own = Screen::hook(
+        "return {
+            { owner = 'me.last', id = 'last', gap = 2 },
+            { owner = 'me.gone', id = 'gone' },
+            { owner = 'me.list', id = 'list', gap = 1, max_rows = 2 },
+            { owner = 'me.last', id = 'last' },
+        }",
+    )
+    .await;
+    assert_eq!(own.views(), "last|_|list idle height 2|list b");
+
+    let told = Screen::hook(
+        "local names = {}
+        for i, view in ipairs(ctx.views) do names[i] = view.owner .. '/' .. view.id end
+        assert(table.concat(names, ' ') == 'me.first/one me.first/two me.list/list me.last/last')
+        assert(ctx.width == 80 and ctx.height == 24 and ctx.active == false)
+        return { ctx.views[4] }",
+    )
+    .await;
+    assert_eq!(told.views(), "last");
+}
+
+#[tokio::test]
+async fn a_hook_that_fails_leaves_every_view_in_place() {
+    for body in [
+        "error('no')",
+        "return 'last'",
+        "return { { owner = 'me.last' } }",
+        "return { { owner = 'me.last', id = 'last', max_rows = 0 } }",
+        "return { { owner = 'me.last', id = 'last', gap = 9 } }",
+    ] {
+        let screen = Screen::hook(body).await;
+        let views = screen.views();
+        assert!(views.contains("first one|first two|list idle"), "{views}");
+        let problems = format!("{:?}", screen.loaded.live_diagnostics());
+        assert!(problems.contains("ui.views callback"), "{body}: {problems}");
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_view_is_not_drawn_and_never_keeps_the_keys() {
+    let hide = "local out = {}
+        for _, view in ipairs(ctx.views) do
+            if not view.focused then out[#out + 1] = view end
+        end
+        return out";
+    let mut screen = Screen::hook(hide).await;
+    // Hidden as soon as it has the keys, so it gives them back and is there again.
+    let views = screen.press("ctrl+t").await;
+    assert!(views.contains(LIST), "{views}");
+    screen.press("x").await;
+    assert_eq!(screen.core.composer().draft(), "x");
+
+    let mut screen = Screen::with("{ views = { ['me.list'] = false } }").await;
+    assert_eq!(screen.views(), "first one|first two|last");
+    let views = screen.press("ctrl+y").await;
+    assert!(!views.contains("list"), "{views}");
+    assert_eq!(screen.core.composer().draft(), "drawn 0");
+}
+
+/// While it is hidden its refresh requests are lost, so an old drawing would
+/// stay for good.
+#[tokio::test]
+async fn a_view_that_comes_back_is_drawn_again() {
+    let mut screen = Screen::new(
+        "plugin('me.count', function()
+            local drawn = 0
+            mote.register_view({ id = 'count', area = 'above-composer', render = function()
+                drawn = drawn + 1
+                return { lines = { 'count ' .. drawn } }
+            end })
+            mote.register_ui_views(function(ctx)
+                return { ctx.views[3], not ctx.views[3].focused and ctx.views[5] or nil }
+            end)
+        end)",
+    )
+    .await;
+    assert_eq!(screen.views(), format!("{LIST}|count 1"));
+    assert!(!screen.press("ctrl+t").await.contains("count"));
+    assert_eq!(screen.press("q").await, format!("{LIST}|count 2"));
+}
+
+#[tokio::test]
+async fn widgets_places_plugins_and_single_views() {
+    let default = Screen::with("nil").await.views();
+    assert_eq!(default, format!("first one|first two|{LIST}|last"));
+
+    let own = "{ order = { 'me.list', '*', { 'me.first/one', gap = 1 } } }";
+    let views = Screen::with(own).await.views();
+    assert_eq!(views, format!("{LIST}|first two|last|_|first one"));
+
+    // A view named by itself is not also placed with its plugin.
+    let own = "{ gap = 1, order = { 'me.first/two', 'me.first' }, views = { ['me.first'] = { gap = 0 } } }";
+    assert_eq!(Screen::with(own).await.views(), "first two|first one");
+
+    let own = "{ views = {
+        ['me.first'] = { min_width = 81 }, ['me.last'] = { min_height = 25 }, ['me.list/list'] = { max_rows = 1 },
+    } }";
+    assert_eq!(Screen::with(own).await.views(), "list idle height 1");
+
+    let own = "{ layout = function(default, ctx) return { default[#default], default[1] } end }";
+    assert_eq!(Screen::with(own).await.views(), "last|first one");
+}
+
+#[tokio::test]
+async fn a_view_keeps_its_keys_wherever_it_is_and_gets_its_room() {
+    let own =
+        "{ gap = 1, order = { 'me.last', 'me.list' }, views = { ['me.list'] = { max_rows = 1 } } }";
+    let mut screen = Screen::with(own).await;
+    assert_eq!(screen.views(), "last|_|list idle height 1");
+    let open = "last|_|list keys height 0|list b|list c";
+    assert_eq!(screen.press("ctrl+t").await, open);
+    assert_eq!(screen.press("q").await, "last|_|list idle height 1");
+    // A view that shows nothing has no gap either.
+    assert_eq!(screen.press("ctrl+e").await, "last");
+}
+
+#[tokio::test]
+async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
+    let look = "plugin('me.look', function()
+        mote.register_export('widgets_options', function() return { order = { 'me.last', 'me.first' }, gap = 1 } end)
+    end)";
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let with = |opts: &str| {
+        let plugin = format!("{{ 'mote.widgets', opts = {opts} }}");
+        format!("{look}, {{ dir = {folder:?}, plugins = {{ {plugin} }} }}")
+    };
+    let views = Screen::new(&with("nil")).await.views();
+    assert_eq!(views, "last|_|first one|_|first two");
+    let views = Screen::new(&with("{ order = { 'me.first' } }"))
+        .await
+        .views();
+    assert_eq!(views, "first one|_|first two");
+}

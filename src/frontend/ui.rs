@@ -53,7 +53,7 @@ use super::input::{
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
-    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, parse_ui_lines,
+    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, ViewPlacement, parse_ui_lines,
 };
 use crate::contracts::{
     ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
@@ -832,6 +832,8 @@ pub struct UiBridge {
     last_work_active: bool,
     /// What the `shown` hook was last asked, and drew. `None`: the native row.
     shown_rows: Option<(JsonValue, Option<Vec<StyledLine>>)>,
+    /// What the `views` hook was told, and the views it chose.
+    placements: Option<(JsonValue, Option<Vec<ViewPlacement>>)>,
     /// When the turn began that the open session was left with.
     work_left: Option<(Instant, crate::contracts::TurnId)>,
     /// Set whenever something that can change a view's inputs
@@ -872,6 +874,7 @@ impl UiBridge {
             work_started: None,
             last_work_active: false,
             shown_rows: None,
+            placements: None,
             work_left: None,
             dirty: false,
             drawn: None,
@@ -1000,6 +1003,7 @@ impl UiBridge {
         self.ui_startup_key = None;
         self.startup_rows.clear();
         self.shown_rows = None;
+        self.placements = None;
         self.startup_was_active = false;
         self.last_ui_diagnostic = None;
         self.posted_warnings.clear();
@@ -1030,6 +1034,7 @@ impl UiBridge {
         self.ui_startup_key = None;
         self.startup_rows.clear();
         self.shown_rows = None;
+        self.placements = None;
         self.last_ui_diagnostic = None;
         self.dirty = true;
         core.set_footer_height(0);
@@ -1241,6 +1246,11 @@ impl UiBridge {
         let status_owned = registrations
             .iter()
             .any(|registration| registration.view_id == SPINNER_VIEW);
+        let views_warning = self.refresh_ui_views(&loaded, core, active).await;
+        input.placements = self
+            .placements
+            .as_ref()
+            .and_then(|(_, views)| views.clone());
         let frame = self.views.update(&loaded, &input).await;
         self.status_forced |= self.views.take_status_refresh();
         let snapshot = StyleStatusSnapshot {
@@ -1269,6 +1279,7 @@ impl UiBridge {
         let mut warnings = std::mem::take(&mut self.frame.warnings);
         warnings.extend(startup_warning);
         warnings.extend(shown_warning);
+        warnings.extend(views_warning);
         if let Some(warning) = style_warning {
             warnings.push(warning);
         }
@@ -1301,6 +1312,60 @@ impl UiBridge {
         loaded.report_diagnostic(owner, message.clone());
         self.last_ui_diagnostic = Some(message.clone());
         Some(message)
+    }
+
+    /// Let the `views` hook choose which views are drawn and in what order. It
+    /// is asked again only when what it was told has changed. After an error
+    /// all of them are drawn as registered.
+    async fn refresh_ui_views(
+        &mut self,
+        loaded: &Loaded,
+        core: &mut TerminalCore,
+        active: bool,
+    ) -> Option<String> {
+        let Some(component) = loaded.ui_component("views") else {
+            self.placements = None;
+            return None;
+        };
+        let focus = self.views.view_focus();
+        let focused = |view: &crate::contracts::ViewRegistration| {
+            let holds = |focus: &super::composer::ViewFocus| {
+                focus.owner == view.owner && focus.view_id == view.view_id
+            };
+            focus.as_ref().is_some_and(holds)
+        };
+        let views: Vec<JsonValue> = loaded
+            .view_registrations()
+            .iter()
+            .map(
+                |view| json!({ "owner": view.owner, "id": view.view_id, "focused": focused(view) }),
+            )
+            .collect();
+        let mut arg = json!({
+            "views": views,
+            "active": active,
+            "width": core.width(),
+            "height": core.height(),
+            "theme": self.theme,
+        });
+        let key = json!([arg, loaded.ui_revision()]);
+        if matches!(&self.placements, Some((asked, _)) if *asked == key) {
+            return None;
+        }
+        arg["surface"] = json!("views");
+        let owner = component.owner().map(str::to_string);
+        let answer = loaded.invoke_ui_component(&component, vec![arg], None);
+        let chosen = match answer.await {
+            Ok(value) => ViewPlacement::parse(&value)
+                .map_err(|error| format!("ui.views callback returned invalid data: {error}")),
+            Err(fault) => Err(format!("ui.views callback failed: {fault:?}")),
+        };
+        let (views, problem) = match chosen {
+            Ok(views) => (views, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        self.placements = Some((key, views));
+        self.note_ui_error(loaded, owner.as_deref(), problem?)
     }
 
     /// Let the `shown` hook draw the row that names another session on screen.

@@ -22,7 +22,8 @@
 -- the native look.
 --
 -- `mote.line` draws the footer. A look says how it wants that by returning
--- `{ line = <options of mote.line> }`.
+-- `{ line = <options of mote.line> }`, and how it wants the rows above the
+-- composer with `widgets = <options of mote.widgets>`.
 
 local NATIVE = "mote"
 local SETTING = "preset"
@@ -41,7 +42,7 @@ return {
 
         ---@type string[]
         local order = { NATIVE }
-        ---@type table<string, fun(mote: table, opts: table): { line?: table }|nil>
+        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table }|nil>
         local builds = {}
         ---@type string|nil
         -- The native look is on until a preset is applied.
@@ -146,7 +147,7 @@ return {
         })
 
         ---@param name string
-        ---@param build fun(mote: table, opts: table): { line?: table }|nil
+        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table }|nil
         local function add(name, build)
             if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
                 error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
@@ -171,5 +172,6 @@ return {
         end
         mote.register_export("add", add)
         mote.register_export("line_options", function() return drawn.line end)
+        mote.register_export("widgets_options", function() return drawn.widgets end)
     end,
 }

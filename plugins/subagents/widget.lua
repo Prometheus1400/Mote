@@ -74,9 +74,12 @@ return function(mote, opts, live)
 			local frames, interval = opts.frames, opts.interval_ms
 			mote.ui.request_refresh(VIEW, #frames > 1 and interval or 1000)
 			local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1] or ""
-			local shown = math.min(#runs, opts.max_rows)
+			local room = ctx.height > 0 and ctx.height or math.huge
+			local heading = opts.heading ~= "" and room > 1
+			local shown, below = math.min(#runs, opts.max_rows), room - (heading and 1 or 0)
+			if shown + (shown < #runs and 1 or 0) > below then shown = math.max(below - 1, 0) end
 			local lines = {}
-			if opts.heading ~= "" then lines[1] = { spans = { { text = opts.heading, token = tokens.heading } } } end
+			if heading then lines[1] = { spans = { { text = opts.heading, token = tokens.heading } } } end
 			for index = 1, shown do
 				local rail = index == #runs and opts.rail.last or opts.rail.row
 				local spans = { { text = rail, token = tokens.rail } }

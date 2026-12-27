@@ -577,7 +577,7 @@
 
 ---@class MoteViewContext
 ---@field width number
----@field height number
+---@field height number  the rows it may use, or 0 for no limit; what goes beyond is cut off
 ---@field theme string
 ---@field now_ms integer  monotonic milliseconds from the frontend clock when this was drawn; a view is redrawn only when something changes or it asks
 ---@field focused boolean
@@ -1890,6 +1890,32 @@ function mote.register_ui_notice(callback) end
 ---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
 ---@return nil
 function mote.register_ui_shown(callback) end
+
+---@class MotePlacedView
+---@field owner string
+---@field id string
+---@field focused boolean  whether it has the keys
+
+---@class MoteViewsContext
+---@field surface "views"
+---@field views MotePlacedView[]  every view, in the order they were registered
+---@field active boolean  whether a turn runs
+---@field width integer
+---@field height integer  of the terminal
+---@field theme string
+
+---@class MoteViewPlacement
+---@field owner string
+---@field id string
+---@field gap? integer  blank rows between it and the view drawn above it, at most 8
+---@field max_rows? integer  it gets this as `ctx.height`, and what it draws beyond is cut off
+
+--- Choose which views are drawn above the composer, and in what order. A view
+--- that is not in the list is hidden and not asked to draw. `nil` draws all of
+--- them in the order they were registered.
+---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
+---@return nil
+function mote.register_ui_views(callback) end
 
 ---@param role string
 ---@param owner string

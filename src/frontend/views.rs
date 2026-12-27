@@ -144,6 +144,65 @@ impl FocusOwner {
 // Frame input / output
 // ---------------------------------------------------------------------
 
+/// Where one view goes: after the ones before it in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewPlacement {
+    pub key: ViewKey,
+    /// Blank rows between it and the view drawn above it.
+    pub gap: usize,
+    /// It gets this as `height`, and what it draws beyond is cut off.
+    pub max_rows: Option<usize>,
+}
+
+impl ViewPlacement {
+    fn plain(key: ViewKey) -> ViewPlacement {
+        ViewPlacement {
+            key,
+            gap: 0,
+            max_rows: None,
+        }
+    }
+
+    /// Read what the `views` hook returned. `None` keeps the native order.
+    pub fn parse(value: &JsonValue) -> Result<Option<Vec<ViewPlacement>>, String> {
+        const MAX_GAP: u64 = 8;
+        let items = match value {
+            JsonValue::Null => return Ok(None),
+            JsonValue::Array(items) => items.as_slice(),
+            // An empty Lua table.
+            JsonValue::Object(fields) if fields.is_empty() => &[],
+            _ => return Err("it must return a list of views".into()),
+        };
+        let one = |item: &JsonValue| {
+            let name = |field: &str| {
+                let text = item.get(field).and_then(JsonValue::as_str);
+                text.ok_or_else(|| format!("a view needs a string '{field}'"))
+            };
+            let count = |field: &str| match item.get(field) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(value) => match value.as_u64() {
+                    Some(count) => Ok(Some(count)),
+                    None => Err(format!("'{field}' must be a whole number")),
+                },
+            };
+            let gap = count("gap")?.unwrap_or(0);
+            if gap > MAX_GAP {
+                return Err(format!("'gap' must be at most {MAX_GAP}"));
+            }
+            let max_rows = count("max_rows")?;
+            if max_rows == Some(0) {
+                return Err("'max_rows' must be at least 1; leave a view out to hide it".into());
+            }
+            Ok(ViewPlacement {
+                key: ViewKey::new(name("owner")?, name("id")?),
+                gap: gap as usize,
+                max_rows: max_rows.map(|rows| rows as usize),
+            })
+        };
+        items.iter().map(one).collect::<Result<_, _>>().map(Some)
+    }
+}
+
 /// One frame's host inputs. Any change to a view's width, row cap,
 /// theme, focus state or `data` invalidates only that view's cache.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,6 +223,8 @@ pub struct ViewFrameInput {
     /// What the session shown in place of the open one does, passed as
     /// `shown`.
     pub shown: Option<JsonValue>,
+    /// The views to draw, in order. `None` draws all of them as registered.
+    pub placements: Option<Vec<ViewPlacement>>,
 }
 
 impl ViewFrameInput {
@@ -176,6 +237,7 @@ impl ViewFrameInput {
             now_ms: 0,
             data: BTreeMap::new(),
             shown: None,
+            placements: None,
         }
     }
 
@@ -1881,7 +1943,10 @@ impl ViewManager {
             return;
         }
         if !self.displayed.contains_key(&view) && !self.cache.contains_key(&view) {
-            // View never rendered / retired: sync already repaired.
+            // Retired: sync already repaired. Hidden: nothing to have the keys.
+            if self.registrations.contains_key(&view) {
+                self.focus = FocusOwner::Composer;
+            }
             return;
         }
         self.focus = match (&parent_view, &parent_target) {
@@ -1926,14 +1991,27 @@ impl ViewManager {
 
         let mut frame = ViewFrame::default();
         let mut new_displayed: BTreeMap<ViewKey, DisplayedView> = BTreeMap::new();
-        for key in self.order.clone() {
+        let native = || self.order.iter().cloned().map(ViewPlacement::plain);
+        let mut placements = match &input.placements {
+            Some(placements) => placements.clone(),
+            None => native().collect(),
+        };
+        let mut placed = BTreeSet::new();
+        placements.retain(|placement| {
+            self.registrations.contains_key(&placement.key) && placed.insert(placement.key.clone())
+        });
+        // The refresh requests of a hidden view are gone, so what it drew
+        // before would never change again. It starts over when it is back.
+        self.cache.retain(|key, _| placed.contains(key));
+        for ViewPlacement { key, gap, max_rows } in placements {
             let registration = self.registrations.get(&key).unwrap().clone();
+            let max_height = max_rows.or(input.max_height);
             let focused = self.focus.view_key() == Some(&key);
             let data = input.data.get(&key).cloned().unwrap_or_else(|| json!({}));
             let cache_key = CacheKey {
                 generation,
                 width: input.width.max(1),
-                max_height: input.max_height,
+                max_height,
                 theme: input.theme.clone(),
                 focused,
                 data: data.clone(),
@@ -1942,7 +2020,7 @@ impl ViewManager {
             let cached = self.cache.get(&key);
             let reuse =
                 cached.is_some_and(|entry| entry.key == cache_key) && !forced.contains(&key);
-            let (rows, styled_rows, targets, selected, revision) = if reuse {
+            let (mut rows, mut styled_rows, targets, selected, revision) = if reuse {
                 let entry = self.cache.get(&key).unwrap();
                 frame.reused.push(key.clone());
                 (
@@ -1955,7 +2033,7 @@ impl ViewManager {
             } else {
                 let mut arg = json!({
                     "width": input.width.max(1),
-                    "height": input.max_height.unwrap_or(0),
+                    "height": max_height.unwrap_or(0),
                     "theme": input.theme,
                     "now_ms": input.now_ms,
                     "focused": focused,
@@ -1974,7 +2052,7 @@ impl ViewManager {
                         frame.rendered.push(key.clone());
                         let interpreted = interpret(&snapshot.tree);
                         let (rows, styled_rows, targets, selected) =
-                            lay_out(&key, interpreted, input.width.max(1), input.max_height);
+                            lay_out(&key, interpreted, input.width.max(1), max_height);
                         self.cache.insert(
                             key.clone(),
                             CacheEntry {
@@ -2017,11 +2095,16 @@ impl ViewManager {
                     }
                 }
             };
+            let above = frame.views.iter().any(|view| !view.rows.is_empty());
+            let gap = if above && !rows.is_empty() { gap } else { 0 };
+            rows.splice(0..0, vec![String::new(); gap]);
+            styled_rows.splice(0..0, vec![StyledLine::default(); gap]);
             // Pointers carry their view; cached targets already do.
             let targets: Vec<PointerTarget> = targets
                 .into_iter()
                 .map(|mut target| {
                     target.view = key.clone();
+                    target.row += gap;
                     target
                 })
                 .collect();

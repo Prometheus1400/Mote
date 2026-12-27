@@ -114,6 +114,8 @@ end
 
 Rust calls the function again when the view asks for it, or when its width, theme or focus changes. At other times it [reuses the last result](../decisions/0048-reuse-live-views.md). Fetch data outside the render function.
 
+Views are drawn in the order they were registered. `mote.register_ui_views` chooses another one: it gets the list and returns the views to draw, each with an optional `gap` above it and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden: it is not asked to draw and cannot have the keys. When the hook fails, all are drawn as registered. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
+
 Give list rows stable keys. Mote passes the selected key to the action, so a row that moves while you press Enter still gets the right action, and one that has gone gets none.
 
 If a view throws, Mote warns once and keeps the last good version. If it returns something invalid, the view disappears. Tool results are kept separately, so they are still readable without the plugin.

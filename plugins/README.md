@@ -17,6 +17,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
+| `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |
 | `examples/notice-footer/` | `mote.examples.notice-footer` | Example: shows each notice in the footer for four seconds instead of the transcript. Copy it as a starting point |
 
 [`mote-plugins.json`](../mote-plugins.json) lists them for the plugin manager. A new folder needs an entry there. [More are planned](../docs/plans/plugins.md).
@@ -69,7 +70,7 @@ The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `
 
 ## Add a look of your own
 
-The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions. What it returns as `line` are [options of `mote.line`](line/README.md#options), which draws the footer:
+The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions. What it returns as `line` are [options of `mote.line`](line/README.md#options), which draws the footer, and `widgets` are [those of `mote.widgets`](widgets/README.md#options):
 
 ```lua
 -- my-look.lua, enabled after mote.ui.presets
