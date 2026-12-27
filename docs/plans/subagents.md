@@ -1,6 +1,6 @@
 # mote.subagents
 
-**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Step 1 is built
+**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 and 2 are built
 
 The agent gives a task to another agent, carries on, and gets a message with the answer.
 
@@ -169,7 +169,7 @@ Each part is useful without this plugin, names no plugin, and gets its own tests
 | Part | What it is |
 | --- | --- |
 | `mote --headless --json` | **Done.** [Another program can drive a headless run](../design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program): attach, read history, prompt, steer, interrupt, and live events. Editors and scripts can use it too |
-| `mote.session` for Lua | Starts such a run and returns a handle: `prompt`, `steer`, `interrupt`, `stop`, `wait`, `on_event`. It uses the running Mote program, and the current connection, account, model and effort unless told otherwise. Rust reads the JSON, so account details never reach Lua |
+| `mote.session` for Lua | **Done.** [A plugin starts such a run](../design/extension-host.md#sessions-of-a-plugin), steers it, waits for its answer and hears its events. It uses the current model and account unless told otherwise |
 | `handle:show()` | The terminal attaches to that session, and `mote.session.show_main()` goes back |
 | `mote.fs.list(folder)` | Lua can read a file and find skills, but cannot list a folder |
 | Live progress from a Lua tool | Native tools can already stream a preview; Lua tools cannot |
@@ -201,7 +201,7 @@ The child's side needs nothing new. The parent sets an environment variable. In 
 ## Steps
 
 1. `mote --headless --json` (done).
-2. `mote.session`: start, steer, stop, a child that crashes or prints rubbish, reload.
+2. `mote.session` (done).
 3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart.
 4. Taking over the screen, and going back while either side is working.
 5. Rows that stay visible, tool progress, Ctrl+B, `@name`, `/agents`, `describe` for every look, README.

@@ -29,8 +29,8 @@ A client attaches by getting [the current state and a subscription together](../
 ```jsonl
 {"ready": {"session": "s-812-1766700000", "directory": "/work", "connection": "chatgpt", "model": "...", "context_window": 272000}}
 {"id": 1, "result": {"turn": null, "phase": "idle", "through": 0, ...}}
-{"id": 2, "result": {"state": "started", "turn": 1}}
 {"event": {"type": "accepted", "turn": 1, "record": {"pos": 1, "entry": {"kind": "user", "text": "Fix the typo in README.md"}}}}
+{"id": 2, "result": {"state": "started", "turn": 1}}
 {"event": {"type": "completed", "turn": 1, "through": 6}}
 ```
 
@@ -43,7 +43,7 @@ A client attaches by getting [the current state and a subscription together](../
 | `interrupt` | `turn` | `state`: `stopping` |
 | `resume_follow_ups` | | `{}` |
 
-- **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. Without an `attach` there are answers but no events.
+- **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
 - **Events** are the ones the terminal draws. `preview` holds the whole reply so far, and a slow reader gets only the newest. After `overflow`, attach again. Records have the [Lua shape](../../types/mote.lua), without data that only the provider can read.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.

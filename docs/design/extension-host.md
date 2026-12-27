@@ -121,6 +121,28 @@ server:stop()
 
 A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
 
+## Sessions of a plugin
+
+`mote.session.start` runs [another session](session-runtime-and-agent-loop.md#driving-a-session-from-another-program) in a Mote process of its own, because [one process runs one session](../decisions/0072-session-extension-lifetime.md). It loads the same `init.lua`, MCP servers and hidden tools.
+
+```lua
+local session = mote.session.start({
+    model = "gpt-6-luna",                -- all optional; default: what the open session uses
+    on_event = function(event) end,      -- { type = "call", call = { name = "read", ... } }
+})
+session:prompt("Which files parse the config?")
+local answer = session:wait()            -- { state = "completed", text = "...", turn = 1 }
+session:stop()
+```
+
+- **Steering:** `prompt`, `follow_up`, `steer` and `interrupt` do what the user's keys do. `read(first, last)` returns records, as `mote.history.read` does.
+- **Model:** the connection, account, model and effort of the open session, unless `spec` names a model. The account never reaches Lua. A continued session (`session = id`) gets them again too: they are not saved with it.
+- **Ending:** `finish()` lets it complete what it was asked, and `stop()` interrupts it. Both leave it saved. It has 10 seconds to stop, so that it can stop sessions of its own.
+- **Trouble:** a child that crashes or cannot start ends the wait with `state = "failed"` and what it printed last. One that writes anything but the protocol, such as another version of Mote, is stopped.
+- **Lifetime:** as for processes. Reload, a session change and exit stop it.
+
+`mote.session` needs a Mote that was started as a program. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
+
 ## Working together
 
 | To | Use |

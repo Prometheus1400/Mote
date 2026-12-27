@@ -1,0 +1,515 @@
+//! A session that runs in another Mote process: the other end of
+//! [`super::serve`]. It starts the program, follows what the session does and
+//! matches answers to requests. Plugins use it as `mote.session`.
+//!
+//! The process belongs to whoever started it, like any other plugin process
+//! ([`crate::extensions::process`]).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::ChildStdout;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+use super::{Action, Line, Ready};
+use crate::contracts::{
+    CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pending,
+    PendingInput, PendingKind, Pos, RecordData, ResultOf, Snapshot, TurnId,
+};
+use crate::extensions::process::{self, Exit, Hears, Process, Spec};
+use crate::terminal::frontend::render::fault_label;
+
+/// How long a stopped session has to save and to stop what it started itself,
+/// which may include sessions of its own.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+/// Longer than any line Mote writes.
+const MAX_LINE: usize = 64 * 1024 * 1024;
+/// Events that arrive within this time are told together, so a growing reply
+/// does not call the listener for every word.
+const GATHER: Duration = Duration::from_millis(50);
+/// How much of what the program printed explains its end.
+const LAST_WORDS: usize = 5;
+
+/// How to start Mote: the program, and options that come before all others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program {
+    pub path: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// What the listener hears, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Told {
+    Ready(Ready),
+    Event(LiveEvent),
+    /// Comes once, and last.
+    Exit(Ending),
+}
+
+/// Called with one thing at a time. Returns false to hear only the exit.
+pub type Listener = Arc<dyn Fn(Told) -> Pending<'static, bool> + Send + Sync>;
+
+/// How the process ended. `error` says why, unless it was told to stop or had
+/// nothing left to do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ending {
+    pub exit: Exit,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Interrupted,
+    Failed(String),
+}
+
+/// How a turn ended, and the newest reply it had by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnEnd {
+    pub turn: TurnId,
+    pub outcome: Outcome,
+    pub text: String,
+}
+
+/// Who waits for the answer to a request.
+enum Asked {
+    Attach,
+    Other(oneshot::Sender<ResultOf<Value>>),
+}
+
+#[derive(Default)]
+struct State {
+    ready: Option<Ready>,
+    turn: Option<TurnId>,
+    /// A follow-up waits and will start by itself.
+    queued: bool,
+    /// The newest reply of the running turn.
+    text: String,
+    last: Option<TurnEnd>,
+    asked: BTreeMap<u64, Asked>,
+    next_id: u64,
+    /// No more requests are taken.
+    closed: bool,
+    /// The program wrote something that is not this protocol.
+    unreadable: Option<String>,
+    ending: Option<Ending>,
+}
+
+impl State {
+    /// Nothing runs, nothing will start by itself and no request is open.
+    fn at_rest(&self) -> bool {
+        self.ending.is_some() || (self.turn.is_none() && !self.queued && self.asked.is_empty())
+    }
+
+    fn turn_ended(&mut self, turn: TurnId, outcome: Outcome) {
+        self.turn = None;
+        self.last = Some(TurnEnd {
+            turn,
+            outcome,
+            text: std::mem::take(&mut self.text),
+        });
+    }
+
+    fn pending(&mut self, inputs: &[PendingInput]) {
+        self.queued = inputs
+            .iter()
+            .any(|input| input.kind == PendingKind::FollowUp && !input.held);
+    }
+
+    fn attached(&mut self, snapshot: &Snapshot) {
+        if let Some(turn) = self.turn
+            && snapshot.turn != Some(turn)
+        {
+            self.turn_ended(turn, Outcome::Failed("its end was missed".into()));
+        }
+        self.turn = snapshot.turn;
+        self.pending(&snapshot.pending_input);
+    }
+
+    fn happened(&mut self, event: &LiveEvent) {
+        match event {
+            // Turn 0 is an entry outside any turn.
+            LiveEvent::Accepted { turn, record } if *turn > 0 => {
+                if self.turn != Some(*turn) {
+                    self.turn = Some(*turn);
+                    self.text.clear();
+                }
+                if let Entry::Assistant(reply) = &record.entry {
+                    self.text.clone_from(&reply.text);
+                }
+            }
+            LiveEvent::Completed { turn, .. } => self.turn_ended(*turn, Outcome::Completed),
+            LiveEvent::Interrupted { turn, .. } => self.turn_ended(*turn, Outcome::Interrupted),
+            LiveEvent::Failed { turn, fault, .. } => {
+                self.turn_ended(*turn, Outcome::Failed(fault_label(fault)));
+            }
+            LiveEvent::PendingInput { pending_input } => self.pending(pending_input),
+            _ => {}
+        }
+    }
+}
+
+/// What the reader, the listener and the handles share.
+struct Shared {
+    state: watch::Sender<State>,
+    /// Lines for the program's input. `None` closes it.
+    requests: mpsc::UnboundedSender<Option<String>>,
+    unheard: Mutex<VecDeque<Told>>,
+    arrived: Notify,
+    broken: CancelToken,
+}
+
+impl Shared {
+    fn tell(&self, told: Told) {
+        let is_preview = |told: &Told| matches!(told, Told::Event(LiveEvent::Preview { .. }));
+        let mut unheard = self.unheard.lock().unwrap();
+        // Each preview holds the whole reply so far.
+        if is_preview(&told) && unheard.back().is_some_and(is_preview) {
+            unheard.pop_back();
+        }
+        unheard.push_back(told);
+        self.arrived.notify_one();
+    }
+
+    fn ask(&self, action: &Action, asked: Asked) -> ResultOf<()> {
+        let mut result = Ok(());
+        self.state.send_modify(|state| {
+            if state.closed || state.ending.is_some() {
+                result = Err(gone(state));
+                return;
+            }
+            state.next_id += 1;
+            let mut line = json!(action);
+            line["id"] = json!(state.next_id);
+            state.asked.insert(state.next_id, asked);
+            let _ = self.requests.send(Some(format!("{line}\n")));
+        });
+        result
+    }
+
+    fn line(&self, line: &[u8]) -> Result<(), String> {
+        let unreadable = || {
+            let text = String::from_utf8_lossy(line);
+            let start: String = text.trim_end().chars().take(200).collect();
+            format!("it wrote a line this Mote cannot read: {start}")
+        };
+        match serde_json::from_slice(line).map_err(|_| unreadable())? {
+            Line::Ready { ready } => {
+                self.state
+                    .send_modify(|state| state.ready = Some(ready.clone()));
+                self.tell(Told::Ready(ready));
+            }
+            Line::Event { event } => {
+                self.state.send_modify(|state| state.happened(&event));
+                let missed = event == LiveEvent::Overflow;
+                self.tell(Told::Event(event));
+                if missed {
+                    let _ = self.ask(&Action::Attach {}, Asked::Attach);
+                }
+            }
+            Line::Result { id, result } => {
+                self.answered(&id, Ok(result)).map_err(|()| unreadable())?
+            }
+            Line::Error { id, error } => {
+                self.answered(&id, Err(error)).map_err(|()| unreadable())?
+            }
+        }
+        Ok(())
+    }
+
+    fn answered(&self, id: &Value, answer: ResultOf<Value>) -> Result<(), ()> {
+        let mut known = Err(());
+        self.state.send_modify(|state| {
+            let asked = id.as_u64().and_then(|id| state.asked.remove(&id));
+            known = match asked {
+                Some(Asked::Other(waiting)) => {
+                    let _ = waiting.send(answer);
+                    Ok(())
+                }
+                Some(Asked::Attach) => match answer.map(serde_json::from_value::<Snapshot>) {
+                    Ok(Ok(snapshot)) => {
+                        state.attached(&snapshot);
+                        Ok(())
+                    }
+                    _ => Err(()),
+                },
+                None => Err(()),
+            };
+        });
+        known
+    }
+
+    fn ended(&self, mut exit: Exit, printed: &str) {
+        self.state.send_modify(|state| {
+            let error = state.unreadable.clone().or_else(|| {
+                (!exit.stopped && exit.code != Some(0)).then(|| ended_with(&exit, printed))
+            });
+            // Stopped by us, but not because anyone asked.
+            exit.stopped &= state.unreadable.is_none();
+            if let Some(turn) = state.turn {
+                let outcome = match &error {
+                    Some(error) => Outcome::Failed(error.clone()),
+                    None => Outcome::Interrupted,
+                };
+                state.turn_ended(turn, outcome);
+            }
+            state.ending = Some(Ending { exit, error });
+            let fault = gone(state);
+            for asked in std::mem::take(&mut state.asked).into_values() {
+                if let Asked::Other(waiting) = asked {
+                    let _ = waiting.send(Err(fault.clone()));
+                }
+            }
+        });
+        let ending = self.state.borrow().ending.clone();
+        self.tell(Told::Exit(ending.expect("set above")));
+    }
+}
+
+fn gone(state: &State) -> Fault {
+    let error = state
+        .ending
+        .as_ref()
+        .and_then(|ending| ending.error.as_ref());
+    Fault::Invalid(match (error, &state.ending) {
+        (Some(error), _) => format!("the session is gone: {error}"),
+        (None, Some(_)) => "the session has ended".into(),
+        (None, None) => "the session takes no more requests".into(),
+    })
+}
+
+/// `ended with code 1: <the last lines it printed>`
+fn ended_with(exit: &Exit, printed: &str) -> String {
+    let how = match (exit.code, exit.signal) {
+        (Some(code), _) => format!("ended with code {code}"),
+        (None, Some(signal)) => format!("ended by signal {signal}"),
+        (None, None) => "ended".to_string(),
+    };
+    let mut lines: Vec<&str> = printed
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(LAST_WORDS)
+        .collect();
+    lines.reverse();
+    if lines.is_empty() {
+        return how;
+    }
+    format!("{how}: {}", lines.join("\n"))
+}
+
+/// A session in another process. Clones share it.
+#[derive(Clone)]
+pub struct Client {
+    process: Process,
+    shared: Arc<Shared>,
+}
+
+/// Start `program` and attach to its session. The process ends when it is
+/// stopped, when [`Client::finish`]ed work is done or when `retired` fires.
+pub fn start(
+    program: Program,
+    env: BTreeMap<String, String>,
+    retired: CancelToken,
+    listener: Listener,
+) -> Result<Client, String> {
+    let (requests, mut lines) = mpsc::unbounded_channel::<Option<String>>();
+    let shared = Arc::new(Shared {
+        state: watch::Sender::default(),
+        requests,
+        unheard: Mutex::default(),
+        arrived: Notify::new(),
+        broken: CancelToken::new(),
+    });
+    let mut words = vec![
+        program
+            .path
+            .into_os_string()
+            .into_string()
+            .map_err(|path| format!("the program's path is not text: {path:?}"))?,
+    ];
+    words.extend(program.args);
+    let reader = Arc::clone(&shared);
+    let process = process::spawn(
+        Spec {
+            program: process::Program::Direct(words),
+            // Paths among the options start from the same folder as ours.
+            cwd: std::env::current_dir().map_err(|error| error.to_string())?,
+            env,
+            input: true,
+            grace: STOP_GRACE,
+        },
+        retired.clone(),
+        Hears::Stdout(Box::new(move |stdout| Box::pin(read(stdout, reader)))),
+    )?;
+    let writer = process.clone();
+    tokio::spawn(async move {
+        while let Some(Some(line)) = lines.recv().await {
+            if writer.write(&line).await.is_err() {
+                return;
+            }
+        }
+        writer.close_input().await;
+    });
+    let _ = shared.ask(&Action::Attach {}, Asked::Attach);
+    let (watched, ends) = (process.clone(), Arc::clone(&shared));
+    tokio::spawn(async move {
+        let exit = tokio::select! {
+            exit = watched.wait() => exit,
+            _ = ends.broken.cancelled() => watched.stop().await,
+        };
+        ends.ended(exit, &watched.output(process::KEPT_OUTPUT));
+    });
+    tokio::spawn(deliver(listener, Arc::clone(&shared), retired));
+    Ok(Client { process, shared })
+}
+
+async fn read(stdout: ChildStdout, shared: Arc<Shared>) {
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut stdout)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut line)
+            .await;
+        // A line cut short means that the program died, which its end says.
+        if read.is_err() || (!line.ends_with(b"\n") && line.len() < MAX_LINE) {
+            return;
+        }
+        if let Err(error) = shared.line(&line) {
+            shared
+                .state
+                .send_modify(|state| state.unreadable = Some(error));
+            shared.broken.cancel();
+            return;
+        }
+    }
+}
+
+async fn deliver(listener: Listener, shared: Arc<Shared>, retired: CancelToken) {
+    let mut listening = true;
+    loop {
+        tokio::select! {
+            _ = shared.arrived.notified() => {}
+            _ = retired.cancelled() => return,
+        }
+        tokio::time::sleep(GATHER).await;
+        loop {
+            let Some(told) = shared.unheard.lock().unwrap().pop_front() else {
+                break;
+            };
+            if retired.is_cancelled() {
+                return;
+            }
+            let last = matches!(told, Told::Exit(_));
+            if listening || last {
+                listening = listener(told).await;
+            }
+            if last {
+                return;
+            }
+        }
+    }
+}
+
+impl Client {
+    pub fn process(&self) -> &Process {
+        &self.process
+    }
+
+    /// The session, once it is open.
+    pub fn ready(&self) -> Option<Ready> {
+        self.shared.state.borrow().ready.clone()
+    }
+
+    pub fn ending(&self) -> Option<Ending> {
+        self.shared.state.borrow().ending.clone()
+    }
+
+    async fn call<T: DeserializeOwned>(&self, action: Action) -> ResultOf<T> {
+        let (answer, answered) = oneshot::channel();
+        self.shared.ask(&action, Asked::Other(answer))?;
+        let answer = match answered.await {
+            Ok(answer) => answer?,
+            Err(_) => return Err(gone(&self.shared.state.borrow())),
+        };
+        serde_json::from_value(answer).map_err(|error| Fault::Invalid(error.to_string()))
+    }
+
+    /// Start a turn. Refused while one runs.
+    pub async fn prompt(&self, text: String) -> ResultOf<ControlReply> {
+        self.call(Action::Prompt { text }).await
+    }
+
+    /// Queue a prompt for after the running turn, or start it now.
+    pub async fn follow_up(&self, text: String) -> ResultOf<ControlReply> {
+        self.call(Action::FollowUp { text }).await
+    }
+
+    /// Give the running turn a correction for its next step.
+    pub async fn steer(&self, text: String) -> ResultOf<ControlReply> {
+        let turn = self.shared.state.borrow().turn;
+        let turn = turn.ok_or(Fault::StaleTurn)?;
+        self.call(Action::Steer { turn, text }).await
+    }
+
+    /// Stop the running turn. False if there was none left to stop.
+    pub async fn interrupt(&self) -> ResultOf<bool> {
+        let turn = self.shared.state.borrow().turn;
+        let Some(turn) = turn else { return Ok(false) };
+        match self.call::<ControlReply>(Action::Interrupt { turn }).await {
+            Ok(_) => Ok(true),
+            // It ended meanwhile, or its last step is being saved.
+            Err(Fault::StaleTurn | Fault::Busy) => Ok(false),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    /// The saved records from `first` to `last`.
+    pub async fn read(&self, first: Pos, last: Pos) -> ResultOf<Vec<RecordData>> {
+        let mut records = Vec::new();
+        let mut next = Some(first.max(1));
+        while let Some(cursor) = next.filter(|cursor| *cursor <= last) {
+            let page: PageData = self
+                .call(Action::Page {
+                    through: last,
+                    cursor,
+                    limit: MAX_PAGE_ENTRIES,
+                })
+                .await?;
+            records.extend(page.records);
+            next = page.next;
+        }
+        Ok(records)
+    }
+
+    /// Wait until the session has nothing left to do. Returns how its last
+    /// turn ended, if it had one.
+    pub async fn wait(&self) -> Option<TurnEnd> {
+        let mut state = self.shared.state.subscribe();
+        // The sender lives as long as `self`.
+        let at_rest = state.wait_for(State::at_rest).await;
+        at_rest.ok().and_then(|state| state.last.clone())
+    }
+
+    /// Take no more requests. The process ends once its work is done.
+    pub fn finish(&self) {
+        self.shared.state.send_modify(|state| state.closed = true);
+        let _ = self.shared.requests.send(None);
+    }
+
+    /// Interrupt what runs, let it save, and wait until the process is gone.
+    pub async fn stop(&self) -> Option<Ending> {
+        self.process.stop().await;
+        let mut state = self.shared.state.subscribe();
+        let ended = state.wait_for(|state| state.ending.is_some()).await;
+        ended.ok().and_then(|state| state.ending.clone())
+    }
+}

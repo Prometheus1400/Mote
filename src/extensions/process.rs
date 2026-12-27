@@ -1,11 +1,11 @@
-//! Background processes for plugins (`mote.process`). This module knows
-//! nothing of Lua: the host passes a listener and turns [`Process`] into a
-//! handle.
+//! Background processes for plugins (`mote.process`), and what runs a session
+//! in another process ([`crate::remote::client`]). This module knows nothing of
+//! Lua: the host passes a listener and turns [`Process`] into a handle.
 //!
 //! A process belongs to the VM generation that started it. When that
 //! generation retires (reload, session switch, exit) the process is stopped.
 //! Stopping asks first (SIGTERM), then kills the whole process tree after
-//! [`STOP_GRACE`]. When the leader exits by itself, what is left of its group
+//! [`Spec::grace`]. When the leader exits by itself, what is left of its group
 //! is killed too, so a process is over when its `Exit` says so.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{Notify, watch};
 
 use crate::contracts::{CancelToken, Pending};
@@ -27,7 +27,7 @@ pub const KEPT_OUTPUT: usize = 1024 * 1024;
 const MAX_WAITING: usize = 1024 * 1024;
 /// A line is delivered in pieces of at most this many bytes.
 const MAX_LINE: usize = 16 * 1024;
-/// How long a stopped process has to exit by itself.
+/// How long a plugin's process has to exit by itself once stopped.
 pub const STOP_GRACE: Duration = Duration::from_secs(3);
 /// How long the pipes may stay open once the process has ended.
 const READER_GRACE: Duration = Duration::from_secs(1);
@@ -47,6 +47,20 @@ pub struct Spec {
     pub env: BTreeMap<String, String>,
     /// Keep standard input open for [`Process::write`]. Otherwise it is empty.
     pub input: bool,
+    /// How long it has to exit by itself once it was asked to stop.
+    pub grace: Duration,
+}
+
+/// Reads all of standard output until it ends.
+pub type StdoutReader = Box<dyn FnOnce(ChildStdout) -> Pending<'static, ()> + Send>;
+
+/// Who gets the output.
+pub enum Hears {
+    /// Whole lines of both streams, for a listener.
+    Lines(Listener),
+    /// Standard output goes to a reader of its own, unkept. Standard error is
+    /// kept for [`Process::output`].
+    Stdout(StdoutReader),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,11 +196,7 @@ impl Process {
 
 /// Start a process that lives until it ends, [`Process::stop`] is called or
 /// `retired` fires.
-pub fn spawn(
-    spec: Spec,
-    retired: CancelToken,
-    listener: Option<Listener>,
-) -> Result<Process, String> {
+pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> Result<Process, String> {
     let mut command = match &spec.program {
         Program::Shell(line) => shell_command(line),
         Program::Direct(words) => {
@@ -217,31 +227,35 @@ pub fn spawn(
     let arrived = Arc::new(Notify::new());
     let stop = CancelToken::new();
     let (exit_tx, exit) = watch::channel(None);
-    let readers = [
-        tokio::spawn(read(
-            stdout,
-            Stream::Stdout,
-            Arc::clone(&output),
-            Arc::clone(&arrived),
-            listener.is_some(),
-        )),
+    let read_stderr = |heard| {
         tokio::spawn(read(
             stderr,
             Stream::Stderr,
             Arc::clone(&output),
             Arc::clone(&arrived),
-            listener.is_some(),
-        )),
-    ];
-    if let Some(listener) = listener {
-        tokio::spawn(deliver(
-            listener,
-            Arc::clone(&output),
-            arrived,
-            exit.clone(),
-            retired.clone(),
-        ));
-    }
+            heard,
+        ))
+    };
+    let readers = match hears {
+        Hears::Lines(listener) => {
+            tokio::spawn(deliver(
+                listener,
+                Arc::clone(&output),
+                Arc::clone(&arrived),
+                exit.clone(),
+                retired.clone(),
+            ));
+            let stdout = tokio::spawn(read(
+                stdout,
+                Stream::Stdout,
+                Arc::clone(&output),
+                Arc::clone(&arrived),
+                true,
+            ));
+            [stdout, read_stderr(true)]
+        }
+        Hears::Stdout(reader) => [tokio::spawn(reader(stdout)), read_stderr(false)],
+    };
     let process = Process {
         pid,
         output,
@@ -249,6 +263,7 @@ pub fn spawn(
         stop: stop.clone(),
         exit,
     };
+    let grace = spec.grace;
     // Dropping this task, as the runtime does when Mote exits, kills the
     // process tree through `OwnedChild`.
     let mut child = OwnedChild::new(child);
@@ -263,7 +278,7 @@ pub fn spawn(
         if status.is_none() {
             stopped = true;
             let tree = child.terminate();
-            status = tokio::time::timeout(STOP_GRACE, child.wait()).await.ok();
+            status = tokio::time::timeout(grace, child.wait()).await.ok();
             if status.is_none() {
                 child.kill_group();
                 status = Some(child.wait().await);

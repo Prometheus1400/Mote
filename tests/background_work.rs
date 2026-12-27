@@ -1,24 +1,20 @@
 //! `mote.process` and `mote.agent`, the building blocks for plugins that work
-//! beside a turn. The plugin here runs whatever Lua a test hands it, so these
-//! checks depend on no first-party plugin.
+//! beside a turn.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mote::contracts::{
-    CancelToken, Entry, InvokeOutcome, Limits, Message, Model, ModelAddress, ModelError,
-    ModelResolver, Pending, Preview, Reply, Request, ResultOf,
+    CancelToken, Entry, Message, Model, ModelError, Pending, Preview, Reply, Request,
 };
-use mote::extensions::host::Loaded;
-use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::SessionPort;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::Notify;
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+#[path = "support/runner.rs"]
+mod runner;
+use runner::{Runner, alive};
 
 /// Answers in order, each when its gate opens, and keeps the requests.
 #[derive(Default)]
@@ -78,102 +74,28 @@ impl Model for Script {
     }
 }
 
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
+struct Session {
+    model: Arc<Script>,
+    runner: Runner,
 }
 
-/// `/run <lua>` runs code whose `out` table the `out` view shows.
-const PLUGIN: &str = r#"return { setup = function()
-    local out = {}
-    setup_error = select(2, pcall(mote.process.spawn, { command = "true" }))
-    mote.register_command("run", function(ctx)
-        local env = setmetatable({ out = out, mote = mote, setup_error = setup_error }, { __index = _G })
-        assert(load(ctx.arguments[1], "test", "t", env))()
-    end)
-    mote.register_view({ id = "out", area = "above-composer", render = function()
-        return { text = mote.json.encode(out) }
-    end })
-end }"#;
+impl std::ops::Deref for Session {
+    type Target = Runner;
 
-struct Session {
-    root: tempfile::TempDir,
-    model: Arc<Script>,
-    headless: Arc<PersistentHeadless>,
+    fn deref(&self) -> &Runner {
+        &self.runner
+    }
 }
 
 impl Session {
     async fn open(replies: Vec<Option<Arc<Notify>>>) -> Session {
-        let root = tempfile::tempdir().unwrap();
-        let path = |name: &str| -> PathBuf { root.path().join(name) };
-        for dir in ["work/sub", "store", "home"] {
-            std::fs::create_dir_all(path(dir)).unwrap();
-        }
-        std::fs::write(path("runner.lua"), PLUGIN).unwrap();
-        std::fs::write(path("user.lua"), "return { './runner.lua' }").unwrap();
         let model = Arc::new(Script::default());
         *model.replies.lock().unwrap() = replies.into();
-        let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&path("store"), Some(path("user.lua")))),
-            home: Some(path("home")),
-            store_root: path("store"),
-            directory: path("work"),
-            model: Arc::clone(&model) as Arc<dyn Model>,
-            resolver: Arc::new(Resolver),
-            model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
-            observe: Arc::new(|_, _| {}),
-        }));
-        headless.create("s1").await.unwrap();
+        let runner = Runner::open(Arc::clone(&model) as Arc<dyn Model>, |_, headless| headless);
         Session {
-            root,
             model,
-            headless,
+            runner: runner.await,
         }
-    }
-
-    fn host(&self) -> Arc<Loaded> {
-        self.headless.ui_host().unwrap()
-    }
-
-    async fn run(&self, code: &str) {
-        let outcome = self
-            .headless
-            .invoke_command("run", vec![code.to_string()])
-            .await;
-        assert_eq!(outcome, Ok(InvokeOutcome::Handled), "{code}");
-    }
-
-    async fn out(&self) -> Value {
-        let host = self.host();
-        let owners = host.owners();
-        let owner = owners.iter().find(|owner| owner.ends_with("runner.lua"));
-        let view = host
-            .refresh_view(owner.unwrap(), "out", vec![json!({})], None)
-            .await
-            .unwrap();
-        serde_json::from_str(view.tree["text"].as_str().unwrap()).unwrap()
-    }
-
-    async fn until(&self, ready: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..800 {
-            let out = self.out().await;
-            if ready(&out) {
-                return out;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("never ready: {}", self.out().await);
     }
 }
 
@@ -185,16 +107,6 @@ async fn eventually(what: &str, ready: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("never happened: {what}");
-}
-
-fn alive(pid: &Value) -> bool {
-    let pid = pid.to_string();
-    let state = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid])
-        .output()
-        .unwrap();
-    let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
-    !state.is_empty() && !state.starts_with('Z')
 }
 
 #[tokio::test]
@@ -242,7 +154,7 @@ async fn a_process_can_be_written_to_waited_for_and_read() {
     session
         .run(
             r#"
-            out.setup_error = setup_error and tostring(setup_error)
+            out.setup_error = tostring(setup_errors.process)
             local cat = mote.process.spawn({ command = { "cat" }, input = true })
             cat:write("héllo\n")
             out.early = cat:wait(50) or "still running"

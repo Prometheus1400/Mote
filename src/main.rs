@@ -37,6 +37,7 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::remote::client::Program;
 use mote::remote::{self, Work};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
@@ -250,6 +251,39 @@ fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> Result<McpServer
             args: args.to_vec(),
         },
     })
+}
+
+/// The `--mcp` value that gives `config`.
+fn mcp_spec(config: &McpServerConfig) -> Option<String> {
+    let McpTransport::Stdio { command, args } = &config.transport else {
+        return None;
+    };
+    let argv: Vec<&String> = std::iter::once(command).chain(args).collect();
+    Some(format!("{}={}", config.name, serde_json::json!(argv)))
+}
+
+/// How a plugin starts another Mote like this one: the same plugins and tools,
+/// but not the session, its model or where it is kept.
+fn same_program(cli: &Cli) -> Result<Program, String> {
+    let path = std::env::current_exe()
+        .map_err(|error| format!("cannot find the running program: {error}"))?;
+    let mut args = Vec::new();
+    let mut add = |name: &str, value: String| args.extend([name.to_string(), value]);
+    for (name, path) in [("--init", &cli.init), ("--home", &cli.home)] {
+        if let Some(path) = path {
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("{name} is not valid text: {}", path.display()))?;
+            add(name, path.to_string());
+        }
+    }
+    for spec in cli.mcp_servers.iter().filter_map(mcp_spec) {
+        add("--mcp", spec);
+    }
+    for name in &cli.hide_tools {
+        add("--hide-tool", name.clone());
+    }
+    Ok(Program { path, args })
 }
 
 fn parse_cli() -> Result<Option<Cli>, String> {
@@ -1222,6 +1256,11 @@ async fn run() -> Result<(), String> {
     .with_provider_actions(runtime.clone())
     .with_settings_root(paths.config.clone())
     .with_plugin_paths(paths.plugins(cli.init.as_deref()));
+    match same_program(&cli) {
+        Ok(program) => headless = headless.with_program(program),
+        // Only plugins that run sessions miss it, and they say so.
+        Err(error) => eprintln!("mote: {error}"),
+    }
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }
@@ -1315,7 +1354,8 @@ async fn open_and_run(
         .map(|key| format!("provider {}", model_label(&key)))
         .unwrap_or_else(|| provider_label.to_string());
     let startup_lines = startup_lines(
-        cli.headless,
+        // With --json, the first line of output has the same facts.
+        cli.headless && !cli.json,
         &active_provider_label,
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
@@ -1368,6 +1408,30 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Cli, String> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
         cli.ok_or_else(|| "help requested".to_string())
+    }
+
+    /// A session of a plugin gets this Mote's plugins and tools, whatever the
+    /// values contain.
+    #[test]
+    fn another_program_is_started_with_the_same_plugins_and_tools() {
+        let shared = [
+            "--init",
+            "my init.lua",
+            "--home",
+            "-home",
+            "--mcp",
+            r#"docs=["npx","a b","\"c\""]"#,
+            "--hide-tool",
+            "read",
+            "--hide-tool",
+            "docs__find",
+        ];
+        let mine = ["--headless", "--prompt", "hi", "--store", "s", "--new", "n"];
+        let cli = parse(&[&mine[..], &shared[..]].concat()).unwrap();
+        let program = same_program(&cli).unwrap();
+        assert_eq!(program.path, std::env::current_exe().unwrap());
+        assert_eq!(program.args, shared);
+        assert_eq!(same_program(&parse(&[]).unwrap()).unwrap().args, [""; 0]);
     }
 
     #[test]

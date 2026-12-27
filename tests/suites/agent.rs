@@ -39,6 +39,8 @@ mod memory_status;
 mod memory_wire;
 #[path = "../nested_tools.rs"]
 mod nested_tools;
+#[path = "../plugin_sessions.rs"]
+mod plugin_sessions;
 #[path = "../provider_management.rs"]
 mod provider_management;
 #[path = "../provider_tools.rs"]

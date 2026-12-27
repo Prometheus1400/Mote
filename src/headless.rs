@@ -47,12 +47,13 @@ use crate::contracts::{
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    SessionLink, load_with_settings,
+    SessionLink, SessionRun, load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use crate::remote::client::Program;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::session_list::{
@@ -409,6 +410,8 @@ struct State {
     settings_root: Option<PathBuf>,
     /// Where git plugins are kept. Without it, only local folders load.
     plugin_paths: Option<crate::plugins::PluginPaths>,
+    /// How to start this Mote again, for sessions of plugins.
+    program: Option<Program>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
     /// Selected command registry for the current VM generation,
@@ -479,6 +482,7 @@ impl PersistentHeadless {
                 diagnostics: Vec::new(),
                 settings_root: None,
                 plugin_paths: None,
+                program: None,
                 commands: None,
                 last_recovery: Vec::new(),
                 last_preparations: 0,
@@ -518,13 +522,22 @@ impl PersistentHeadless {
         self
     }
 
-    /// Let extensions save settings under `root` (`mote.settings`). Without
-    /// this they read defaults and cannot save.
+    /// Load plugins from git repositories kept at `paths`. Without this, only
+    /// local folders load.
     pub fn with_plugin_paths(self, paths: crate::plugins::PluginPaths) -> PersistentHeadless {
         self.core.state.lock().unwrap().plugin_paths = Some(paths);
         self
     }
 
+    /// Let extensions run sessions of their own (`mote.session`) with
+    /// `program`. Its options are those that hold for every session.
+    pub fn with_program(self, program: Program) -> PersistentHeadless {
+        self.core.state.lock().unwrap().program = Some(program);
+        self
+    }
+
+    /// Let extensions save settings under `root` (`mote.settings`). Without
+    /// this they read defaults and cannot save.
     pub fn with_settings_root(self, root: PathBuf) -> PersistentHeadless {
         self.core.state.lock().unwrap().settings_root = Some(root);
         self
@@ -2146,7 +2159,7 @@ impl HeadlessCore {
     }
 
     /// Give the plugins of `loaded` the session opened as `epoch`: its folder
-    /// and a way to message its agent.
+    /// a way to message its agent, and how to run others like it.
     fn link_session(&self, loaded: &Loaded, epoch: u64, directory: PathBuf) {
         let weak = self.weak_self();
         let send = move |message: AgentMessage, wake: bool| {
@@ -2168,10 +2181,79 @@ impl HeadlessCore {
                 }
             });
         };
+        let weak = self.weak_self();
+        let programs = move |run: SessionRun| -> Pending<'static, ResultOf<Program>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move { core.ok_or(Fault::Cancelled)?.session_program(run).await })
+        };
         loaded.set_session_link(SessionLink {
             directory,
             send: Arc::new(send),
+            programs: Arc::new(programs),
         });
+    }
+
+    /// The command line of a session another program drives. Unless `run` says
+    /// otherwise, it uses the model, account and effort of the open session.
+    async fn session_program(&self, run: SessionRun) -> ResultOf<Program> {
+        let invalid = |message: &str| Fault::Invalid(message.to_string());
+        let program = self.state.lock().unwrap().program.clone();
+        let mut program = program.ok_or_else(|| invalid("this Mote cannot start another one"))?;
+        let mut add = |name: &str, value: String| program.args.extend([name.to_string(), value]);
+        let text = |path: PathBuf| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|path| Fault::Invalid(format!("the path is not text: {path:?}")))
+        };
+        add("--dir", text(run.directory)?);
+        let store = run.store.unwrap_or_else(|| self.cfg.store_root.clone());
+        add("--store", text(store)?);
+        if let Some(session) = run.session {
+            add("--session", session);
+        }
+
+        let active = self.active_model_key();
+        let same_model = run.model.is_none();
+        let key = match (run.connection, run.model) {
+            (None, None) => active,
+            (Some(_), None) => return Err(invalid("`connection` needs a `model`")),
+            (connection, Some(model)) => {
+                let connection = connection
+                    .or_else(|| active.as_ref().map(|key| key.connection.clone()))
+                    .ok_or_else(|| invalid("`model` needs a `connection`: none is in use"))?;
+                let account = active
+                    .filter(|key| key.connection == connection)
+                    .and_then(|key| key.account);
+                Some(ModelKey::new(connection, account, model))
+            }
+        };
+        let effort = match run.effort {
+            Some(effort) => Some(
+                crate::commands::parse_effort_choice(&effort)
+                    .map_err(|error| Fault::Invalid(format!("`effort`: {error}")))?,
+            ),
+            // What the next request here would use. Another model may not have
+            // that level, and has a default of its own.
+            None if same_model && key.is_some() => {
+                let effective = self.effort_status().await?.next.effective;
+                Some(effective.map_or(EffortChoice::ProviderDefault, EffortChoice::Level))
+            }
+            None => None,
+        };
+        if let Some(key) = key {
+            add("--connection", key.connection);
+            add("--model", key.model);
+            if let Some(account) = key.account {
+                add("--account", account);
+            }
+        }
+        if let Some(effort) = effort {
+            add("--effort", effort.to_string());
+        }
+        program
+            .args
+            .extend(["--headless".to_string(), "--json".to_string()]);
+        Ok(program)
     }
 
     /// Port `resume_followups`: unpause in the session; if that

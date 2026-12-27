@@ -90,6 +90,9 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
+mod sessions;
+pub use sessions::{SessionPrograms, SessionRun};
+
 /// Owner attributed to inline registrations made directly by `init.lua`.
 pub const INIT_OWNER: &str = "init";
 
@@ -705,7 +708,8 @@ impl Loaded {
         .map(|_| ())
     }
 
-    /// Connect `mote.agent` and `mote.process` to the open session.
+    /// Connect `mote.agent`, `mote.process` and `mote.session` to the open
+    /// session.
     pub fn set_session_link(&self, link: SessionLink) {
         *self.shared.session_link.lock().unwrap() = Some(link);
     }
@@ -1512,13 +1516,14 @@ pub struct SessionLink {
     pub directory: PathBuf,
     /// Hand the agent a message. True lets it start or prolong a turn.
     pub send: Arc<dyn Fn(crate::contracts::AgentMessage, bool) + Send + Sync>,
+    /// How to run another session.
+    pub programs: SessionPrograms,
 }
 
-/// One process and the plugin functions that listen to it.
+/// One process and the plugin functions that listen to it, by name.
 struct ProcessEntry {
     process: Process,
-    on_lines: Option<Value>,
-    on_exit: Option<Value>,
+    callbacks: BTreeMap<&'static str, Value>,
 }
 
 struct Shared {
@@ -2856,13 +2861,7 @@ impl PluginCtx {
             _ => Err(fail(format!("`{name}` must be a function"))),
         };
         let (on_lines, on_exit) = (callback("on_lines")?, callback("on_exit")?);
-        let handle = self.shared.handle.lock().unwrap().clone();
-        let handle = handle
-            .filter(|handle| handle.strong_count() > 0)
-            .ok_or_else(|| fail("the plugin host is closed".into()))?;
-        let host = handle
-            .upgrade()
-            .ok_or_else(|| fail("the plugin host is closed".into()))?;
+        let (handle, host) = self.live_host().map_err(fail)?;
         let generation = self.generation_for(lua);
         if host.generation() != generation {
             return Err(fault_err(Fault::Cancelled));
@@ -2879,9 +2878,10 @@ impl PluginCtx {
                 cwd,
                 env: env.unwrap_or_default(),
                 input,
+                grace: process::STOP_GRACE,
             },
             host.cancel_token(),
-            Some(process_listener(
+            process::Hears::Lines(process_listener(
                 handle,
                 Arc::downgrade(&self.shared),
                 key.clone(),
@@ -2895,11 +2895,21 @@ impl PluginCtx {
             key,
             ProcessEntry {
                 process: process.clone(),
-                on_lines,
-                on_exit,
+                callbacks: [("on_lines", on_lines), ("on_exit", on_exit)]
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name, value?)))
+                    .collect(),
             },
         );
         Ok(ProcessHandle(process))
+    }
+
+    fn live_host(&self) -> Result<(Weak<HostHandle>, Arc<HostHandle>), String> {
+        let handle = self.shared.handle.lock().unwrap().clone();
+        let host = handle.as_ref().and_then(Weak::upgrade);
+        handle
+            .zip(host)
+            .ok_or_else(|| "the plugin host is closed".to_string())
     }
 
     /// The host generation a callback running on `lua` belongs to.
@@ -5033,6 +5043,7 @@ end"#,
             })?,
         )?;
         mote.raw_set("agent", agent_table)?;
+        sessions::install(lua, &mote, ctx)?;
     }
 
     // --- effort: session-scoped, never saves a default ---
@@ -5359,11 +5370,8 @@ fn process_listener(
     Arc::new(move |update| {
         let (host, shared, key) = (host.clone(), shared.clone(), key.clone());
         Box::pin(async move {
-            let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
-                return false;
-            };
             let ended = matches!(update, process::Update::Exit(_));
-            let args = match update {
+            let (name, args) = match update {
                 process::Update::Lines(..) if !hears_lines => return false,
                 process::Update::Lines(lines, dropped) => {
                     let lines: Vec<JsonValue> = lines
@@ -5376,42 +5384,54 @@ fn process_listener(
                             json!({ "stream": stream, "text": text })
                         })
                         .collect();
-                    vec![json!("on_lines"), json!(lines), json!(dropped)]
+                    ("on_lines", vec![json!(lines), json!(dropped)])
                 }
-                process::Update::Exit(exit) => vec![json!("on_exit"), exit_json(exit)],
+                process::Update::Exit(exit) => ("on_exit", vec![exit_json(exit)]),
             };
-            let mut heard = true;
-            if !ended || hears_exit {
-                let factory = shared.action_services.lock().unwrap().clone();
-                let mut request = InvokeRequest::new(
-                    generation,
-                    host.cancel_token(),
-                    key.0.clone(),
-                    key.1.clone(),
-                    CallbackKind::Process,
-                    args,
-                );
-                if let Some(factory) = factory {
-                    request = request.with_services(factory());
-                }
-                match host.invoke(request).await {
-                    Ok(_) => {}
-                    Err(Fault::Cancelled) => heard = false,
-                    Err(fault) => {
-                        heard = false;
-                        shared.diagnostic(
-                            Some(&key.0),
-                            format!("process listener failed: {fault:?}"),
-                        );
-                    }
-                }
-            }
-            if ended {
+            let heard = (!ended || hears_exit)
+                && call_back(&host, &shared, &key, generation, name, args).await;
+            if ended && let Some(shared) = shared.upgrade() {
                 shared.processes.lock().unwrap().remove(&key);
             }
             heard
         })
     })
+}
+
+/// Call the function `name` that a plugin gave with a process. False when it
+/// failed or is gone.
+async fn call_back(
+    host: &Weak<HostHandle>,
+    shared: &Weak<Shared>,
+    key: &(String, String),
+    generation: Generation,
+    name: &'static str,
+    mut args: Vec<JsonValue>,
+) -> bool {
+    let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
+        return false;
+    };
+    args.insert(0, json!(name));
+    let mut request = InvokeRequest::new(
+        generation,
+        host.cancel_token(),
+        key.0.clone(),
+        key.1.clone(),
+        CallbackKind::Process,
+        args,
+    );
+    let factory = shared.action_services.lock().unwrap().clone();
+    if let Some(factory) = factory {
+        request = request.with_services(factory());
+    }
+    match host.invoke(request).await {
+        Ok(_) => true,
+        Err(Fault::Cancelled) => false,
+        Err(fault) => {
+            shared.diagnostic(Some(&key.0), format!("{name} failed: {fault:?}"));
+            false
+        }
+    }
 }
 
 fn exit_json(exit: process::Exit) -> JsonValue {
@@ -6466,10 +6486,10 @@ impl VmOwner for LuaHostOwner {
         } else if req.kind == CallbackKind::Process {
             let processes = self.shared.processes.lock().unwrap();
             let entry = processes.get(&(owner.clone(), export.clone()));
-            match req.args.first().and_then(JsonValue::as_str) {
-                Some("on_lines") => entry.and_then(|entry| entry.on_lines.clone()),
-                _ => entry.and_then(|entry| entry.on_exit.clone()),
-            }
+            let name = req.args.first().and_then(JsonValue::as_str);
+            entry
+                .zip(name)
+                .and_then(|(entry, name)| entry.callbacks.get(name).cloned())
         } else {
             self.shared
                 .functions

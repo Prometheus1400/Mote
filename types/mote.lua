@@ -1280,6 +1280,103 @@ mote.process = {}
 ---@return MoteProcess
 function mote.process.spawn(spec) end
 
+---What a new session runs with. Without `model` it uses the connection, account,
+---model and effort of the open session.
+---@class MoteSessionSpec
+---@field cwd? string  its folder; default the open session's, which a relative path starts from
+---@field store? string  folder where it is saved, from the open session's folder; default the same store
+---@field session? string  id of a saved session to continue
+---@field connection? string  needs `model`; default the current one
+---@field model? string
+---@field effort? string  a level or `default`; with a `model` and no `effort`, that model's own default
+---@field env? table<string, string>  added to Mote's environment
+---@field on_event? fun(event: MoteSessionEvent)  one event at a time, in order; `exit` comes once, last. An error ends the deliveries, except `exit`
+
+---`ready` comes first, once the session is open. `exit` comes last, with the
+---fields of MoteSessionExit. The others are the live events of
+---`mote --headless --json`. While a reply is written, a busy listener gets
+---only the newest `preview`.
+---@class MoteSessionEvent
+---@field type "ready"|"accepted"|"confirmed"|"preview"|"retrying"|"call"|"completed"|"failed"|"interrupted"|"pending_input"|"effort"|"overflow"|"exit"
+---@field session? string  `ready`: its id
+---@field directory? string  `ready`
+---@field connection? string  `ready`
+---@field model? string  `ready`
+---@field context_window? integer  `ready`
+---@field turn? integer
+---@field through? integer  `confirmed`, `completed`, `interrupted`: the last saved position
+---@field record? MoteRecordData  `accepted`
+---@field step? integer  `preview`, `retrying`, `call`
+---@field attempt? integer  `preview`, `retrying`, `call`
+---@field preview? {text?: string, tool?: table}  `preview`: the whole reply so far, or the call being written
+---@field call? table  `call`: `id`, `name`, `state`, and a `preview` or an `outcome`
+---@field fault? {code: string, detail?: any}  `failed`
+---@field error? string  `failed`, `exit`: why, in words
+---@field undelivered? {id: integer, texts: string[]}  `failed`, `interrupted`: corrections the turn never saw
+---@field pending_input? {kind: string, text: string, held: boolean}[]  `pending_input`
+
+---How the last turn ended. `idle` means that there was none.
+---@class MoteSessionRest
+---@field state "completed"|"failed"|"interrupted"|"idle"
+---@field turn? integer
+---@field text? string  the turn's newest reply; the answer when `completed`
+---@field error? string  why it `failed`
+
+---@class MoteSessionExit
+---@field code? integer
+---@field signal? integer
+---@field stopped boolean  a plugin stopped it, or reload or exit did
+---@field error? string  why it ended, unless it was stopped or had finished
+
+---A session in another Mote process. A call that needs its answer raises an
+---error if it is refused or the process is gone.
+---@class MoteSession
+---@field pid integer
+---@field id? string  nil until it is ready
+local MoteSession = {}
+---Start a turn. Refused while one runs.
+---@param text string
+---@return integer turn
+function MoteSession:prompt(text) end
+---Queue a prompt for after the running turn, or start it now.
+---@param text string
+function MoteSession:follow_up(text) end
+---Give the running turn a correction. Refused if none runs.
+---@param text string
+function MoteSession:steer(text) end
+---Stop the running turn. The session stays open.
+---@return boolean interrupted  false if none was running
+function MoteSession:interrupt() end
+---Its records from position `first` to `last`.
+---@param first integer
+---@param last integer
+---@return MoteRecordData[]
+function MoteSession:read(first, last) end
+---Wait until it has nothing left to do. Returns nil if that takes longer than
+---`timeout_ms`. `on_event` may hear of the end a moment later.
+---@param timeout_ms? integer
+---@return MoteSessionRest|nil
+function MoteSession:wait(timeout_ms) end
+---Take no more requests. The process ends once its work is done.
+function MoteSession:finish() end
+---How the process ended, or nil while it runs.
+---@return MoteSessionExit|nil
+function MoteSession:exit() end
+---Interrupt what it does, let it save, and wait until the process is gone.
+---@return MoteSessionExit
+function MoteSession:stop() end
+
+---Sessions that run beside this one, each in its own Mote process with the same
+---plugins and tools. Mote stops them on reload, when the session changes and
+---when it exits. They stay saved.
+---@class MoteSessionApi
+mote.session = {}
+---Start a session. Returns before it is ready; `prompt` waits for that. Raises
+---an error if it cannot start, or during setup.
+---@param spec MoteSessionSpec
+---@return MoteSession
+function mote.session.start(spec) end
+
 ---@class MoteAgentSendOptions
 ---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
 

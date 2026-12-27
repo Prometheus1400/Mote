@@ -4,6 +4,7 @@
 //!
 //! The program can do what the terminal can do with a session, through the
 //! same [`SessionPort`], and gets the same snapshot and live events.
+//! [`client`] is the other end.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -21,6 +22,8 @@ use crate::contracts::{
     without_replay,
 };
 use crate::terminal::{Attached, LiveSource, SessionPort};
+
+pub mod client;
 
 /// How long a stopped run may take to write what is left. A program that
 /// stopped reading must not keep it alive.
@@ -156,26 +159,38 @@ fn write_lines(
     written
 }
 
-/// Passes live events on until told to stop. Returns how the last turn it saw
-/// ended.
+/// Passes live events on, and the answers between them. Returns how the last
+/// turn it saw ended.
 struct Pump {
-    stop: oneshot::Sender<()>,
+    /// Closing it ends the pump.
+    answers: mpsc::UnboundedSender<Line>,
     task: JoinHandle<ResultOf<()>>,
 }
 
 impl Pump {
     fn start(mut source: Box<dyn LiveSource>, outbox: Arc<Outbox>) -> Pump {
-        let (stop, mut stopped) = oneshot::channel();
+        let (answers, mut answered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut ended = Ok(());
+            let mut live = true;
             loop {
-                // Biased: events that already happened go out before a stop.
+                // Biased: events that already happened go out before an
+                // answer, and before the end.
                 let event = tokio::select! {
                     biased;
-                    event = source.recv() => event,
-                    _ = &mut stopped => None,
+                    event = source.recv(), if live => event,
+                    answer = answered.recv() => match answer {
+                        Some(answer) => {
+                            outbox.push(answer);
+                            continue;
+                        }
+                        None => return ended,
+                    },
                 };
-                let Some(event) = event else { return ended };
+                let Some(event) = event else {
+                    live = false;
+                    continue;
+                };
                 match &event {
                     LiveEvent::Completed { .. } => ended = Ok(()),
                     LiveEvent::Failed { fault, .. } => ended = Err(fault.clone()),
@@ -188,11 +203,11 @@ impl Pump {
                 outbox.push(Line::Event { event });
             }
         });
-        Pump { stop, task }
+        Pump { answers, task }
     }
 
     async fn finish(self) -> ResultOf<()> {
-        let _ = self.stop.send(());
+        drop(self.answers);
         self.task.await.unwrap_or(Ok(()))
     }
 }
@@ -243,8 +258,18 @@ impl Server {
         };
         match answered {
             Ok(None) => {}
-            Ok(Some(result)) => self.outbox.push(Line::Result { id, result }),
-            Err(error) => self.outbox.push(Line::Error { id, error }),
+            Ok(Some(result)) => self.reply(Line::Result { id, result }),
+            Err(error) => self.reply(Line::Error { id, error }),
+        }
+    }
+
+    /// Write an answer after every event that came before it.
+    fn reply(&self, line: Line) {
+        match &self.pump {
+            Some(pump) => {
+                let _ = pump.answers.send(line);
+            }
+            None => self.outbox.push(line),
         }
     }
 
