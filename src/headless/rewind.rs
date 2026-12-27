@@ -34,7 +34,18 @@ impl HeadlessCore {
     pub async fn rewind(&self, prompt: Pos) -> ResultOf<Rewound> {
         let _op = self.try_op()?;
         self.ensure_switch_idle()?;
-        let records = self.history(&*self.open_session_arc()?).await?;
+        let session = self.open_session_arc()?;
+        let records = self.history(&session).await?;
+        // The newest name may still be on its way to the store.
+        let name = session
+            .live_view()
+            .latest(SESSION_OWNER, SESSION_TITLE_KEY)
+            .await?
+            .as_ref()
+            .and_then(title_of);
+        // Entering again closes the session, which needs the only handle.
+        drop(session);
+        let original = name.or_else(|| first_prompt(&records));
         let target = rewind_targets(&records)
             .into_iter()
             .find(|target| target.prompt == prompt)
@@ -72,7 +83,7 @@ impl HeadlessCore {
         self.state.lock().unwrap().unrecorded_choices = Some(id);
         Ok(Rewound {
             draft: target.text,
-            original: label_of(&records),
+            original,
         })
     }
 
@@ -177,21 +188,9 @@ impl HeadlessCore {
     }
 }
 
-/// The newest name in `records`, else their first prompt.
-fn label_of(records: &[Record]) -> Option<String> {
-    let name = records.iter().rev().find_map(|record| match &record.entry {
-        Entry::Extension(extension)
-            if extension.owner == SESSION_OWNER
-                && extension.payload.get(SESSION_TITLE_KEY).is_some() =>
-        {
-            title_of(record)
-        }
+fn first_prompt(records: &[Record]) -> Option<String> {
+    records.iter().find_map(|record| match &record.entry {
+        Entry::User(text) => first_line(text),
         _ => None,
-    });
-    name.or_else(|| {
-        records.iter().find_map(|record| match &record.entry {
-            Entry::User(text) => first_line(text),
-            _ => None,
-        })
     })
 }

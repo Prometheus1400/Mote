@@ -121,3 +121,94 @@ fn list_row(number: usize, target: &RewindTarget) -> ListRow {
         disabled: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::contracts::ControlReply;
+    use crate::terminal::InputEvent;
+    use crate::terminal::frontend::clock::ManualClock;
+
+    fn core() -> (TerminalCore, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(100, 24);
+        core.set_clock(clock.clone());
+        core.on_definitions(Ok(crate::commands::builtin_definitions()));
+        (core, clock)
+    }
+
+    fn opens_the_list(core: &mut TerminalCore) -> bool {
+        core.on_input(InputEvent::Escape)
+            .contains(&Effect::RewindList)
+    }
+
+    #[test]
+    fn a_second_escape_opens_the_list_only_if_it_is_quick() {
+        let (mut core, clock) = core();
+        assert!(!opens_the_list(&mut core));
+        clock.advance(DOUBLE_ESCAPE + Duration::from_millis(1));
+        assert!(!opens_the_list(&mut core), "too late");
+        clock.advance(DOUBLE_ESCAPE);
+        assert!(opens_the_list(&mut core));
+        assert!(!opens_the_list(&mut core), "the pair was used up");
+    }
+
+    #[test]
+    fn escapes_that_do_something_else_do_not_count() {
+        let (mut core, _clock) = core();
+        // Clearing a draft.
+        core.on_input(InputEvent::Char('a'));
+        assert!(!opens_the_list(&mut core));
+        assert_eq!(core.draft(), "");
+        assert!(!opens_the_list(&mut core));
+        assert!(opens_the_list(&mut core));
+        // Stopping a turn.
+        assert!(!opens_the_list(&mut core));
+        core.on_control_reply(Ok(ControlReply::Started(1)));
+        for _ in 0..3 {
+            assert_eq!(
+                core.on_input(InputEvent::Escape).first(),
+                Some(&Effect::Interrupt(1))
+            );
+        }
+    }
+
+    #[test]
+    fn rows_are_newest_first_and_say_what_else_goes() {
+        let (mut core, _clock) = core();
+        let target = |prompt, text: &str, dropped_prompts| RewindTarget {
+            prompt,
+            text: text.to_string(),
+            fork_at: None,
+            dropped_prompts,
+        };
+        core.on_rewind_targets(Ok(vec![
+            target(1, "fix\n  the parser", 0),
+            target(2, "again", 1),
+        ]));
+        let list = core.session_list().unwrap();
+        assert_eq!(list.selected_row().unwrap().id, "2");
+        assert_eq!(
+            list.selected_row().unwrap().detail,
+            "prompt 2 · also drops the unanswered prompt before it"
+        );
+        core.on_input(InputEvent::Down);
+        let row = core.session_list().unwrap().selected_row().unwrap();
+        assert_eq!(row.title, "fix the parser");
+        assert_eq!(
+            core.on_input(InputEvent::Enter).first(),
+            Some(&Effect::Rewind { prompt: 1 })
+        );
+        assert!(core.session_list().is_none());
+    }
+
+    #[test]
+    fn a_session_with_no_prompts_says_so() {
+        let (mut core, _clock) = core();
+        let effects = core.on_rewind_targets(Ok(Vec::new()));
+        assert!(core.session_list().is_none());
+        assert!(format!("{effects:?}").contains("nothing to rewind"));
+    }
+}
