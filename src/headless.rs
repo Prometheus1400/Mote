@@ -54,9 +54,17 @@ use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
-use crate::store::{FileByteStore, LuaSessionBackend};
+use crate::session_list::{
+    SessionRow, clean_label, first_line, generated_session_id, sort_newest_first,
+};
+use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
+use crate::terminal::frontend::render::fault_label;
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
+
+/// Where sessions are kept, relative to the launch directory, unless
+/// `--store` says otherwise.
+pub const DEFAULT_STORE_ROOT: &str = ".mote/store";
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
     let session = session::start(services.store.clone(), observe);
@@ -206,6 +214,8 @@ pub trait ProviderActions: Send + Sync {
     fn clear_legacy_session_choice(&self, _session_id: &str) -> ResultOf<()> {
         Ok(())
     }
+    /// A session is open: at launch, and after every switch, fork or reload.
+    fn session_opened(&self, _directory: &std::path::Path, _session_id: &str) {}
     /// Saved global effort default. Defaults to none (application default).
     fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {
         Ok(None)
@@ -386,6 +396,8 @@ struct State {
     session: Option<Arc<Session>>,
     session_id: Option<String>,
     session_fresh: bool,
+    /// Asked for at launch with `--resume`; taken once by the terminal.
+    session_picker: Option<String>,
     session_epoch: u64,
     directory: PathBuf,
     /// The one active model route: identity, model, resolver and
@@ -457,6 +469,7 @@ impl PersistentHeadless {
                 session: None,
                 session_id: None,
                 session_fresh: false,
+                session_picker: None,
                 session_epoch: 0,
                 directory,
                 route: None,
@@ -1114,6 +1127,10 @@ impl HeadlessCore {
             state.directory = descriptor.directory.clone();
             state.last_recovery = recovery;
         }
+        let actions = self.provider_actions.lock().unwrap().clone();
+        if let Some(actions) = actions {
+            actions.session_opened(&descriptor.directory, id);
+        }
         if let Err(fault) = self
             .restore_session_route(&session, id, legacy_jsonl, read_history)
             .await
@@ -1151,32 +1168,283 @@ impl HeadlessCore {
     /// Create a session and enter it on a fresh VM.
     pub async fn create(&self, id: &str) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
+        self.enter_new(id, &self.cfg.directory).await
+    }
+
+    /// Internal create: as [`Self::enter`], for a session not saved yet.
+    async fn enter_new(
+        &self,
+        id: &str,
+        directory: &std::path::Path,
+    ) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
-        let backend = self
-            .state
+        let descriptor = self.backend().create(id, directory).await?;
+        self.open_session(&descriptor.id, true, false).await
+    }
+
+    /// Open a fresh session. The store hears of it with the first record, so
+    /// closing Mote without a prompt leaves nothing behind.
+    pub async fn start(&self) -> ResultOf<SessionDescriptor> {
+        let _op = self.try_op()?;
+        self.enter_unsaved(&generated_session_id(), &self.cfg.directory)
+            .await
+    }
+
+    /// Internal start: as [`Self::enter_new`], without creating it yet.
+    async fn enter_unsaved(
+        &self,
+        id: &str,
+        directory: &std::path::Path,
+    ) -> ResultOf<SessionDescriptor> {
+        self.shutdown_session().await;
+        self.retire_vm();
+        self.open_vm().await?;
+        self.backend().open_unsaved(id, directory).await?;
+        self.open_session(id, true, false).await
+    }
+
+    /// The open session, to enter again after its VM is retired.
+    fn open_now(&self) -> Option<OpenNow> {
+        let state = self.state.lock().unwrap();
+        Some(OpenNow {
+            id: state.session_id.clone()?,
+            directory: state.directory.clone(),
+            fresh: state.session_fresh,
+            unsaved: state
+                .backend
+                .as_ref()
+                .map(|backend| backend.unsaved())
+                .unwrap_or_default(),
+        })
+    }
+
+    async fn enter_again(&self, open: &OpenNow) -> ResultOf<SessionDescriptor> {
+        // Closing first saves what is still on its way to the store.
+        self.shutdown_session().await;
+        let unsaved = open.unsaved.lock().unwrap().is_some();
+        if unsaved {
+            self.enter_unsaved(&open.id, &open.directory).await
+        } else {
+            self.enter(&open.id, open.fresh).await
+        }
+    }
+
+    /// The store of the open VM.
+    fn backend(&self) -> Arc<LuaSessionBackend> {
+        self.state
             .lock()
             .unwrap()
             .backend
             .clone()
-            .expect("backend installed by open_vm");
-        let descriptor = backend.create(id, &self.cfg.directory).await?;
-        self.open_session(&descriptor.id, true, false).await
+            .expect("backend installed by open_vm")
     }
 
     /// List sessions known to the selected store.
     pub async fn list(&self) -> ResultOf<Vec<SessionDescriptor>> {
         let _op = self.try_op()?;
         self.ensure_vm().await?;
-        let backend = self
-            .state
-            .lock()
-            .unwrap()
-            .backend
-            .clone()
-            .expect("backend installed by open_vm");
-        backend.list().await
+        self.backend().list().await
+    }
+
+    /// Saved sessions to offer the user, newest use first: those of the
+    /// current directory, or of every directory in the store. A session that
+    /// has neither a prompt nor a name is left out: it was only opened, with
+    /// `--new ID` or while a plugin or setting saved something.
+    pub async fn session_rows(&self, all_directories: bool) -> ResultOf<Vec<SessionRow>> {
+        let _op = self.try_op()?;
+        self.ensure_vm().await?;
+        let backend = self.backend();
+        let here = self.directory();
+        let current = self.session_id();
+        let mut rows = Vec::new();
+        for mut descriptor in backend.list().await? {
+            if !all_directories && descriptor.directory != here {
+                continue;
+            }
+            // One damaged session must not hide the others. It is listed by
+            // its ID, and opening it says what is wrong.
+            let unreadable = descriptor.preview.is_none()
+                && descriptor.confirmed > 0
+                && read_labels(backend.as_ref(), &mut descriptor)
+                    .await
+                    .is_err();
+            descriptor.title = descriptor.title.as_deref().and_then(clean_label);
+            descriptor.preview = descriptor.preview.as_deref().and_then(first_line);
+            if descriptor.title.is_none() && descriptor.preview.is_none() && !unreadable {
+                continue;
+            }
+            rows.push(SessionRow {
+                current: current.as_deref() == Some(descriptor.id.as_str()),
+                missing_directory: !descriptor.directory.is_dir(),
+                descriptor,
+            });
+        }
+        sort_newest_first(&mut rows);
+        Ok(rows)
+    }
+
+    /// The most recently used session of the current directory.
+    pub async fn latest_session(&self) -> ResultOf<Option<SessionDescriptor>> {
+        let rows = self.session_rows(false).await?;
+        match rows.into_iter().next() {
+            Some(row) if row.descriptor.updated_at.is_none() => Err(Fault::Invalid(
+                "no saved session here has a time of last use; use --resume to choose".into(),
+            )),
+            row => Ok(row.map(|row| row.descriptor)),
+        }
+    }
+
+    /// Switch to a saved session. What can be checked is checked before the
+    /// open session closes. If opening still fails, the previous session is
+    /// opened again and the fault returned.
+    pub async fn switch_session(&self, id: &str) -> ResultOf<SessionDescriptor> {
+        let _op = self.try_op()?;
+        self.ensure_vm().await?;
+        let target = self
+            .backend()
+            .list()
+            .await?
+            .into_iter()
+            .find(|descriptor| descriptor.id == id)
+            .ok_or_else(|| Fault::Invalid(format!("no session {id} in this store")))?;
+        if !target.directory.is_dir() {
+            return Err(Fault::Invalid(format!(
+                "{} no longer exists",
+                target.directory.display()
+            )));
+        }
+        let previous = self.open_now();
+        match self.enter(id, false).await {
+            Ok(descriptor) => Ok(descriptor),
+            Err(fault) => Err(self.reopen(previous, fault).await),
+        }
+    }
+
+    /// Start a fresh session in the current session's directory.
+    pub async fn new_session(&self, title: Option<String>) -> ResultOf<SessionDescriptor> {
+        let _op = self.try_op()?;
+        let previous = self.open_now();
+        let directory = self.directory();
+        let id = generated_session_id();
+        let descriptor = match self.enter_unsaved(&id, &directory).await {
+            Ok(descriptor) => descriptor,
+            Err(fault) => return Err(self.reopen(previous, fault).await),
+        };
+        if let Some(title) = title {
+            self.rename_session(&title).await?;
+        }
+        Ok(descriptor)
+    }
+
+    /// Go back to `previous` after a failed switch. Returns the fault to show.
+    async fn reopen(&self, previous: Option<OpenNow>, fault: Fault) -> Fault {
+        let Some(previous) = previous else {
+            return fault;
+        };
+        match self.enter_again(&previous).await {
+            Ok(_) => fault,
+            Err(again) => Fault::Invalid(format!(
+                "{}; opening {} again also failed: {}",
+                fault_label(&fault),
+                previous.id,
+                fault_label(&again)
+            )),
+        }
+    }
+
+    /// Name the open session. Returns the name as saved.
+    pub async fn rename_session(&self, title: &str) -> ResultOf<String> {
+        let title =
+            clean_label(title).ok_or_else(|| Fault::Invalid("a session name needs text".into()))?;
+        self.open_session_arc()?
+            .append_extension(
+                crate::contracts::SESSION_OWNER.to_string(),
+                crate::contracts::SESSION_TITLE_KIND.to_string(),
+                serde_json::json!({ crate::contracts::SESSION_TITLE_KEY: title }),
+            )
+            .await?;
+        Ok(title)
+    }
+
+    /// The open session's name, if it has one.
+    pub async fn session_title(&self) -> ResultOf<Option<String>> {
+        let session = self.open_session_arc()?;
+        let record = session
+            .view(session.confirmed_through())
+            .latest(
+                crate::contracts::SESSION_OWNER,
+                crate::contracts::SESSION_TITLE_KEY,
+            )
+            .await?;
+        Ok(record.as_ref().and_then(title_of))
+    }
+
+    /// The command that opens this session again from the same directory.
+    /// `None` while the session is not saved.
+    pub fn resume_command(&self) -> Option<String> {
+        let open = self.open_now()?;
+        if open.unsaved.lock().unwrap().is_some() {
+            return None;
+        }
+        let id = open.id;
+        let mut command = format!("mote --session {}", shell_word(&id));
+        if self.cfg.store_root != std::path::Path::new(DEFAULT_STORE_ROOT) {
+            command.push_str(" --store ");
+            command.push_str(&shell_word(&self.cfg.store_root.to_string_lossy()));
+        }
+        Some(command)
+    }
+
+    /// What `/session` shows.
+    pub async fn session_info(&self) -> ResultOf<String> {
+        let title = self.session_title().await?;
+        let id = self.session_id().unwrap_or_default();
+        Ok([
+            format!("name       {}", title.as_deref().unwrap_or("none")),
+            format!("session    {id}"),
+            format!("directory  {}", self.directory().display()),
+            format!(
+                "store      {}",
+                std::path::absolute(&self.cfg.store_root)
+                    .unwrap_or_else(|_| self.cfg.store_root.clone())
+                    .display()
+            ),
+            format!(
+                "resume     {}",
+                self.resume_command()
+                    .unwrap_or_else(|| "nothing saved yet".to_string())
+            ),
+        ]
+        .join("\n"))
+    }
+
+    /// Whether the open session holds a prompt, so is worth coming back to.
+    pub async fn has_prompt(&self) -> ResultOf<bool> {
+        let session = self.open_session_arc()?;
+        let through = session.confirmed_through();
+        let mut cursor = 1;
+        while cursor <= through {
+            let page = session.page(self.session_id(), through, cursor, 64).await?;
+            if page
+                .records
+                .iter()
+                .any(|record| matches!(record.entry, Entry::User(_)))
+            {
+                return Ok(true);
+            }
+            match page.next {
+                Some(next) if next > cursor => cursor = next,
+                _ => break,
+            }
+        }
+        Ok(false)
+    }
+
+    /// Open the session picker once the terminal starts, filtered to `query`.
+    pub fn request_session_picker(&self, query: String) {
+        self.state.lock().unwrap().session_picker = Some(query);
     }
 
     /// Resume (or switch to) a session on a fresh VM, recovering its
@@ -1220,10 +1488,9 @@ impl HeadlessCore {
     /// fresh VM with tail recovery.
     pub async fn reload(&self) -> ResultOf<()> {
         let _op = self.try_op()?;
-        let id = self
-            .session_id()
+        let open = self
+            .open_now()
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
-        let fresh = self.state.lock().unwrap().session_fresh;
         // Reload preserves the in-memory selection, including launch-only
         // values that have no history record.
         let carried = match self.session() {
@@ -1235,7 +1502,7 @@ impl HeadlessCore {
             None => None,
         };
         self.state.lock().unwrap().effort_carry = carried;
-        let result = self.enter(&id, fresh).await;
+        let result = self.enter_again(&open).await;
         self.state.lock().unwrap().effort_carry = None;
         result?;
         Ok(())
@@ -2735,6 +3002,62 @@ impl HeadlessCore {
     }
 }
 
+/// The open session, as needed to enter it again.
+struct OpenNow {
+    id: String,
+    directory: PathBuf,
+    fresh: bool,
+    unsaved: UnsavedSession,
+}
+
+/// Fill in the name and preview of a session whose store does not list them.
+async fn read_labels(
+    backend: &LuaSessionBackend,
+    descriptor: &mut SessionDescriptor,
+) -> ResultOf<()> {
+    let named = backend
+        .latest(
+            &descriptor.id,
+            descriptor.confirmed,
+            crate::contracts::SESSION_OWNER,
+            crate::contracts::SESSION_TITLE_KEY,
+        )
+        .await?;
+    descriptor.title = named.as_ref().and_then(title_of);
+    let page = backend
+        .read(&descriptor.id, 1, descriptor.confirmed.min(8))
+        .await?;
+    descriptor.preview = page
+        .records
+        .into_iter()
+        .find_map(|record| match record.entry {
+            Entry::User(text) => Some(text),
+            _ => None,
+        });
+    Ok(())
+}
+
+fn title_of(record: &crate::contracts::Record) -> Option<String> {
+    match &record.entry {
+        Entry::Extension(extension) => extension
+            .payload
+            .get(crate::contracts::SESSION_TITLE_KEY)
+            .and_then(|title| title.as_str())
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// `text` as one shell word, quoted only when it needs to be.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
 /// Read `HEAD` from a repository or linked worktree without invoking git.
 /// The result is cached by the caller per directory, so this never runs on
 /// the terminal frame path.
@@ -2982,6 +3305,46 @@ impl crate::terminal::SessionPort for PersistentHeadless {
 
     fn session_fresh(&self) -> bool {
         HeadlessCore::session_fresh(&self.core)
+    }
+
+    fn session_rows(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.session_rows(all_directories).await })
+    }
+
+    fn session_switch(&self, id: crate::contracts::SessionId) -> Pending<'_, ResultOf<()>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.switch_session(&id).await.map(|_| ()) })
+    }
+
+    fn session_new(&self, title: Option<String>) -> Pending<'_, ResultOf<()>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.new_session(title).await.map(|_| ()) })
+    }
+
+    fn session_name(&self, title: Option<String>) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move {
+            match title {
+                Some(title) => {
+                    let title = core.rename_session(&title).await?;
+                    Ok(format!("session named: {title}"))
+                }
+                None => Ok(match core.session_title().await? {
+                    Some(title) => format!("session name: {title}"),
+                    None => "this session has no name · /name TEXT sets one".to_string(),
+                }),
+            }
+        })
+    }
+
+    fn session_info(&self) -> Pending<'_, ResultOf<String>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.session_info().await })
+    }
+
+    fn take_session_picker(&self) -> Option<String> {
+        self.core.state.lock().unwrap().session_picker.take()
     }
 }
 

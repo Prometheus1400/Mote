@@ -208,6 +208,12 @@ pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
+pub const COMMAND_RESUME: &str = "resume";
+pub const COMMAND_NEW: &str = "new";
+pub const COMMAND_NAME: &str = "name";
+pub const COMMAND_SESSION: &str = "session";
+pub const COMMAND_QUIT: &str = "quit";
+pub const COMMAND_EXIT: &str = "exit";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -419,6 +425,32 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
             CommandTarget::Frontend,
             0,
         ),
+        builtin(
+            COMMAND_RESUME,
+            "Open a saved session: /resume [ID or name]",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_NEW,
+            "Start a fresh session in this directory: /new [name]",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_NAME,
+            "Name this session, or show its name: /name [text]",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_SESSION,
+            "Show this session's name, ID, directory and resume command",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(COMMAND_QUIT, "Leave Mote", CommandTarget::Frontend, 0),
+        builtin(COMMAND_EXIT, "Leave Mote", CommandTarget::Frontend, 0),
     ];
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
@@ -642,7 +674,7 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("down", "move down one line, or next item in an open menu"),
             HelpControl::new(
                 "escape",
-                "dismiss an open menu, otherwise cancel collection or clear the draft; never interrupts",
+                "dismiss an open menu, otherwise interrupt an active turn and keep the draft, otherwise clear the draft",
             ),
             HelpControl::new(
                 "ctrl+c",
@@ -654,6 +686,10 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             ),
             HelpControl::new("backspace", "delete before the cursor"),
             HelpControl::new("delete", "delete at the cursor"),
+            HelpControl::new(
+                "ctrl+d",
+                "delete at the cursor; leave Mote when the draft is empty and no turn runs",
+            ),
             HelpControl::new("left", "move the cursor left"),
             HelpControl::new("right", "move the cursor right"),
             HelpControl::new("home", "move to the start of the line (also ctrl+a)"),
@@ -1408,8 +1444,8 @@ mod tests {
         assert_eq!(
             names(&registry),
             [
-                "compact", "effort", "fork", "help", "history", "login", "logout", "model",
-                "models", "reload", "theme"
+                "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
+                "models", "name", "new", "quit", "reload", "resume", "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

@@ -10,6 +10,7 @@ pub mod composer;
 pub mod core;
 pub mod external_editor;
 pub mod input;
+pub mod list_picker;
 #[path = "loop.rs"]
 pub mod loop_;
 pub mod native;

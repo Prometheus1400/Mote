@@ -244,7 +244,12 @@ pub struct LuaSessionBackend {
     store_io: Option<Arc<dyn ByteStore>>,
     direct_model: Option<Arc<dyn DirectModel>>,
     has_latest: bool,
+    unsaved: UnsavedSession,
 }
+
+/// The open session while the store does not know it yet. The first append
+/// creates it there and empties this.
+pub type UnsavedSession = Arc<Mutex<Option<SessionDescriptor>>>;
 
 impl LuaSessionBackend {
     pub fn new(host: HostHandle, owner: impl Into<String>) -> LuaSessionBackend {
@@ -254,7 +259,33 @@ impl LuaSessionBackend {
             store_io: None,
             direct_model: None,
             has_latest: false,
+            unsaved: UnsavedSession::default(),
         }
+    }
+
+    /// Open a session without creating it: the store hears of it with the
+    /// first record. Listing first makes a store that cannot be used fail
+    /// now instead of at the first prompt.
+    pub async fn open_unsaved(&self, id: &str, directory: &Path) -> ResultOf<()> {
+        if self.list().await?.iter().any(|saved| saved.id == id) {
+            return Err(Fault::Invalid(format!("session already exists: {id}")));
+        }
+        *self.unsaved.lock().unwrap() = Some(SessionDescriptor {
+            id: id.to_string(),
+            directory: directory.to_path_buf(),
+            ..SessionDescriptor::default()
+        });
+        Ok(())
+    }
+
+    pub fn unsaved(&self) -> UnsavedSession {
+        Arc::clone(&self.unsaved)
+    }
+
+    /// The open session, if it is `id` and not saved yet.
+    fn unsaved_session(&self, id: &str) -> Option<SessionDescriptor> {
+        let unsaved = self.unsaved.lock().unwrap();
+        unsaved.as_ref().filter(|open| open.id == id).cloned()
     }
 
     pub fn with_latest(mut self, supported: bool) -> Self {
@@ -317,6 +348,14 @@ impl SessionBackend for LuaSessionBackend {
     }
 
     fn open(&self, id: &str) -> Pending<'_, ResultOf<OpenedSession>> {
+        if let Some(descriptor) = self.unsaved_session(id) {
+            return Box::pin(async move {
+                Ok(OpenedSession {
+                    descriptor,
+                    legacy_jsonl: false,
+                })
+            });
+        }
         let host = self.host.clone();
         let req = self.request("store.open", CallbackKind::StoreOpen, vec![json!(id)]);
         Box::pin(async move {
@@ -328,6 +367,14 @@ impl SessionBackend for LuaSessionBackend {
     }
 
     fn read(&self, id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
+        if self.unsaved_session(id).is_some() {
+            return Box::pin(async {
+                Ok(Page {
+                    records: Vec::new(),
+                    next: None,
+                })
+            });
+        }
         let host = self.host.clone();
         let req = self.request(
             "store.read",
@@ -380,6 +427,13 @@ impl SessionBackend for LuaSessionBackend {
     }
 
     fn fork(&self, req: ForkRequest) -> Pending<'_, ResultOf<SessionDescriptor>> {
+        if self.unsaved_session(&req.parent).is_some() {
+            return Box::pin(async {
+                Err(Fault::Invalid(
+                    "there is nothing to fork before the first prompt".into(),
+                ))
+            });
+        }
         let host = self.host.clone();
         let parent = req.parent.clone();
         let through = req.through;
@@ -419,6 +473,12 @@ impl SessionBackend for LuaSessionBackend {
         let args = vec![serde_json::to_value(&data).unwrap_or(JsonValue::Null)];
         let req = self.request("store.append", CallbackKind::StoreAppend, args);
         Box::pin(async move {
+            let unsaved = self.unsaved.lock().unwrap().clone();
+            if let Some(new) = unsaved {
+                self.create(&new.id, &new.directory).await?;
+                *self.unsaved.lock().unwrap() = None;
+                self.open(&new.id).await?;
+            }
             let value = host.invoke(req).await?;
             value.as_u64().ok_or_else(|| {
                 Fault::extension("store", "backend append did not return a position")

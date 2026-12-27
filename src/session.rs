@@ -3308,6 +3308,7 @@ mod tests {
                     forked_through: None,
                 },
                 confirmed,
+                ..Default::default()
             }
         }
     }

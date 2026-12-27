@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[Ten plans](plans/README.md) close the main gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
 
 ## Unverified against real services
 
@@ -15,7 +15,6 @@
 
 - **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
 - **Attaching while a tool runs can split its row.** The call and its result are drawn as two native rows, the result labelled `tool`, and stay that way. Seen once in 4,084 runs that started a terminal and a turn together under load (2026-12-26, `06e07c6`). Likely cause, not confirmed: the first history replay draws the call, and its buffered result is then committed on its own. Start at the `ReplayKind::Initial` handover in `src/frontend/loop.rs` and `adopt_replayed_transcript` in `src/frontend/core.rs`. The look switch test in `tests/looks.rs` attaches first to avoid it, so no test covers this yet.
-- **`/help` is wrong about Escape.** It says Escape never interrupts (`src/commands.rs`). It does, while a turn runs.
 - **Old-data readers remain, against the project rule.** Mote still migrates a model choice saved outside an old JSONL session (`legacy_jsonl` in `src/contracts.rs` and `src/headless.rs`, `clear_legacy_session_model` in `src/providers/catalog/management.rs`).
 - `StepBuilder` in `src/prepare.rs` has no callers.
 
@@ -47,5 +46,29 @@
 
 ## Open questions
 
-- Should opening a JSONL session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md).
+Waiting for Kaleb, from the [next round](plans/README.md#next-round):
+
+- May the native look show a live row while waiting to retry, and one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
+- Are five attempts over about 15 seconds right for model errors? This replaces [0037](decisions/0037-bounded-model-retries.md).
+- May a user entry hold [images](plans/attachments.md#images-in-history) itself?
+- Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
+
+Others:
+
+- Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
+
+## Upgrading a session database
+
+Mote refuses a session database made before sessions had times, and does not convert it (agreed with Kaleb, 2026-12-26). Remove this section once existing stores are upgraded or set aside.
+
+To keep a store, quit Mote, copy the file, then run once per store:
+
+```sh
+sqlite3 .mote/store/sessions.sqlite3 "BEGIN;
+ALTER TABLE sessions ADD COLUMN created_at INTEGER;
+ALTER TABLE sessions ADD COLUMN updated_at INTEGER;
+PRAGMA user_version=2; COMMIT;"
+```
+
+Tried on 2026-12-26 on a copy of a real store: all 14 sessions stayed and Mote listed them. Upgraded sessions have no time until they are next used, so they sort last and `--continue` cannot choose one.

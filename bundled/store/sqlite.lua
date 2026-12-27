@@ -6,6 +6,10 @@ local ready = false
 local current
 local sessions = {}
 
+local SCHEMA_VERSION = 2
+-- Unix time in milliseconds, inside a statement.
+local NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
+
 local function database()
 	if db == nil then
 		db = mote.sqlite.open('sessions.sqlite3')
@@ -24,35 +28,61 @@ local function init()
 	if ready then return end
 	local d = database()
 	local version = d:query_one('PRAGMA user_version').user_version
-	if version > 1 then error('sessions database version is newer than this Mote') end
+	if version > SCHEMA_VERSION then error('sessions database version is newer than this Mote') end
+	if version > 0 and version < SCHEMA_VERSION then
+		error('sessions.sqlite3 was made by an older Mote; move it out of the store directory to start fresh')
+	end
 	if version == 0 then
 		-- Another Mote starting now may create the tables after this check.
 		d:transaction({
-			{sql=[[CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent TEXT, forked_through INTEGER, confirmed INTEGER NOT NULL DEFAULT 0)]]},
+			{sql=[[CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent TEXT, forked_through INTEGER, confirmed INTEGER NOT NULL DEFAULT 0, created_at INTEGER, updated_at INTEGER)]]},
 			{sql=[[CREATE TABLE IF NOT EXISTS records(session_id TEXT NOT NULL, pos INTEGER NOT NULL, encoded TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(session_id,pos), FOREIGN KEY(session_id) REFERENCES sessions(id))]]},
 			{sql=[[CREATE TABLE IF NOT EXISTS extension_keys(session_id TEXT NOT NULL, pos INTEGER NOT NULL, owner TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(session_id,pos,owner,key), FOREIGN KEY(session_id,pos) REFERENCES records(session_id,pos))]]},
 			{sql='CREATE INDEX IF NOT EXISTS extension_keys_lookup ON extension_keys(session_id,owner,key,pos)'},
-			{sql='PRAGMA user_version=1'},
+			{sql='PRAGMA user_version=' .. SCHEMA_VERSION},
 		})
 	end
 	ready = true
 end
 
+local function value(cell)
+	if cell ~= mote.sqlite.NULL then return cell end
+	return nil
+end
+
 local function descriptor(row)
-	local parent = row.parent ~= mote.sqlite.NULL and row.parent or nil
-	local forked_through = row.forked_through ~= mote.sqlite.NULL and row.forked_through or nil
+	local parent = value(row.parent)
+	local forked_through = value(row.forked_through)
 	return {
 		id = row.id,
 		directory = row.directory,
 		lineage = {parent = parent, forked_through = forked_through},
 		confirmed = row.confirmed,
+		title = value(row.title),
+		preview = value(row.preview),
+		created_at = value(row.created_at),
+		updated_at = value(row.updated_at),
 	}
 end
+
+-- Newest use first; a session with no times comes last. The preview is cut
+-- here only to keep the reply small. Mote takes its first line.
+local LIST = [[
+SELECT s.*,
+	(SELECT json_extract(r.encoded, '$.entry.payload.title')
+		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos
+		WHERE k.session_id=s.id AND k.owner='mote.session' AND k.key='title'
+		ORDER BY k.pos DESC LIMIT 1) AS title,
+	(SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
+		FROM records r
+		WHERE r.session_id=s.id AND json_extract(r.metadata, '$.kind')='user'
+		ORDER BY r.pos LIMIT 1) AS preview
+FROM sessions s ORDER BY s.updated_at DESC, s.id]]
 
 local function list_sessions()
 	init()
 	local out = mote.json.array()
-	for _, row in ipairs(database():query('SELECT id,directory,parent,forked_through,confirmed FROM sessions ORDER BY id')) do
+	for _, row in ipairs(database():query(LIST)) do
 		out[#out + 1] = descriptor(row)
 	end
 	return out
@@ -63,7 +93,7 @@ local function create(id, directory)
 	if type(directory) ~= 'string' or directory == '' then error('create requires a working directory') end
 	init()
 	local d = database()
-	d:execute('INSERT INTO sessions(id,directory,confirmed) VALUES(?,?,0)', {id, directory})
+	d:execute('INSERT INTO sessions(id,directory,confirmed,created_at,updated_at) VALUES(?,?,0,' .. NOW .. ',' .. NOW .. ')', {id, directory})
 	local row = d:query_one('SELECT * FROM sessions WHERE id=?', {id})
 	sessions[id] = row
 	current = id
@@ -135,7 +165,7 @@ local function fork(req, boundary_checked)
 	end
 	local directory = req.directory_override or source.directory
 	d:transaction({
-		{sql='INSERT INTO sessions(id,directory,parent,forked_through,confirmed) VALUES(?,?,?,?,?)', params={id,directory,parent,through,through}},
+		{sql='INSERT INTO sessions(id,directory,parent,forked_through,confirmed,created_at,updated_at) VALUES(?,?,?,?,?,' .. NOW .. ',' .. NOW .. ')', params={id,directory,parent,through,through}},
 		{sql='INSERT INTO records(session_id,pos,encoded,metadata) SELECT ?,pos,encoded,metadata FROM records WHERE session_id=? AND pos<=?', params={id,parent,through}, expect_changes=through},
 		{sql='INSERT INTO extension_keys(session_id,pos,owner,key) SELECT ?,pos,owner,key FROM extension_keys WHERE session_id=? AND pos<=?', params={id,parent,through}},
 	})
@@ -152,7 +182,7 @@ local function append(record)
 	local d = database()
 	local statements = {
 		{sql='INSERT INTO records(session_id,pos,encoded,metadata) VALUES(?,?,?,?)', params={current,record.pos,encoded,metadata_json}},
-		{sql='UPDATE sessions SET confirmed=? WHERE id=?', params={record.pos,current}, expect_changes=1},
+		{sql='UPDATE sessions SET confirmed=?,updated_at=' .. NOW .. ' WHERE id=?', params={record.pos,current}, expect_changes=1},
 	}
 	if meta.kind == 'extension' then
 		statements[#statements + 1] = {

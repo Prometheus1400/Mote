@@ -189,6 +189,10 @@
 ---@field directory string
 ---@field lineage MoteLineage
 ---@field confirmed number
+---@field title? string The newest `/name`. When `list` leaves out `preview`, Mote reads both from the history.
+---@field preview? string The start of the first prompt.
+---@field created_at? integer Unix milliseconds. `mote --continue` needs a store that records times.
+---@field updated_at? integer Unix milliseconds of the last saved record.
 
 ---@class MoteOpenedSession
 ---@field legacy_jsonl? boolean
@@ -278,7 +282,7 @@
 
 ---@class MoteStoreSpec
 ---@field list? fun(): MoteSessionDescriptor[]
----@field create? fun(id: string, directory: string): MoteSessionDescriptor
+---@field create? fun(id: string, directory: string): MoteSessionDescriptor Usually called just before the first `append`, followed by `open`.
 ---@field open? fun(id: string): MoteOpenedSession
 ---@field read? fun(id: string, first: number, last: number): MotePageData
 ---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor

@@ -10,7 +10,7 @@ Mote draws inline, not on a separate screen. The bottom few rows are the **live 
 
 - Finished output is printed once, then belongs to the terminal.
 - Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand.
-- A resize, `/reload`, a theme change and Ctrl+O [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
+- A resize, `/reload`, a session switch, a theme change and Ctrl+O [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
 
 A rebuild prints the newest 1,000 rows, or 4,000 when expanded. `/history` prints more, up to 20,000 rows.
 
@@ -25,6 +25,14 @@ If an attempt fails after some of it was printed, a notice marks the text as dis
 ## Following the session
 
 Connecting returns [a snapshot and a live subscription together](../decisions/0046-frontend-snapshot-and-subscription.md). Older entries load in pages. Records are matched to live activity by call ID, so each result appears once. If the frontend falls too far behind, it connects again and continues after the last entry it printed.
+
+## Changing session
+
+`/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume` and `/new` refuse while a turn runs or messages are queued, and leave the command in the composer.
+
+A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked.
+
+The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit.
 
 ## Who gets a key press
 
@@ -54,6 +62,7 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | Ctrl+W or Alt+Backspace, Alt+D or Alt+Delete | Delete a word back or forward |
 | Ctrl+U, Ctrl+K | Delete to the start or end of the line |
 | Ctrl+Y | Put back the last deleted word or line |
+| Ctrl+D | Delete forward. With an empty draft and no turn running, quit |
 | Ctrl+- or Ctrl+_ | Undo |
 | Ctrl+G | Edit in `$VISUAL` or `$EDITOR`. Output is held until you return |
 

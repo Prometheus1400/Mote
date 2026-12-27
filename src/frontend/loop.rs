@@ -964,6 +964,9 @@ where
                                         bridge.seed_tool_calls(&open_calls);
                                     }
                                 }
+                                if first_attach && let Some(query) = port.take_session_picker() {
+                                    pending_effects.extend(core.open_sessions(query));
+                                }
                                 if !startup_theme_diagnostics.is_empty() {
                                     let diagnostics =
                                         std::mem::take(&mut startup_theme_diagnostics);
@@ -1153,6 +1156,44 @@ where
                     Effect::FetchDefinitions => {
                         let reply = port.command_definitions().await;
                         pending_effects.extend(core.on_definitions(reply));
+                    }
+                    Effect::SessionList {
+                        all_directories,
+                        query,
+                    } => {
+                        let reply = port.session_rows(all_directories).await;
+                        pending_effects.extend(core.on_session_rows(
+                            all_directories,
+                            query,
+                            crate::session_list::now_ms(),
+                            reply,
+                        ));
+                    }
+                    effect @ (Effect::SessionSwitch { .. } | Effect::SessionNew { .. }) => {
+                        let before = port.ui_host();
+                        let reply = match effect {
+                            Effect::SessionSwitch { id } => port.session_switch(id).await,
+                            Effect::SessionNew { title } => port.session_new(title).await,
+                            _ => unreachable!("matched above"),
+                        };
+                        // A failed switch may have closed this session and
+                        // opened it again, which is a reload to the terminal.
+                        let reopened = reply.is_err()
+                            && match (&before, &port.ui_host()) {
+                                (Some(before), Some(after)) => !Arc::ptr_eq(before, after),
+                                (None, None) => false,
+                                _ => true,
+                            };
+                        reload_attach_pending |= reopened;
+                        pending_effects.extend(core.on_session_switched(reply, reopened));
+                    }
+                    Effect::SessionName { title } => {
+                        let reply = port.session_name(title).await;
+                        pending_effects.extend(core.on_session_message(reply));
+                    }
+                    Effect::SessionInfo => {
+                        let reply = port.session_info().await;
+                        pending_effects.extend(core.on_session_message(reply));
                     }
                     Effect::ProviderOverview { query } => {
                         let reply = port.provider_overview(false).await;

@@ -45,6 +45,8 @@ mod reasoning_effort;
 mod release_contracts;
 #[path = "../reversible_memory.rs"]
 mod reversible_memory;
+#[path = "../session_launch.rs"]
+mod session_launch;
 #[path = "../sqlite_bundled.rs"]
 mod sqlite_bundled;
 #[path = "../sqlite_store.rs"]

@@ -18,7 +18,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use clap::Parser;
 use mote::contracts::{
@@ -27,7 +27,7 @@ use mote::contracts::{
     ResultOf, TurnId,
 };
 use mote::effort::EffortChoice;
-use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
+use mote::headless::{DEFAULT_STORE_ROOT, PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
 use mote::providers::catalog::management::ModelKey;
@@ -36,6 +36,7 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::ReqwestTransport;
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{
@@ -75,6 +76,11 @@ Options:
                        and exit. NAME may be given with or without
                        the leading '/'.
   --arg ARG            One argument for --invoke; repeatable.
+  -c, --continue       Resume the most recently used session of the
+                       working directory.
+  -r, --resume [NAME]  Choose a saved session from a list, or resume
+                       the one with this ID or name. With --headless,
+                       NAME is required.
   --session ID         Resume session ID from the store.
   --new ID             Create a new session with this ID.
                        (Default: create a generated `s-<pid>-<time>` ID.)
@@ -173,6 +179,9 @@ struct Cli {
     home: Option<PathBuf>,
     session: Option<String>,
     new: Option<String>,
+    continue_latest: bool,
+    /// `Some("")` when `--resume` was given without a value.
+    resume: Option<String>,
     headless: bool,
     connection: Option<ConnectionArg>,
     model: Option<String>,
@@ -253,6 +262,12 @@ struct CliArgs {
     session: Option<String>,
     #[arg(long, allow_hyphen_values = true, conflicts_with = "session")]
     new: Option<String>,
+    #[arg(long = "continue", short = 'c', action = clap::ArgAction::SetTrue,
+        conflicts_with_all = ["session", "new", "resume"])]
+    continue_latest: bool,
+    #[arg(long, short = 'r', num_args = 0..=1, default_missing_value = "",
+        conflicts_with_all = ["session", "new"])]
+    resume: Option<String>,
     #[arg(long, allow_hyphen_values = true, conflicts_with = "invoke")]
     prompt: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
@@ -301,12 +316,16 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         }
     };
     let mut cli = Cli {
-        store: parsed.store.unwrap_or_else(|| PathBuf::from(".mote/store")),
+        store: parsed
+            .store
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_ROOT)),
         dir: parsed.dir.unwrap_or_else(|| PathBuf::from(".")),
         init: parsed.init,
         home: parsed.home,
         session: parsed.session,
         new: parsed.new,
+        continue_latest: parsed.continue_latest,
+        resume: parsed.resume,
         headless: parsed.headless,
         connection: parsed
             .connection
@@ -397,6 +416,11 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
     }
     if cli.session.is_some() && cli.new.is_some() {
         return Err(format!("--session and --new cannot be combined\n\n{USAGE}"));
+    }
+    if cli.headless && cli.resume.as_deref() == Some("") {
+        return Err(format!(
+            "--resume needs a session ID or name with --headless\n\n{USAGE}"
+        ));
     }
     Ok(Some(cli))
 }
@@ -553,14 +577,6 @@ async fn run_login(account: Option<&str>, paths: &AppPaths) -> Result<String, St
 // Entry points.
 // ---------------------------------------------------------------------------
 
-fn generated_session_id() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format!("s-{}-{secs}", std::process::id())
-}
-
 /// Headless observer: stream previews to stdout, mark endings.
 /// (Interactive mode observes nothing here — the terminal renders
 /// the same events itself and stdout belongs to the inline UI.)
@@ -683,6 +699,15 @@ fn restore_signal_actions(saved: &[libc::sigaction]) {
 fn fault_line(fault: &Fault) -> String {
     let message = match fault {
         Fault::Invalid(message) => message.clone(),
+        // A Lua error carries a traceback, which says nothing to the user.
+        Fault::Extension { owner, message } => {
+            let message = message
+                .split("\nstack traceback:")
+                .next()
+                .unwrap_or(message);
+            let message = message.strip_prefix("runtime error: ").unwrap_or(message);
+            format!("{owner}: {message}")
+        }
         other => format!("{other:?}"),
     };
     message.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -816,13 +841,74 @@ fn open_production_runtime(
 enum PlannedSession {
     Resume(String),
     Create(String),
+    /// A fresh session, saved with its first record.
+    Fresh,
+    /// The most recently used session of the working directory.
+    Latest,
+    /// The session with this ID or name; empty means choose from the list.
+    Find(String),
 }
 
 impl PlannedSession {
-    fn id(&self) -> &str {
-        match self {
-            PlannedSession::Resume(id) | PlannedSession::Create(id) => id,
+    fn from_cli(cli: &Cli) -> PlannedSession {
+        if cli.continue_latest {
+            PlannedSession::Latest
+        } else if let Some(query) = &cli.resume {
+            PlannedSession::Find(query.trim().to_string())
+        } else if let Some(id) = &cli.session {
+            PlannedSession::Resume(id.clone())
+        } else if let Some(id) = &cli.new {
+            PlannedSession::Create(id.clone())
+        } else {
+            PlannedSession::Fresh
         }
+    }
+
+    /// Open the planned session. A list to choose from needs a terminal, and
+    /// the terminal needs an open session, so that case starts a fresh one.
+    async fn open(&self, headless: &PersistentHeadless, choose: bool) -> Result<(), String> {
+        let format = |fault: Fault| fault_line(&fault);
+        let id = match self {
+            PlannedSession::Create(id) => {
+                headless.create(id).await.map_err(format)?;
+                return Ok(());
+            }
+            PlannedSession::Fresh => {
+                headless.start().await.map_err(format)?;
+                return Ok(());
+            }
+            PlannedSession::Resume(id) => id.clone(),
+            PlannedSession::Latest => match headless.latest_session().await.map_err(format)? {
+                Some(descriptor) => descriptor.id,
+                None => {
+                    return Err(format!(
+                        "no saved session for {}",
+                        headless.directory().display()
+                    ));
+                }
+            },
+            PlannedSession::Find(query) => {
+                let rows = headless.session_rows(true).await.map_err(format)?;
+                match find_session(&rows, query) {
+                    SessionMatch::One(id) => id,
+                    SessionMatch::None if !query.is_empty() => {
+                        return Err(format!("no saved session has the ID or name {query:?}"));
+                    }
+                    _ if choose => {
+                        headless.start().await.map_err(format)?;
+                        headless.request_session_picker(query.clone());
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "several sessions are named {query:?}; use --session ID"
+                        ));
+                    }
+                }
+            }
+        };
+        headless.resume(&id).await.map_err(format)?;
+        Ok(())
     }
 }
 
@@ -890,12 +976,9 @@ async fn run() -> Result<(), String> {
     } else {
         Arc::new(|_, _| {})
     };
-    let planned = match (&cli.session, &cli.new) {
-        (Some(id), _) => PlannedSession::Resume(id.clone()),
-        (None, Some(id)) => PlannedSession::Create(id.clone()),
-        (None, None) => PlannedSession::Create(generated_session_id()),
-    };
-    let conversation = launcher::runtime::Runtime::conversation_id(&directory, planned.id());
+    let planned = PlannedSession::from_cli(&cli);
+    // The runtime learns the session's own identity when one opens.
+    let conversation = launcher::runtime::Runtime::conversation_id(&directory, "");
     let terminal_settings_root = paths.config.clone();
     let runtime = open_production_runtime(&paths, cli.store.clone(), conversation, cli.headless)?;
     let explicit_key = match (cli.connection, &cli.model) {
@@ -1058,10 +1141,7 @@ async fn open_and_run(
     settings_root: PathBuf,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
-    match planned {
-        PlannedSession::Resume(id) => headless.resume(id).await.map_err(format)?,
-        PlannedSession::Create(id) => headless.create(id).await.map_err(format)?,
-    };
+    planned.open(headless, !cli.headless).await?;
     // Startup diagnostics. In headless mode routine provider/session
     // banners are printed directly too. Interactively only warnings and
     // errors are handed to the terminal: startup clears only the visible
@@ -1096,6 +1176,11 @@ async fn open_and_run(
         )
         .await
         .map_err(format)?;
+        // The terminal is restored by now, so this stays on screen.
+        if let (Ok(true), Some(command)) = (headless.has_prompt().await, headless.resume_command())
+        {
+            println!("To resume this session:\n{command}");
+        }
     }
     Ok(())
 }
@@ -1486,8 +1571,8 @@ mod tests {
         // A temp "empty home": nothing under it exists yet. No
         // environment is read or changed and no client/login runs —
         // only local directory creation is exercised.
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let root = std::env::temp_dir().join(format!(

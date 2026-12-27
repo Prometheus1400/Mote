@@ -1887,7 +1887,7 @@ pub trait ContextManager: Send + Sync {
 // Session backends (implemented by src/store.rs / the selected backend).
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lineage {
     #[serde(default)]
     pub parent: Option<SessionId>,
@@ -1895,12 +1895,25 @@ pub struct Lineage {
     pub forked_through: Option<Pos>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionDescriptor {
     pub id: SessionId,
     pub directory: PathBuf,
     pub lineage: Lineage,
     pub confirmed: Pos,
+    /// The newest name given with `/name`. A store that lists sessions
+    /// without reading them may leave this and `preview` out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The start of the first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Unix milliseconds. Absent when the store does not record times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    /// Unix milliseconds of the last saved record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1927,10 +1940,23 @@ pub const NOTICE_OWNER: &str = "mote.notice";
 /// Kind of a saved notice record.
 pub const NOTICE_KIND: &str = "notice";
 
+/// Owner of the records that name a session. Kind [`SESSION_TITLE_KIND`],
+/// payload `{title}`; the newest one counts.
+pub const SESSION_OWNER: &str = "mote.session";
+/// Kind of a session name record.
+pub const SESSION_TITLE_KIND: &str = "title";
+/// Payload key holding the name.
+pub const SESSION_TITLE_KEY: &str = "title";
+
 /// True for host control records that must never reach a model as text.
-/// Effort selections and saved notices are display or session state.
+/// Effort selections, saved notices and session names are display or
+/// session state.
 pub fn is_host_control(entry: &Entry) -> bool {
-    matches!(entry, Entry::Extension(ext) if ext.owner == EFFORT_OWNER || ext.owner == NOTICE_OWNER)
+    matches!(
+        entry,
+        Entry::Extension(ext)
+            if [EFFORT_OWNER, NOTICE_OWNER, SESSION_OWNER].contains(&ext.owner.as_str())
+    )
 }
 
 /// Outcome of a session effort mutation. `Unchanged` appends nothing.

@@ -1390,6 +1390,10 @@ impl Drop for Runtime {
 }
 
 impl ProviderActions for Runtime {
+    fn session_opened(&self, directory: &std::path::Path, session_id: &str) {
+        *self.state.conversation.write().unwrap() = Runtime::conversation_id(directory, session_id);
+    }
+
     fn list_models(&self, refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
         let settings = self.settings.clone();
         let state = self.state.clone();

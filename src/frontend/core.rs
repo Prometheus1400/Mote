@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod reflow;
+mod sessions;
 
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
@@ -30,8 +31,8 @@ use crate::terminal::frontend::composer::{Composer, ComposerStyle, DefaultAction
 use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, InputEvent, TOGGLE_EXPANDED_KEYS};
 use crate::terminal::frontend::native;
 use crate::terminal::frontend::picker::{
-    MaskedPrompt, ModelPicker, PickerStyle, ProviderActionReply, ProviderOverview, SecretInput,
-    masked_prompt_frame, model_label,
+    MaskedPrompt, ModelPicker, PickerPresentation, PickerStyle, ProviderActionReply,
+    ProviderOverview, SecretInput, masked_prompt_frame, model_label,
 };
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::{
@@ -157,6 +158,23 @@ pub enum Effect {
         width: u16,
         height: u16,
     },
+    /// Read the saved sessions for `/resume`. With a `query`, open the one
+    /// session it names if there is exactly one.
+    SessionList {
+        all_directories: bool,
+        query: Option<String>,
+    },
+    SessionSwitch {
+        id: SessionId,
+    },
+    SessionNew {
+        title: Option<String>,
+    },
+    /// Name the session, or show its name.
+    SessionName {
+        title: Option<String>,
+    },
+    SessionInfo,
     Quit,
     /// Terminal failure (a `Fault::Save` from the session): the
     /// loop finishes the sink and returns this error instead of
@@ -589,6 +607,8 @@ pub struct TerminalCore {
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
+    /// The `/resume` list; while open it owns keyboard input.
+    session_picker: Option<sessions::SessionPicker>,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -706,6 +726,7 @@ impl TerminalCore {
             invoking: None,
             picker: None,
             theme_picker: None,
+            session_picker: None,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -839,7 +860,7 @@ impl TerminalCore {
                     && native::default_composer_presentation(self.width()).cursor_blink
             }
         };
-        blinks && self.picker.is_none() && self.masked.is_none() && self.theme_picker.is_none()
+        blinks && !self.provider_modal_active()
     }
 
     fn cursor_blink_visible(&self) -> bool {
@@ -1022,10 +1043,13 @@ impl TerminalCore {
         self.masked.as_ref()
     }
 
-    /// True while a native provider modal owns input (and must bypass
+    /// True while a native picker or prompt owns input (and must bypass
     /// the extension UI bridge so real keys reach it).
     pub fn provider_modal_active(&self) -> bool {
-        self.picker.is_some() || self.masked.is_some() || self.theme_picker.is_some()
+        self.picker.is_some()
+            || self.masked.is_some()
+            || self.theme_picker.is_some()
+            || self.session_picker.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -2584,6 +2608,12 @@ impl TerminalCore {
         if self.picker.is_some() {
             return self.on_picker_input(input);
         }
+        if self.session_picker.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_session_picker_input(input),
+            };
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -2705,6 +2735,13 @@ impl TerminalCore {
                 DefaultAction::Submit => self.submit_draft(false),
                 DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
                     self.open_external_editor()
+                }
+                // The composer leaves Ctrl+D alone only when it is empty.
+                DefaultAction::Unhandled
+                    if stroke.key == "ctrl+d" && self.active_turn.is_none() =>
+                {
+                    self.quit = true;
+                    vec![Effect::Quit]
                 }
                 DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
                     self.toggle_expanded()
@@ -3317,6 +3354,9 @@ impl TerminalCore {
             }
             if definition.builtin && is_provider_command(&name) {
                 return self.submit_provider_command(&name, args, original);
+            }
+            if definition.builtin && sessions::is_session_command(&name) {
+                return self.submit_session_command(&name, original);
             }
             let submitted = original.trim_end().to_string();
             self.take_draft();
@@ -3949,6 +3989,13 @@ impl TerminalCore {
             let mut lines = legacy_prompt(prompt_lines);
             lines.extend(legacy_menu(menu_lines, true));
             lines
+        } else if let Some(picker) = &self.session_picker {
+            let default_look = PickerPresentation::default();
+            let look = match &self.picker_style {
+                Some(PickerStyle::Structured(look)) => look,
+                _ => &default_look,
+            };
+            picker.list.styled_frame(width, input_budget, look)
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker

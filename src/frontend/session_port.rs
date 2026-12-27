@@ -20,6 +20,7 @@ use crate::contracts::{
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
+use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
 };
@@ -79,6 +80,12 @@ impl LiveSource for ReceiverSource {
 pub struct Attached {
     pub snapshot: Snapshot,
     pub source: Box<dyn LiveSource>,
+}
+
+fn sessions_unavailable<T>() -> ResultOf<T> {
+    Err(crate::contracts::Fault::Invalid(
+        "saved sessions are not available here".to_string(),
+    ))
 }
 
 pub trait SessionPort: Send + Sync {
@@ -176,6 +183,33 @@ pub trait SessionPort: Send + Sync {
     /// false so an empty resumed transcript never looks like fresh startup.
     fn session_fresh(&self) -> bool {
         false
+    }
+
+    /// Saved sessions, newest use first: those of the current directory, or
+    /// of every directory in the store.
+    fn session_rows(&self, _all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// Leave the open session for a saved one. The terminal attaches again
+    /// afterwards. On failure the open session is still open, or open again.
+    fn session_switch(&self, _id: SessionId) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// Leave the open session for a fresh one in the same directory.
+    fn session_new(&self, _title: Option<String>) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// Name the open session, or read its name. Returns the text to show.
+    fn session_name(&self, _title: Option<String>) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// What `/session` shows.
+    fn session_info(&self) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// The filter of a session list asked for at launch. Returned once.
+    fn take_session_picker(&self) -> Option<String> {
+        None
     }
 
     /// Catalog and preference snapshot for the model picker.
