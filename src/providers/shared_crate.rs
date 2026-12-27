@@ -2890,6 +2890,48 @@ mod tests {
         ])
     }
 
+    /// Anthropic's `input_tokens` leaves out what was read from or written
+    /// to the cache. The adapter counts the whole prompt, whether or not
+    /// `message_delta` repeats the input counts.
+    #[tokio::test]
+    async fn input_tokens_include_cached() {
+        let cache = json!({
+            "input_tokens": 200,
+            "cache_creation_input_tokens": 1_000,
+            "cache_read_input_tokens": 10_800,
+        });
+        let delta_usages = [
+            json!({"output_tokens": 300}),
+            json!({
+                "input_tokens": 200,
+                "cache_creation_input_tokens": 1_000,
+                "cache_read_input_tokens": 10_800,
+                "output_tokens": 300,
+            }),
+        ];
+        for delta_usage in delta_usages {
+            let mut start = cache.clone();
+            start["output_tokens"] = json!(1);
+            #[rustfmt::skip]
+            let stream = sse(&[
+                ("message_start", json!({"type":"message_start","message":{"id":"msg_fx","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"stop_reason":null,"usage":start}})),
+                ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+                ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}})),
+                ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+                ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":delta_usage.clone()})),
+                ("message_stop", json!({"type":"message_stop"})),
+            ]);
+            let server = fixture_server(vec![stream]);
+            let adapter = live(SONNET, &server.base_url);
+            let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+            let reply = run_attempt(&adapter, request).await.expect("completes");
+            let usage = reply.usage.expect("usage");
+            assert_eq!(usage.input_tokens, Some(12_000), "{delta_usage}");
+            assert_eq!(usage.cached_tokens, Some(10_800), "{delta_usage}");
+            assert_eq!(usage.context_tokens(), Some(12_300), "{delta_usage}");
+        }
+    }
+
     /// Read one HTTP request (headers, then `Content-Length` body).
     fn read_request_body(stream: &mut TcpStream) -> String {
         let mut buf: Vec<u8> = Vec::new();

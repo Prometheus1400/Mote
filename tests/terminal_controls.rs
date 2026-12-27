@@ -22,6 +22,7 @@ use mote::{
     contracts::{
         Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
         ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
+        Usage,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -30,6 +31,8 @@ use tempfile::TempDir;
 
 #[path = "terminal_controls/acceptance.rs"]
 mod acceptance;
+#[path = "terminal_controls/context.rs"]
+mod context;
 #[path = "terminal_controls/picker.rs"]
 mod picker;
 #[path = "terminal_controls/sessions.rs"]
@@ -77,6 +80,19 @@ impl QueueModel {
             }),
             gate: None,
         });
+    }
+
+    /// A reply whose provider counted `input` tokens in and 100 out.
+    fn reply_using(&self, text: &str, input: u64) {
+        self.reply(text, Vec::new());
+        let mut queue = self.queue.lock().unwrap();
+        if let Some(Ok(reply)) = queue.back_mut().map(|item| item.result.as_mut()) {
+            reply.usage = Some(Usage {
+                input_tokens: Some(input),
+                output_tokens: Some(100),
+                ..Usage::default()
+            });
+        }
     }
 
     /// An attempt that fails permanently (no retry) once the gate opens.
