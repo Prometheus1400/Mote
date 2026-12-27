@@ -28,7 +28,7 @@ cargo fmt
 cargo test --locked --lib                   # unit tests, fastest while iterating
 cargo test --locked --test ui themes::      # one file of one suite
 cargo test --locked                         # everything; run before merging
-cargo run --locked --                       # offline scripted model when no provider is set up
+cargo run --locked --                       # opens Mote; connect a model with /login
 ```
 
 Test files compile into three suites, so few binaries are linked: `agent`, `ui` and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. Tests need a C compiler and the SQLite 3 development library.

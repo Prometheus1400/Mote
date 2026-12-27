@@ -1,8 +1,8 @@
 # 0100. Require a connected model
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
-Decision maker: Kaleb, not yet reviewed
+Decision maker: Kaleb
 
 ## Context
 
