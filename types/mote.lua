@@ -376,10 +376,28 @@
 ---when the recorded arguments fit that kind, and otherwise the call stays
 ---`generic`. The label and argument hints still apply. Unknown fields are
 ---an error.
+---
+---`describe` says what one call does, and every look draws it its own way. It
+---runs whenever the call is drawn, so derive the answer from the call alone.
+---What it returns is shown as it is, secrets included.
+---Returning nil leaves the call to the other hints.
 ---@class MoteToolDisplay
 ---@field label? string Shown instead of the tool name.
 ---@field kind? MoteToolDisplayKind
 ---@field argument? string Argument name that identifies a call.
+---@field describe? fun(call: MoteDescribeCall): MoteToolDescription?
+
+---@class MoteDescribeCall
+---@field name string
+---@field args MoteJsonObject
+---@field status MoteToolStatus
+---@field output? string Up to 16 KiB of the recorded output; absent while the call runs.
+
+---@class MoteToolDescription
+---@field verb? string What the call does, such as "Started" or, for the status `running`, "Starting". Most looks show it instead of the tool's name. Not used for an interrupted or unresolved call.
+---@field subject? string What the call acts on.
+---@field detail? string Anything else worth a place in the same row.
+---@field body? string|false Shown instead of the output while collapsed; false shows none. Expanded, the recorded output always shows.
 
 ---@class MoteToolSpec
 ---@field name string
@@ -839,7 +857,9 @@
 
 ---@class MoteToolsContext
 ---@field name string
+---@field label string Name to show: the declared label, else as for `MoteToolGroupCall`.
 ---@field status MoteToolStatus
+---@field verb? string What the call does, when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
 ---@field argument string
 ---@field summary string
 ---@field nested boolean
@@ -862,6 +882,7 @@
 ---@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
 ---@field server string MCP server name; empty for every other tool.
 ---@field status MoteToolStatus
+---@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `arguments` are then the tool's own words. Empty otherwise.
 ---@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
 ---@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise.
 ---@field summary string

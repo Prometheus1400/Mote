@@ -91,6 +91,9 @@ Header: `glyph label argument rest  meta`.
   it; otherwise it is inferred (`path`, `command`, `query`, `url`, …, then the
   first text argument).
 - **rest**: remaining arguments as `key=value`, muted, first to be cut.
+  A tool can [describe its calls](terminal-appearance.md#tools-that-describe-their-calls):
+  its verb, in lower case, then stands in for the label, its subject for the
+  argument, and its detail for the rest, after a `·`.
 - **meta**: line range, `+a -r`, `exit N`, elapsed time from 1 s, `denied`,
   `cancelled`. Never cut before `rest`.
 
@@ -105,6 +108,9 @@ name.
 | Any other text output | first 4 rows | every row up to the limits |
 | `read` output | none | every row up to the limits |
 | Failure of any kind | last 8 rows | every row up to the limits |
+
+A tool that describes its calls can give a shorter body, or none, for the
+collapsed column. Expanded always shows the recorded output.
 
 Diff line numbers count rows within the recorded snippet, not file lines.
 

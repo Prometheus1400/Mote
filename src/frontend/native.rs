@@ -263,7 +263,13 @@ fn header_row(
     width: usize,
     limits: &PresentationLimits,
 ) -> StyledLine {
-    let label = if tool.kind == ToolKind::Shell && tool.display.label.is_none() {
+    let verb = tool.described.as_ref().map(|it| clean_line(&it.verb));
+    let label = if let Some(verb) = verb.filter(|verb| !verb.is_empty()) {
+        // The verb stands in for the name, and native names are lower case.
+        let mut letters = verb.chars();
+        let first = letters.next().into_iter().flat_map(char::to_lowercase);
+        first.chain(letters).collect()
+    } else if tool.kind == ToolKind::Shell && tool.display.label.is_none() {
         "$".to_string()
     } else {
         clean_line(label)
@@ -274,15 +280,15 @@ fn header_row(
         range: Some(range),
     } = &tool.input
         && tool.display.argument.is_none()
+        && tool.described.is_none()
     {
         argument.push_str(&range_suffix(range.offset, range.limit));
     }
-    let rest = match tool.kind {
-        ToolKind::Generic | ToolKind::Mcp => mask_credentials(&clean_line(
-            &tool.display_arguments(limits.max_argument_bytes).rest,
-        )),
-        _ => String::new(),
-    };
+    let mut rest = mask_credentials(&clean_line(&tool.header_rest(limits)));
+    if tool.described.is_some() && !rest.is_empty() {
+        // The tool's own words: say where the subject ends.
+        rest.insert_str(0, "· ");
+    }
     let meta = meta_text(tool, exit, elapsed_ms);
     let (glyph, glyph_token) = glyph_for(tool.state);
     let budget = width.saturating_sub(HEADER_LEAD).max(1);

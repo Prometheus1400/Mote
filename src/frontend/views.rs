@@ -66,7 +66,7 @@ use super::styled::{
 };
 use super::tool_presentation::{
     PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation, ToolState,
-    ToolStyleCache, render_timed_tool_group, tools_hook_registered,
+    ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
 use crate::extensions::host::Loaded;
@@ -656,15 +656,10 @@ impl OpenGroup {
             return lines;
         }
         if !tools_hook_registered(loaded) {
-            let presentations: Vec<ToolPresentation> = snapshot
-                .calls
-                .iter()
-                .map(|entry| {
-                    entry
-                        .presentation
-                        .with_display(loaded.tool_display(&entry.presentation.name))
-                })
-                .collect();
+            let mut presentations = Vec::with_capacity(snapshot.calls.len());
+            for entry in &snapshot.calls {
+                presentations.push(present(loaded, &entry.presentation, expanded).await);
+            }
             return native::render_tool_group_with_gap(
                 &presentations,
                 &self.elapsed_ms,

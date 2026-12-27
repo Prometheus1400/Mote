@@ -59,6 +59,8 @@ mod terminal_reflow;
 mod themes;
 #[path = "../tool_backgrounds.rs"]
 mod tool_backgrounds;
+#[path = "../tool_describe.rs"]
+mod tool_describe;
 #[path = "../tool_detail_rendering.rs"]
 mod tool_detail_rendering;
 #[path = "../tool_display.rs"]

@@ -515,8 +515,15 @@ impl Loaded {
 
     /// Record a diagnostic attributed to a live component (for example a
     /// UI callback that failed or returned malformed data).
+    ///
+    /// A problem already in the list is not added again: what draws a view or
+    /// a call runs on every redraw, and fails the same way each time.
     pub fn report_diagnostic(&self, owner: Option<&str>, message: impl Into<String>) {
-        self.shared.diagnostic(owner, message);
+        let problem = Diagnostic::new(owner.map(str::to_string), message);
+        let mut known = self.shared.diagnostics.lock().unwrap();
+        if !known.contains(&problem) {
+            known.push(problem);
+        }
     }
 
     /// Monotonic revision for committed UI surface registrations.
@@ -1003,7 +1010,7 @@ struct PendingRegs {
     reply_filters: Vec<Value>,
     tool_defs: Vec<(String, String, Availability)>,
     tool_detail_defaults: Vec<(String, Value, UiRank)>,
-    tool_displays: Vec<(String, ToolDisplay, bool, UiRank)>,
+    tool_displays: Vec<(ToolDisplayReg, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
     views: Vec<(String, String, bool, Value)>,
@@ -1035,7 +1042,7 @@ struct LookRegs {
     ui: Vec<PendingUi>,
     views: Vec<(String, String, bool, Value)>,
     tool_detail_defaults: Vec<(String, Value)>,
-    tool_displays: Vec<(String, ToolDisplay, bool)>,
+    tool_displays: Vec<ToolDisplayReg>,
 }
 
 /// One owner's committed look. It is kept apart from the other
@@ -1369,7 +1376,7 @@ struct ToolDetailDefault {
 
 /// How a tool wants its calls labelled, whatever preset draws them. Every
 /// field is optional; presets infer the rest from the recorded call.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolDisplay {
     /// Shown instead of the registered tool name.
     pub label: Option<String>,
@@ -1378,6 +1385,17 @@ pub struct ToolDisplay {
     pub kind: Option<String>,
     /// Name of the argument that identifies a call.
     pub argument: Option<String>,
+    /// Lua function that says what one call does. The frontend calls it with
+    /// the call's arguments, status and output.
+    pub describe: Option<UiComponent>,
+}
+
+/// A display hint before its function has a place in the function table.
+struct ToolDisplayReg {
+    name: String,
+    display: ToolDisplay,
+    describe: Option<Value>,
+    explicit: bool,
 }
 
 struct ToolDisplayEntry {
@@ -1391,7 +1409,7 @@ struct ToolDisplayEntry {
 
 const TOOL_DISPLAY_KINDS: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
 
-fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay> {
+fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDisplay, Option<Value>)> {
     let Value::Table(table) = value else {
         return Err(runtime_err(format!(
             "{api}: display must be a table, got {}",
@@ -1401,7 +1419,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
         let known = matches!(&key, Value::String(name)
-            if ["label", "kind", "argument"].iter().any(|field| name.as_bytes() == field.as_bytes()));
+            if ["label", "kind", "argument", "describe"].iter().any(|field| name.as_bytes() == field.as_bytes()));
         if !known {
             let shown = match &key {
                 Value::String(name) => name
@@ -1411,7 +1429,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
                 other => other.type_name().to_string(),
             };
             return Err(runtime_err(format!(
-                "{api}: display.{shown} is not a known field; display accepts label, kind and argument"
+                "{api}: display.{shown} is not a known field; display accepts label, kind, argument and describe"
             )));
         }
     }
@@ -1430,6 +1448,16 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
         label: field("label")?,
         kind: field("kind")?,
         argument: field("argument")?,
+        describe: None,
+    };
+    let describe = match table.get::<Value>("describe")? {
+        Value::Nil => None,
+        value @ Value::Function(_) => Some(value),
+        _ => {
+            return Err(runtime_err(format!(
+                "{api}: display.describe must be a function"
+            )));
+        }
     };
     if let Some(kind) = &display.kind
         && !TOOL_DISPLAY_KINDS.contains(&kind.as_str())
@@ -1439,7 +1467,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<ToolDisplay
             TOOL_DISPLAY_KINDS.join(", ")
         )));
     }
-    Ok(display)
+    Ok((display, describe))
 }
 
 fn tool_detail_ui_key(name: &str) -> String {
@@ -1734,7 +1762,23 @@ impl Shared {
                 order,
             });
         }
-        for (name, display, explicit, rank) in pending.tool_displays {
+        for (registration, rank) in pending.tool_displays {
+            let ToolDisplayReg {
+                name,
+                mut display,
+                describe,
+                explicit,
+            } = registration;
+            if let Some(value) = describe {
+                // The tool's own function and a hint for it are kept apart.
+                let role = if explicit { "display" } else { "tool" };
+                let export = format!("tool-describe:{role}:{name}");
+                self.insert_function(owner, &export, value);
+                display.describe = Some(UiComponent::Callback {
+                    owner: owner.to_string(),
+                    export,
+                });
+            }
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut displays = self.tool_displays.lock().unwrap();
             displays.retain(|entry| {
@@ -2022,7 +2066,18 @@ impl Shared {
             tool_details.insert(name, component(export));
         }
         let mut tool_displays: Vec<(String, ToolDisplay, bool)> = Vec::new();
-        for (name, display, explicit) in regs.tool_displays {
+        for registration in regs.tool_displays {
+            let ToolDisplayReg {
+                name,
+                mut display,
+                describe,
+                explicit,
+            } = registration;
+            if let Some(value) = describe {
+                let role = if explicit { "display" } else { "tool" };
+                let export = callback(format!("tool-describe:{role}:{name}"), value);
+                display.describe = Some(component(export));
+            }
             tool_displays
                 .retain(|(other, _, was_explicit)| !(*other == name && *was_explicit == explicit));
             tool_displays.push((name, display, explicit));
@@ -2448,12 +2503,23 @@ impl PluginCtx {
         }
     }
 
-    fn add_tool_display(&self, name: String, display: ToolDisplay, explicit: bool) {
+    fn add_tool_display(
+        &self,
+        name: String,
+        (display, describe): (ToolDisplay, Option<Value>),
+        explicit: bool,
+    ) {
+        let registration = ToolDisplayReg {
+            name,
+            display,
+            describe,
+            explicit,
+        };
         if let Some(look) = &mut *self.capture.lock().unwrap() {
-            look.tool_displays.push((name, display, explicit));
+            look.tool_displays.push(registration);
             return;
         }
-        let registration = (name, display, explicit, self.ui_rank);
+        let registration = (registration, self.ui_rank);
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
             Some(pending) => pending.tool_displays.push(registration),

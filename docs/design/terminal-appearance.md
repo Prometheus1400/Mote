@@ -224,4 +224,37 @@ The `composer` callback can set `background` to a theme token and `padding` to a
 
 For a compact transcript, the `mote.register_ui_tool_group` callback receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering with `mote.register_ui_tools` disables the bundled group layout; registering with `mote.register_ui_tool_group` lets you control the entire summary instead.
 
+### Tools that describe their calls
+
+A tool can say what one call does. Every look then draws that in its own style, so a look never has to know the tool, and a tool never has to know the look:
+
+```lua
+mote.register_tool({ name = "deploy", execute = run, display = {
+    label = "deploy",
+    describe = function(call)   -- { name, args, status, output }
+        return {
+            verb = call.status == "running" and "Deploying" or "Deployed",
+            subject = call.args.app,
+            detail = "to " .. call.args.region,
+            body = false,       -- or shorter text; leave it out for the output
+        }
+    end,
+} })
+```
+
+| Look | Draws |
+| --- | --- |
+| Native | `• deployed shop · to eu-west` |
+| `codex` | `• Deployed shop (to eu-west)` |
+| `claude-code` | `⏺ Deploy(shop)` with `⎿  Deployed shop (to eu-west)` below |
+| `quiet` | `deployed shop · to eu-west`; several calls become a count under the label |
+
+- **When:** it runs each time the call is drawn, also for old sessions. Derive the answer from the call alone. It does not run while the model is still writing the arguments. Return `nil` to leave a call to the other hints.
+- **Status:** `running`, `success`, `error`, `interrupted` or `unresolved`. Give the verb a form for the first three. For the last two the verb is dropped, because the look says what happened.
+- **Body:** it applies while collapsed. Expanded always shows the recorded output, so nothing can be hidden for good.
+- **Problems:** an error or an unknown field is reported once, and the call is drawn as if it had no `describe`.
+- **Secrets:** what it returns is shown as it is. Arguments are masked by name only for tools without one.
+
+A look gets the subject as `argument`, the detail as `arguments` in `mote.register_ui_tool_group` and as `summary` in `mote.register_ui_tools`, and the verb as `verb`. A look that ignores `verb` still shows the rest. `mote.register_tool_display(name, { describe = ... })` changes the words of any tool, and works inside `mote.ui.set_look`. It replaces the tool's whole hint, so repeat the `label` if you want to keep it. [Tests of the contract](../../tests/tool_describe.rs).
+
 The `messages` callback receives only `role` (`user` or `assistant`) and returns prefix lines. The last user prefix supplies the background and padding for the wrapped message. Rust renders the body once, including streamed Markdown. The `tools` callback receives a bounded header description, not the original call or result. Tool details inherit the header background unless a row or span has its own highlight. Compact summaries skip vertical padding. The footer sees display facts such as the model and queued count, not the draft or queued messages. The [UI hook fixtures](../../tests/ui_hooks.rs) cover plugin composition, a footer-only override alongside independent views, and recovery after a broken callback.
