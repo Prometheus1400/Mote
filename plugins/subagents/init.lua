@@ -1,0 +1,715 @@
+-- mote.subagents: the agent gives a task to another agent and gets a message
+-- with the answer. Each agent is a session of its own in another Mote process
+-- (mote.session). See README.md for the options and types.lua for the types.
+
+local agents_in = require("./agents.lua")
+local child = require("./child.lua")
+local text = require("./text.lua")
+local duration, short = text.duration, text.short
+
+local OWNER = "mote.subagents"
+
+local DEFAULTS = {
+	dirs = { "~/.agents/agents", ".agents/agents" },
+	models = {},
+	hide = { "process" },
+	background = true,
+	max_running = 4,
+	max_depth = 2,
+	max_nested = 2,
+	prompt = nil,
+	quiet_after = 300,
+	store = ".mote/agent-sessions",
+	launch = nil,
+	notify = nil,
+	keep_finished = 30,
+	dock = {
+		singular = "agent",
+		plural = "agents",
+		tokens = { starting = "accent", running = "accent", stopping = "warning", finished = "success", failed = "error" },
+		row = nil,
+	},
+}
+
+local RULES = "Another agent gave you one task. Stay within it. Your last message is all the other agent gets, so it must "
+	.. "stand on its own: the result, with file paths and line numbers where they matter. If you cannot go on without a "
+	.. "decision, end with that question. The answer comes as a new message, and you still know everything. Commands you "
+	.. "leave running stop when you answer."
+local NESTING = " Do the work yourself. Start another agent only if the task asks for it or splits into large parts that do "
+	.. "not depend on each other."
+
+-- Mote takes messages of up to 32 KiB. This leaves room for a first line.
+local MAX_ANSWER = 30 * 1024
+local KEPT_LOG = 200
+local ALL_RECORDS = 1000000000
+
+-- The user's options over the defaults, one table level at a time. Lists replace.
+local function with_defaults(defaults, given)
+	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
+		if given == nil then return defaults end
+		return given
+	end
+	local out = {}
+	for key, value in pairs(given) do out[key] = value end
+	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
+	return out
+end
+
+-- An error without the file and line it came from, or the traceback.
+local function reason(err)
+	return (tostring(err):match("^[^\n]*"):gsub("^runtime error: ", ""):gsub("^mote%.session: ", ""))
+end
+
+local function schema(models)
+	local out = {
+		type = "object",
+		properties = {
+			action = { type = "string", enum = { "start", "message", "output", "list", "stop" } },
+			task = {
+				type = "string",
+				description = "start: all it needs to know. It sees nothing of this conversation",
+			},
+			title = { type = "string", description = "start: the task in 3 to 6 words, for the user" },
+			agent = { type = "string", description = "start: which agent; default general" },
+			wait = {
+				type = "boolean",
+				description = "start, message: return the answer itself. Only when you cannot go on without it",
+			},
+			id = { type = "string", description = "message, output, stop: which run, such as a1" },
+			text = { type = "string", description = "message: what to tell it" },
+		},
+		required = { "action" },
+		additionalProperties = false,
+	}
+	if #models > 0 then
+		local names = {}
+		for index, model in ipairs(models) do names[index] = model.name end
+		out.properties.model = { type = "string", enum = names, description = "start: instead of the agent's own" }
+	end
+	return out
+end
+
+local ABOUT = "Give a task to another agent, which works beside you with its own context. `start` returns at once and you "
+	.. "get a message with the answer, so go on with other work or end your turn instead of asking for `output` again and "
+	.. "again. `message` corrects an agent that runs, or continues one that has finished, which still knows everything. "
+	.. "Agents share your folder: do not let two change the same files."
+local ABOUT_NESTED = "Give a task to another agent, which works with its own context. `start` and `message` return its "
+	.. "answer. Agents share your folder: do not let two change the same files."
+
+return {
+	setup = function(opts)
+		opts = with_defaults(DEFAULTS, opts)
+		local self = child.run(mote)
+		local depth = self and self.depth or 0
+		if self then child.setup(mote, self, opts.hide) end
+		if depth >= opts.max_depth then return end
+
+		-- An agent ends with its answer, so it has to wait for its own agents.
+		local always_wait = self ~= nil
+		local limit = self and opts.max_nested or opts.max_running
+		local load_agents = agents_in(mote)
+
+		local models, by_name = {}, {}
+		for index, model in ipairs(opts.models) do
+			if type(model) == "string" then model = { model = model } end
+			model = { name = model.name or model.model, model = model.model, connection = model.connection, effort = model.effort }
+			models[index], by_name[model.name] = model, model
+		end
+
+		-- Runs of this session, oldest first. The ones from before a restart are
+		-- added when someone asks for them.
+		local runs, newest = {}, nil
+
+		-- ---------------------------------------------------------------
+		-- Agents
+		-- ---------------------------------------------------------------
+
+		local loaded = {}
+		local function agents()
+			local directory = mote.session.directory() or mote.env.cwd()
+			if not loaded[directory] then
+				loaded[directory] = load_agents(opts.dirs, directory)
+				local problems = loaded[directory].problems
+				if #problems > 0 then
+					mote.ui.notify("Some agents were not loaded.\n" .. table.concat(problems, "\n"), { level = "warning" })
+				end
+			end
+			return loaded[directory]
+		end
+
+		local function visible_names()
+			local out, known = {}, agents()
+			for _, name in ipairs(known.names) do
+				if not known.by_name[name].hidden then out[#out + 1] = name end
+			end
+			return out
+		end
+
+		mote.register_prompt_contributor(function()
+			local lines = { "Agents you can start with the `agent` tool:" }
+			for _, name in ipairs(visible_names()) do
+				lines[#lines + 1] = ("- %s: %s"):format(name, text.one_line(agents().by_name[name].description))
+			end
+			return #lines > 1 and table.concat(lines, "\n") or nil
+		end)
+
+		-- ---------------------------------------------------------------
+		-- Runs
+		-- ---------------------------------------------------------------
+
+		local function live(run) return run.status == "starting" or run.status == "running" or run.status == "stopping" end
+
+		local function seconds(run) return run.began and (run.ended or os.time()) - run.began or 0 end
+
+		-- A run as other plugins, `notify` and `dock.row` see it.
+		local function describe(run)
+			return {
+				id = run.id, agent = run.agent, title = run.title, task = run.task, status = run.status,
+				running = live(run), seconds = seconds(run), calls = run.calls, tokens = run.tokens,
+				activity = live(run) and run.log[#run.log] or nil, answer = run.answer, error = run.error,
+				session = run.session, model = run.model, connection = run.connection, cwd = run.cwd, pid = run.handle and run.handle.pid,
+			}
+		end
+
+		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
+
+		local function changed(run, what)
+			mote.emit("subagents.changed", { what = what, run = describe(run) })
+			mote.emit("dock.changed", { owner = OWNER })
+		end
+
+		-- Tell the parent agent, unless `opts.notify` says otherwise.
+		local function tell(run, kind, message)
+			local wake = kind ~= "stopped"
+			if opts.notify then
+				local answer = opts.notify(describe(run), { kind = kind, text = message })
+				if answer == false then return end
+				if answer == "quiet" then wake = false end
+				if type(answer) == "table" then
+					message = answer.text or message
+					if answer.wake ~= nil then wake = answer.wake end
+				end
+			end
+			mote.agent.send(message, { wake = wake })
+		end
+
+		-- How a run ended, for the agent that started it.
+		local function outcome(run)
+			local first = ("Agent %s %s after %s: %s"):format(label(run), run.status, duration(seconds(run)), run.title)
+			if run.status == "stopped" then return first .. "\n\n" .. (run.stopped_by == "user" and "The user stopped it." or "It was stopped.") end
+			local rest = run.error or run.answer
+			if not rest or rest == "" then rest = "It gave no answer." end
+			local kept = text.cut(rest, MAX_ANSWER)
+			if kept ~= rest then
+				kept = ("%s\n[%d more bytes: use the output action]"):format(kept, #rest - #kept)
+			end
+			return first .. "\n\n" .. kept
+		end
+
+		-- The history keeps what is needed to continue a run after a restart. It
+		-- takes nothing from a callback while a turn runs, so this may be retried.
+		local function save()
+			for _, run in ipairs(runs) do
+				if run.unsaved and run.session then
+					run.unsaved = false
+					local ok = pcall(mote.history.record_extension, "run", {
+						count = newest,
+						[run.id] = {
+							agent = run.agent, title = run.title, task = run.task, session = run.session, cwd = run.cwd,
+							connection = run.connection, model = run.model, effort = run.effort,
+							prompt = run.prompt, tools = run.tools,
+						},
+					})
+					if not ok then run.unsaved = true end
+				end
+			end
+		end
+
+		local function saved(key)
+			local record = mote.history.latest(OWNER, key)
+			return record and record.entry.payload[key] or nil
+		end
+
+		local function restore_count()
+			if newest then return end
+			local before = saved("count") or 0
+			newest = newest or before
+		end
+
+		-- The run called `id`, also one from before a restart.
+		local function look_up(id)
+			for _, run in ipairs(runs) do
+				if run.id == id then return run end
+			end
+			local run = type(id) == "string" and id:match("^a%d+$") and saved(id)
+			if not run then return nil end
+			-- Another call may have brought it back meanwhile.
+			for _, known in ipairs(runs) do
+				if known.id == id then return known end
+			end
+			run.id, run.status, run.calls, run.log, run.held = id, "saved", 0, {}, 0
+			local place = 1
+			while runs[place] and tonumber(runs[place].id:sub(2)) < tonumber(id:sub(2)) do place = place + 1 end
+			table.insert(runs, place, run)
+			return run
+		end
+
+		local function find(id)
+			return look_up(id) or error(("there is no agent run %s; use the list action"):format(tostring(id)), 0)
+		end
+
+		local function all()
+			restore_count()
+			for index = 1, newest do look_up("a" .. index) end
+			return runs
+		end
+
+		local function tell_end(run)
+			-- The agent knows what it stopped.
+			if run.stopped_by == "agent" then return end
+			if run.status == "stopped" then
+				tell(run, "stopped", ("The user stopped agent %s: %s"):format(label(run), run.title))
+			else
+				tell(run, run.status, outcome(run))
+			end
+		end
+
+		local function conclude(run, rest)
+			if not live(run) then return end
+			run.ended, run.answer, run.error = os.time(), rest.text, rest.error
+			if run.stopped_by then
+				run.status, run.error = "stopped", nil
+			else
+				run.status = ({ completed = "finished", interrupted = "stopped" })[rest.state] or "failed"
+			end
+			run.handle:finish()
+			changed(run, "ended")
+			save()
+			-- A call that holds the run returns this itself.
+			if run.held == 0 then tell_end(run) end
+		end
+
+		-- Wait until a run has ended. Returns false if that takes longer than `ms`.
+		local function settle(run, ms)
+			local rest = run.handle:wait(ms)
+			if rest then conclude(run, rest) end
+			return rest ~= nil
+		end
+
+		local function watch_silence(run, delay)
+			pcall(mote.ui.after, "quiet-" .. run.id, delay * 1000, function()
+				if not live(run) or run.held > 0 then return end
+				local left = opts.quiet_after - (os.time() - run.heard)
+				if left > 0 then return watch_silence(run, left) end
+				run.quiet = true
+				tell(run, "quiet", ("Agent %s has shown no progress for %s: %s\nLast: %s"):format(
+					label(run), duration(os.time() - run.heard), run.title, run.log[#run.log] or "nothing yet"))
+			end)
+		end
+
+		local function log(run, line)
+			run.log[#run.log + 1] = line
+			if #run.log > KEPT_LOG then table.remove(run.log, 1) end
+		end
+
+		local function on_event(run, event)
+			run.heard = os.time()
+			if run.quiet then
+				run.quiet = false
+				watch_silence(run, opts.quiet_after)
+			end
+			local kind = event.type
+			if kind == "accepted" and event.record.entry.kind == "assistant" then
+				local reply = event.record.entry.reply
+				local usage = reply.usage
+				if usage then run.tokens = usage.total_tokens or (usage.input_tokens or 0) + (usage.output_tokens or 0) end
+				for _, call in ipairs(reply.calls or {}) do
+					local ok, args = pcall(mote.json.decode, call.args)
+					run.calls = run.calls + 1
+					log(run, text.call(call.name, ok and args))
+				end
+				if #(reply.calls or {}) == 0 and reply.text ~= "" then log(run, short(reply.text, 200)) end
+				changed(run, "progress")
+			elseif kind == "completed" or kind == "failed" or kind == "interrupted" or kind == "exit" then
+				settle(run)
+			end
+		end
+
+		local function running()
+			local out = {}
+			for _, run in ipairs(runs) do
+				if live(run) then out[#out + 1] = run end
+			end
+			return out
+		end
+
+		-- Return once another run may start. Only a call that waits queues for that.
+		local function take_place(wait)
+			while true do
+				local busy = running()
+				if #busy < limit then return end
+				if not wait then
+					error(("%d agents are running, which is the limit; wait for one or stop one"):format(#busy), 0)
+				end
+				local first
+				for _, run in ipairs(busy) do
+					if run.handle and run.session then first = first or run end
+				end
+				if first then
+					settle(first, 100)
+				else
+					mote.process.spawn({ command = { "sleep", "0.1" } }):wait()
+				end
+			end
+		end
+
+		local function session_spec(run)
+			return {
+				cwd = run.cwd, store = run.store, session = run.session,
+				connection = run.connection, model = run.model, effort = run.effort,
+				env = { [child.VARIABLE] = mote.json.encode({
+					agent = run.agent, depth = depth + 1, prompt = run.prompt, tools = run.tools,
+				}) },
+			}
+		end
+
+		-- Give `message` to a run that is not running. Its place must be free.
+		local function launch(run, message)
+			local previous = run.handle
+			run.status, run.stopped_by, run.answer, run.error, run.ended = "starting", nil, nil, nil, nil
+			run.began, run.heard, run.quiet = os.time(), os.time(), false
+			run.handle = nil
+			changed(run, "started")
+			local ok, err = pcall(function()
+				-- A session is open in one process at a time.
+				if previous then previous:stop() end
+				local spec, handle = session_spec(run), nil
+				spec.on_event = function(event)
+					if run.handle == handle then on_event(run, event) end
+				end
+				handle = mote.session.start(spec)
+				run.handle = handle
+				if run.stopped_by then error("it was stopped", 0) end
+				handle:prompt(message)
+			end)
+			if not ok then
+				if live(run) then
+					run.status, run.ended, run.error = run.stopped_by and "stopped" or "failed", os.time(), reason(err)
+					if run.handle then run.handle:finish() end
+					changed(run, "ended")
+				end
+				error(("agent %s could not start: %s"):format(label(run), run.error or reason(err)), 0)
+			end
+			-- A short task may be over by now.
+			if run.status == "starting" then run.status = "running" end
+			if run.session ~= run.handle.id then run.session, run.unsaved = run.handle.id, true end
+			save()
+			changed(run, "running")
+			if opts.quiet_after > 0 then watch_silence(run, opts.quiet_after) end
+		end
+
+		-- Work a call waits for. When the turn is stopped, so is the run.
+		local function holding(run, work)
+			run.held = run.held + 1
+			local ok, err = pcall(work)
+			run.held = math.max(0, run.held - 1)
+			if not ok then error(err, 0) end
+		end
+
+		mote.on("turn_ended", function(turn)
+			if turn.status == "completed" then return end
+			for _, run in ipairs(runs) do
+				if run.held > 0 then
+					run.held = 0
+					if live(run) then
+						run.stopped_by = "agent"
+						if not run.handle then
+							run.status, run.ended = "stopped", os.time()
+							changed(run, "ended")
+						elseif not run.handle:interrupt() then
+							-- Its turn has not started.
+							run.handle:stop()
+							settle(run)
+						end
+					end
+				end
+			end
+		end)
+
+		-- A new run from a call or another plugin, not started yet.
+		local function create(spec)
+			if type(spec) ~= "table" or type(spec.task) ~= "string" or text.one_line(spec.task) == "" then
+				error("start needs a task", 0)
+			end
+			local name = spec.agent or "general"
+			local agent = agents().by_name[name]
+			if not agent then
+				error(("there is no agent %s; there is: %s"):format(name, table.concat(visible_names(), ", ")), 0)
+			end
+			local chosen = spec.model or agent.model
+			local model = by_name[chosen] or { model = chosen }
+			local run = {
+				agent = name, task = spec.task, title = short(spec.title or spec.task, 60), tools = spec.tools or agent.tools,
+				connection = spec.connection or model.connection, model = model.model,
+				effort = spec.effort or not spec.model and agent.effort or model.effort,
+				cwd = spec.cwd or mote.session.directory(), prompt = agent.prompt, depth = depth + 1,
+			}
+			-- Callbacks outside a call may have no list of tools.
+			local known = mote.tools.definitions()
+			for _, tool in ipairs(#known > 0 and run.tools or {}) do
+				local found = false
+				for _, definition in ipairs(known) do found = found or child.matches(tool, definition.name) end
+				if not found then error(("agent %s wants a tool that does not exist: %s"):format(name, tool), 0) end
+			end
+			if opts.launch then
+				local changed_run, why = opts.launch(run)
+				if not changed_run then error(why or ("starting agent %s was refused"):format(name), 0) end
+				run = changed_run
+			end
+			local rules = RULES .. (depth + 1 < opts.max_depth and NESTING or "")
+			if opts.prompt then rules = opts.prompt(rules, run) end
+			run.prompt = run.prompt ~= "" and rules .. "\n\n" .. run.prompt or rules
+			run.status, run.calls, run.log, run.held = "waiting", 0, {}, 0
+			return run
+		end
+
+		local function store_folder()
+			if opts.store:match("^~/") then return (mote.env.home() or "~") .. opts.store:sub(2) end
+			return opts.store
+		end
+
+		local function start(spec, wait)
+			local run = create(spec)
+			restore_count()
+			take_place(wait)
+			newest = newest + 1
+			run.id, run.store = "a" .. newest, store_folder()
+			runs[#runs + 1] = run
+			return run
+		end
+
+		local function send(run, message, wait)
+			if type(message) ~= "string" or text.one_line(message) == "" then error("message needs a text", 0) end
+			if live(run) then
+				if run.status ~= "running" then
+					error(("agent %s is %s; try again in a moment"):format(label(run), run.status), 0)
+				end
+				if pcall(run.handle.steer, run.handle, message) then return "corrected" end
+				-- It has just ended, so this continues it.
+				settle(run)
+			end
+			take_place(wait)
+			run.store = store_folder()
+			return "continued"
+		end
+
+		local function stop(run, who)
+			if not live(run) then return end
+			run.status, run.stopped_by = "stopping", who
+			changed(run, "stopping")
+			if run.handle then
+				run.handle:stop()
+				settle(run)
+			end
+		end
+
+		-- The answer in a saved session, for a run from before a restart.
+		local function reread(run)
+			run.store = store_folder()
+			local handle = mote.session.start(session_spec(run))
+			local ok, records = pcall(handle.read, handle, 1, ALL_RECORDS)
+			handle:stop()
+			if not ok then error(("cannot open the session of agent %s: %s"):format(label(run), reason(records)), 0) end
+			for index = #records, 1, -1 do
+				local entry = records[index].entry
+				if entry.kind == "assistant" then
+					if #(entry.reply.calls or {}) == 0 then run.answer = entry.reply.text end
+					break
+				elseif entry.kind == "user" then
+					break
+				end
+			end
+		end
+
+		local function numbers(run)
+			local out = { run.status }
+			if run.began then out[#out + 1] = duration(seconds(run)) end
+			if run.calls > 0 then out[#out + 1] = run.calls == 1 and "1 call" or run.calls .. " calls" end
+			if run.tokens then out[#out + 1] = text.count(run.tokens) .. " tokens" end
+			return table.concat(out, ", ")
+		end
+
+		local function report(run)
+			if run.status == "saved" and not run.answer then reread(run) end
+			local out = { ("Agent %s: %s, %s"):format(label(run), numbers(run), run.title) }
+			if live(run) then
+				local first = math.max(1, #run.log - 9)
+				if #run.log > 0 then out[#out + 1] = "Latest:\n" .. table.concat(run.log, "\n", first) end
+			elseif run.error then
+				out[#out + 1] = "Error: " .. run.error
+			elseif run.answer and run.answer ~= "" then
+				out[#out + 1] = "Answer:\n" .. run.answer
+			else
+				out[#out + 1] = "It gave no answer."
+			end
+			return table.concat(out, "\n")
+		end
+
+		local function table_text()
+			local lines = {}
+			for _, run in ipairs(all()) do
+				lines[#lines + 1] = ("%s  %s  %s  %s"):format(run.id, run.agent, numbers(run), run.title)
+			end
+			return #lines > 0 and table.concat(lines, "\n") or "No agents."
+		end
+
+		-- ---------------------------------------------------------------
+		-- The tool
+		-- ---------------------------------------------------------------
+
+		local function waits(args)
+			if always_wait then return true end
+			if args.wait ~= nil then return args.wait end
+			return not opts.background
+		end
+
+		-- What a call that waited reports.
+		local function answer(run)
+			if run.status ~= "finished" then error(outcome(run), 0) end
+			return outcome(run)
+		end
+
+		-- Run it, and return what the call reports. A short task may be over
+		-- before a call that does not wait returns.
+		local function perform(run, message, wait, begun)
+			holding(run, function()
+				launch(run, message)
+				if wait then settle(run) end
+			end)
+			return live(run) and begun or answer(run)
+		end
+
+		-- The same for another plugin: the agent hears of the end.
+		local function begin(run, message)
+			holding(run, function() launch(run, message) end)
+			if not live(run) then tell_end(run) end
+		end
+
+		local actions = {
+			list = table_text,
+			start = function(args)
+				if args.model and not by_name[args.model] then error("no such model for an agent: " .. args.model, 0) end
+				local spec = { task = args.task, title = args.title, agent = args.agent, model = args.model }
+				local wait = waits(args)
+				local run = start(spec, wait)
+				return perform(run, run.task, wait,
+					("Agent %s started: %s\nYou get a message with its answer."):format(label(run), run.title))
+			end,
+			message = function(args)
+				local run, wait = find(args.id), waits(args)
+				if send(run, args.text, wait) == "continued" then
+					return perform(run, args.text, wait,
+						("Agent %s goes on: %s\nYou get a message with its answer."):format(label(run), run.title))
+				end
+				if not wait then return ("Agent %s reads this at its next step."):format(label(run)) end
+				holding(run, function() settle(run) end)
+				return answer(run)
+			end,
+			output = function(args) return report(find(args.id)) end,
+			stop = function(args)
+				local run = find(args.id)
+				stop(run, "agent")
+				return ("Agent %s: %s."):format(label(run), run.status)
+			end,
+		}
+
+		mote.register_tool({
+			name = "agent",
+			description = always_wait and ABOUT_NESTED or ABOUT,
+			display = { label = "agent", describe = require("./describe.lua") },
+			schema = schema(models),
+			execute = function(call)
+				local args = call.args or {}
+				local action = actions[args.action]
+				if not action then error("no such action", 0) end
+				save()
+				return action(args)
+			end,
+		})
+
+		-- ---------------------------------------------------------------
+		-- For the user and other plugins
+		-- ---------------------------------------------------------------
+
+		mote.register_command("agents", function(ctx)
+			local action, id = ctx.arguments[1], ctx.arguments[2]
+			if action == "stop" and id then
+				stop(find(id), "user")
+			elseif action == "output" and id then
+				return report(find(id))
+			elseif action == "defined" then
+				local lines, known = {}, agents()
+				for _, name in ipairs(known.names) do
+					lines[#lines + 1] = ("%s  %s\n    %s"):format(name, text.one_line(known.by_name[name].description), known.by_name[name].path)
+				end
+				for _, problem in ipairs(known.problems) do lines[#lines + 1] = "Not loaded: " .. problem end
+				return table.concat(lines, "\n")
+			elseif action then
+				error("use /agents, /agents output <id>, /agents stop <id> or /agents defined", 0)
+			end
+			return table_text()
+		end, {
+			description = "List agents; /agents output <id>, /agents stop <id>, /agents defined.",
+			completions = { "output", "stop", "defined" },
+		})
+
+		mote.register_export("list", function()
+			local out = mote.json.array()
+			for index, run in ipairs(all()) do out[index] = describe(run) end
+			return out
+		end)
+		mote.register_export("get", function(id) return describe(find(id)) end)
+		mote.register_export("start", function(spec)
+			local run = start(spec, false)
+			begin(run, run.task)
+			return describe(run)
+		end)
+		mote.register_export("message", function(id, message)
+			local run = find(id)
+			if send(run, message, false) == "continued" then begin(run, message) end
+			return describe(run)
+		end)
+		mote.register_export("output", function(id) return report(find(id)) end)
+		mote.register_export("stop", function(id) stop(find(id), "user") end)
+
+		-- Rows for whichever plugin collects them, such as mote.dock.
+		mote.register_export("dock_rows", function()
+			local rows = {}
+			for _, run in ipairs(runs) do
+				if live(run) or run.ended and os.time() - run.ended < opts.keep_finished then
+					local about = describe(run)
+					local row = {
+						id = run.id, singular = opts.dock.singular, plural = opts.dock.plural,
+						label = run.agent, status = numbers(run), token = opts.dock.tokens[run.status],
+						detail = about.activity and run.title .. " · " .. about.activity or run.title,
+						inspect = function(wanted)
+							local lines = {}
+							if live(run) then
+								for index = math.max(1, #run.log - wanted + 1), #run.log do lines[#lines + 1] = run.log[index] end
+							else
+								for line in ((run.error or run.answer or "") .. "\n"):gmatch("(.-)\n") do
+									if #lines < wanted then lines[#lines + 1] = line end
+								end
+							end
+							return { title = ("%s · %s"):format(run.agent, run.title), lines = lines }
+						end,
+						stop = live(run) and function() stop(run, "user") end or nil,
+					}
+					if opts.dock.row then row = opts.dock.row(about, row) end
+					if row then rows[#rows + 1] = row end
+				end
+			end
+			return rows
+		end)
+	end,
+}

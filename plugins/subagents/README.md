@@ -1,0 +1,109 @@
+# mote.subagents
+
+The agent gives a task to another agent, carries on, and gets a message with the answer. That message starts a turn if none is running.
+
+```lua
+{ "Prometheus1400/Mote", plugins = { "mote.subagents", "mote.dock" } }
+```
+
+Each agent is a Mote of its own, with its own saved session. It loads your `init.lua`, so your tools, checks and memory apply to it. It runs on your current model, unless its file or a call names another. When it has answered, its process ends. A follow-up continues the session, also after `/reload` or a restart.
+
+[`mote.dock`](../dock/README.md) is optional. It lists agents that run, and lets you see what they do or stop them. You can also use `/agents`, `/agents output <id>`, `/agents stop <id>` and `/agents defined`, which lists the agents you can use and the files that could not be read.
+
+## Define an agent
+
+One Markdown file per agent. The text below the header is its prompt.
+
+```markdown
+---
+name: reviewer
+description: Finds bugs in a diff
+tools: read, shell
+model: gpt-6-luna
+effort: high
+---
+
+Review only the diff you are given. For each bug, give the file, the line and an input that shows it.
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `name` | What the agent calls it | The file's name |
+| `description` | When to use it. The agent reads this | Required |
+| `tools` | The only tools it gets. `mcp__github__*` means all that start so | All except `hide` |
+| `model`, `effort` | What it runs on: a model of the current connection, or a name from `models` | Same as the open session |
+| `color` | A theme token for its name. Not drawn yet | None |
+| `hidden` | `true`: only plugins can start it | `false` |
+
+Files are read from `~/.agents/agents`, then from `.agents/agents` in each folder from the repository's root down to yours. The nearest one with a name wins. The plugin brings one, [`general`](general.md), and your own `general.md` replaces it. A file with a mistake is named in a notice, and the others still load. Use `/reload` after a change.
+
+Every agent is first told to stay within its task, to end with an answer that stands on its own, to end with a question if it needs a decision, and to do the work itself instead of starting more agents.
+
+## Options
+
+These are the defaults. Give only what you want to change.
+
+```lua
+{ "mote.subagents", opts = {
+    dirs = { "~/.agents/agents", ".agents/agents" },
+    models = {},                 -- models the agent may choose from; empty means it cannot choose
+    hide = { "process" },        -- tools no agent gets
+    background = true,           -- false: `start` waits for the answer unless the call says otherwise
+    max_running = 4,
+    max_depth = 2,               -- 1: agents cannot start agents; 2: they can, but those cannot
+    max_nested = 2,              -- how many one agent may have running
+    prompt = nil,                -- function(default, run) returns what every agent is told first
+    quiet_after = 300,           -- seconds without progress before the agent is told; 0 is never
+    store = ".mote/agent-sessions",
+    launch = nil,                -- function(run) changes a run, or refuses it: return nil, "why"
+    notify = nil,                -- function(run, event) decides what the agent hears
+    keep_finished = 30,          -- seconds an ended row stays in the dock
+    dock = {
+        singular = "agent", plural = "agents",
+        tokens = { starting = "accent", running = "accent", stopping = "warning", finished = "success", failed = "error" },
+        row = nil,               -- function(run, default) changes a row, or drops it by returning nil
+    },
+} }
+```
+
+Let the agent choose between two models:
+
+```lua
+models = { "gpt-6-luna", { name = "deep", connection = "anthropic", model = "claude-opus-5-6", effort = "high" } },
+```
+
+Give each run its own git worktree:
+
+```lua
+launch = function(run)
+    local folder = ("%s-%d-%d"):format(run.agent, os.time(), math.random(9999))
+    local made = mote.process.spawn({ command = { "git", "worktree", "add", "--detach", ".worktrees/" .. folder } })
+    if made:wait().code ~= 0 then return nil, made:output() end
+    run.cwd = run.cwd .. "/.worktrees/" .. folder
+    return run
+end
+```
+
+`notify` works as in [`mote.processes`](../processes/README.md): return `false` for nothing, `"quiet"` for a message that does not wake the agent, or `{ text = ..., wake = ... }`.
+
+## Use it from another plugin
+
+| Name | What it does |
+| --- | --- |
+| `mote.extensions.get("mote.subagents", "start")({ task = "...", agent = "reviewer" })` | Starts one, also a hidden one. The agent hears of its answer |
+| `… "message")(id, text)` | Corrects one that runs, or continues one that has ended |
+| `… "list")()`, `… "get")(id)`, `… "output")(id)` | All runs, one run, its answer |
+| `… "stop")(id)` | Stops it |
+| `mote.on("subagents.changed", fn)` | `{ what, run }` when one starts, makes progress or ends |
+
+[`types.lua`](types.lua) lists every field. To run a session of your own without the agent hearing of it, use [`mote.session.start`](../../docs/design/extension-host.md#sessions-of-a-plugin) directly.
+
+## Limits
+
+- An agent waits for the agents it starts, because its own turn ends when it answers. With no free place, a call that waits queues, and one that does not is refused.
+- Stopping a turn also stops the agents it waits for. The others go on.
+- `/reload`, a session change and quitting stop running agents. What they had done is saved, and a message continues them. A `--headless` run exits after its turn, so its calls should `wait`; set `background = false` for that.
+- Agents share your folder. Two that edit the same files can undo each other's work, unless `launch` gives each a worktree.
+- `process` is hidden because an agent's processes stop when it answers.
+- A tool check that wants to ask you something cannot do so in an agent.
+- A program that an agent starts inherits `MOTE_SUBAGENT`. If that is Mote, it takes itself for that agent.

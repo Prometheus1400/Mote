@@ -19,7 +19,7 @@ async fn look(name: &str) -> Arc<Loaded> {
         name => format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
     };
     let source = format!(
-        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory'{preset} }} }} }}",
+        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents'{preset} }} }} }}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::write(&init, source).unwrap();
@@ -103,6 +103,9 @@ fn cases() -> Vec<Case> {
     let ok = |text| Some((Status::Succeeded, text));
     let failed = |text| Some((Status::Failed, text));
     let start = json!({"action": "start", "name": "web", "command": "npm run dev"});
+    let review = json!({"action": "start", "agent": "reviewer", "task": "Check it", "title": "Check the diff"});
+    let mut waiting = review.clone();
+    waiting["wait"] = json!(true);
     vec![
         ("process", start.clone(), None),
         (
@@ -139,6 +142,42 @@ fn cases() -> Vec<Case> {
             "process",
             json!({"action": "list"}),
             ok("p1  web  running, 4s  npm run dev"),
+        ),
+        ("agent", waiting.clone(), None),
+        (
+            "agent",
+            waiting,
+            ok("Agent reviewer (a1) finished after 9s: Check the diff\n\nOne bug in web.rs"),
+        ),
+        (
+            "agent",
+            review.clone(),
+            ok("Agent reviewer (a1) started: Check the diff\nYou get a message with its answer."),
+        ),
+        (
+            "agent",
+            review,
+            failed("there is no agent reviewer; there is: general"),
+        ),
+        (
+            "agent",
+            json!({"action": "message", "id": "a1", "text": "also web.rs"}),
+            ok("Agent reviewer (a1) reads this at its next step."),
+        ),
+        (
+            "agent",
+            json!({"action": "output", "id": "a1"}),
+            ok("Agent reviewer (a1): finished, 9s, Check the diff\nAnswer:\nOne bug in web.rs"),
+        ),
+        (
+            "agent",
+            json!({"action": "stop", "id": "a1"}),
+            ok("Agent reviewer (a1): stopped."),
+        ),
+        (
+            "agent",
+            json!({"action": "list"}),
+            ok("a1  reviewer  running, 4s  Check the diff"),
         ),
         (
             "memory_compress",
@@ -214,6 +253,15 @@ async fn the_native_look_uses_the_tools_words() {
             " • wrote to web · \"y\"",
             " × could not read output of p9",
             " • listed 1 process",
+            " · asking reviewer · Check the diff",
+            " • asked reviewer · Check the diff",
+            "   One bug in web.rs",
+            " • started reviewer · Check the diff",
+            " × could not start reviewer · Check the diff",
+            " • told reviewer · also web.rs",
+            " • read output of reviewer",
+            " • stopped reviewer",
+            " • listed 1 agent",
             " · folding 1 range · retry fix",
             " • folded 1 range · retry fix",
             " • could not fold 1 range · retry fix",
@@ -241,6 +289,10 @@ async fn codex_uses_the_tools_words() {
             "• Watching web (\"ready\")",
             "• Could not read output of p9",
             "• Listed 1 process",
+            "• Asked reviewer (Check the diff)",
+            "  └ One bug in web.rs",
+            "• Started reviewer (Check the diff)",
+            "• Told reviewer (also web.rs)",
             "• Folding 1 range (retry fix)",
             "• Could not fold 1 range (retry fix)",
             "  └ Compression failed: overlaps b1",
@@ -266,6 +318,11 @@ async fn claude_code_names_the_tool_and_says_what_it_did_below() {
             "     port in use",
             "  ⎿  Wrote to web (\"y\")",
             "  ⎿  Listed 1 process",
+            "⏺ Agent(reviewer)",
+            "  ⎿  Asking reviewer…",
+            "  ⎿  Asked reviewer (Check the diff)",
+            "     One bug in web.rs",
+            "  ⎿  Listed 1 agent",
             "⏺ Memory(1 range)",
             "  ⎿  Folding 1 range…",
             "  ⎿  Folded 1 range (retry fix)",
@@ -286,6 +343,8 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
         "could not start web · npm run dev",
         "wrote to web · \"y\"",
         "listed 1 process",
+        "asked reviewer · Check the diff",
+        "told reviewer · also web.rs",
         "folded 1 range · retry fix",
         "searched memory for retry · 1 match",
         "checked memory",
@@ -295,11 +354,13 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
     let together = draw(&loaded, 100, false, &cases()[1..]).await;
     let first = together.lines().next().unwrap();
     assert!(
-        first.contains("process 7") && first.contains("memory 7"),
+        ["process 7", "agent 8", "memory 7"]
+            .iter()
+            .all(|count| first.contains(count)),
         "{together}"
     );
     assert!(
-        first.contains("2 failed") && first.contains("1 running"),
+        first.contains("3 failed") && first.contains("2 running"),
         "{together}"
     );
 }

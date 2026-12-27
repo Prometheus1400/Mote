@@ -59,6 +59,8 @@ mod session_launch;
 mod sqlite_bundled;
 #[path = "../sqlite_store.rs"]
 mod sqlite_store;
+#[path = "../subagents_plugin.rs"]
+mod subagents_plugin;
 #[path = "../suite_layout.rs"]
 mod suite_layout;
 #[path = "../xdg_paths.rs"]

@@ -143,7 +143,7 @@ session:stop()
 
 `mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
 
-`mote.session` needs a Mote that was started as a program. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
+`mote.session` needs a Mote that was started as a program. [`mote.subagents`](../../plugins/subagents/README.md) is built on it. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
 
 ## Working together
 

@@ -1,6 +1,6 @@
 # mote.subagents
 
-**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 and 2 are built
+**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 to 3 are built
 
 The agent gives a task to another agent, carries on, and gets a message with the answer.
 
@@ -63,7 +63,7 @@ Files are found as [skills](../design/context-and-session-store.md) are, and the
 2. `~/.agents/agents/*.md`
 3. `general.md`, the only one the plugin brings: any task that can be done on its own. Your own `general.md` replaces it
 
-A file with a missing description, an unknown field or a tool that does not exist is reported by name, and the others still load. The files are read when Mote starts and on `/reload`.
+A file with a missing description or an unknown field is reported by name, and the others still load. A tool that does not exist is reported when the agent is started, since MCP servers may still be connecting before that. The files are read at the first prompt and again after `/reload`.
 
 ## Options
 
@@ -72,6 +72,7 @@ A file with a missing description, an unknown field or a tool that does not exis
     dirs = { "~/.agents/agents", ".agents/agents" },
     models = {},                 -- models the parent may choose from; empty means it cannot choose
     hide = { "process" },        -- tools no agent gets
+    background = true,           -- false: `start` waits unless the call says otherwise
     max_running = 4,
     max_depth = 2,               -- 1: agents cannot start agents; 2: they can, but those cannot
     max_nested = 2,              -- how many one agent may have running
@@ -92,7 +93,7 @@ Every agent is told, before its own `prompt`, to stay within its task, to end wi
 
 An agent waits for the agents it starts, because its own turn, and so its process, ends when it answers. `max_nested` keeps the total bounded, since each process can only count its own.
 
-`process` is hidden because an agent's processes would stop when its turn ends. Its commands run in the foreground instead. `mote.processes` must then stop telling it to use the `process` tool.
+`process` is hidden because an agent's processes would stop when its turn ends. Its commands run in the foreground instead, and `mote.processes` tells it so.
 
 ## What you see
 
@@ -171,7 +172,7 @@ Each part is useful without this plugin, names no plugin, and gets its own tests
 | `mote --headless --json` | **Done.** [Another program can drive a headless run](../design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program): attach, read history, prompt, steer, interrupt, and live events. Editors and scripts can use it too |
 | `mote.session` for Lua | **Done.** [A plugin starts such a run](../design/extension-host.md#sessions-of-a-plugin), steers it, waits for its answer and hears its events. It uses the current model and account unless told otherwise |
 | `handle:show()` | The terminal attaches to that session, and `mote.session.show_main()` goes back |
-| `mote.fs.list(folder)` | Lua can read a file and find skills, but cannot list a folder |
+| `mote.fs.list(folder)` | **Done.** Agents are found with it. A module also learns its own path, which is how the plugin finds its `general.md` |
 | Live progress from a Lua tool | Native tools can already stream a preview; Lua tools cannot |
 
 **Why taking over the screen fits.** The terminal knows a session only through [`SessionPort`](../../src/frontend/session_port.rs): attach, read a page, prompt, steer, interrupt. When the session behind it changes, it already clears the screen and prints the new one. The JSON run offers the same operations, so an opened agent is drawn by the same code, with the same look, as the main conversation. Plugins, keys and rows stay those of the main Mote.
@@ -202,7 +203,7 @@ The child's side needs nothing new. The parent sets an environment variable. In 
 
 1. `mote --headless --json` (done).
 2. `mote.session` (done).
-3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart.
+3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart, `describe` for every look, dock rows, README (done).
 4. Taking over the screen, and going back while either side is working.
-5. Rows that stay visible, tool progress, Ctrl+B, `@name`, `/agents`, `describe` for every look, README.
+5. Rows that stay visible, agent colours, tool progress, Ctrl+B, `@name`, opening an agent from `/agents`.
 6. Measure how long a child takes to start, and its memory.

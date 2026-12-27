@@ -21,6 +21,10 @@
       "path": "plugins/processes",
       "description": "Background commands that tell the agent when they end or print a text"
     },
+    "mote.subagents": {
+      "path": "plugins/subagents",
+      "description": "Give tasks to other agents, defined in Markdown, and get their answers as messages"
+    },
     "mote.ui.presets": {
       "path": "plugins/presets",
       "description": "Complete looks, switched with /preset"
