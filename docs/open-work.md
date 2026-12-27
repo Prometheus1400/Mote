@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
 
 ## Unverified against real services
 
@@ -22,6 +22,8 @@
 ## Gaps
 
 - Plugins are not told when the effort level changes.
+- ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
+- API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.

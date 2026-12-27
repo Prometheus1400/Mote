@@ -22,16 +22,16 @@ Then run `mote` in a project directory.
 
 ## Connect a model
 
-Without a provider, Mote answers with a scripted echo and makes no network requests. To connect one, start `mote` and use `/login`, or set the key in your environment:
+Mote needs a model before it can answer. Start `mote`, type a prompt and press Enter: the prompt stays where it is and `/login` opens. You can also run `/login` first, or set the key in your environment:
 
 | Provider | Sign in | Or set | First launch |
 | --- | --- | --- | --- |
 | ChatGPT plan | `/login chatgpt` | | `mote`, then `/models` |
 | OpenCode Go | `/login opencode-go` | `OPENCODE_GO_API_KEY` | `mote`, then `/models` |
-| OpenAI API | `/login api-key` | `OPENAI_API_KEY` | `mote --connection api-key --model MODEL_ID` |
-| Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote --connection anthropic --model MODEL_ID` |
+| OpenAI API | `/login api-key` | `OPENAI_API_KEY` | `mote`, then `/model api-key:MODEL_ID` |
+| Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote`, then `/model anthropic:MODEL_ID` |
 
-Pick a model in `/models` to use it now and make it the default for new sessions. Mote never switches to another provider or to paid API billing by itself.
+Pick a model in `/models` to use it now and make it the default for new sessions. `--connection NAME --model MODEL_ID` selects one for a single launch. Mote never switches to another provider or to paid API billing by itself.
 
 ### Your own endpoint
 

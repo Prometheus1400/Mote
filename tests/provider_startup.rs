@@ -21,6 +21,7 @@
 #[path = "../src/launcher.rs"]
 mod launcher;
 
+use mote::headless::PreparedRoute;
 use std::env;
 use std::fs;
 use std::future;
@@ -467,10 +468,12 @@ async fn provider_startup_probe() {
             home: None,
             store_root,
             directory: work_dir,
-            model,
-            resolver,
+            route: Some(PreparedRoute {
+                model,
+                resolver,
+                limits,
+            }),
             model_alias,
-            limits,
             observe: Arc::new(|_, _| {}),
         },
         ToolOptions::default(),

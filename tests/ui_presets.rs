@@ -4,6 +4,7 @@
 //! fixtures through the public `tool_group` hook. No provider or network is
 //! involved.
 
+use mote::headless::PreparedRoute;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -891,14 +892,16 @@ impl Home {
             home: Some(self.path("home")),
             store_root,
             directory: self.path("work"),
-            model: StdArc::new(support::ScriptedModel::new(Vec::new())) as StdArc<dyn Model>,
-            resolver: StdArc::new(Resolver) as StdArc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: StdArc::new(support::ScriptedModel::new(Vec::new())) as StdArc<dyn Model>,
+                resolver: StdArc::new(Resolver) as StdArc<dyn ModelResolver>,
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe,
         });
         let headless = if settings {

@@ -704,6 +704,7 @@ pub fn fault_label(fault: &Fault) -> String {
             }
         }
         Fault::Budget => "budget exhausted".to_string(),
+        Fault::NoModel(reason) => reason.clone(),
     }
 }
 

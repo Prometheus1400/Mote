@@ -25,6 +25,9 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
+mod connect;
+
+use connect::Unconnected;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -187,6 +190,7 @@ impl crate::contracts::EffortControl for ScopedEffort {
 /// Route prepared by injected provider actions for an idle model
 /// switch. The model, resolver and context limits are installed
 /// together so identity and limits never come from different choices.
+#[derive(Clone)]
 pub struct PreparedRoute {
     pub model: Arc<dyn Model>,
     pub resolver: Arc<dyn ModelResolver>,
@@ -205,6 +209,15 @@ pub trait ProviderActions: Send + Sync {
     fn preferred(&self) -> ResultOf<Vec<ModelKey>>;
     fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
+    /// Whether `key`'s connection has the key or sign-in it needs now.
+    fn connected<'a>(&'a self, _key: &'a ModelKey) -> Pending<'a, ResultOf<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// Connected connections whose models are chosen by typing an ID, because
+    /// Mote cannot list everything they offer.
+    fn typed_model_connections(&self) -> ResultOf<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
     /// Choice persisted for a session, restored on resume. Default
     /// implementations keep in-process tests and unwired hosts working.
@@ -235,6 +248,24 @@ pub trait ProviderActions: Send + Sync {
     fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>>;
     fn cancel_secret(&self) -> Pending<'_, ResultOf<()>>;
     fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>>;
+}
+
+impl ActiveRoute {
+    /// The route of a chosen catalog key.
+    fn keyed(prepared: PreparedRoute, key: ModelKey) -> ActiveRoute {
+        ActiveRoute {
+            address: ModelAddress {
+                model: key.model.clone(),
+                connection: key.connection.clone(),
+            },
+            model: prepared.model,
+            resolver: prepared.resolver,
+            alias: Some(key.model.clone()),
+            limits: prepared.limits,
+            effort: EffortRoute::for_connection(&key.connection),
+            key: Some(key),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -275,7 +306,7 @@ impl DirectModel for RoutedDirectModel {
                 let route = state
                     .route
                     .clone()
-                    .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))?;
+                    .ok_or_else(|| Fault::NoModel(connect::NO_MODEL.to_string()))?;
                 (
                     route.model,
                     route.resolver,
@@ -380,10 +411,10 @@ pub struct PersistentConfig {
     pub store_root: PathBuf,
     /// Directory recorded for newly created sessions.
     pub directory: PathBuf,
-    pub model: Arc<dyn Model>,
-    pub resolver: Arc<dyn ModelResolver>,
+    /// The route to start with. Without one, no prompt is accepted until a
+    /// session's choice, the saved default or a selection connects a model.
+    pub route: Option<PreparedRoute>,
     pub model_alias: Option<String>,
-    pub limits: Limits,
     pub observe: Observe,
 }
 
@@ -403,6 +434,8 @@ struct State {
     /// The one active model route: identity, model, resolver and
     /// context limits swapped together only on an idle switch.
     route: Option<ActiveRoute>,
+    /// The chosen model when it could not be connected, and why.
+    unconnected: Option<Unconnected>,
     diagnostics: Vec<Diagnostic>,
     /// Where extensions' `mote.settings` are stored.
     settings_root: Option<PathBuf>,
@@ -473,6 +506,7 @@ impl PersistentHeadless {
                 session_epoch: 0,
                 directory,
                 route: None,
+                unconnected: None,
                 diagnostics: Vec::new(),
                 settings_root: None,
                 commands: None,
@@ -859,20 +893,19 @@ impl HeadlessCore {
     /// services). Any previous VM must already be retired.
     async fn open_vm(&self) -> ResultOf<()> {
         let launch = self.launch_model.lock().unwrap().clone();
-        let (address, alias, key) = match launch {
-            Some(key) => (
-                ModelAddress {
-                    model: key.model.clone(),
-                    connection: key.connection.clone(),
-                },
-                Some(key.model.clone()),
-                Some(key),
-            ),
-            None => (
-                self.cfg.resolver.resolve(self.cfg.model_alias.as_deref())?,
-                self.cfg.model_alias.clone(),
-                None,
-            ),
+        let initial = match (&self.cfg.route, launch) {
+            (Some(prepared), Some(key)) => Some(ActiveRoute::keyed(prepared.clone(), key)),
+            (Some(prepared), None) => Some(ActiveRoute {
+                address: prepared.resolver.resolve(self.cfg.model_alias.as_deref())?,
+                model: Arc::clone(&prepared.model),
+                resolver: Arc::clone(&prepared.resolver),
+                alias: self.cfg.model_alias.clone(),
+                limits: prepared.limits.clone(),
+                key: None,
+                effort: EffortRoute::unknown(),
+            }),
+            // Connected once the session is open, if a model is chosen.
+            (None, _) => None,
         };
         // One unified loader for every bundled ID (6A): embedded in
         // release, disk on reload in debug; user plugins still load
@@ -939,18 +972,8 @@ impl HeadlessCore {
         state.direct_model = Some(direct_model);
         state.backend = Some(backend);
         state.tools = Some(tools);
-        state.route = Some(ActiveRoute {
-            address,
-            model: Arc::clone(&self.cfg.model),
-            resolver: Arc::clone(&self.cfg.resolver),
-            alias,
-            limits: self.cfg.limits.clone(),
-            effort: key
-                .as_ref()
-                .map(|key| EffortRoute::for_connection(&key.connection))
-                .unwrap_or_else(EffortRoute::unknown),
-            key,
-        });
+        state.route = initial;
+        state.unconnected = None;
         state.loaded = Some(Arc::new(loaded));
         Ok(())
     }
@@ -999,6 +1022,7 @@ impl HeadlessCore {
         state.tools = None;
         state.direct_model = None;
         state.route = None;
+        state.unconnected = None;
     }
 
     async fn ensure_vm(&self) -> ResultOf<()> {
@@ -1571,23 +1595,13 @@ impl HeadlessCore {
             .unwrap()
             .route
             .clone()
-            .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))
+            .ok_or_else(|| Fault::NoModel(connect::NO_MODEL.to_string()))
     }
 
     fn install_route(&self, prepared: PreparedRoute, key: ModelKey) {
         let mut state = self.state.lock().unwrap();
-        state.route = Some(ActiveRoute {
-            address: ModelAddress {
-                model: key.model.clone(),
-                connection: key.connection.clone(),
-            },
-            model: prepared.model,
-            resolver: prepared.resolver,
-            alias: Some(key.model.clone()),
-            limits: prepared.limits,
-            effort: EffortRoute::for_connection(&key.connection),
-            key: Some(key),
-        });
+        state.route = Some(ActiveRoute::keyed(prepared, key));
+        state.unconnected = None;
     }
 
     fn build_adapter(
@@ -1718,6 +1732,8 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             session
         };
+        // Refused before the prompt is accepted, so nothing is saved for it.
+        self.require_model().await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -2040,6 +2056,7 @@ impl HeadlessCore {
             Err(fault) => return Err(fault),
         };
         let session = self.open_session_arc()?;
+        self.require_model().await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -2062,6 +2079,9 @@ impl HeadlessCore {
     /// driver for the first accepted follow-up.
     async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
         let session = self.open_session_arc()?;
+        if !session.is_busy() {
+            self.require_model().await?;
+        }
         let reply = session.follow_up(text).await?;
         if !session.is_busy()
             && let Ok(Some(pending)) = session.take_next_turn().await
@@ -2075,6 +2095,9 @@ impl HeadlessCore {
     /// accepted a turn immediately, drive it.
     async fn port_resume_follow_ups(&self) -> ResultOf<()> {
         let session = self.open_session_arc()?;
+        if !session.is_busy() {
+            self.require_model().await?;
+        }
         if let Some(pending) = session.resume_follow_ups().await? {
             self.kick_driver(Arc::clone(&session), pending);
         }
@@ -2103,6 +2126,7 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             (loaded, session, tools)
         };
+        self.require_model().await?;
         let route = self.current_route()?;
         let adapter = self.build_adapter(
             &loaded,
@@ -2340,7 +2364,7 @@ impl HeadlessCore {
     /// A restored choice is prepared without consulting the local
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
-    /// providers, spending credit or returning scripted answers.
+    /// providers or spending credit.
     async fn restore_session_route(
         &self,
         session: &Session,
@@ -2348,7 +2372,14 @@ impl HeadlessCore {
         legacy_jsonl: bool,
         read_history: bool,
     ) -> ResultOf<()> {
-        if self.launch_model.lock().unwrap().is_some() {
+        let launch = self.launch_model.lock().unwrap().clone();
+        if let Some(key) = launch {
+            // An explicit route wins. Connect it if the caller did not.
+            let installed = self.state.lock().unwrap().route.is_some();
+            if !installed && let Some(actions) = self.provider_actions() {
+                // A failure is remembered and reported with the next prompt.
+                let _ = self.connect(&actions, key).await;
+            }
             return Ok(());
         }
         let record = if !read_history {
@@ -2408,8 +2439,9 @@ impl HeadlessCore {
         let actions = self
             .provider_actions()
             .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))?;
-        let prepared = actions.prepare_route(&key).await?;
-        self.install_route(prepared, key);
+        // The session opens even when its model cannot be connected: it can be
+        // read, and a prompt says what is wrong.
+        let _ = self.connect(&actions, key).await;
         Ok(())
     }
 
@@ -2423,9 +2455,14 @@ impl HeadlessCore {
             (state.launch_effort.take(), state.effort_carry.take())
         };
         if let Some(choice) = launch {
-            let support = self.current_effort_support();
-            crate::effort::resolve_explicit(choice, &support)
-                .map_err(|error| Fault::Invalid(format!("launch effort rejected: {error:?}")))?;
+            // Without a route there is nothing to check the level against; it
+            // is mapped to a supported one when a model is connected.
+            if self.state.lock().unwrap().route.is_some() {
+                let support = self.current_effort_support();
+                crate::effort::resolve_explicit(choice, &support).map_err(|error| {
+                    Fault::Invalid(format!("launch effort rejected: {error:?}"))
+                })?;
+            }
             return session.restore_effort(choice).await;
         }
         if let Some(choice) = carried {
@@ -2546,20 +2583,23 @@ impl HeadlessCore {
     ) -> ResultOf<String> {
         self.ensure_switch_idle()?;
         let entries = actions.list_models(false).await?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.key == key)
-            .ok_or_else(|| {
-                Fault::Invalid(format!(
+        match entries.iter().find(|entry| entry.key == key) {
+            Some(entry) if !entry.available => {
+                return Err(Fault::Invalid(format!(
+                    "{} is unavailable — use /login or /models",
+                    model_label(&key)
+                )));
+            }
+            Some(_) => {}
+            // A typed ID on a connection that does not list it.
+            None if key.account.is_none()
+                && actions.typed_model_connections()?.contains(&key.connection) => {}
+            None => {
+                return Err(Fault::Invalid(format!(
                     "{} is no longer configured — use /models",
                     model_label(&key)
-                ))
-            })?;
-        if !entry.available {
-            return Err(Fault::Invalid(format!(
-                "{} is unavailable — use /login or /models",
-                model_label(&key)
-            )));
+                )));
+            }
         }
         let prepared = actions.prepare_route(&key).await?;
         let previous_default = if save_default {
@@ -2774,6 +2814,7 @@ impl HeadlessCore {
             default_model,
             preferred,
             current_model,
+            typed: actions.typed_model_connections()?,
         })
     }
 
@@ -2846,6 +2887,17 @@ impl HeadlessCore {
             exact
         };
         if matching.is_empty() {
+            // `connection:model-id`, with the ID as typed.
+            if let Some((connection, model)) = arguments.join(" ").trim().split_once(':')
+                && !model.is_empty()
+                && actions
+                    .typed_model_connections()?
+                    .iter()
+                    .any(|typed| typed == connection)
+            {
+                let key = ModelKey::new(connection, None, model);
+                return self.apply_route_under_guard(&actions, key, true).await;
+            }
             return Err(Fault::Invalid(format!(
                 "no model matches '{query}' — use /models"
             )));
@@ -2873,12 +2925,14 @@ impl HeadlessCore {
 
     pub async fn provider_login(&self, arguments: Vec<String>) -> ResultOf<ProviderActionReply> {
         let actions = self.require_provider_actions()?;
-        actions.login(arguments).await
+        let reply = actions.login(arguments).await?;
+        Ok(self.after_login(reply).await)
     }
 
     pub async fn provider_secret(&self, secret: String) -> ResultOf<ProviderActionReply> {
         let actions = self.require_provider_actions()?;
-        actions.submit_secret(secret).await
+        let reply = actions.submit_secret(secret).await?;
+        Ok(self.after_login(reply).await)
     }
 
     pub async fn provider_cancel_secret(&self) -> ResultOf<()> {
@@ -2888,7 +2942,9 @@ impl HeadlessCore {
 
     pub async fn provider_logout(&self, arguments: Vec<String>) -> ResultOf<String> {
         let actions = self.require_provider_actions()?;
-        actions.logout(arguments).await
+        let message = actions.logout(arguments).await?;
+        self.drop_disconnected_route().await;
+        Ok(message)
     }
 
     /// `/effort` arguments: show, select for this session, or save a
@@ -3303,6 +3359,10 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         HeadlessCore::session_appearance(&self.core)
     }
 
+    fn model_missing(&self) -> Option<String> {
+        HeadlessCore::model_missing(&self.core)
+    }
+
     fn session_fresh(&self) -> bool {
         HeadlessCore::session_fresh(&self.core)
     }
@@ -3469,17 +3529,19 @@ mod tests {
             home: None,
             store_root: store_root.clone(),
             directory: work.clone(),
-            model: model.clone() as Arc<dyn Model>,
-            resolver: Arc::new(FixedResolver::new(ModelAddress {
-                model: "scripted".to_string(),
-                connection: "scripted".to_string(),
-            })),
+            route: Some(PreparedRoute {
+                model: model.clone() as Arc<dyn Model>,
+                resolver: Arc::new(FixedResolver::new(ModelAddress {
+                    model: "scripted".to_string(),
+                    connection: "scripted".to_string(),
+                })),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         });
         assert!(hl.ui_host().is_none(), "no VM before first session");

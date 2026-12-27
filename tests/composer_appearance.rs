@@ -87,6 +87,7 @@ fn model(provider: &str, account: &str, name: &str, available: bool) -> ModelEnt
 
 fn overview(entries: Vec<ModelEntry>) -> ProviderOverview {
     ProviderOverview {
+        typed: Vec::new(),
         entries,
         default_model: None,
         preferred: Vec::new(),
@@ -458,6 +459,7 @@ fn picker_omits_redundant_state_and_connection_but_keeps_distinct_connections_se
     };
     let mut picker = ModelPicker::new(
         ProviderOverview {
+            typed: Vec::new(),
             entries: vec![local.clone(), remote, distinct.clone()],
             default_model: Some(local.key.clone()),
             preferred: vec![local.key.clone()],

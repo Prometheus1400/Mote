@@ -1,6 +1,7 @@
 //! Offline phase 10B probe for the real opt-in bundled memory manager.
 //! See experiments/06-session-resume/memory.md. Run one size at a time.
 
+use mote::headless::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
@@ -197,14 +198,16 @@ async fn benchmark_memory_resume_sizes() {
         home: Some(home),
         store_root: store.clone(),
         directory: work,
-        model: model.clone(),
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: model.clone(),
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe: Arc::new(|_, _| {}),
     });
     let resume_start = Instant::now();

@@ -178,6 +178,12 @@ pub trait SessionPort: Send + Sync {
         SessionAppearance::default()
     }
 
+    /// Why a prompt would be refused for lack of a model. Cheap, as it is
+    /// asked before each input.
+    fn model_missing(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the open session was newly created in this process and its
     /// transcript is still known to be empty. Resumed/forked sessions remain
     /// false so an empty resumed transcript never looks like fresh startup.

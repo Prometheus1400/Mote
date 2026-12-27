@@ -58,7 +58,7 @@ ANSI_RE = re.compile(
 # Interactive starts without routine provider/session startup banners.
 # Diagnostics (warnings, setup faults, command diagnostics) are still kept.
 ROUTINE_BANNER_RE = re.compile(
-    r"mote: (?:offline scripted model\b|provider\b|session\b)")
+    r"mote: (?:provider\b|session\b)")
 
 
 def routine_banner_lines(stripped_text):

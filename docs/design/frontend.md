@@ -32,7 +32,7 @@ Connecting returns [a snapshot and a live subscription together](../decisions/00
 
 A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked.
 
-The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit.
+The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
 
 ## Who gets a key press
 

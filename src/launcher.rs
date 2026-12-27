@@ -36,9 +36,7 @@ use tokio::sync::watch;
 pub mod runtime;
 
 /// Limits stamped on production catalog entries. The loop's budget
-/// runs off the resolved model's limits, so both modes (scripted and
-/// production) configure the same [`PersistentConfig`] shape with the
-/// selected model's limits.
+/// runs off the resolved model's limits.
 pub const PRODUCTION_LIMITS: Limits = Limits {
     window: 100_000,
     reserve: 1_000,

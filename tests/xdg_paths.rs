@@ -3,14 +3,16 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
+#[path = "support/fixture_provider.rs"]
+mod fixture_provider;
+use fixture_provider::{FixtureProvider, SELECT};
+
 fn run_mote(root: &TempDir, extra_args: &[&str]) -> std::process::Output {
     let work = root.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     let sessions = root.path().join("sessions");
     let mut args = vec![
         "--headless",
-        "--prompt",
-        "hello",
         "--store",
         sessions.to_str().unwrap(),
         "--dir",
@@ -82,12 +84,16 @@ fn explicit_init_overrides_existing_default_config_init() {
 #[test]
 fn launch_writes_only_session_store_and_leaves_xdg_data_private() {
     let root = TempDir::new().unwrap();
-    let output = run_mote(&root, &[]);
+    let provider = FixtureProvider::start();
+    provider.connect(&root.path().join("config-home"));
+    provider.reply("answer");
+    let output = run_mote(&root, &[&["--prompt", "hello"][..], &SELECT].concat());
     assert!(
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    provider.check_exhausted();
     let data = root.path().join("data-home/mote");
     assert!(data.is_dir());
     assert!(root.path().join("sessions").exists());

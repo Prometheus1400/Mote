@@ -7,6 +7,7 @@
 #[allow(dead_code, unused_imports)]
 mod support;
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -250,10 +251,12 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::clone(&resolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::clone(&resolver) as Arc<dyn ModelResolver>,
+                limits,
+            }),
             model_alias: None,
-            limits,
             observe,
         });
         (Arc::new(headless), resolver)
