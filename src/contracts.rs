@@ -2346,10 +2346,12 @@ pub enum ActionCondition {
     Main,
     /// Another session is shown in its place.
     Shown,
+    /// The view the action names has rows on screen.
+    ViewVisible,
 }
 
 impl ActionCondition {
-    pub const NAMES: [(&str, ActionCondition); 8] = [
+    pub const NAMES: [(&str, ActionCondition); 9] = [
         ("turn_active", ActionCondition::TurnActive),
         ("idle", ActionCondition::Idle),
         ("draft_empty", ActionCondition::DraftEmpty),
@@ -2358,21 +2360,24 @@ impl ActionCondition {
         ("queue_empty", ActionCondition::QueueEmpty),
         ("main", ActionCondition::Main),
         ("shown", ActionCondition::Shown),
+        ("view_visible", ActionCondition::ViewVisible),
     ];
 }
 
 /// What [`ActionCondition`]s are checked against when a key is pressed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActionState {
     pub turn_active: bool,
     pub draft_present: bool,
     pub queue_present: bool,
     pub shown: bool,
+    /// Owner and id of each view that has rows on screen.
+    pub visible_views: Vec<(String, String)>,
 }
 
 impl ActionState {
-    pub fn allows(&self, conditions: &[ActionCondition]) -> bool {
-        conditions.iter().all(|condition| match condition {
+    pub fn allows(&self, action: &ViewActionRegistration) -> bool {
+        action.when.iter().all(|condition| match condition {
             ActionCondition::TurnActive => self.turn_active,
             ActionCondition::Idle => !self.turn_active,
             ActionCondition::DraftEmpty => !self.draft_present,
@@ -2381,6 +2386,9 @@ impl ActionState {
             ActionCondition::QueueEmpty => !self.queue_present,
             ActionCondition::Main => !self.shown,
             ActionCondition::Shown => self.shown,
+            ActionCondition::ViewVisible => self.visible_views.iter().any(|(owner, view)| {
+                *owner == action.owner && Some(view) == action.view_id.as_ref()
+            }),
         })
     }
 }

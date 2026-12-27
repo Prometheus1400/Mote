@@ -639,7 +639,8 @@
 ---@field draft string  the text in the composer
 
 ---`shown` holds while another session is on screen, and `main` while none is.
----@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"
+---`view_visible` holds while the `view` of the action has rows on screen.
+---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"|"view_visible"
 
 ---@class MoteActionResult
 ---@field draft? string  put this in the composer instead of its text, as one step that can be undone
@@ -1330,6 +1331,26 @@ function MoteSqliteDb:close() end
 ---@field code? integer
 ---@field signal? integer
 ---@field stopped boolean  it was told to stop, rather than ending by itself
+
+---A value that one callback waits for and another gives.
+---@class MotePromise
+local MotePromise = {}
+---Give the value, or `true` without one. Only the first call counts, and
+---returns true.
+---@param value? any
+---@return boolean
+function MotePromise:resolve(value) end
+---The value, or nil while there is none.
+function MotePromise:value() end
+---Wait for the value. Returns nil if that takes longer than `timeout_ms`, so
+---a promise that nobody resolves is a pause. Other callbacks run meanwhile.
+---When the turn of a waiting tool is stopped, its `<close>` variables close
+---and nothing after the wait runs. Not during setup.
+---@param timeout_ms? integer
+function MotePromise:wait(timeout_ms) end
+
+---@return MotePromise
+function mote.promise() end
 
 ---@class MoteProcess
 ---@field pid integer

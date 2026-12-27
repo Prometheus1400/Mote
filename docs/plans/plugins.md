@@ -132,7 +132,6 @@ Read from the source on 2026-12-26. Lua cannot do these today:
 
 | Need | Today | Used by |
 | --- | --- | --- |
-| Wait inside a tool until something happens | Only for a process to end | ask |
 | Structured output from a headless run | Plain text | subagents |
 | HTTP requests | Nothing | web search |
 

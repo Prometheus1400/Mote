@@ -98,6 +98,7 @@ pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
 mod pick;
 pub use pick::{PickRequest, PickRow, PickRows, PickTab};
+mod promise;
 mod prompts;
 mod queue;
 mod sessions;
@@ -4494,7 +4495,10 @@ end"#,
                                 ))
                             })
                         })
-                        .collect::<mlua::Result<_>>()?;
+                        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
+                    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
+                        return Err(runtime_err("register_action: \"view_visible\" needs a `view`"));
+                    }
                     Ok((view_id, scope, shortcut, priority, when))
                 };
                 let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
@@ -5116,6 +5120,7 @@ end"#,
         mote.raw_set("agent", agent_table)?;
         sessions::install(lua, &mote, ctx)?;
         queue::install(lua, &mote, ctx)?;
+        promise::install(lua, &mote, ctx)?;
     }
 
     // --- effort: session-scoped, never saves a default ---
@@ -12018,6 +12023,36 @@ return {
             "pending render across bump: {stale:?}"
         );
         assert!(loaded.drain_refresh_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_promise_gives_one_callback_what_another_has() {
+        let source = r#"return { setup = function()
+            local promise = mote.promise()
+            assert(not pcall(function() promise:wait() end))
+            mote.register_export("p", {
+                wait = function() return promise:wait() end,
+                short = function() return { promise:wait(1) == nil, promise:value() == nil } end,
+                resolve = function() return { promise:resolve({ n = 7 }), promise:resolve("late") } end,
+                value = function() return promise:value() end,
+                bare = function() local p = mote.promise() p:resolve() return p:wait() end,
+            })
+        end }"#;
+        let loaded = load(None, bundled(&[("user", source)])).await.unwrap();
+        let call = |name: &str| {
+            let (loaded, export) = (&loaded, format!("p.{name}"));
+            async move { call_ok(loaded, "user", &export, CallbackKind::Export, vec![]).await }
+        };
+        assert_eq!(call("short").await, json!([true, true]));
+        let both = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            call("resolve").await
+        };
+        let (first, second, given) = tokio::join!(call("wait"), call("wait"), both);
+        assert_eq!(given, json!([true, false]));
+        assert_eq!((first, second), (json!({"n": 7}), json!({"n": 7})));
+        assert_eq!(call("value").await, json!({"n": 7}));
+        assert_eq!(call("bare").await, json!(true));
     }
 
     /// A call that nobody waits for any more gives back its turn at the

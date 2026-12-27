@@ -85,7 +85,7 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 3. Global shortcuts.
 4. Mote's defaults.
 
-A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main` or `shown` ([another session is on screen](#another-session-on-screen)). All must hold, or the key goes on to the next stage.
+A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main`, `shown` ([another session is on screen](#another-session-on-screen)) or `view_visible` (the `view` that the action names has rows on screen). All must hold, or the key goes on to the next stage.
 
 ```lua
 mote.register_action("open", function() return { focus = "jobs" } end,

@@ -2317,7 +2317,7 @@ impl ViewManager {
         let Some(focus_view) = self.focused_view() else {
             return ActionOutcome::Unhandled;
         };
-        let actions = applicable_actions(loaded, self.action_state);
+        let actions = applicable_actions(loaded, &self.action_state);
         let focused = ViewFocus::new(focus_view.owner.clone(), focus_view.view_id.clone());
         match resolve_local_shortcut(&actions, key, &focused) {
             ShortcutResolution::Action(action) => {
@@ -2336,7 +2336,7 @@ impl ViewManager {
     /// caller's focused-direct-input stage has deferred. Delegates
     /// resolution to the composer.
     pub async fn invoke_global_for_key(&self, loaded: &Loaded, key: &str) -> ActionOutcome {
-        let actions = applicable_actions(loaded, self.action_state);
+        let actions = applicable_actions(loaded, &self.action_state);
         match resolve_global_shortcut(&actions, key) {
             ShortcutResolution::Action(action) => {
                 let arg = match &action.view_id {

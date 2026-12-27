@@ -165,6 +165,9 @@ fn key_alias(token: &str) -> &str {
 /// common aliases resolved (`ESC` -> `escape`, `return` -> `enter`).
 /// A bare printable character keeps its case (`X` stays `X`).
 pub fn normalize_key(raw: &str) -> String {
+    if raw == " " {
+        return "space".to_string();
+    }
     let raw = raw.trim();
     if raw.is_empty() {
         return String::new();
@@ -1065,11 +1068,12 @@ impl Composer {
         };
         let actions = applicable_actions(
             loaded,
-            ActionState {
+            &ActionState {
                 turn_active: ctx.turn_active,
                 draft_present: !self.draft().is_empty(),
                 queue_present: ctx.queue_present,
                 shown: ctx.shown,
+                visible_views: ctx.visible_views.clone(),
             },
         );
         if let Some(focused) = &ctx.focused_view {
@@ -1403,6 +1407,8 @@ pub struct RouteContext {
     pub queue_present: bool,
     /// Whether another session is shown, for the same.
     pub shown: bool,
+    /// Owner and id of the views with rows on screen, for the same.
+    pub visible_views: Vec<(String, String)>,
 }
 impl Default for RouteContext {
     fn default() -> RouteContext {
@@ -1412,6 +1418,7 @@ impl Default for RouteContext {
             turn_active: false,
             queue_present: false,
             shown: false,
+            visible_views: Vec::new(),
         }
     }
 }
@@ -1426,6 +1433,7 @@ impl RouteContext {
             turn_active: false,
             queue_present: false,
             shown: false,
+            visible_views: Vec::new(),
         }
     }
 }
@@ -1527,9 +1535,9 @@ fn resolve_stage(
 }
 
 /// The actions whose conditions hold now.
-pub fn applicable_actions(loaded: &Loaded, state: ActionState) -> Vec<ViewActionRegistration> {
+pub fn applicable_actions(loaded: &Loaded, state: &ActionState) -> Vec<ViewActionRegistration> {
     let mut actions = loaded.action_registrations();
-    actions.retain(|action| state.allows(&action.when));
+    actions.retain(|action| state.allows(action));
     actions
 }
 
@@ -3542,6 +3550,7 @@ mod tests {
         assert_eq!(normalize_key("alt-enter"), "alt+enter");
         assert_eq!(normalize_key("SHIFT+TAB"), "shift+tab");
         assert_eq!(normalize_key("X"), "X");
+        assert_eq!(normalize_key(" "), "space");
         assert_eq!(normalize_key("x"), "x");
         assert_ne!(normalize_key("X"), normalize_key("x"));
         assert_eq!(KeyStroke::new("Ctrl+F").key, "ctrl+f");

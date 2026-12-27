@@ -144,6 +144,31 @@ async fn an_action_reads_the_draft_and_can_replace_it() {
 }
 
 #[tokio::test]
+async fn a_shortcut_can_depend_on_a_view_that_has_rows() {
+    let source = r#"return { setup = function()
+        local rows, hits = 0, 0
+        local function hit() hits = hits + 1 mote.ui.request_refresh("count") end
+        mote.register_view({ id = "panel", area = "above-composer", render = function() return rows > 0 and "panel" or nil end })
+        mote.register_view({ id = "count", area = "above-composer", render = function() return "hits " .. hits end })
+        mote.register_action("hit", hit, { view = "panel", scope = "global", shortcut = "ctrl+t", when = { "view_visible" } })
+        mote.register_action("turn", function() rows = 1 - rows mote.ui.request_refresh("panel") end,
+            { scope = "global", shortcut = "ctrl+r" })
+    end }"#;
+    let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
+    assert!(screen.press("ctrl+t").await.contains("hits 0"));
+    assert!(screen.press("ctrl+r").await.contains("panel"));
+    assert!(screen.press("ctrl+t").await.contains("hits 1"));
+    assert!(!screen.press("ctrl+r").await.contains("panel"));
+    assert!(screen.press("ctrl+t").await.contains("hits 1"));
+
+    let source = r#"return { setup = function()
+        mote.register_action("x", function() end, { shortcut = "x", when = { "view_visible" } })
+    end }"#;
+    let problems = format!("{:?}", plugin(source).await.diagnostics);
+    assert!(problems.contains("needs a `view`"), "{problems}");
+}
+
+#[tokio::test]
 async fn an_unknown_condition_is_explained() {
     let loaded = plugin(
         r#"return { setup = function()

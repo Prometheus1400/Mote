@@ -1720,11 +1720,16 @@ impl UiBridge {
         }
         let stroke = KeyStroke::from_input_event(event)?;
         let queue_present = !core.pending_input().is_empty();
+        let on_screen = self.frame.views.iter().filter(|view| !view.rows.is_empty());
+        let visible_views: Vec<(String, String)> = on_screen
+            .map(|view| (view.key.owner.clone(), view.key.view_id.clone()))
+            .collect();
         self.views.set_action_state(ActionState {
             turn_active: core.active_turn().is_some(),
             draft_present: !core.composer().draft().is_empty(),
             queue_present,
             shown: core.shown().is_some(),
+            visible_views: visible_views.clone(),
         });
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
@@ -1737,6 +1742,7 @@ impl UiBridge {
             turn_active: core.active_turn().is_some() || core.shell_running(),
             queue_present,
             shown: core.shown().is_some(),
+            visible_views,
             ..RouteContext::composer()
         };
         let outcome = core
