@@ -209,6 +209,7 @@ pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
 pub const COMMAND_RESUME: &str = "resume";
+pub const COMMAND_REWIND: &str = "rewind";
 pub const COMMAND_NEW: &str = "new";
 pub const COMMAND_NAME: &str = "name";
 pub const COMMAND_SESSION: &str = "session";
@@ -364,6 +365,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
             "Fork the session at a history position",
             CommandTarget::Session,
             1,
+        ),
+        builtin(
+            COMMAND_REWIND,
+            "Go back to an earlier prompt; files on disk are not changed",
+            CommandTarget::Frontend,
+            0,
         ),
         builtin(
             COMMAND_HELP,
@@ -674,7 +681,7 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("down", "move down one line, or next item in an open menu"),
             HelpControl::new(
                 "escape",
-                "dismiss an open menu, otherwise interrupt an active turn and keep the draft, otherwise clear the draft",
+                "dismiss an open menu, otherwise interrupt an active turn and keep the draft, otherwise clear the draft; twice on an empty draft opens /rewind",
             ),
             HelpControl::new(
                 "ctrl+c",
@@ -1445,7 +1452,7 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "quit", "reload", "resume", "session", "theme"
+                "models", "name", "new", "quit", "reload", "resume", "rewind", "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

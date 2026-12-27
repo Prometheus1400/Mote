@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 mod connect;
 mod reflow;
+mod rewind;
 mod sessions;
 
 use crate::commands::{CommandDefinition, CommandTarget};
@@ -176,6 +177,12 @@ pub enum Effect {
         title: Option<String>,
     },
     SessionInfo,
+    /// Read the open session's prompts for `/rewind`.
+    RewindList,
+    /// Leave for a fork from before the prompt at this position.
+    Rewind {
+        prompt: Pos,
+    },
     Quit,
     /// Terminal failure (a `Fault::Save` from the session): the
     /// loop finishes the sink and returns this error instead of
@@ -616,6 +623,8 @@ pub struct TerminalCore {
     model_missing: Option<String>,
     /// A prompt was held back until a model is connected.
     awaiting_model: bool,
+    /// The double Escape and the notice of a rewind in progress.
+    rewind: rewind::RewindState,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -737,6 +746,7 @@ impl TerminalCore {
             login_picker: None,
             model_missing: None,
             awaiting_model: false,
+            rewind: rewind::RewindState::default(),
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -1736,6 +1746,7 @@ impl TerminalCore {
                 format!("── session {id} ──"),
                 NoticeLevel::Info,
             )));
+            effects.extend(self.rewind_notice(snapshot.through));
         }
         self.bound = snapshot.through;
         self.paging_done = false;
@@ -2610,6 +2621,11 @@ impl TerminalCore {
         ) {
             self.reset_cursor_blink();
         }
+        // Two Escapes only count with no other input between them.
+        let escaped = match &input {
+            InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_) => None,
+            _ => self.rewind.escape.take(),
+        };
         if self.masked.is_some() {
             return self.on_masked_input(input);
         }
@@ -2685,7 +2701,8 @@ impl TerminalCore {
             InputEvent::Escape => {
                 // Escape closes a collecting prompt first, then stops an
                 // active turn and keeps the draft. When idle it clears the
-                // draft. It never quits.
+                // draft, and twice on an empty one opens /rewind. It never
+                // quits.
                 if self.collecting.take().is_some() {
                     self.clear_draft();
                     vec![self.live()]
@@ -2695,7 +2712,7 @@ impl TerminalCore {
                     self.clear_draft();
                     vec![self.live()]
                 } else {
-                    Vec::new()
+                    self.on_idle_escape(escaped)
                 }
             }
             InputEvent::InterruptKey => {

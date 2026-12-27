@@ -1999,6 +1999,9 @@ pub struct ForkRequest {
     /// Must be a confirmed turn / complete call-group boundary.
     pub through: Pos,
     pub directory_override: Option<PathBuf>,
+    /// The child's id, when the host chose it before saving the fork. A store
+    /// picks one itself when this is `None`.
+    pub id: Option<SessionId>,
 }
 
 pub trait SessionBackend: Send + Sync {

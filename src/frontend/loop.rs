@@ -1169,11 +1169,21 @@ where
                             reply,
                         ));
                     }
-                    effect @ (Effect::SessionSwitch { .. } | Effect::SessionNew { .. }) => {
+                    Effect::RewindList => {
+                        let reply = port.rewind_targets().await;
+                        pending_effects.extend(core.on_rewind_targets(reply));
+                    }
+                    effect @ (Effect::SessionSwitch { .. }
+                    | Effect::SessionNew { .. }
+                    | Effect::Rewind { .. }) => {
                         let before = port.ui_host();
                         let reply = match effect {
                             Effect::SessionSwitch { id } => port.session_switch(id).await,
                             Effect::SessionNew { title } => port.session_new(title).await,
+                            Effect::Rewind { prompt } => port
+                                .session_rewind(prompt)
+                                .await
+                                .map(|rewound| core.on_rewound(rewound)),
                             _ => unreachable!("matched above"),
                         };
                         // A failed switch may have closed this session and
@@ -1780,7 +1790,10 @@ where
                             core.on_input(event)
                         } else {
                             match bridge.route_input(&mut core, &event).await {
-                                Some(effects) => effects,
+                                Some(effects) => {
+                                    core.disarm_rewind();
+                                    effects
+                                }
                                 None => core.on_input(event),
                             }
                         };

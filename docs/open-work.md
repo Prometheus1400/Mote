@@ -25,6 +25,7 @@
 - ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
 - API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
+- `/fork` still needs a history position that nothing shows. `/rewind` covers going back to a prompt, but no command copies the whole conversation.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.

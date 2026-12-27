@@ -61,8 +61,9 @@ not inherit the entrypoint's private `mote` global.
   `next = last + 1` only when `last < confirmed`.
 - `fork` validates that `through` is a confirmed, complete call/result and
   session boundary, copies the exact stored payloads through `through` without
-  switching the active session, and chooses a deterministic child id
-  (`<parent>-f<through>`, then `-2`, `-3`, ... if taken). Directory override or
+  switching the active session. The child gets the request's `id` if it has one
+  (`/rewind` does), else a deterministic id (`<parent>-f<through>`, then `-2`,
+  `-3`, ... if taken). Directory override or
   the parent directory is used for the child.
 
 ## Verification

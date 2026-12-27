@@ -103,13 +103,13 @@ enum ForkState {
 }
 
 #[derive(Default)]
-struct CallTracker {
+pub(crate) struct CallTracker {
     pending: HashSet<String>,
     complete: bool,
 }
 
 impl CallTracker {
-    fn observe_entry(&mut self, entry: &crate::contracts::Entry) {
+    pub(crate) fn observe_entry(&mut self, entry: &crate::contracts::Entry) {
         match entry {
             crate::contracts::Entry::User(_) => self.observe_user(),
             crate::contracts::Entry::Assistant(reply) => {
@@ -150,6 +150,11 @@ impl CallTracker {
                 self.complete = self.pending.is_empty();
             }
         }
+    }
+
+    /// Whether a fork may end after what has been observed.
+    pub(crate) fn is_boundary(&self) -> bool {
+        self.fork_state() == ForkState::Ok
     }
 
     fn has_open_calls(&self) -> bool {
@@ -247,8 +252,9 @@ pub struct LuaSessionBackend {
     unsaved: UnsavedSession,
 }
 
-/// The open session while the store does not know it yet. The first append
-/// creates it there and empties this.
+/// The open session while the store does not know it yet: a new one, or a
+/// fork of the parent in its lineage, which is read from the parent. The first
+/// append creates or forks it there and empties this.
 pub type UnsavedSession = Arc<Mutex<Option<SessionDescriptor>>>;
 
 impl LuaSessionBackend {
@@ -263,18 +269,22 @@ impl LuaSessionBackend {
         }
     }
 
-    /// Open a session without creating it: the store hears of it with the
+    /// Open a session without saving it: the store hears of it with the
     /// first record. Listing first makes a store that cannot be used fail
     /// now instead of at the first prompt.
-    pub async fn open_unsaved(&self, id: &str, directory: &Path) -> ResultOf<()> {
-        if self.list().await?.iter().any(|saved| saved.id == id) {
-            return Err(Fault::Invalid(format!("session already exists: {id}")));
+    pub async fn open_unsaved(&self, session: SessionDescriptor) -> ResultOf<()> {
+        if self
+            .list()
+            .await?
+            .iter()
+            .any(|saved| saved.id == session.id)
+        {
+            return Err(Fault::Invalid(format!(
+                "session already exists: {}",
+                session.id
+            )));
         }
-        *self.unsaved.lock().unwrap() = Some(SessionDescriptor {
-            id: id.to_string(),
-            directory: directory.to_path_buf(),
-            ..SessionDescriptor::default()
-        });
+        *self.unsaved.lock().unwrap() = Some(session);
         Ok(())
     }
 
@@ -367,12 +377,20 @@ impl SessionBackend for LuaSessionBackend {
     }
 
     fn read(&self, id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
-        if self.unsaved_session(id).is_some() {
-            return Box::pin(async {
-                Ok(Page {
-                    records: Vec::new(),
-                    next: None,
-                })
+        if let Some(unsaved) = self.unsaved_session(id) {
+            // An unsaved fork holds its parent's records up to the fork point.
+            let through = unsaved.confirmed;
+            let parent = unsaved.lineage.parent.filter(|_| first <= through);
+            return Box::pin(async move {
+                let Some(parent) = parent else {
+                    return Ok(Page {
+                        records: Vec::new(),
+                        next: None,
+                    });
+                };
+                let mut page = self.read(&parent, first, last.min(through)).await?;
+                page.next = page.next.filter(|next| *next <= through);
+                Ok(page)
             });
         }
         let host = self.host.clone();
@@ -397,6 +415,16 @@ impl SessionBackend for LuaSessionBackend {
         owner: &str,
         key: &str,
     ) -> Pending<'_, ResultOf<Option<Record>>> {
+        if let Some(unsaved) = self.unsaved_session(id)
+            && let Some(parent) = unsaved.lineage.parent
+        {
+            let (through, owner, key) = (
+                through.min(unsaved.confirmed),
+                owner.to_owned(),
+                key.to_owned(),
+            );
+            return Box::pin(async move { self.latest(&parent, through, &owner, &key).await });
+        }
         if !self.has_latest || through == 0 {
             return crate::contracts::scan_latest(self, id, through, owner, key);
         }
@@ -426,13 +454,20 @@ impl SessionBackend for LuaSessionBackend {
         })
     }
 
-    fn fork(&self, req: ForkRequest) -> Pending<'_, ResultOf<SessionDescriptor>> {
-        if self.unsaved_session(&req.parent).is_some() {
-            return Box::pin(async {
-                Err(Fault::Invalid(
-                    "there is nothing to fork before the first prompt".into(),
-                ))
-            });
+    fn fork(&self, mut req: ForkRequest) -> Pending<'_, ResultOf<SessionDescriptor>> {
+        if let Some(unsaved) = self.unsaved_session(&req.parent) {
+            // The store has not seen an unsaved fork; its history is the
+            // parent's, so fork that.
+            match unsaved.lineage.parent {
+                Some(parent) if req.through <= unsaved.confirmed => req.parent = parent,
+                _ => {
+                    return Box::pin(async {
+                        Err(Fault::Invalid(
+                            "there is nothing to fork before the first prompt".into(),
+                        ))
+                    });
+                }
+            }
         }
         let host = self.host.clone();
         let parent = req.parent.clone();
@@ -445,6 +480,10 @@ impl SessionBackend for LuaSessionBackend {
         let mut arg = json!({ "parent": parent, "through": through });
         if let Some(dir) = &req.directory_override {
             arg["directory_override"] = json!(dir);
+        }
+        let wanted = req.id;
+        if let Some(id) = &wanted {
+            arg["id"] = json!(id);
         }
         let fork_req = self.request(
             "store.fork",
@@ -461,9 +500,16 @@ impl SessionBackend for LuaSessionBackend {
             })?;
             validate_fork_entries(&entries, through).map_err(Fault::Invalid)?;
             let value = host.invoke(fork_req).await?;
-            serde_json::from_value(value).map_err(|err| {
+            let child: SessionDescriptor = serde_json::from_value(value).map_err(|err| {
                 Fault::extension("store", format!("backend returned invalid fork: {err}"))
-            })
+            })?;
+            match wanted {
+                Some(id) if child.id != id => Err(Fault::extension(
+                    "store",
+                    format!("backend forked to {} instead of {id}", child.id),
+                )),
+                _ => Ok(child),
+            }
         })
     }
 
@@ -475,7 +521,20 @@ impl SessionBackend for LuaSessionBackend {
         Box::pin(async move {
             let unsaved = self.unsaved.lock().unwrap().clone();
             if let Some(new) = unsaved {
-                self.create(&new.id, &new.directory).await?;
+                match new.lineage.parent {
+                    Some(parent) => {
+                        self.fork(ForkRequest {
+                            parent,
+                            through: new.confirmed,
+                            directory_override: Some(new.directory),
+                            id: Some(new.id.clone()),
+                        })
+                        .await?;
+                    }
+                    None => {
+                        self.create(&new.id, &new.directory).await?;
+                    }
+                }
                 *self.unsaved.lock().unwrap() = None;
                 self.open(&new.id).await?;
             }
@@ -1173,6 +1232,7 @@ mod tests {
 
     fn fork_req(parent: &str, through: Pos) -> ForkRequest {
         ForkRequest {
+            id: None,
             parent: parent.to_string(),
             through,
             directory_override: None,

@@ -710,27 +710,32 @@ local function fork_session(req, boundary_checked)
 		fail("fork through " .. through .. " unconfirmed position " .. through)
 	end
 
-	-- Child identity: deterministic, collision-free against the listing
-	-- (no clock or randomness needed).
-	---@type BundledJsonlListEntry[]
-	local files = mote.store.io.list("")
-	---@type table<string, boolean>
-	local taken = {}
-	for i = 1, #files do
-		local existing = id_from_filename(files[i].name)
-		if existing ~= nil then
+	-- Child identity: the caller's, else deterministic and collision-free
+	-- against the listing (no clock or randomness needed).
+	local child_id = req.id
+	if child_id ~= nil then
+		check_id(child_id)
+	else
+		---@type BundledJsonlListEntry[]
+		local files = mote.store.io.list("")
+		---@type table<string, boolean>
+		local taken = {}
+		for i = 1, #files do
+			local existing = id_from_filename(files[i].name)
+			if existing ~= nil then
+				taken[existing] = true
+			end
+		end
+		for existing in pairs(sessions) do
 			taken[existing] = true
 		end
-	end
-	for existing in pairs(sessions) do
-		taken[existing] = true
-	end
-	local base = parent_id .. "-f" .. through
-	local child_id = base
-	local n = 2
-	while taken[child_id] do
-		child_id = base .. "-" .. n
-		n = n + 1
+		local base = parent_id .. "-f" .. through
+		child_id = base
+		local n = 2
+		while taken[child_id] do
+			child_id = base .. "-" .. n
+			n = n + 1
+		end
 	end
 
 	-- Copy exactly the confirmed prefix lines and build the child index

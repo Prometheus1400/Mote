@@ -914,9 +914,9 @@ local function fork_session(req)
         if id ~= nil then taken[id] = true end
     end
     local base = req.parent .. "-f" .. through
-    local child_id = base
+    local child_id = req.id or base
     local n = 2
-    while taken[child_id] do child_id = base .. "-" .. n n = n + 1 end
+    while req.id == nil and taken[child_id] do child_id = base .. "-" .. n n = n + 1 end
     local directory = req.directory_override or parent.directory
     local handle = mote.store.io.create_exclusive(fname(child_id))
     local body = mote.json.encode({ mote_header = 1, id = child_id, directory = directory, parent = req.parent, forked_through = through }) .. "\n"

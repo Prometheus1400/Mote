@@ -228,8 +228,8 @@ async fn quit_and_ctrl_d_leave_mote() {
     within(hl.shutdown()).await;
 }
 
-/// `/resume` and `/new` would end the turn or drop queued messages, so they
-/// refuse and leave the command in the composer.
+/// `/resume`, `/new` and `/rewind` would end the turn or drop queued messages,
+/// so they refuse and leave the command in the composer.
 #[tokio::test]
 async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
     let fx = Fixture::new();
@@ -258,7 +258,7 @@ async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
         assert_eq!(core.draft(), command);
         format!("{:?}", core.take_notice_effects())
     };
-    for command in ["/resume", "/new"] {
+    for command in ["/resume", "/new", "/rewind"] {
         assert!(
             refused(command)
                 .await
@@ -267,7 +267,7 @@ async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
     }
     gate.send(true).unwrap();
     wait_idle(&hl).await;
-    for command in ["/resume s2", "/new"] {
+    for command in ["/resume s2", "/new", "/rewind"] {
         let notice = refused(command).await;
         assert!(
             notice.contains("1 queued message would be lost"),

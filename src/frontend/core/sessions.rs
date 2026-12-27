@@ -1,4 +1,5 @@
-//! `/resume`, `/new`, `/name`, `/session` and `/quit`, and the session list.
+//! `/resume`, `/new`, `/name`, `/session`, `/rewind` and `/quit`, and the
+//! session list.
 
 use super::{Effect, Notice, NoticeLevel, TerminalCore, command_rest};
 use crate::contracts::{ResultOf, SessionId};
@@ -7,17 +8,25 @@ use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
 use crate::terminal::frontend::render::fault_label;
 
-/// The open session list and which sessions it covers.
+/// The open session list or `/rewind` list.
 #[derive(Clone, Debug)]
 pub(super) struct SessionPicker {
     pub(super) list: ListPicker,
-    all_directories: bool,
+    pub(super) kind: PickerKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PickerKind {
+    /// Saved sessions, of this directory or of every one.
+    Resume { all_directories: bool },
+    /// Earlier prompts of the open session.
+    Rewind,
 }
 
 pub(super) fn is_session_command(name: &str) -> bool {
     matches!(
         name,
-        "resume" | "new" | "name" | "session" | "quit" | "exit"
+        "resume" | "rewind" | "new" | "name" | "session" | "quit" | "exit"
     )
 }
 
@@ -29,7 +38,7 @@ impl TerminalCore {
 
     pub(super) fn submit_session_command(&mut self, name: &str, original: &str) -> Vec<Effect> {
         let text = command_rest(original, name).trim().to_string();
-        if matches!(name, "resume" | "new")
+        if matches!(name, "resume" | "rewind" | "new")
             && let Some(reason) = self.cannot_leave_session()
         {
             // The command stays in the composer, ready to send again.
@@ -44,6 +53,7 @@ impl TerminalCore {
                 all_directories: given.is_some(),
                 query: given,
             },
+            "rewind" => Effect::RewindList,
             "new" => Effect::SessionNew { title: given },
             "name" => Effect::SessionName { title: given },
             "session" => Effect::SessionInfo,
@@ -129,7 +139,7 @@ impl TerminalCore {
             .collect();
         self.session_picker = Some(SessionPicker {
             list: ListPicker::new(title, hint, empty, rows, filter),
-            all_directories,
+            kind: PickerKind::Resume { all_directories },
         });
         vec![self.live()]
     }
@@ -188,6 +198,7 @@ impl TerminalCore {
         let Some(picker) = &mut self.session_picker else {
             return Vec::new();
         };
+        let kind = picker.kind;
         let list = &mut picker.list;
         match input {
             InputEvent::Resize { width, height } => {
@@ -209,9 +220,11 @@ impl TerminalCore {
             InputEvent::Home => list.select_first(),
             InputEvent::End => list.select_last(),
             InputEvent::Key(stroke) if stroke.key == "ctrl+a" => {
-                let all_directories = !picker.all_directories;
+                let PickerKind::Resume { all_directories } = kind else {
+                    return Vec::new();
+                };
                 return vec![Effect::SessionList {
-                    all_directories,
+                    all_directories: !all_directories,
                     query: None,
                 }];
             }
@@ -223,6 +236,9 @@ impl TerminalCore {
                     return self.with_notice(reason, NoticeLevel::Warning);
                 }
                 self.session_picker = None;
+                if kind == PickerKind::Rewind {
+                    return self.rewind_to(&row.id);
+                }
                 if self.session.as_deref() == Some(row.id.as_str()) {
                     return vec![self.live()];
                 }

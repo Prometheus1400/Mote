@@ -417,16 +417,21 @@ function M.create(mote, opts)
 				mote.store.fork_check(metadata, through)
 			end
 
-			local taken = {}
-			query("SELECT id FROM mote_sessions", {}, function(row)
-				taken[row[1]] = true
-			end)
-			local base = parent_id .. "-f" .. math.floor(through)
-			local child_id = base
-			local n = 2
-			while taken[child_id] do
-				child_id = base .. "-" .. n
-				n = n + 1
+			local child_id = req.id
+			if child_id ~= nil then
+				check_id(child_id)
+			else
+				local taken = {}
+				query("SELECT id FROM mote_sessions", {}, function(row)
+					taken[row[1]] = true
+				end)
+				local base = parent_id .. "-f" .. math.floor(through)
+				child_id = base
+				local n = 2
+				while taken[child_id] do
+					child_id = base .. "-" .. n
+					n = n + 1
+				end
 			end
 
 			local directory = directory_override
