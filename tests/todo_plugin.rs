@@ -115,7 +115,7 @@ async fn the_list_is_above_the_composer_until_the_turn_after_the_last_one() {
     let titles = json!({ "add": ["one", "two", "three", "four", "five", "six"] });
     todo(&session, titles).await;
     todo(&session, json!({ "done": [1, 2], "start": [5] })).await;
-    let full = "Todo 2/6\n│ ○ three\n│ ○ four\n│ ▸ five\n╰ 1 more · 2 done";
+    let full = " Todo 2/6\n │ ○ three\n │ ○ four\n │ ▸ five\n ╰ 1 more · 2 done";
     terminal.shows(full).await;
 
     let toggle = || InputEvent::Key(KeyStroke::new("ctrl+shift+t"));
@@ -129,7 +129,7 @@ async fn the_list_is_above_the_composer_until_the_turn_after_the_last_one() {
     terminal.shows(full).await;
     todo(&session, json!({ "done": [3, 4, 5] })).await;
     terminal
-        .shows("Todo 5/6\n│ ✓ four\n│ ✓ five\n│ ○ six\n╰ 3 done")
+        .shows(" Todo 5/6\n │ ✓ four\n │ ✓ five\n │ ○ six\n ╰ 3 done")
         .await;
     todo(&session, json!({ "done": [6] })).await;
     terminal.shows("Todo 6/6").await;
@@ -182,11 +182,11 @@ async fn a_look_and_the_user_choose_how_it_looks() {
     let session = open("{ widget = { heading = 'Mine' } }", "").await;
     let terminal = Terminal::open(&session);
     todo(&session, json!({ "add": ["one"] })).await;
-    terminal.shows("Mine 0/1\n╰ ○ one").await;
+    terminal.shows(" Mine 0/1\n ╰ ○ one").await;
     for (name, wanted) in [
         ("codex", "Todo 0/2\n  □ one\n  □ two"),
         ("claude-code", "  ☐ one\n  ☐ two"),
-        ("quiet", "Todo 0/2\n│ ○ one\n╰ ○ two"),
+        ("quiet", " Todo 0/2\n │ ○ one\n ╰ ○ two"),
     ] {
         let preset = format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}");
         let session = open("{}", &preset).await;
@@ -194,6 +194,12 @@ async fn a_look_and_the_user_choose_how_it_looks() {
         todo(&session, json!({ "add": ["one", "two"] })).await;
         terminal.shows(wanted).await;
     }
+
+    // The margin is the look's until the user sets one.
+    let session = open("{ widget = { margin = { left = 3 } } }", "").await;
+    let terminal = Terminal::open(&session);
+    todo(&session, json!({ "add": ["one"] })).await;
+    terminal.shows("   Todo 0/1\n   ╰ ○ one").await;
 
     let own = "{ widget = { render = function(list, ctx, default)
         return { text = ('%d left of %d'):format(list.total - list.done, list.total) } end } }";

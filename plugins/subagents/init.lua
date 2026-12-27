@@ -70,6 +70,18 @@ local function with_defaults(defaults, given)
 	return out
 end
 
+-- The defaults with what looks export as `subagents_options` over them, and the
+-- user's options over that.
+local function styled(mote, defaults, given)
+	local out, owners = defaults, {}
+	for owner, exports in pairs(mote.extensions.exports()) do
+		if type(exports.subagents_options) == "function" then owners[#owners + 1] = owner end
+	end
+	table.sort(owners)
+	for _, owner in ipairs(owners) do out = with_defaults(out, mote.extensions.get(owner, "subagents_options")()) end
+	return with_defaults(out, given)
+end
+
 -- An error without the file and line it came from, or the traceback.
 local function reason(err)
 	return (tostring(err):match("^[^\n]*"):gsub("^runtime error: ", ""):gsub("^mote%.session: ", ""))
@@ -112,8 +124,8 @@ local ABOUT_NESTED = "Give a task to another agent, which works with its own con
 	.. "answer. Agents share your folder: do not let two change the same files."
 
 return {
-	setup = function(opts)
-		opts = with_defaults(DEFAULTS, opts)
+	setup = function(given)
+		local opts = with_defaults(DEFAULTS, given)
 		local self = child.run(mote)
 		local depth = self and self.depth or 0
 		if self then child.setup(mote, self, opts.hide) end
@@ -193,7 +205,7 @@ return {
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
 
-		local redraw = opts.widget and widget(mote, opts.widget, function()
+		local redraw = opts.widget and widget(mote, function() return styled(mote, DEFAULTS, given).widget end, function()
 			local out = {}
 			for _, run in ipairs(runs) do
 				if live(run) then

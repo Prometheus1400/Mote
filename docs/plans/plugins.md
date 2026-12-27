@@ -109,7 +109,7 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | Plugin | In Pi | In Mote |
 | --- | --- | --- |
 | `mote.activity` | Two extensions with placement markers that a third reads | One view fed by session events. It exports the turn's numbers, so a footer or a look can draw them instead |
-| `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions. Sits above the composer, where all views are |
+| `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions. Sits between the composer and the footer |
 | `mote.processes` | A tool with many actions, plus a settings file to block `&` in shell commands | A small tool. A tool check on `shell` catches `&` and says what to use. What wakes the agent is a Lua function in `opts` |
 | `mote.subagents` | Six tools, Markdown definitions, and allow and block lists for models | One tool. Agents are Markdown files. A `launch` function in `opts` can change or refuse any run. Parallel work is [Code Mode](../design/tool-system.md#code-mode) with `Promise.all`, so one tool covers foreground runs |
 | `mote.todo` | State rebuilt from tool results. One change per call | A history record, which forks inherit. One call finishes a todo, starts the next and adds others: 373 of the 501 Pi calls only changed the status of one item. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items, and is off by default |

@@ -48,6 +48,57 @@ local function keys_of(value)
 	return type(value) == "table" and value or { value }
 end
 
+-- Blank columns left and right: the plugin's own option, or else that of
+-- `mote.widgets`, of the look, or one column, in line with the text. Each is a
+-- number for both sides or `{ left = 1, right = 0 }`.
+local function margins(mote, own)
+	local exported, given = mote.extensions.exports(), { own }
+	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
+	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
+	for owner, exports in pairs(exported) do
+		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
+	end
+	given[#given + 1] = { left = 1, right = 0 }
+	local function side(name)
+		for _, margin in ipairs(given) do
+			local columns = margin
+			if type(margin) == "table" then columns = margin[name] end
+			if columns then return columns end
+		end
+	end
+	return side("left"), side("right")
+end
+
+-- What `draw` returns, between those margins.
+local function in_margin(mote, own, ctx, draw)
+	local left, right = margins(mote, own)
+	local margin = (" "):rep(left)
+	local inner = {}
+	for key, value in pairs(ctx) do inner[key] = value end
+	inner.width = math.max(ctx.width - left - right, 1)
+	local function moved(line)
+		if type(line) == "string" then return line ~= "" and margin .. line or line end
+		local out = {}
+		for key, value in pairs(line) do out[key] = value end
+		if line.spans then
+			out.spans = { { text = margin }, table.unpack(line.spans) }
+		else
+			out.text = margin .. (line.text or "")
+		end
+		return out
+	end
+	local drawn = draw(inner)
+	if type(drawn) == "string" then return moved(drawn) end
+	if type(drawn) ~= "table" then return drawn end
+	if drawn.spans or drawn.text then return moved(drawn) end
+	if not drawn.lines then return drawn end
+	local out = {}
+	for key, value in pairs(drawn) do out[key] = value end
+	out.lines = {}
+	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
+	return out
+end
+
 return {
 	setup = function(given)
 		-- The options now: a look can offer some, and the user's win.
@@ -149,7 +200,9 @@ return {
 			return out
 		end
 
-		mote.register_view({ id = VIEW, area = "above-composer", focusable = true, render = draw })
+		mote.register_view({ id = VIEW, area = "above-composer", focusable = true, render = function(ctx)
+			return in_margin(mote, options().margin, ctx, draw)
+		end })
 
 		local function ids(items)
 			local out = {}

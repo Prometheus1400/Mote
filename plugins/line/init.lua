@@ -9,7 +9,6 @@ local SHORTEST = 12
 local DEFAULTS = {
 	lines = { { left = { "cwd", "branch", "*" }, right = { "model", "effort", "context" } } },
 	separator = " · ",
-	padding = 1,
 	tokens = { separator = "text.muted", error = "error" },
 	items = {
 		cwd = { token = "text.secondary", cut = "start" },
@@ -36,6 +35,27 @@ local function with_defaults(defaults, given)
 	for key, value in pairs(given) do out[key] = value end
 	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
 	return out
+end
+
+-- Blank columns left and right: the plugin's own option, or else that of
+-- `mote.widgets`, of the look, or one column, in line with the text. Each is a
+-- number for both sides or `{ left = 1, right = 0 }`.
+local function margins(mote, own)
+	local exported, given = mote.extensions.exports(), { own }
+	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
+	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
+	for owner, exports in pairs(exported) do
+		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
+	end
+	given[#given + 1] = { left = 1, right = 0 }
+	local function side(name)
+		for _, margin in ipairs(given) do
+			local columns = margin
+			if type(margin) == "table" then columns = margin[name] end
+			if columns then return columns end
+		end
+	end
+	return side("left"), side("right")
 end
 
 -- A missing value can arrive as a JSON null, which is a table here.
@@ -247,13 +267,15 @@ return {
 				return out
 			end
 
-			local lines, blank = mote.json.array(), { text = (" "):rep(opts.padding), token = tokens.separator }
+			local before, after = margins(mote, opts.margin)
+			local width = math.max(ctx.width - after, 1)
+			local lines, blank = mote.json.array(), { text = (" "):rep(before), token = tokens.separator }
 			for _, line in ipairs(opts.lines) do
 				local separator = { text = line.separator or opts.separator, token = tokens.separator }
 				local left, right = all_items(line.left), all_items(line.right)
 				if left[1] or right[1] then
 					-- The right side keeps its width, and the left gets the rest.
-					local room = math.max(1, ctx.width - opts.padding)
+					local room = math.max(1, width - before)
 					right = joined(right, separator, room)
 					local beside = right[1] and mote.ui.spans_width(right) or 0
 					local free = right[1] and room - beside - 1 or room
@@ -264,12 +286,12 @@ return {
 						spans[#spans + 1] = { text = (" "):rep(math.max(0, room - used - beside)), token = tokens.separator }
 						table.move(right, 1, #right, #spans + 1, spans)
 					end
-					lines[#lines + 1] = { spans = mote.ui.truncate_spans(spans, ctx.width, true) }
+					lines[#lines + 1] = { spans = mote.ui.truncate_spans(spans, width, true) }
 				end
 			end
 			for _, failure in ipairs(failures) do
 				local spans = { blank, { text = failure, token = tokens.error } }
-				lines[#lines + 1] = { spans = mote.ui.truncate_spans(spans, ctx.width, true) }
+				lines[#lines + 1] = { spans = mote.ui.truncate_spans(spans, width, true) }
 			end
 			local out = { lines = lines }
 			if opts.render then out = opts.render(out, ctx) end

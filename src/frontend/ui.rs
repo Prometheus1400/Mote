@@ -2321,7 +2321,7 @@ mod tests {
     fn footer_of_mote_ui_status_cuts_the_left_side_first_with_a_gutter() {
         use super::super::session_port::EffortDisplay;
         use super::{StatusDisplay, StatusPresentation, render_status_frame};
-        // The footer `mote-status` registers: directory and branch on the
+        // The footer `mote` registers: directory and branch on the
         // left, model, effort and context on the right.
         let footer = StatusPresentation::from_json(&serde_json::json!({
             "left": ["cwd", "branch"],

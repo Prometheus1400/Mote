@@ -354,19 +354,35 @@ return function(mote, opts)
         -- Footer: one quiet muted line, `model effort · directory · N% context
         -- left`. UNVERIFIED against Claude Code (see the header note); Mote's
         -- choice of fields and wording. Absent or unknown values are left out.
-        return { todo = { widget = {
+        return { margin = 0, activity = {
+            working = {
+                frames = SPINNER_FRAMES, label = "Working", suffix = "…", around = { " (", ")" }, hint = "to interrupt",
+            },
+            summary = { prefix = "✻ Worked for ", parts = { "elapsed", "status", "input", "output", "cache", "age" } },
+        }, subagents = { widget = {
+            frames = SPINNER_FRAMES,
+            rail = { row = "  ├─ ", last = "  └─ " },
+            tokens = { heading = "text.primary" },
+        } }, dock = {
+            marker = "❯ ",
+            tokens = { selected = "text.primary", title = "text.primary" },
+        }, ask = { widget = {
+            preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
+            words = { waiting = "Waiting for you" }, tokens = { mark = "text.primary" },
+            mark = "⏺ ", marker = "❯ ", icons = { checked = "☒", unchecked = "☐" },
+        } }, todo = { widget = {
             heading = "",
             rail = { row = "  ", last = "  " },
             icons = { done = "☒", active = "☐", open = "☐" },
             tokens = { done_icon = "text.muted", active_icon = "text.primary" },
         } }, queue = {
             header = false,
+            marker = "❯ ",
             indent = "  ⎿ ",
             words = { steering = "Next: ", follow_up = "Queued: " },
             tokens = { marker = "text.primary", selected = "text.primary" },
         }, line = {
             lines = { { left = { "model", "cwd", "context", "*" } } },
-            padding = 0,
             items = {
                 model = { token = "text.muted", render = kit.model_and_effort },
                 cwd = { token = "text.muted" },

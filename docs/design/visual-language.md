@@ -163,8 +163,8 @@ selection and search keep working.
   exception is a reply with no text on quiet and codex, which gives back the
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
-  native look draws neither a working row nor a footer. The `mote-status` look of `mote.ui.presets`
-  (a plugin) adds the working indicator and the queue preview. The other looks
+  native look draws neither a working row nor a footer. With `mote.ui.presets` (a plugin) the
+  look `mote` adds the working indicator and the queue preview. The other looks
   bring their own. [`mote.line`](../../plugins/line/README.md) draws the footer,
   the way the look asks for. Its items share one row by default, so that the
   composer does not move when one appears.

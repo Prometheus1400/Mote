@@ -1,5 +1,5 @@
--- Working indicator and queue preview (decisions 0025/0048/0049), shared by
--- the presets. `require("./activity.lua")` returns `activity(mote)`, which
+-- Working indicator and queue preview (decisions 0025/0048/0049): what the look
+-- `mote` adds to the native one. `quiet` has them too. `require("./activity.lua")` returns `activity(mote)`, which
 -- registers two ordinary widgets above the composer through the public API:
 -- the spinner and the queue. A preset that has its own indicator does not
 -- call it.
@@ -24,8 +24,7 @@
 --     the number /remove-followup takes). `held` marks a paused queue.
 --     Empty renders no rows.
 --
--- Rust wraps/clips the returned lines to the supplied width, so long labels
--- and queue entries need no truncation here.
+-- Each row is cut to the width.
 --
 -- Stability: an idle spinner returns one blank row, not no rows, so the
 -- composer does not move when a turn starts or ends.
@@ -49,7 +48,7 @@
 ---@field data PresetStatusData?
 
 ---@class PresetViewResult
----@field lines string[]
+---@field lines (string|MoteUiLine)[]
 
 local make_kit = require('./kit.lua')
 
@@ -74,18 +73,19 @@ local function render_spinner(arg)
 	local frame = tonumber(data.frame) or 0
 	local glyph = FRAMES[(frame % #FRAMES) + 1]
 	local label = type(data.label) == "string" and data.label or "working"
-	local line = glyph .. " " .. label
+	local rest = ""
 	if data.retry then
 		-- The label already counts the attempts.
-		return { lines = { line .. " · Esc to stop" } }
+		rest = " · Esc to stop"
+	else
+		if tonumber(data.step) and data.step > 0 then rest = " · step " .. tostring(data.step) end
+		if tonumber(data.attempt) and data.attempt > 1 then rest = rest .. " · attempt " .. tostring(data.attempt) end
 	end
-	if tonumber(data.step) and data.step > 0 then
-		line = line .. " · step " .. tostring(data.step)
-	end
-	if tonumber(data.attempt) and data.attempt > 1 then
-		line = line .. " · attempt " .. tostring(data.attempt)
-	end
-	return { lines = { line } }
+	return { lines = { { spans = {
+		{ text = " " .. glyph .. " ", token = "accent" },
+		{ text = label, token = "text.primary" },
+		{ text = rest, token = "text.muted" },
+	} } } }
 end
 
 ---@param arg PresetStatusViewArg?
@@ -96,19 +96,20 @@ local function render_queue(arg)
 	if type(pending) ~= "table" or #pending == 0 then
 		return { lines = {} }
 	end
-	---@type string[]
+	---@type (string|MoteUiLine)[]
 	local lines = {}
 	local held = false
 	for _, item in ipairs(pending) do
 		held = held or item.held == true
 	end
 	if held then
-		lines[#lines + 1] = "⧗ paused · /resume-followups runs the queue"
+		lines[#lines + 1] = { spans = { { text = " ↳ paused · /resume-followups runs the queue", token = "text.muted" } } }
 	end
 	for _, item in ipairs(pending) do
 		-- Steering has no number; follow-ups carry the number /remove-followup takes.
 		local label = item.number and (tostring(item.number) .. ". ") or ""
-		lines[#lines + 1] = "⧗ " .. label .. (type(item.text) == "string" and item.text or ""):gsub("\n", " ")
+		local text = (type(item.text) == "string" and item.text or ""):gsub("\n", " ")
+		lines[#lines + 1] = { spans = { { text = " ↳ " .. label, token = "text.muted" }, { text = text, token = "text.secondary" } } }
 	end
 	return { lines = lines }
 end
@@ -116,13 +117,20 @@ end
 ---@param mote table
 return function(mote)
 	local kit = make_kit(mote)
+	-- One row each: a row that wraps would move the composer.
+	local function fitted(drawn, width)
+		for _, line in ipairs(drawn.lines) do
+			if type(line) == "table" then line.spans = mote.ui.truncate_spans(line.spans, kit.width(width), true) end
+		end
+		return drawn
+	end
 	---@type MoteViewSpec
 	local spinner = { id = "spinner", area = "above-composer", focusable = false, render = function(arg)
-		return kit.draws_working(data_of(arg)) and render_spinner(arg) or { lines = {} }
+		return kit.draws_working(data_of(arg)) and fitted(render_spinner(arg), arg.width) or { lines = {} }
 	end }
 	---@type MoteViewSpec
 	local queue = { id = "queue", area = "above-composer", focusable = false, render = function(arg)
-		return kit.draws_queue() and render_queue(arg) or { lines = {} }
+		return kit.draws_queue() and fitted(render_queue(arg), arg.width) or { lines = {} }
 	end }
 	mote.register_view(spinner)
 	mote.register_view(queue)

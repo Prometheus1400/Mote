@@ -46,7 +46,8 @@ These are the defaults. Give only what you want to change.
     },
     max_rows = false,           -- a number: show at most that many messages
     preview_columns = 100,
-    indent = "  ",
+    margin = nil,           -- blank columns, as in mote.widgets
+    indent = "  ",          -- before a message
     marker = "▸ ",
     separator = " · ",
     header = true,

@@ -64,7 +64,7 @@ These are the defaults. Give only what you want to change.
 { "mote.subagents", opts = {
     dirs = { "~/.agents/agents", ".agents/agents" },
     models = {},                 -- models the agent may choose from; empty means it cannot choose
-    hide = { "process" },        -- tools no agent gets
+    hide = { "process", "ask" }, -- tools no agent gets
     background = true,           -- false: `start` waits for the answer unless the call says otherwise
     max_running = 4,
     max_depth = 2,               -- 1: agents cannot start agents; 2: they can, but those cannot
@@ -76,7 +76,8 @@ These are the defaults. Give only what you want to change.
     notify = nil,                -- function(run, event) decides what the agent hears
     widget = {                   -- the list above the composer; false for none
         max_rows = 4,
-        heading = "Agents",
+        heading = "Agents",     -- a look can change all of these (`subagents_options`); yours win
+        margin = nil,           -- blank columns, as in mote.widgets
         frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
         interval_ms = 100,
         separator = " · ",

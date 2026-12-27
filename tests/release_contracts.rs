@@ -19,7 +19,7 @@
 //! Every leg also carries a deliberately broken plugin (registers a
 //! view + tool, then errors in `setup`): its registrations must be
 //! rolled back, a setup diagnostic must name it, and the good
-//! plugin plus the bundled `mote-status` look (spinner +
+//! plugin plus the bundled `mote` look (spinner +
 //! queue views) must be unaffected.
 
 #[allow(dead_code)]
@@ -165,7 +165,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { { "mote.ui.presets", opts = { preset = "mote-status" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { { "mote.ui.presets", opts = { preset = "mote" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -233,7 +233,7 @@ fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
         let view = views
             .iter()
             .find(|v| v.owner == "mote.ui.presets" && v.view_id == id)
-            .unwrap_or_else(|| panic!("mote-status view '{id}' registered: {views:?}"));
+            .unwrap_or_else(|| panic!("mote view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
         assert!(!view.focusable, "{view:?}");
     }

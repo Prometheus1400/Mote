@@ -14,6 +14,8 @@
 ---@class MoteWidgetsOptions
 ---@field order? (string|MoteWidgetPlaced)[] from the top: a plugin (`mote.dock`), one of its views (`mote.dock/dock`), or `"*"` for every view that no entry names. What is not in it is hidden
 ---@field gap? integer
+---@field top? integer blank rows above the first one that shows something
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides of everything Mote's plugins show above and below the composer
 ---@field views? table<string, MoteWidgetSettings|false> by name; `false` hides one
 ---@field layout? fun(default: MoteViewPlacement[], ctx: MoteViewsContext): MoteViewPlacement[]|nil has the last word; `nil` is the order in which plugins load
 

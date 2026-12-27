@@ -377,17 +377,30 @@ return function(mote, opts)
         -- Footer: `model effort · directory · N% context left`. Shape from the
         -- codex-rs/tui status line and footer (`N% context left`); the joins
         -- and order are Mote's choice. Absent or unknown values are left out.
-        return { todo = { widget = {
+        return { margin = 0, activity = {
+            separator = " • ",
+            working = {
+                frames = { "•" }, label = "Working", bold = true, around = { " (", ")" }, hint = "to interrupt",
+                parts = { "attempt", "elapsed" }, tokens = { icon = "text.muted" },
+            },
+            summary = { prefix = "─ Worked for ", parts = { "elapsed", "status", "input", "output", "cache", "age" } },
+        }, subagents = { widget = {
+            frames = { "•" },
+            rail = { row = "  ", last = "  " },
+            tokens = { heading = "text.primary", mark = "text.muted", open = "text.primary" },
+        } }, dock = {
+            tokens = { selected = "text.primary", title = "text.primary" },
+        }, ask = { widget = { preview = { border = { "┌", "─", "┐", "│", "└", "┘" } }, mark = "• ", marker = "› ", words = { waiting = "Waiting for you" }, tokens = { mark = "text.muted" } } }, todo = { widget = {
             rail = { row = "  ", last = "  " },
             icons = { done = "✔", active = "□", open = "□" },
             tokens = { heading = "text.primary", done_icon = "text.muted", active = "accent", open = "text.muted" },
         } }, queue = {
             header = false,
+            marker = "› ",
             words = { steering = "↳ next · ", follow_up = "↳ " },
             tokens = { marker = "text.primary", selected = "text.primary" },
         }, line = {
             lines = { { left = { "model", "cwd", "context", "*" } } },
-            padding = 0,
             items = {
                 model = { token = "text.primary", render = kit.model_and_effort },
                 context = { render = kit.context_left },

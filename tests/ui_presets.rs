@@ -830,7 +830,7 @@ use mote::contracts::{
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 
-const PRESET_NAMES: [&str; 5] = ["mote", "mote-status", "quiet", "codex", "claude-code"];
+const PRESET_NAMES: [&str; 4] = ["mote", "quiet", "codex", "claude-code"];
 
 struct Resolver;
 
@@ -1246,7 +1246,7 @@ fn no_rust_source_names_a_preset() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 // Test modules sit at the end of each file.
                 let production = source.split("#[cfg(test)]").next().unwrap();
-                for name in ["mote-status", "quiet", "codex", "claude-code"] {
+                for name in ["quiet", "codex", "claude-code"] {
                     for quote in ['"', '\''] {
                         let literal = format!("{quote}{name}{quote}");
                         if production.contains(&literal) {
@@ -1318,7 +1318,8 @@ async fn with_no_choice_the_native_look_is_listed_as_current() {
 
 #[tokio::test]
 async fn preset_notices_wrap_onto_indented_rows_at_a_narrow_width() {
-    const NOTICE: &str = "presets: mote (current), mote-status, quiet, codex, claude-code. Switch with /preset <name>.";
+    const NOTICE: &str =
+        "presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>.";
     let wanted_words: Vec<&str> = NOTICE.split_whitespace().collect();
     for preset in ["codex", "claude-code"] {
         let loaded = load_with(preset).await;
@@ -1402,4 +1403,58 @@ async fn plugins_command_installs_and_reload_enables_the_plugin() {
     );
     invoke("reload", &[]).await.0.unwrap();
     assert_eq!(invoke("greet", &[]).await.1, "hello");
+}
+
+/// The rows of a view of another plugin, with the choices of this look.
+async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    let init = root.path().join("init.lua");
+    let source = "return { { dir = DIR, plugins = { { 'mote.ui.presets', opts = { preset = 'LOOK' } }, 'PLUGIN' } },
+        { name = 'me.jobs', setup = function()
+            mote.register_export('dock_rows', function()
+                return { { id = 'a', label = 'server', detail = 'npm run dev' } }
+            end)
+        end } }";
+    let source = source
+        .replace("DIR", &format!("{:?}", env!("CARGO_MANIFEST_DIR")))
+        .replace("LOOK", look)
+        .replace("PLUGIN", plugin);
+    std::fs::write(&init, source).unwrap();
+    let loaded = mote::extensions::host::load(Some(&init), Vec::new())
+        .await
+        .unwrap();
+    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": {},
+        "shown": { "title": "t", "active": true, "phase": "working", "step": 1 } });
+    let drawn = loaded.refresh_view(plugin, view, vec![ctx], None).await;
+    mote::terminal::frontend::views::parse_ui_lines(&drawn.unwrap().tree)
+        .unwrap()
+        .iter()
+        .map(|line| line.plain_text())
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn each_look_styles_the_working_row_and_the_dock() {
+    for (look, working, dock) in [
+        ("mote", " ⠋ working", " › server · npm run dev"),
+        ("quiet", " ⠋ working", " › server · npm run dev"),
+        (
+            "codex",
+            "• Working (ctrl+c to interrupt)",
+            "› server · npm run dev",
+        ),
+        (
+            "claude-code",
+            "✻ Working… (ctrl+c to interrupt)",
+            "❯ server · npm run dev",
+        ),
+    ] {
+        let rows = plugin_rows(look, "mote.activity", "activity", 80).await;
+        assert_eq!(rows, [working], "{look}");
+        let rows = plugin_rows(look, "mote.dock", "dock", 80).await;
+        assert_eq!(rows[0], dock, "{look}");
+        let rows = plugin_rows(look, "mote.activity", "activity", 12).await;
+        assert!(rows[0].chars().count() <= 12, "{look}: {rows:?}");
+    }
 }

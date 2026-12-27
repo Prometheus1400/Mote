@@ -785,7 +785,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     // The list is the plugin's own, and the dock has the agent too.
     terminal
         .until("listed the agent", |_, live| {
-            live.contains("Agents\n╰ ") && live.contains(" Look around · ")
+            live.contains(" Agents\n ╰ ") && live.contains(" Look around · ")
         })
         .await;
     terminal.input.push(InputEvent::Down);
@@ -874,10 +874,10 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     session.call("agent", review).await;
     let tree = drawn(80).await;
     let wide = rows(&tree);
-    assert_eq!(wide[0], "Agents");
-    assert!(wide[1].starts_with("╰ * reviewer · Check the whole session diff · "));
+    assert_eq!(wide[0], " Agents");
+    assert!(wide[1].starts_with(" ╰ * reviewer · Check the whole session diff · "));
     assert!(wide[1].ends_with(" · thinking"), "{wide:?}");
-    let name = &tree["lines"][1]["spans"][2];
+    let name = &tree["lines"][1]["spans"][3];
     assert_eq!(
         (&name["text"], &name["token"]),
         (&json!("reviewer"), &json!("warning"))
@@ -899,11 +899,11 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     }
     let many = rows(&drawn(80).await);
     assert_eq!(many.len(), 4, "{many:?}");
-    assert!(many[2].starts_with("│ * Look around · "), "{many:?}");
-    assert_eq!(many[3], "╰ +1 more");
+    assert!(many[2].starts_with(" │ * Look around · "), "{many:?}");
+    assert_eq!(many[3], " ╰ +1 more");
 
     // With less room, the last row still says how many there are.
-    for (height, more) in [(3, "╰ +2 more"), (2, "╰ +3 more"), (1, "╰ +3 more")] {
+    for (height, more) in [(3, " ╰ +2 more"), (2, " ╰ +3 more"), (1, " ╰ +3 more")] {
         let few = rows(&drawn_in(80, height).await);
         assert_eq!(
             (few.len(), few[height - 1].as_str()),
@@ -938,8 +938,8 @@ async fn the_list_of_agents_takes_other_parts_words_and_a_drawing_of_its_own() {
         .iter()
         .map(|span| span["text"].as_str().unwrap())
         .collect();
-    assert_eq!(row, "> a1 / Look around / busy / m");
-    assert_eq!(drawn[1].as_ref().unwrap()["text"], "1 of 60 Look around 2");
+    assert_eq!(row, " > a1 / Look around / busy / m");
+    assert_eq!(drawn[1].as_ref().unwrap()["text"], " 1 of 59 Look around 2");
     assert_eq!(drawn[2], None, "`false` registers no view");
 }
 

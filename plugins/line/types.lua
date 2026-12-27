@@ -36,7 +36,7 @@
 ---@class MoteLineOptions
 ---@field lines? MoteLineRow[] a row with nothing to show takes no space
 ---@field separator? string
----@field padding? integer blank columns at the start
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
 ---@field tokens? { separator?: MoteSemanticToken, error?: MoteSemanticToken }
 ---@field items? table<string, MoteLineItemSettings|false> by name; `false` hides one
 ---@field render? fun(default: { lines: MoteUiLine[] }, ctx: MoteStatusContext): MoteUiReturn draw it all yourself

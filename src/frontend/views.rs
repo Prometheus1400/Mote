@@ -3198,7 +3198,7 @@ mod tests {
         let init = dir.path().join("init.lua");
         std::fs::write(
             &init,
-            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote-status' } } } } }",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote' } } } } }",
         )
         .unwrap();
         let loaded = load(Some(&init), Vec::new()).await.unwrap();

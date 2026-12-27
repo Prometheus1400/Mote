@@ -148,8 +148,14 @@ impl Session {
             .await
             .unwrap();
         let lines = parse_ui_lines(&view.tree).unwrap();
-        assert_eq!(lines.len(), 1, "always one row, so the composer stays put");
-        lines[0].plain_text()
+        let (row, above) = lines.split_last().unwrap();
+        let text = row.plain_text();
+        assert!(above.iter().all(|line| line.plain_text().is_empty()));
+        // The same place during and after a turn, so the composer stays put.
+        assert_eq!(above.len(), usize::from(!text.is_empty()), "{text}");
+        assert!(text.is_empty() || text.starts_with(' '), "{text}");
+        assert!(text.chars().count() <= width, "{text}");
+        text.trim_start().to_string()
     }
 
     async fn probe(&self) -> Value {
@@ -231,7 +237,7 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
     let full = format!("22K in · 1.3K out · cache 75% · {elapsed}");
     assert_eq!(session.row(70_000, 80).await, full);
     assert_eq!(session.row(260_000, 80).await, format!("{full} · 3m ago"));
-    let narrow = session.row(260_000, 14).await;
+    let narrow = session.row(260_000, 15).await;
     assert_eq!(narrow, format!("{elapsed} · 3m ago"));
 
     assert_eq!(events(&probe, "turn_started")[0]["text"], "go");

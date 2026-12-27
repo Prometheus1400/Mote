@@ -5,6 +5,7 @@
 local DEFAULTS = {
 	order = { "*" },
 	gap = 0,
+	top = 1,
 	views = {},
 	layout = nil,
 }
@@ -24,6 +25,8 @@ end
 
 return {
 	setup = function(given)
+		mote.register_export("margin", function() return (given or {}).margin end)
+
 		-- The options now: a look can offer some, and the user's win.
 		local function options()
 			local opts, owners = DEFAULTS, {}
@@ -53,6 +56,7 @@ return {
 					owner = view.owner,
 					id = view.id,
 					gap = settings.gap or opts.gap,
+					top = opts.top,
 					-- Whoever has the keys needs to see all of it.
 					max_rows = not view.focused and settings.max_rows or nil,
 				}

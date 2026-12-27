@@ -133,7 +133,7 @@ async fn the_context_warns_as_it_fills_and_says_why_it_is_not_known() {
 #[tokio::test]
 async fn rows_items_and_their_settings_can_be_chosen() {
     let rows_of_my_own = "{
-        padding = 0,
+        margin = 0,
         separator = ' | ',
         lines = {
             { left = { 'me.files/changed', function(ctx) return ctx.model .. '!' end } },

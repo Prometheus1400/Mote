@@ -22,7 +22,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
         { left = { "cwd", "branch", "*" }, right = { "model", "effort", "context" } },
     },
     separator = " · ",
-    padding = 1,                -- blank columns at the start
+    margin = nil,               -- blank columns, as in mote.widgets
     tokens = { separator = "text.muted", error = "error" },
     items = {                   -- settings by name; false hides one
         cwd = { token = "text.secondary", cut = "start" },

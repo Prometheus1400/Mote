@@ -16,7 +16,6 @@ local DEFAULTS = {
 		max_rows = 8,
 		collapsed = false,
 		heading = "Todo",
-		indent = "",
 		rail = { row = "│ ", last = "╰ " },
 		icons = { done = "✓", active = "▸", open = "○" },
 		separator = " · ",
@@ -59,6 +58,57 @@ local function with_defaults(defaults, given)
 	local out = {}
 	for key, value in pairs(given) do out[key] = value end
 	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
+	return out
+end
+
+-- Blank columns left and right: the plugin's own option, or else that of
+-- `mote.widgets`, of the look, or one column, in line with the text. Each is a
+-- number for both sides or `{ left = 1, right = 0 }`.
+local function margins(mote, own)
+	local exported, given = mote.extensions.exports(), { own }
+	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
+	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
+	for owner, exports in pairs(exported) do
+		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
+	end
+	given[#given + 1] = { left = 1, right = 0 }
+	local function side(name)
+		for _, margin in ipairs(given) do
+			local columns = margin
+			if type(margin) == "table" then columns = margin[name] end
+			if columns then return columns end
+		end
+	end
+	return side("left"), side("right")
+end
+
+-- What `draw` returns, between those margins.
+local function in_margin(mote, own, ctx, draw)
+	local left, right = margins(mote, own)
+	local margin = (" "):rep(left)
+	local inner = {}
+	for key, value in pairs(ctx) do inner[key] = value end
+	inner.width = math.max(ctx.width - left - right, 1)
+	local function moved(line)
+		if type(line) == "string" then return line ~= "" and margin .. line or line end
+		local out = {}
+		for key, value in pairs(line) do out[key] = value end
+		if line.spans then
+			out.spans = { { text = margin }, table.unpack(line.spans) }
+		else
+			out.text = margin .. (line.text or "")
+		end
+		return out
+	end
+	local drawn = draw(inner)
+	if type(drawn) == "string" then return moved(drawn) end
+	if type(drawn) ~= "table" then return drawn end
+	if drawn.spans or drawn.text then return moved(drawn) end
+	if not drawn.lines then return drawn end
+	local out = {}
+	for key, value in pairs(drawn) do out[key] = value end
+	out.lines = {}
+	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
 	return out
 end
 
@@ -220,8 +270,8 @@ return {
 					return spans
 				end
 				local function heading()
-					local spans = { { text = look.indent } }
-					if look.heading ~= "" then spans[2] = { text = look.heading .. " ", token = tokens.heading } end
+					local spans = {}
+					if look.heading ~= "" then spans[1] = { text = look.heading .. " ", token = tokens.heading } end
 					spans[#spans + 1] = { text = words.progress:format(done, total), token = tokens.progress }
 					return spans
 				end
@@ -250,10 +300,10 @@ return {
 					if hidden_done > 0 then more[#more + 1] = words.done:format(hidden_done) end
 					for index, item in ipairs(shown) do
 						local last = index == #shown and #more == 0
-						add(item_spans(item, { { text = look.indent }, { text = last and look.rail.last or look.rail.row, token = tokens.rail } }))
+						add(item_spans(item, { { text = last and look.rail.last or look.rail.row, token = tokens.rail } }))
 					end
 					if #more > 0 then
-						add({ { text = look.indent }, { text = look.rail.last, token = tokens.rail },
+						add({ { text = look.rail.last, token = tokens.rail },
 							{ text = table.concat(more, look.separator), token = tokens.more } })
 					end
 				end
@@ -265,7 +315,9 @@ return {
 				return out
 			end
 
-			mote.register_view({ id = VIEW, area = "above-composer", render = draw })
+			mote.register_view({ id = VIEW, area = "above-composer", render = function(ctx)
+				return in_margin(mote, style().margin, ctx, draw)
+			end })
 			-- A view is drawn without the history, so it shows what is known by then.
 			mote.ui.after("load", 0, function()
 				current()

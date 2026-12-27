@@ -5,7 +5,7 @@
 --     return { { name = "mote.ui.presets", opts = { preset = "quiet" } } }
 --
 -- Without `opts.preset`, the choice saved by `/preset` is used. With neither,
--- the plugin draws nothing and Mote shows its own native look.
+-- the look is `mote`: the native one with a working row and the queue.
 --
 -- Each look is a function `build(mote, opts)` that makes ordinary UI
 -- registrations. A switch goes through `mote.ui.set_look`, so the previous
@@ -18,20 +18,21 @@
 --     local add = mote.extensions.get("mote.ui.presets", "add")
 --     add("loud", function(mote, opts) ... end)
 --
--- Names are lowercase letters, digits and hyphens, and "mote" is reserved for
--- the native look.
+-- Names are lowercase letters, digits and hyphens, and "mote" is reserved.
 --
 -- `mote.line` draws the footer. A look says how it wants that by returning
 -- `{ line = <options of mote.line> }`, and how it wants the rows above the
 -- composer with `widgets = <options of mote.widgets>`. `queue`,
--- `history` and `todo` are the same for those plugins.
+-- `history`, `todo`, `ask`, `activity`, `dock` and `subagents` are the same for
+-- those plugins, and `margin` is how many blank columns all of them have at the
+-- sides, as in `mote.widgets`.
 
 local NATIVE = "mote"
 local SETTING = "preset"
 local MAX_NAME = 32
 
 local BUILT_IN = {
-    { name = "mote-status", build = require("./mote-status.lua") },
+    { name = NATIVE, build = require("./activity.lua") },
     { name = "quiet", build = require("./quiet.lua") },
     { name = "codex", build = require("./codex.lua") },
     { name = "claude-code", build = require("./claude-code.lua") },
@@ -42,8 +43,8 @@ return {
         if type(opts) ~= "table" then opts = {} end
 
         ---@type string[]
-        local order = { NATIVE }
-        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table }|nil>
+        local order = {}
+        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table, ask?: table, activity?: table, dock?: table, subagents?: table, margin?: integer|table }|nil>
         local builds = {}
         ---@type string|nil
         -- The native look is on until a preset is applied.
@@ -64,7 +65,7 @@ return {
         end
 
         local function known(name)
-            return name == NATIVE or builds[name] ~= nil
+            return builds[name] ~= nil
         end
 
         local function valid()
@@ -73,12 +74,8 @@ return {
 
         -- Switch the look. The previous look stays when `set_look` raises.
         local function apply(name)
-            local build, returned = nil, nil
-            if name ~= NATIVE then
-                local make = builds[name]
-                build = function() returned = make(mote, opts) end
-            end
-            local ok, err = pcall(mote.ui.set_look, build)
+            local make, returned = builds[name], nil
+            local ok, err = pcall(mote.ui.set_look, function() returned = make(mote, opts) end)
             if not ok then return false, tostring(err) end
             current, drawn = name, returned or {}
             return true
@@ -91,7 +88,8 @@ return {
             origin = "saved choice"
             wanted = mote.settings.get(SETTING)
         end
-        if wanted ~= nil then
+        apply(NATIVE)
+        if wanted ~= nil and wanted ~= NATIVE then
             if type(wanted) ~= "string" or not known(wanted) then
                 if type(wanted) == "string" then pending = wanted end
                 say(string.format('%s names no preset "%s"; using mote (valid: %s)',
@@ -148,7 +146,7 @@ return {
         })
 
         ---@param name string
-        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table }|nil
+        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table, ask?: table, activity?: table, dock?: table, subagents?: table, margin?: integer|table }|nil
         local function add(name, build)
             if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
                 error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
@@ -172,10 +170,9 @@ return {
             end
         end
         mote.register_export("add", add)
-        mote.register_export("line_options", function() return drawn.line end)
-        mote.register_export("widgets_options", function() return drawn.widgets end)
-        mote.register_export("queue_options", function() return drawn.queue end)
-        mote.register_export("history_options", function() return drawn.history end)
-        mote.register_export("todo_options", function() return drawn.todo end)
+        for _, name in ipairs({ "line", "widgets", "queue", "history", "todo", "ask", "activity", "dock", "subagents" }) do
+            mote.register_export(name .. "_options", function() return drawn[name] end)
+        end
+        mote.register_export("margin", function() return drawn.margin end)
     end,
 }

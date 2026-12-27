@@ -166,7 +166,7 @@ async fn a_hidden_view_is_not_drawn_and_never_keeps_the_keys() {
     assert_eq!(screen.core.composer().draft(), "x");
 
     let mut screen = Screen::with("{ views = { ['me.list'] = false } }").await;
-    assert_eq!(screen.views(), "first one|first two|last");
+    assert_eq!(screen.views(), "_|first one|first two|last");
     let views = screen.press("ctrl+y").await;
     assert!(!views.contains("list"), "{views}");
     assert_eq!(screen.core.composer().draft(), "drawn 0");
@@ -197,23 +197,23 @@ async fn a_view_that_comes_back_is_drawn_again() {
 #[tokio::test]
 async fn widgets_places_plugins_and_single_views() {
     let default = Screen::with("nil").await.views();
-    assert_eq!(default, format!("first one|first two|{LIST}|last"));
+    assert_eq!(default, format!("_|first one|first two|{LIST}|last"));
 
     let own = "{ order = { 'me.list', '*', { 'me.first/one', gap = 1 } } }";
     let views = Screen::with(own).await.views();
-    assert_eq!(views, format!("{LIST}|first two|last|_|first one"));
+    assert_eq!(views, format!("_|{LIST}|first two|last|_|first one"));
 
     // A view named by itself is not also placed with its plugin.
     let own = "{ gap = 1, order = { 'me.first/two', 'me.first' }, views = { ['me.first'] = { gap = 0 } } }";
-    assert_eq!(Screen::with(own).await.views(), "first two|first one");
+    assert_eq!(Screen::with(own).await.views(), "_|first two|first one");
 
     let own = "{ views = {
         ['me.first'] = { min_width = 81 }, ['me.last'] = { min_height = 25 }, ['me.list/list'] = { max_rows = 1 },
     } }";
-    assert_eq!(Screen::with(own).await.views(), "list idle height 1");
+    assert_eq!(Screen::with(own).await.views(), "_|list idle height 1");
 
     let own = "{ layout = function(default, ctx) return { default[#default], default[1] } end }";
-    assert_eq!(Screen::with(own).await.views(), "last|first one");
+    assert_eq!(Screen::with(own).await.views(), "_|last|first one");
 }
 
 #[tokio::test]
@@ -221,12 +221,12 @@ async fn a_view_keeps_its_keys_wherever_it_is_and_gets_its_room() {
     let own =
         "{ gap = 1, order = { 'me.last', 'me.list' }, views = { ['me.list'] = { max_rows = 1 } } }";
     let mut screen = Screen::with(own).await;
-    assert_eq!(screen.views(), "last|_|list idle height 1");
-    let open = "last|_|list keys height 0|list b|list c";
+    assert_eq!(screen.views(), "_|last|_|list idle height 1");
+    let open = "_|last|_|list keys height 0|list b|list c";
     assert_eq!(screen.press("ctrl+t").await, open);
-    assert_eq!(screen.press("q").await, "last|_|list idle height 1");
+    assert_eq!(screen.press("q").await, "_|last|_|list idle height 1");
     // A view that shows nothing has no gap either.
-    assert_eq!(screen.press("ctrl+e").await, "last");
+    assert_eq!(screen.press("ctrl+e").await, "_|last");
 }
 
 #[tokio::test]
@@ -240,8 +240,8 @@ async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
         format!("{look}, {{ dir = {folder:?}, plugins = {{ {plugin} }} }}")
     };
     let views = Screen::new(&with("nil")).await.views();
-    assert_eq!(views, "last|_|first one|_|first two");
-    let views = Screen::new(&with("{ order = { 'me.first' } }"))
+    assert_eq!(views, "_|last|_|first one|_|first two");
+    let views = Screen::new(&with("{ order = { 'me.first' }, top = 0 }"))
         .await
         .views();
     assert_eq!(views, "first one|_|first two");
@@ -303,6 +303,81 @@ async fn a_low_terminal_keeps_the_composer_and_the_footer() {
     assert!(rows.contains("Write a message"), "{rows}");
     assert!(rows.contains("the footer"), "{rows}");
     assert!(!rows.contains("job 3"), "{rows}");
+}
+
+/// Blank rows it starts with itself count, so `mote.activity` is not further
+/// down when it is the only one.
+#[tokio::test]
+async fn the_first_view_has_blank_rows_above_it() {
+    let first = |name: &str| {
+        format!(
+            "return {{ {{ owner = 'me.gone', id = 'gone', top = 1 }}, {{ owner = '{name}', id = 'last', top = 1, gap = 3 }} }}"
+        )
+    };
+    assert_eq!(Screen::hook(&first("me.last")).await.views(), "_|last");
+    let blank = "plugin('me.blank', function() rows(mote, 'last', { '', 'own' }) end), plugin('me.order', function()
+        mote.register_ui_views(function() BODY end) end)";
+    let screen = Screen::new(&blank.replace("BODY", &first("me.blank"))).await;
+    assert_eq!(screen.views(), "_|own");
+
+    // Below the composer there is no text to keep away from.
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let with_dock = format!("{BELOW}, {{ dir = {folder:?}, plugins = {{ 'mote.widgets' }} }}");
+    let rows = Screen::new(&with_dock).await.rows();
+    let dock = rows.iter().position(|row| row.contains("job 1")).unwrap();
+    let rows_alone = Screen::new(BELOW).await.rows();
+    let alone = rows_alone.iter().position(|row| row.contains("job 1"));
+    // The blank row is above the first view instead of under the last one.
+    assert_eq!(Some(dock), alone, "{rows:?}");
+}
+
+/// One setting for the rows above and below the composer and the footer, up to
+/// both edges of the terminal.
+#[tokio::test]
+async fn one_margin_is_for_every_plugin_and_can_be_zero() {
+    let jobs = "plugin('me.jobs', function()
+        mote.register_export('dock_rows', function()
+            return { { id = 'a', label = ('x'):rep(200) } }
+        end)
+        mote.register_export('line_items', function() return { { id = 'edge', text = 'edge' } } end)
+    end)";
+    let folder = env!("CARGO_MANIFEST_DIR");
+    for (widgets, dock, area, left, right) in [
+        ("nil", "nil", "below-composer", 1, 0),
+        ("0", "nil", "below-composer", 0, 0),
+        ("0", "nil", "above-composer", 0, 0),
+        ("2", "nil", "below-composer", 2, 2),
+        ("{ left = 0, right = 3 }", "nil", "above-composer", 0, 3),
+        ("{ right = 3 }", "nil", "below-composer", 1, 3),
+        ("4", "{ left = 0 }", "below-composer", 0, 4),
+    ] {
+        let mut screen = Screen::new(&format!(
+            "{jobs}, {{ dir = {folder:?}, plugins = {{
+                {{ 'mote.widgets', opts = {{ margin = {widgets} }} }},
+                {{ 'mote.dock', opts = {{ margin = {dock}, area = '{area}', marker = '' }} }},
+                {{ 'mote.line', opts = {{ margin = {dock},
+                    lines = {{ {{ left = {{ 'me.jobs' }}, right = {{ 'me.jobs' }} }} }} }} }},
+            }} }}"
+        ))
+        .await;
+        screen.press("down").await;
+        let rows = screen.rows();
+        let edges = |row: &String| {
+            let start = row.chars().take_while(|cell| *cell == ' ').count();
+            (start, 80 - row.trim_end().chars().count())
+        };
+        let job = rows.iter().find(|row| row.contains("xxx")).unwrap();
+        assert_eq!(
+            edges(job),
+            (left, right),
+            "{widgets} {dock} {area}: {rows:?}"
+        );
+        assert_eq!(
+            edges(rows.last().unwrap()),
+            (left, right),
+            "the footer: {rows:?}"
+        );
+    }
 }
 
 /// An animation asks for its next frame while it draws this one. The wait

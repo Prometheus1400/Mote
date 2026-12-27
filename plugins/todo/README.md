@@ -51,7 +51,7 @@ These are the defaults. Give only what you want to change.
         max_rows = 8,
         collapsed = false,      -- true: start as one row
         heading = "Todo",       -- "": no such row
-        indent = "",
+        margin = nil,           -- blank columns, as in mote.widgets
         rail = { row = "│ ", last = "╰ " },
         icons = { done = "✓", active = "▸", open = "○" },
         separator = " · ",

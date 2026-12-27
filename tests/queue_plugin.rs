@@ -294,7 +294,7 @@ async fn any_plugin_hears_of_the_queue_and_can_send_the_draft() {
 /// The rows for work in progress come from one place, whatever is installed.
 #[tokio::test]
 async fn a_look_leaves_the_working_row_to_the_activity_plugin() {
-    for look in ["claude-code", "codex", "quiet", "mote-status"] {
+    for look in ["claude-code", "codex", "quiet", "mote"] {
         for (opts, own) in [("{}", false), ("{ working = false }", true)] {
             let more = format!(
                 ", {{ 'mote.activity', opts = {opts} }}, \

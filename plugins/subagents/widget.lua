@@ -12,12 +12,63 @@ local ACTIVITY_ROOM = 12
 -- and the time stays, since it shows that a run is stuck.
 local SPARE = { "calls", "tokens", "model", "name", "id" }
 
+-- Blank columns left and right: the plugin's own option, or else that of
+-- `mote.widgets`, of the look, or one column, in line with the text. Each is a
+-- number for both sides or `{ left = 1, right = 0 }`.
+local function margins(mote, own)
+	local exported, given = mote.extensions.exports(), { own }
+	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
+	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
+	for owner, exports in pairs(exported) do
+		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
+	end
+	given[#given + 1] = { left = 1, right = 0 }
+	local function side(name)
+		for _, margin in ipairs(given) do
+			local columns = margin
+			if type(margin) == "table" then columns = margin[name] end
+			if columns then return columns end
+		end
+	end
+	return side("left"), side("right")
+end
+
+-- What `draw` returns, between those margins.
+local function in_margin(mote, own, ctx, draw)
+	local left, right = margins(mote, own)
+	local margin = (" "):rep(left)
+	local inner = {}
+	for key, value in pairs(ctx) do inner[key] = value end
+	inner.width = math.max(ctx.width - left - right, 1)
+	local function moved(line)
+		if type(line) == "string" then return line ~= "" and margin .. line or line end
+		local out = {}
+		for key, value in pairs(line) do out[key] = value end
+		if line.spans then
+			out.spans = { { text = margin }, table.unpack(line.spans) }
+		else
+			out.text = margin .. (line.text or "")
+		end
+		return out
+	end
+	local drawn = draw(inner)
+	if type(drawn) == "string" then return moved(drawn) end
+	if type(drawn) ~= "table" then return drawn end
+	if drawn.spans or drawn.text then return moved(drawn) end
+	if not drawn.lines then return drawn end
+	local out = {}
+	for key, value in pairs(drawn) do out[key] = value end
+	out.lines = {}
+	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
+	return out
+end
+
 ---@param mote Mote
----@param opts table `opts.widget`
+---@param style fun(): table `opts.widget`, with what the look wants
 ---@param live fun(): table[] the running agents, as `render` gets them
-return function(mote, opts, live)
+return function(mote, style, live)
 	local VIEW = "agents"
-	local tokens, words, separator = opts.tokens, opts.words, opts.separator
+	local opts, tokens, words, separator
 	local width_of = mote.ui.display_width
 
 	local function row(run, frame, width)
@@ -68,11 +119,15 @@ return function(mote, opts, live)
 	mote.register_view({
 		id = VIEW,
 		area = "above-composer",
-		render = function(ctx)
+		render = function(outer)
+			opts = style()
+			tokens, words, separator = opts.tokens, opts.words, opts.separator
+			return in_margin(mote, opts.margin, outer, function(ctx)
 			local runs = live()
 			if #runs == 0 then return nil end
 			local frames, interval = opts.frames, opts.interval_ms
-			mote.ui.request_refresh(VIEW, #frames > 1 and interval or 1000)
+			local wait = #frames > 1 and interval or 1000
+			mote.ui.request_refresh(VIEW, wait - ctx.now_ms % wait)
 			local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1] or ""
 			local room = ctx.height > 0 and ctx.height or math.huge
 			local heading = opts.heading ~= "" and room > 1
@@ -94,6 +149,7 @@ return function(mote, opts, live)
 			local out = { lines = lines }
 			if opts.render then out = opts.render(runs, ctx, out) end
 			return out
+			end)
 		end,
 	})
 

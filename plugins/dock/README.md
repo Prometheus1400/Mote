@@ -1,6 +1,6 @@
 # mote.dock
 
-One place above the composer for work that goes on beside the conversation. It shows rows from any plugin that offers them, such as [`mote.processes`](../processes/README.md), and nothing while there are none.
+One place below the composer for work that goes on beside the conversation. It shows rows from any plugin that offers them, such as [`mote.processes`](../processes/README.md), and nothing while there are none.
 
 ```text
 2 processes · down to open
@@ -28,14 +28,16 @@ While the conversation of a row is on screen, the row says `open`, and a first r
 
 ## Options
 
-These are the defaults. Give only what you want to change; a list replaces the default list.
+These are the defaults. Give only what you want to change; a list replaces the default list. A look can bring its own choices for how it looks, which it exports as `dock_options`. They come between these and yours.
 
 ```lua
 { "mote.dock", opts = {
+    area = "below-composer",  -- or "above-composer"
     max_rows = 6,
     inspect_rows = 12,
     refresh_ms = 1000,
     separator = " · ",
+    margin = nil,           -- blank columns, as in mote.widgets
     marker = "› ",
     main = "main",
     words = { to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open" },

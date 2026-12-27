@@ -22,18 +22,25 @@
 ---@field frames? string[] one frame stops the animation
 ---@field interval_ms? integer time between frames
 ---@field label? string shown when no tool runs
+---@field suffix? string after the label
+---@field bold? boolean the label
+---@field around? string[] what comes before and after the parts
+---@field hint? string|false after the key that interrupts, as the last part
 ---@field parts? MoteActivityPart[]
 ---@field tokens? { icon?: MoteSemanticToken, label?: MoteSemanticToken, parts?: MoteSemanticToken }
 ---@field render? MoteActivityRender
 
 ---@class MoteActivitySummary
----@field parts? MoteActivityPart[] the first ones are dropped when the row is too narrow
+---@field prefix? string
+---@field parts? MoteActivityPart[]
 ---@field token? MoteSemanticToken
 ---@field render? MoteActivityRender
 
 ---@class MoteActivityOptions
 ---@field view? boolean `false` draws nothing; the exports and the event still work
 ---@field separator? string
+---@field gap? integer blank rows between the text and the row
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
 ---@field working? MoteActivityWorking|false
 ---@field summary? MoteActivitySummary|false
 
@@ -45,3 +52,7 @@
 
 ---Event `activity.changed`, with the turn as `get` returns it: sent when a turn
 ---starts or ends, a reply arrives, a tool finishes or a request is retried.
+
+---What a look can export for it.
+---@class MoteActivityLook
+---@field activity_options? fun(): MoteActivityOptions|nil the user's options win

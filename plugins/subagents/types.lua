@@ -58,6 +58,7 @@
 
 ---@class MoteSubagentsWidget
 ---@field max_rows? integer
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
 ---@field heading? string `""` leaves the heading out
 ---@field frames? string[] one frame stops the animation, none leaves it out
 ---@field interval_ms? integer time between frames

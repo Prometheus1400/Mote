@@ -823,7 +823,7 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
         "bundled spinner widget survived:\n{dark}"
     );
     assert!(
-        dark.contains("⧗ 1. follow up"),
+        dark.contains("↳ 1. follow up"),
         "bundled queue widget survived:\n{dark}"
     );
     assert!(

@@ -2687,12 +2687,12 @@ mod tests {
         )
     }
 
-    async fn load_mote_status() -> Arc<crate::extensions::host::Loaded> {
+    async fn load_mote_look() -> Arc<crate::extensions::host::Loaded> {
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.lua");
         std::fs::write(
             &init,
-            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote-status' } } } } }",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote' } } } } }",
         )
         .unwrap();
         Arc::new(
@@ -3059,7 +3059,7 @@ mod tests {
             text: "queued one".to_string(),
             held: false,
         }];
-        initial.host = Some(load_mote_status().await);
+        initial.host = Some(load_mote_look().await);
         let state = Arc::new(StdMutex::new(initial));
         let port = Arc::new(fake_port(
             &state,
@@ -3095,7 +3095,8 @@ mod tests {
             .lines
             .iter()
             .filter(|line| {
-                line.chars()
+                line.trim_start()
+                    .chars()
                     .next()
                     .is_some_and(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
             })

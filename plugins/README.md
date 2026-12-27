@@ -39,7 +39,7 @@ return {
 
 Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins check` shows what is new, `mote plugins update` moves to it, and `mote plugins restore` goes back to the ones in `plugins.lock.json`. Add `tag = "v1.*"` to follow releases, or pin a `branch`, `tag` or `commit` ([pins](../docs/design/extension-host.md#which-plugins-load)). To use a checkout you are editing, write `dir = "~/path/to/Mote"` in place of the repository name.
 
-Inside `presets/`, the looks are `mote-status` (the native look plus a working indicator and a queue preview), `quiet`, `codex` and `claude-code`. `mote` is the native look with nothing added. The footer of every look is drawn by [`mote.line`](line/README.md), so enable that too. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
+Inside `presets/`, the looks are `mote` (the native look plus a working indicator and a queue preview), `quiet`, `codex` and `claude-code`. The footer of every look is drawn by [`mote.line`](line/README.md), so enable that too. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
 
 ## Enable the presets
 

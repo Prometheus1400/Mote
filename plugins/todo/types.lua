@@ -23,7 +23,7 @@
 ---@field max_rows? integer rows for items, and for the row that counts the hidden ones
 ---@field collapsed? boolean start as one row
 ---@field heading? string an empty text leaves the row out
----@field indent? string
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
 ---@field rail? { row?: string, last?: string }
 ---@field icons? { done?: string, active?: string, open?: string } an empty text shows none
 ---@field separator? string
