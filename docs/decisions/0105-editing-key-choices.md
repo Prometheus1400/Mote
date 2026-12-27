@@ -1,8 +1,8 @@
 # 0105. Follow the shell for Ctrl+W and redo with Alt
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-26
-Decision maker: Kaleb (not yet reviewed)
+Decision maker: Kaleb
 
 ## Context
 
