@@ -1533,9 +1533,8 @@ impl UiBridge {
             RouteOutcome::EditorHandled { .. } | RouteOutcome::DefaultEdited => {
                 // Refresh suggestions only when the text actually
                 // changed: a key that only moves the cursor must not
-                // reopen a closed menu.
-                // A recalled prompt is not being typed: a menu over it
-                // would take the next Up.
+                // reopen a closed menu. A recalled prompt is not being
+                // typed: a menu over it would take the next Up.
                 if core.composer().draft() != draft_before
                     && core.composer().recall_count() == recalls_before
                 {
