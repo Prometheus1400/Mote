@@ -1644,6 +1644,12 @@ mod terminal_management {
             "{reply:?}"
         );
         assert_eq!(headless.model_missing(), None);
+        let database =
+            rusqlite::Connection::open(client.root.path().join("store/sessions.sqlite3")).unwrap();
+        let saved: i64 = database
+            .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, 0, "signing in alone saves no session");
 
         within(headless.provider_model(vec!["api-key:Custom-Model".to_string()]))
             .await
