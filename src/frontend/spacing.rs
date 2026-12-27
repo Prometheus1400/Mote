@@ -38,6 +38,8 @@ pub enum BlockKind {
     ToolGroup,
     Notice,
     Extension,
+    /// A command the user ran with `!`.
+    Shell,
 }
 
 /// Parse a `register_ui_transcript` value. Both fields are optional
@@ -72,11 +74,12 @@ pub fn is_unpainted_blank(line: &StyledLine) -> bool {
 }
 
 /// Blank rows before `next` after a block of kind `previous`. Notices and
-/// prose stages that continue the same block take no gap.
+/// prose stages that continue the same block take no gap. Each prompt and
+/// each command the user ran is a block of its own.
 pub fn separation(previous: Option<BlockKind>, next: BlockKind, gap: usize) -> usize {
     match previous {
         None => 0,
-        Some(prev) if prev == next && next != BlockKind::User => 0,
+        Some(prev) if prev == next && !matches!(next, BlockKind::User | BlockKind::Shell) => 0,
         Some(_) => gap,
     }
 }

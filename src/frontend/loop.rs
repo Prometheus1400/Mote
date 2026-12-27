@@ -27,7 +27,8 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
-    CallActivity, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record, ResultOf,
+    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record,
+    ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
 use crate::terminal::frontend::clock::{
@@ -55,6 +56,7 @@ use crate::terminal::frontend::tool_presentation::ToolHistorySummaryState;
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
+use crate::user_shell::ShellDone;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
@@ -71,6 +73,8 @@ enum ProviderJobReply {
 }
 
 type ProviderJob = Pending<'static, ProviderJobReply>;
+
+type ShellJob = Pending<'static, ResultOf<ShellDone>>;
 
 type ReplayFuture = Pin<Box<dyn Future<Output = ResultOf<TranscriptReplay>> + Send + 'static>>;
 
@@ -642,6 +646,9 @@ where
     let mut pages = FuturesUnordered::new();
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
+    // Dropping a job kills its command, so none outlives the terminal.
+    let mut shell_jobs: FuturesUnordered<ShellJob> = FuturesUnordered::new();
+    let mut shell_cancel = CancelToken::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
     let mut pending_closing_commits: Vec<Vec<StyledLine>> = Vec::new();
     // Inline transcript rebuild scheduling. Resize waits for 75 ms of
@@ -1014,6 +1021,15 @@ where
                         let reply = port.interrupt(turn).await;
                         pending_effects.extend(core.on_control_reply(reply));
                     }
+                    Effect::RunShell(shell) => {
+                        shell_cancel = CancelToken::new();
+                        let (cancel, sink) = (shell_cancel.clone(), core.shell_sink());
+                        let port = Arc::clone(&port);
+                        shell_jobs.push(Box::pin(async move {
+                            port.run_shell(shell, cancel, sink).await
+                        }));
+                    }
+                    Effect::StopShell => shell_cancel.cancel(),
                     Effect::ResumeFollowUps => {
                         let reply = port.resume_followups().await;
                         pending_effects.extend(core.on_followup_reply(reply, "resumed"));
@@ -1662,6 +1678,10 @@ where
             }
             Some(reply) = overview_jobs.next(), if !overview_jobs.is_empty() => {
                 pending_effects.extend(core.on_provider_overview(reply, None));
+            }
+            Some(reply) = shell_jobs.next(), if !shell_jobs.is_empty() => {
+                bridge.mark_dirty();
+                pending_effects.extend(core.on_shell_done(reply));
             }
             Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
                 match job {

@@ -263,7 +263,7 @@ local function setup(mote, opts, blocks, runtime)
 			return 1
 		end
 		for i, r in ipairs(records) do
-			if r.entry and r.entry.kind == "user" then
+			if r.entry and r.entry.kind == "user" and not r.shell then
 				latest_user = i
 			end
 		end
@@ -488,7 +488,7 @@ local function setup(mote, opts, blocks, runtime)
 		local meter = ledger.meter(ctx, cost, latest, pair, reclaimed, fresh)
 		local latest_user = 0
 		for _, r in ipairs(view.records) do
-			if r.entry and r.entry.kind == "user" then
+			if r.entry and r.entry.kind == "user" and not r.shell then
 				latest_user = r.pos
 			end
 		end

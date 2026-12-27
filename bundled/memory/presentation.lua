@@ -47,6 +47,21 @@ function M.receipt(mote, result)
 	return table.concat(out, "\n")
 end
 
+-- A command the user ran is conversation: memory reads its record as the user
+-- message a request carries for it (`ShellRecord::model_text`). `shell` keeps
+-- it from counting as the prompt that opens a turn.
+function M.conversation(records)
+  for index, record in ipairs(records or {}) do
+    local entry = record.entry
+    if entry and entry.kind == "extension" and entry.owner == "mote.shell" and entry.entry_kind == "command" then
+      local run = entry.payload or {}
+      records[index] = { pos = record.pos, shell = true, entry = { kind = "user", text =
+        "<user_shell_command>\n$ " .. tostring(run.command) .. "\n" .. tostring(run.output) .. "\n</user_shell_command>" } }
+    end
+  end
+  return records or {}
+end
+
 function M.record(mote, record, limit)
 	local entry, text = record.entry or {}, ""
 	if entry.kind == "user" then text = entry.text or ""

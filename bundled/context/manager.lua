@@ -170,6 +170,15 @@ local function is_extension(record)
 	return entry ~= nil and entry.kind == "extension"
 end
 
+-- True for an extension entry that never reaches the model. A command the
+-- user ran is the exception: it is conversation.
+---@param record BundledContextRecord
+---@return boolean
+local function is_private(record)
+	local entry = record.entry
+	return is_extension(record) and not (entry.owner == "mote.shell" and entry.entry_kind == "command")
+end
+
 ---@param record BundledContextRecord
 ---@return string
 local function feedback_text(record)
@@ -203,7 +212,7 @@ local function record_cost(record)
 	if entry == nil then
 		return 0
 	end
-	if entry.kind == "extension" then
+	if entry.kind == "extension" and (is_private(record) or is_feedback(record)) then
 		-- Excluded extension entries never reach the model, so they cost 0.
 		if not is_feedback(record) then
 			return 0
@@ -417,7 +426,7 @@ local function summarize(ctx, records)
 	for _, record in ipairs(records) do
 		if is_feedback(record) then
 			input[#input + 1] = { kind = "instruction", text = feedback_text(record) }
-		elseif not is_extension(record) then
+		elseif not is_private(record) then
 			input[#input + 1] = { kind = "conversation", entry = record.entry }
 		end
 		-- Other extension entries (incl. summaries) are private: skip.
@@ -453,7 +462,7 @@ local function emit_records(items, records)
 	for _, record in ipairs(records) do
 		if is_feedback(record) then
 			items[#items + 1] = { kind = "new", message = { kind = "instruction", text = feedback_text(record) } }
-		elseif not is_extension(record) then
+		elseif not is_private(record) then
 			items[#items + 1] = { kind = "new", message = { kind = "conversation", entry = record.entry } }
 		end
 	end

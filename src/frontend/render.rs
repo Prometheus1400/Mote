@@ -3,6 +3,7 @@
 //! the core independently of terminal width, so a resize only rewraps
 //! text that has not entered scrollback yet.
 
+use crate::terminal::frontend::shell_view;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -556,7 +557,12 @@ pub fn render_record(record: &Record, width: usize) -> Vec<String> {
             .flat_map(|row| wrap_line(&row.plain_text(), width))
             .collect(),
         // Saved extension state is not transcript text: no row, no gap.
-        Entry::Extension(_) => Vec::new(),
+        // A command the user ran is the exception.
+        Entry::Extension(_) => shell_view::record_rows(&record.entry, width, false)
+            .unwrap_or_default()
+            .iter()
+            .map(|row| row.plain_text())
+            .collect(),
     }
 }
 
@@ -640,7 +646,10 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
         }
         Entry::Tool(outcome) => super::native::outcome_rows(outcome, width),
         // Saved extension state is not transcript text: no row, no gap.
-        Entry::Extension(_) => Vec::new(),
+        // A command the user ran is the exception.
+        Entry::Extension(_) => {
+            shell_view::record_rows(&record.entry, width, false).unwrap_or_default()
+        }
     }
 }
 
