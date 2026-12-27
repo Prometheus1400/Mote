@@ -56,6 +56,10 @@ A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It con
 
 **Finding a session** goes by ID first, then by exact name. A name is an extension entry owned by `mote.session`, so a fork keeps it and the model never sees it. Lists put the last used session first. They leave out sessions with neither a prompt nor a name.
 
+**Rewind** forks just before a prompt you choose, or starts a new session if that is the first one. Either [is saved with its first record](../decisions/0103-rewind-saves-on-first-record.md): until then Mote reads the parent, and the store has nothing new. The store then forks under the ID Mote gave the session, so a store's `fork` must honour `request.id`. If the newest prompts before the chosen one never got an answer, the fork ends before them too. The model and effort in use carry over.
+
+Forks of one conversation share its name and first prompt, so the session list also shows the first prompt each one added.
+
 **Resume** continues the same session in its original directory. A tool call that was saved without a result is recorded as [unresolved](session-runtime-and-agent-loop.md#what-complete-promises).
 
 **Switching** in the terminal checks that the session and its directory exist before it closes the open one. If opening still fails, Mote opens the previous session again and shows the error. A switch waits for you to finish the turn and empty the queue.

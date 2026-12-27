@@ -2,7 +2,7 @@
 
 **Proposed · 2026-12-26** · [Interrupt and queue](interrupt-and-queue.md) and [composer editing keys](composer-editing-keys.md#status) are partly built · [Evidence and ranking](../research/ux-gaps.md) · [Frontend design](../design/frontend.md)
 
-Nine plans close the serious gaps that remain. A small foundation, F1, comes first because several plans need it. Work then runs in four waves, limited mainly by who owns `src/frontend/core.rs`.
+These plans close the serious gaps that remain. A small foundation, F1, comes first because several plans need it. Work then runs in four waves, limited mainly by who owns `src/frontend/core.rs`.
 
 ## Next round
 
@@ -30,7 +30,7 @@ Work in one step can run at the same time in separate worktrees. `frontend/core.
 
 ## Order
 
-All nine plans. The [next round](#next-round) decides what is built first.
+All the plans. The [next round](#next-round) decides what is built first.
 
 | Wave | Plan | Needs | Main files |
 | --- | --- | --- | --- |
@@ -42,7 +42,6 @@ All nine plans. The [next round](#next-round) decides what is built first.
 | 2 | [Prompt history](prompt-history.md) | F1, editing keys | new `frontend/history.rs`, `frontend/composer.rs` |
 | 3 | [File mentions](file-mentions.md) | — | new `file_index.rs`, `extensions/host.rs` |
 | 3 | [Context usage](context-usage.md) | — | `frontend/core.rs`, `frontend/ui.rs` |
-| 3 | [Rewind](rewind.md) | F1 | `headless.rs`, `store.rs` |
 | 4 | [Attachments](attachments.md) | — | `contracts.rs`, `prepare.rs`, `providers/**` |
 
 When a plan ships, move what lasts into the [design docs](../README.md) and delete the plan.
@@ -54,12 +53,12 @@ Several plans change the same files. Have one person or agent change a file at a
 | File | Plans that change it | How to sequence |
 | --- | --- | --- |
 | `src/frontend/core.rs` | All except editing keys and file mentions | Put feature logic in new modules and keep the change here small. |
-| `src/frontend/loop.rs` | First run, prompt history, rewind | Same owner as `core.rs` |
+| `src/frontend/loop.rs` | First run, prompt history | Same owner as `core.rs` |
 | `src/frontend/composer.rs` | F1, editing keys, prompt history, attachments, file mentions | In that order |
 | `src/frontend/ui.rs` | F1, file mentions, context usage | F1 first; the other two touch separate functions |
 | `src/session.rs` | Interrupt and queue, errors and retry | In that order: retry builds on the paused-queue state |
 | `src/contracts.rs` | F1, interrupt and queue, errors and retry, attachments | Settle each plan's types first |
-| `src/headless.rs` | First run, errors and retry, rewind | In that order |
+| `src/headless.rs` | First run, errors and retry | In that order |
 | `types/mote.lua`, `src/extensions/host.rs` | F1, prompt history, file mentions | Append new API sections; avoid reordering |
 
 ## F1: Action conditions and results

@@ -22,7 +22,7 @@ Read from source, not reproduced:
 | Esc | Menu, picker or focused view open | Closes or is handled there, as now |
 | Esc | Turn running, including a retry wait | Interrupts. The draft stays. |
 | Esc | Idle, draft has text | Clears the draft as one undoable edit |
-| Esc | Idle, draft empty | Nothing here; [rewind](rewind.md) uses a double press |
+| Esc | Idle, draft empty | Nothing here; a double press [opens `/rewind`](../design/frontend.md#changing-session) |
 | Ctrl+C | Turn running | Interrupts, as now |
 | Ctrl+C | Idle, draft has text | Clears the draft as one undoable edit |
 | Ctrl+C | Idle, draft empty | "Press Ctrl+C again to exit". A second press within 1 second exits. |

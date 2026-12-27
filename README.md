@@ -40,6 +40,7 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | Key | Action |
 | --- | --- |
 | Esc | Close a menu, or stop the current turn and keep your draft |
+| Esc Esc | With an empty composer, go back to an earlier prompt |
 | Ctrl+C | Stop the turn, then clear the draft, then quit |
 | Ctrl+D | Quit, when the composer is empty and nothing runs |
 | Ctrl+J or Shift+Enter | New line |
@@ -47,9 +48,9 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/rewind`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
 
-Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
+Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one. `/rewind` returns to an earlier prompt in a copy of the conversation, so you can change it and try again. Files on disk stay as they are.
 
 For scripts, use headless mode:
 
