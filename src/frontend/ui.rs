@@ -1195,14 +1195,18 @@ impl UiBridge {
         let registrations = loaded.view_registrations();
         for registration in &registrations {
             let data = match registration.view_id.as_str() {
-                SPINNER_VIEW => json!({
-                    "active": active,
-                    "label": core.phase_label(),
-                    "frame": core.spinner_frame(),
-                    "step": core.step(),
-                    "attempt": core.attempt(),
-                    "elapsed_ms": elapsed_millis,
-                }),
+                SPINNER_VIEW => {
+                    let mut activity = json!({
+                        "active": active,
+                        "label": core.phase_label(),
+                        "frame": core.spinner_frame(),
+                        "step": core.step(),
+                        "attempt": core.attempt(),
+                        "elapsed_ms": elapsed_millis,
+                    });
+                    core.add_countdown_data(&mut activity);
+                    activity
+                }
                 QUEUE_VIEW => json!({ "pending_input": queue_data(core.pending_input()) }),
                 _ => continue,
             };

@@ -214,6 +214,7 @@ pub const COMMAND_NAME: &str = "name";
 pub const COMMAND_SESSION: &str = "session";
 pub const COMMAND_QUIT: &str = "quit";
 pub const COMMAND_EXIT: &str = "exit";
+pub const COMMAND_RETRY: &str = "retry";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -446,6 +447,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
         builtin(
             COMMAND_SESSION,
             "Show this session's name, ID, directory and resume command",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_RETRY,
+            "Try a failed or interrupted turn again",
             CommandTarget::Frontend,
             0,
         ),
@@ -1445,7 +1452,7 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "quit", "reload", "resume", "session", "theme"
+                "models", "name", "new", "quit", "reload", "resume", "retry", "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

@@ -168,6 +168,16 @@ impl From<Stop> for ModelError {
     }
 }
 
+/// A request is about to be sent again after `error`, once `delay` passes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetryWait {
+    /// The request about to be sent, counting the first as 1.
+    pub attempt: u64,
+    pub max_attempts: u64,
+    pub delay: Duration,
+    pub error: ModelError,
+}
+
 /// Preserve a provider code only when it is short and made of safe
 /// characters; anything else is dropped rather than propagated.
 fn sanitize_code(code: &str) -> Option<String> {
@@ -1278,7 +1288,9 @@ pub trait ActiveTurn: Send + Sync {
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>>;
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>>;
     fn progress(&self, preview: Preview);
-    fn retrying(&self);
+    /// The current attempt is being abandoned for another in the same step.
+    /// `wait` says why and when; `None` means at once, with a smaller request.
+    fn retrying(&self, wait: Option<RetryWait>);
     fn check_active(&self) -> Pending<'_, ResultOf<()>>;
 
     /// Token cancelled when this turn is cancelled. Implementations
@@ -1372,7 +1384,7 @@ pub enum Event {
     Accepted(Pos),
     Confirmed(Pos),
     Preview(Preview),
-    Retrying,
+    Retrying(Option<RetryWait>),
     Completed(Pos),
     Failed(Fault),
     /// Cancellation was confirmed through this position; published
@@ -1525,11 +1537,13 @@ pub enum LiveEvent {
     },
     /// A fresh attempt follows within the same step; the failed
     /// attempt's preview has been discarded. `attempt` is the new
-    /// attempt number.
+    /// attempt number. With a `wait`, the request is not sent before its
+    /// delay passes.
     Retrying {
         turn: TurnId,
         step: u64,
         attempt: u64,
+        wait: Option<RetryWait>,
     },
     Call {
         turn: TurnId,

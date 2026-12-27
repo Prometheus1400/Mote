@@ -89,6 +89,14 @@ fn sessions_unavailable<T>() -> ResultOf<T> {
 }
 
 pub trait SessionPort: Send + Sync {
+    /// Start a turn on the saved history without adding a message.
+    fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "retrying is not available here".to_string(),
+            ))
+        })
+    }
     /// Atomically capture the attach snapshot and register the live
     /// receiver (see Decision 0046).
     fn attach(&self) -> Pending<'_, ResultOf<Attached>>;

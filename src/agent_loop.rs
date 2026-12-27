@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
-    Outcome, Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, Status, StepEnd,
-    Stop, Tools,
+    Outcome, Pending, Phase, Pos, Prepare, Preview, Reply, Request, ResultOf, RetryWait, Status,
+    StepEnd, Stop, Tools,
 };
+use crate::retry::{RetryPolicy, jitter_sample};
 
 /// Grace a dispatched tool gets to settle after cancellation is
 /// signalled before its outcome is recorded `Unresolved`. The tool
@@ -71,6 +72,7 @@ pub struct LoopHooks {
     pub after_outcome: Option<OutcomeHook>,
     pub completion_check: Option<CompletionHook>,
     pub reply_filter: Option<Arc<dyn ReplyFilter>>,
+    pub retry: RetryPolicy,
 }
 
 impl LoopHooks {
@@ -81,6 +83,7 @@ impl LoopHooks {
             after_outcome: None,
             completion_check: None,
             reply_filter: None,
+            retry: RetryPolicy::DEFAULT,
         }
     }
 }
@@ -170,9 +173,8 @@ async fn run_inner(
         // Retries reuse this exact request; the published settings describe it.
         turn.set_active_effort(Some(request.effort.clone()));
 
-        let filter = hooks.reply_filter.as_ref();
         let mut attempted = race_cancel(
-            attempt(turn, model, Arc::clone(&request), cancel.clone(), filter),
+            attempt(turn, model, Arc::clone(&request), cancel.clone(), hooks),
             cancel,
         )
         .await;
@@ -192,9 +194,9 @@ async fn run_inner(
                 Raced::Done(Ok(Some(smaller))) if smaller.input != request.input => {
                     request = Arc::new(smaller);
                     turn.set_active_effort(Some(request.effort.clone()));
-                    turn.retrying();
+                    turn.retrying(None);
                     attempted = race_cancel(
-                        attempt(turn, model, Arc::clone(&request), cancel.clone(), filter),
+                        attempt(turn, model, Arc::clone(&request), cancel.clone(), hooks),
                         cancel,
                     )
                     .await;
@@ -433,14 +435,17 @@ async fn fail_or_interrupt(
     }
 }
 
+/// Send `request` until it succeeds or the retry policy gives up. Every
+/// attempt is the same request. The caller races this against cancellation,
+/// which drops a wait at once.
 async fn attempt(
     turn: &Arc<dyn ActiveTurn>,
     model: &Arc<dyn Model>,
     request: Arc<Request>,
     cancel: CancelToken,
-    filter: Option<&Arc<dyn ReplyFilter>>,
+    hooks: &LoopHooks,
 ) -> ResultOf<Reply> {
-    let mut retried = false;
+    let mut failed = 0;
 
     loop {
         turn.check_active().await?;
@@ -449,7 +454,7 @@ async fn attempt(
         let emit: Arc<dyn Fn(Preview) + Send + Sync> =
             Arc::new(move |preview| progress_turn.progress(preview));
 
-        let result = match filter {
+        let result = match &hooks.reply_filter {
             None => {
                 model
                     .attempt(Arc::clone(&request), cancel.clone(), emit)
@@ -459,13 +464,23 @@ async fn attempt(
                 filtered_attempt(model, Arc::clone(&request), cancel.clone(), emit, filter).await
             }
         };
-        match result {
+        let mut error = match result {
             Ok(reply) => return Ok(reply),
-            Err(error) if error.is_transient() && !retried => {
-                retried = true;
-                turn.retrying();
-            }
-            Err(error) => return Err(Fault::Model(error)),
+            Err(error) => error,
+        };
+        failed += 1;
+        let Some(delay) = hooks.retry.delay(failed, &error, jitter_sample()) else {
+            error.attempts = failed;
+            return Err(Fault::Model(error));
+        };
+        turn.retrying(Some(RetryWait {
+            attempt: failed + 1,
+            max_attempts: hooks.retry.max_attempts,
+            delay,
+            error,
+        }));
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
     }
 }
@@ -639,7 +654,7 @@ mod tests {
         record_plan: Mutex<VecDeque<Fault>>,
         entries: Mutex<Vec<(Pos, Entry)>>,
         progress: Mutex<Vec<Preview>>,
-        retrying: AtomicUsize,
+        waits: Mutex<Vec<Option<RetryWait>>>,
         step_ends: Mutex<Vec<StepEnd>>,
         views: Mutex<Vec<Pos>>,
         cancel: CancelToken,
@@ -655,7 +670,7 @@ mod tests {
                 record_plan: Mutex::new(VecDeque::new()),
                 entries: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
-                retrying: AtomicUsize::new(0),
+                waits: Mutex::new(Vec::new()),
                 step_ends: Mutex::new(Vec::new()),
                 views: Mutex::new(Vec::new()),
                 cancel: CancelToken::new(),
@@ -712,8 +727,8 @@ mod tests {
             self.phases.lock().unwrap().push(phase);
         }
 
-        fn retrying(&self) {
-            self.retrying.fetch_add(1, Ordering::SeqCst);
+        fn retrying(&self, wait: Option<RetryWait>) {
+            self.waits.lock().unwrap().push(wait);
         }
 
         fn check_active(&self) -> Pending<'_, ResultOf<()>> {
@@ -737,6 +752,7 @@ mod tests {
             previews: Vec<Preview>,
             stop: Stop,
         },
+        Fail(ModelError),
     }
 
     struct FakeModel {
@@ -780,6 +796,7 @@ mod tests {
                     }
                     Err(stop.into())
                 }
+                ModelStep::Fail(error) => Err(error),
             };
             Box::pin(async move { result })
         }
@@ -919,7 +936,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retries_after_dropped_preview_with_same_request() {
         let read_call = call("r1", "read");
         let edit_call = call("e1", "edit");
@@ -962,7 +979,7 @@ mod tests {
             let requests = model.requests.lock().unwrap();
             assert!(Arc::ptr_eq(&requests[1], &requests[2]));
         }
-        assert_eq!(turn.retrying.load(Ordering::SeqCst), 1);
+        assert_eq!(turn.waits.lock().unwrap().len(), 1);
         assert_eq!(
             *turn.progress.lock().unwrap(),
             vec![
@@ -1058,6 +1075,8 @@ mod tests {
             Stop::Truncated,
             Stop::ContextOverflow,
             Stop::Cancelled,
+            Stop::Limit,
+            Stop::AuthDenied,
         ] {
             let model = Arc::new(FakeModel::new(vec![ModelStep::Stop {
                 previews: vec![Preview::Text("partial".to_owned())],
@@ -1078,7 +1097,7 @@ mod tests {
 
             assert_eq!(result, Err(Fault::Model(stop.clone().into())));
             assert_eq!(model.requests.lock().unwrap().len(), 1);
-            assert_eq!(turn.retrying.load(Ordering::SeqCst), 0);
+            assert_eq!(turn.waits.lock().unwrap().len(), 0);
             assert!(tools.calls.lock().unwrap().is_empty());
             assert!(turn.entries.lock().unwrap().is_empty());
             assert_eq!(
@@ -1092,53 +1111,115 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn exhausted_transient_retry_ends_step_and_propagates() {
-        let model = Arc::new(FakeModel::new(vec![
-            ModelStep::Stop {
-                previews: vec![Preview::Text("first".to_owned())],
-                stop: Stop::Transient,
-            },
-            ModelStep::Stop {
-                previews: vec![Preview::Text("second".to_owned())],
-                stop: Stop::Transient,
-            },
-        ]));
+    /// Run one step against `steps` with no jitter. Returns the result, the
+    /// requests sent and how long the run took on the paused clock.
+    async fn run_retries(
+        turn: &Arc<FakeTurn>,
+        steps: Vec<ModelStep>,
+    ) -> (ResultOf<()>, Vec<Arc<Request>>, Duration) {
+        let model = Arc::new(FakeModel::new(steps));
+        let mut hooks = LoopHooks::new(Arc::new(FakePrepare::new()));
+        hooks.retry.jitter = 0.0;
+        let started = tokio::time::Instant::now();
         let tools = Arc::new(FakeTools::new());
-        let prepare = Arc::new(FakePrepare::new());
-        let turn = Arc::new(FakeTurn::new(1));
+        let result = run_with(turn.clone(), 1, model.clone(), tools, hooks).await;
+        let requests = model.requests.lock().unwrap().clone();
+        (result, requests, started.elapsed())
+    }
 
-        let result = run(
-            turn.clone(),
-            1,
-            model.clone(),
-            tools.clone(),
-            prepare.clone(),
-        )
-        .await;
-
-        assert_eq!(result, Err(Fault::Model(Stop::Transient.into())));
-        assert_eq!(model.requests.lock().unwrap().len(), 2);
-        {
-            let requests = model.requests.lock().unwrap();
-            assert!(Arc::ptr_eq(&requests[0], &requests[1]));
+    fn overloaded(retry_after: Option<u64>) -> ModelError {
+        ModelError {
+            retry_after: retry_after.map(Duration::from_secs),
+            ..ModelError::new(Stop::Transient).with_http_status(529)
         }
-        assert_eq!(prepare.calls.lock().unwrap().len(), 1);
-        assert_eq!(turn.retrying.load(Ordering::SeqCst), 1);
-        assert_eq!(turn.check_active_calls.load(Ordering::SeqCst), 2);
-        assert!(tools.calls.lock().unwrap().is_empty());
+    }
+
+    fn waited(turn: &FakeTurn) -> Vec<(u64, u64)> {
+        turn.waits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|wait| {
+                let wait = wait.as_ref().expect("a retry after a failure says why");
+                (wait.attempt, wait.delay.as_secs())
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backoff_waits_then_reuses_identical_request() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let steps = (0..5).map(|_| ModelStep::Fail(overloaded(None))).collect();
+
+        let (result, requests, elapsed) = run_retries(&turn, steps).await;
+
+        let failure = Fault::Model(ModelError {
+            attempts: 5,
+            ..overloaded(None)
+        });
+        assert_eq!(result, Err(failure.clone()));
+        assert_eq!(requests.len(), 5);
+        assert!(requests.iter().all(|r| Arc::ptr_eq(r, &requests[0])));
+        assert_eq!(waited(&turn), [(2, 1), (3, 2), (4, 4), (5, 8)]);
+        assert_eq!(elapsed.as_secs(), 15);
+        assert_eq!(turn.check_active_calls.load(Ordering::SeqCst), 5);
         assert!(turn.entries.lock().unwrap().is_empty());
         assert_eq!(
             *turn.step_ends.lock().unwrap(),
-            vec![StepEnd::Failed(Fault::Model(Stop::Transient.into()))]
+            vec![StepEnd::Failed(failure)]
         );
-        assert_eq!(
-            *turn.progress.lock().unwrap(),
-            vec![
-                Preview::Text("first".to_owned()),
-                Preview::Text("second".to_owned()),
-            ]
-        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_delay_overrides_backoff() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let steps = vec![
+            ModelStep::Fail(overloaded(Some(7))),
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("done", Vec::new()),
+            },
+        ];
+
+        let (result, _, elapsed) = run_retries(&turn, steps).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(waited(&turn), [(2, 7)]);
+        assert_eq!(elapsed.as_secs(), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_server_delay_fails_without_waiting() {
+        let turn = Arc::new(FakeTurn::new(1));
+
+        let (result, requests, elapsed) =
+            run_retries(&turn, vec![ModelStep::Fail(overloaded(Some(300)))]).await;
+
+        assert_eq!(result, Err(Fault::Model(overloaded(Some(300)))));
+        assert_eq!(requests.len(), 1);
+        assert!(waited(&turn).is_empty());
+        assert_eq!(elapsed, Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_during_wait_sends_no_request() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let canceller = {
+            let turn = turn.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                turn.cancel.cancel();
+            })
+        };
+
+        let (result, requests, elapsed) =
+            run_retries(&turn, vec![ModelStep::Fail(overloaded(Some(60)))]).await;
+
+        canceller.await.unwrap();
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(elapsed.as_secs(), 3);
+        assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
     }
 
     #[tokio::test]

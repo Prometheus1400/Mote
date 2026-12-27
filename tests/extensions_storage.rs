@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use mote::retry::RetryPolicy;
 use mote::{
     contracts::{
         Appender, Call, CancelToken, DirectModel, Entry, Event, Fault, Limits, Message, Model,
@@ -255,6 +256,10 @@ impl Fixture {
             model_alias: None,
             limits,
             observe,
+        });
+        headless.set_retry_policy(RetryPolicy {
+            base: Duration::ZERO,
+            ..RetryPolicy::DEFAULT
         });
         (Arc::new(headless), resolver)
     }
@@ -1696,7 +1701,7 @@ end }"#,
             .lock()
             .unwrap()
             .iter()
-            .any(|(_, event)| matches!(event, Event::Retrying))
+            .any(|(_, event)| matches!(event, Event::Retrying(_)))
     );
     model.check_exhausted();
     within(hl.shutdown()).await;

@@ -52,6 +52,7 @@ use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::prepare::ContextAdapter;
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use crate::retry::RetryPolicy;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::session_list::{
@@ -61,6 +62,8 @@ use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::terminal::frontend::render::fault_label;
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
+
+mod retry;
 
 /// Where sessions are kept, relative to the launch directory, unless
 /// `--store` says otherwise.
@@ -490,6 +493,7 @@ impl PersistentHeadless {
             provider_actions: Mutex::new(None),
             launch_model: Mutex::new(None),
             branch_cache: Mutex::new(None),
+            retry: Mutex::new(RetryPolicy::DEFAULT),
         });
         *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
         PersistentHeadless { core }
@@ -579,6 +583,7 @@ pub struct HeadlessCore {
     /// `(directory, branch)` cached once per directory for the terminal
     /// appearance footer. Filesystem metadata is never read per frame.
     branch_cache: Mutex<Option<(PathBuf, Option<String>)>>,
+    retry: Mutex<RetryPolicy>,
 }
 
 impl HeadlessCore {
@@ -593,6 +598,11 @@ impl HeadlessCore {
     /// provider commands report a clear fault until wired.
     pub fn set_provider_actions(&self, actions: Arc<dyn ProviderActions>) {
         *self.provider_actions.lock().unwrap() = Some(actions);
+    }
+
+    /// Replace how failed model requests are retried, from the next turn.
+    pub fn set_retry_policy(&self, policy: RetryPolicy) {
+        *self.retry.lock().unwrap() = policy;
     }
 
     /// Pin the exact explicit CLI model key, including its account.
@@ -1870,6 +1880,7 @@ impl HeadlessCore {
                 loaded.reply_filters(),
                 Arc::clone(&self.check_diagnostics),
             ),
+            retry: *self.retry.lock().unwrap(),
         };
         // Box-pinned (not `tokio::pin!`) so the save-fault path can
         // actually drop the in-flight future — and with it the live
@@ -3198,6 +3209,11 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.port_follow_up(text).await })
+    }
+
+    fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.retry_and_drive().await })
     }
 
     fn interrupt(&self, turn: crate::contracts::TurnId) -> Pending<'_, ResultOf<ControlReply>> {

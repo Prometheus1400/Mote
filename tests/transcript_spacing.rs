@@ -24,6 +24,7 @@ use mote::contracts::{
     Reply, Request, ResultOf, Stop, ToolPreview,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::spacing::DEFAULT_GAP;
 use mote::terminal::frontend::styled::StyledLine;
@@ -360,7 +361,7 @@ impl Fixture {
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        let headless = PersistentHeadless::new(PersistentConfig {
             init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -374,7 +375,12 @@ impl Fixture {
                 framing: 100,
             },
             observe,
-        }))
+        });
+        headless.set_retry_policy(RetryPolicy {
+            base: Duration::ZERO,
+            ..RetryPolicy::DEFAULT
+        });
+        Arc::new(headless)
     }
 }
 

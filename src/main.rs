@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use mote::commands::COMMAND_RETRY;
 use mote::contracts::{
     CancelToken, DirectModel, DirectRequest, Entry, Event, Fault, InvokeOutcome, Limits, Message,
     Model, ModelAddress, ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request,
@@ -39,6 +40,7 @@ use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
+use mote::terminal::frontend::render::report::{fault_report, retry_line};
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{
     CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
@@ -584,8 +586,15 @@ fn headless_observe() -> Observe {
             Event::Interrupted(_) => {
                 let _ = writeln!(stdout, " [interrupted]");
             }
-            Event::Failed(fault) => {
-                let _ = writeln!(stdout, " [failed: {fault:?}]");
+            // The error itself goes to stderr when the run ends.
+            Event::Failed(_) => {
+                let _ = writeln!(stdout);
+            }
+            Event::Retrying(Some(wait)) => {
+                eprintln!(
+                    "mote: {}",
+                    retry_line(wait, wait.delay.as_secs_f64().ceil() as u64)
+                );
             }
             _ => {}
         }
@@ -615,9 +624,15 @@ async fn run_headless(
     prompt: Option<String>,
     invoke: Option<(String, Vec<String>)>,
 ) -> Result<(), String> {
-    let format = |fault: Fault| format!("{fault:?}");
+    let format = |fault: Fault| match fault_report(&fault) {
+        Some(report) => report.without_next(),
+        None => format!("{fault:?}"),
+    };
     if let Some((name, arguments)) = invoke {
         let display = name.trim_start_matches('/');
+        if display == COMMAND_RETRY && arguments.is_empty() {
+            return headless.retry().await.map_err(format);
+        }
         // Commands route through the registry, never as literal
         // prompt text, so scripts can drive /fork, /compact,
         // /reload and plugin commands without a model turn.
@@ -651,6 +666,10 @@ async fn run_headless(
         }
         if line == "/quit" {
             break;
+        }
+        if line == "/retry" {
+            headless.retry().await.map_err(format)?;
+            continue;
         }
         // A fault (in particular a failed save) exits the headless
         // client, matching the interactive client's fatal path.
