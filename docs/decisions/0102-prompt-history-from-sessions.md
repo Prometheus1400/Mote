@@ -1,8 +1,8 @@
 # 0102. Read earlier prompts from saved sessions
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
-Decision maker(s): none yet. Proposed by the agent that built prompt recall, for Kaleb.
+Decision maker: Kaleb
 
 ## Context
 
