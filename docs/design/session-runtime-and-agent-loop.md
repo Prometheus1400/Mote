@@ -13,6 +13,7 @@ The session owns the conversation. The loop runs one step at a time for it. Only
 | Submit | Idle | Accept the prompt and start a turn. During a turn the session answers "busy" |
 | Steer | During a turn | Hold the message until the [current tool batch ends](../decisions/0006-steering-after-tool-batches.md), then add it to the same turn |
 | Follow up | Any time | Queue the message [in memory](../decisions/0005-queued-follow-ups.md) for a turn of its own |
+| Retry | Idle | Start a turn on the history as it stands ([below](#retrying)) |
 | Cancel | During a turn | Stop the turn. Ignored once the final save has started |
 
 A client attaches by getting [the current state and a subscription together](../decisions/0046-frontend-snapshot-and-subscription.md), so nothing is missed or seen twice. A client that falls behind attaches again.
@@ -47,7 +48,22 @@ A result that arrives after this is used only for cleanup.
 
 ## Retrying
 
-The model layer says whether a failure is temporary. The loop [retries](../decisions/0037-bounded-model-retries.md) once, immediately, with the same input and tools, and runs no tool or extension again. If the provider says the request is too long, the loop asks the context manager for [one smaller request](../decisions/0092-overflow-retry.md). A usage limit, a cut-off reply or a second failure ends the step. [Better retries are planned](../plans/errors-and-retry.md).
+The model layer says whether a failure is temporary and keeps the delay the provider asked for (`Retry-After` or `retry-after-ms`). The loop sends the same prepared request again, up to five times in a step, and runs no tool or extension again ([0037](../decisions/0037-bounded-model-retries.md), [0101](../decisions/0101-retry-with-backoff.md), proposed).
+
+| Case | What happens |
+| --- | --- |
+| Temporary failure | Wait about 1, 2, 4, then 8 seconds, or the provider's delay if that is longer |
+| Provider asks for more than 60 seconds | End the step and say how long it asked for |
+| Request too long | Ask the context manager for [one smaller request](../decisions/0092-overflow-retry.md) |
+| Usage limit, refused credential, cut-off or rejected request | End the step |
+
+The numbers are `RetryPolicy::DEFAULT` in [`src/retry.rs`](../../src/retry.rs). Cancelling ends a wait at once and sends nothing more.
+
+While waiting, the native look draws one row: the reason, the seconds left, the attempt and `Esc to stop`. A look with its own activity row gets the same words as `data.label`, and `data.retry` ([`MoteRetryWait`](../../types/mote.lua)). Headless runs write each wait to stderr.
+
+When the step fails, the transcript keeps a notice with the cause, the HTTP status and code, the number of attempts and a next step such as `/login` or `/compact`. It is display only, so a resumed session does not show it. Compaction and requests made by Lua do not retry.
+
+`/retry` starts a turn on the saved history without adding a message. It applies when the newest entry, ignoring extension entries, is a user message or a tool result, so it also works after a restart. Calls left without an outcome are recorded as unresolved first, and no call runs again. Queued follow-ups stay paused until `/resume-followups`.
 
 ## What "complete" promises
 

@@ -35,6 +35,12 @@ fn provider(error: &ModelError) -> &str {
     error.provider.as_deref().unwrap_or("the provider")
 }
 
+/// Whole seconds for a countdown: the nearest, so jitter does not add one, and
+/// at least one while anything is left.
+pub fn countdown_seconds(left: Duration) -> u64 {
+    ((left.as_millis() + 500) / 1000).max(1) as u64
+}
+
 /// `openai overloaded · retrying in 8s · attempt 2 of 5`
 pub fn retry_line(wait: &RetryWait, seconds: u64) -> String {
     let name = provider(&wait.error);
@@ -146,7 +152,12 @@ pub fn fault_report(fault: &Fault) -> Option<FaultReport> {
             } else {
                 format!("The request to {name} failed")
             };
-            detail.extend(message.map(str::to_string));
+            // The transport's own message only repeats the status.
+            detail.extend(
+                message
+                    .filter(|text| !text.starts_with("provider request failed with HTTP"))
+                    .map(str::to_string),
+            );
             let next = if message.is_some_and(|text| text.contains("/login")) {
                 "/login or /model, then /retry"
             } else {
@@ -223,6 +234,20 @@ mod tests {
              Gave up after 5 attempts.\n  \
              /retry to try again · /model to switch"
         );
+    }
+
+    #[test]
+    fn a_status_is_not_said_twice_and_jitter_adds_no_second() {
+        let refused = error(Stop::Failed, Some(400), "http_400")
+            .with_message("provider request failed with HTTP 400");
+        assert_eq!(
+            block(refused),
+            "✗ openai rejected the request (HTTP 400)\n  \
+             /model to switch · /retry to try again"
+        );
+        assert_eq!(countdown_seconds(Duration::from_millis(1090)), 1);
+        assert_eq!(countdown_seconds(Duration::from_millis(20)), 1);
+        assert_eq!(countdown_seconds(Duration::from_secs(8)), 8);
     }
 
     #[test]

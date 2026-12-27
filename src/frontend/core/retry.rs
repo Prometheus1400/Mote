@@ -6,7 +6,7 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{Effect, NoticeLevel, TerminalCore};
 use crate::contracts::{ControlReply, Fault, ResultOf, RetryWait, TurnId};
-use crate::terminal::frontend::render::report::retry_line;
+use crate::terminal::frontend::render::report::{countdown_seconds, retry_line};
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, tokens};
 
 /// A request waiting to be sent again.
@@ -26,16 +26,15 @@ impl TerminalCore {
         });
     }
 
-    /// The wait being counted down and its whole seconds left, rounded up.
+    /// The wait being counted down and its whole seconds left.
     /// The row goes once the request is due, whether or not it has answered.
     fn waiting(&self) -> Option<(&RetryWait, u64)> {
         let countdown = self.countdown.as_ref()?;
         let left = countdown
             .deadline
             .checked_duration_since(self.clock.now())?;
-        let seconds = left.as_millis().div_ceil(1000) as u64;
-        (self.active_turn == Some(countdown.turn) && seconds > 0)
-            .then_some((&countdown.wait, seconds))
+        (self.active_turn == Some(countdown.turn) && !left.is_zero())
+            .then(|| (&countdown.wait, countdown_seconds(left)))
     }
 
     /// The native look's one row while waiting.

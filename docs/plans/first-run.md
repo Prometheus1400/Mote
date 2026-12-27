@@ -53,7 +53,7 @@ Enter connect · Esc close
 - Browser cannot open, for example over SSH: show the sign-in URL and keep waiting. Confirm what `BrowserLogin` does today.
 - Slash commands work without a model, except those that need one. `/compact` says "connect a model first".
 - A saved session whose connection was removed follows the same path, with "connection `<name>` is no longer available" as the reason.
-- A model that was selected but whose credential is rejected later is an ordinary error, covered by [errors and retry](errors-and-retry.md).
+- A model that was selected but whose credential is rejected later is an ordinary error, covered by [retrying](../design/session-runtime-and-agent-loop.md#retrying).
 
 ## Upstream
 

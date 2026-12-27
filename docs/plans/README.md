@@ -6,7 +6,7 @@ Nine plans close the serious gaps that remain. A small foundation, F1, comes fir
 
 ## Next round
 
-Four plans: [errors and retry](errors-and-retry.md), [file mentions](file-mentions.md), [context usage](context-usage.md) and [images and large pastes](attachments.md). Checked against `main` at `96ed416` on 2026-12-26. None needs F1, prompt history or the rest of the editing keys.
+Four plans: errors and retry ([built](../design/session-runtime-and-agent-loop.md#retrying)), [file mentions](file-mentions.md), [context usage](context-usage.md) and [images and large pastes](attachments.md). Checked against `main` at `96ed416` on 2026-12-26. None needs F1, prompt history or the rest of the editing keys.
 
 | Step | Work | Main files | Needs |
 | --- | --- | --- | --- |
@@ -26,7 +26,7 @@ Work in one step can run at the same time in separate worktrees. `frontend/core.
 | --- | --- | --- |
 | The native look has no footer or activity row ([0089](../decisions/0089-minimal-native-look-and-notices.md)), so a retry countdown and context use would be invisible by default. May the native look show them? | 1b, 3a | Yes, narrowly: one live row while waiting to retry, and one notice when the context passes 70%. Record it as an amendment to 0089 |
 | Should a user entry hold images itself, rather than a separate extension entry before it? | 4 | Yes. See [images in history](attachments.md#images-in-history) |
-| Five attempts over about 15 seconds? [0037](../decisions/0037-bounded-model-retries.md) allows one retry | 1a | Yes, with a record that replaces 0037 |
+| Five attempts over about 15 seconds? [0037](../decisions/0037-bounded-model-retries.md) allows one retry | 1a | Built as proposed in [0101](../decisions/0101-retry-with-backoff.md) |
 
 ## Order
 
@@ -38,7 +38,7 @@ All nine plans. The [next round](#next-round) decides what is built first.
 | 1 | [Interrupt and queue](interrupt-and-queue.md) (partly done) | F1 | `session.rs`, `contracts.rs`, `frontend/core.rs` |
 | 1 | [Composer editing keys](composer-editing-keys.md) (partly done) | — | `frontend/composer.rs` |
 | 1 | [First run](first-run.md) | — | `main.rs`, `launcher/runtime.rs`, `frontend/core.rs` |
-| 2 | [Errors and retry](errors-and-retry.md) | — (the part of interrupt and queue it needs is built) | `agent_loop.rs`, `session.rs`, `providers/**` |
+| 2 | Errors and retry ([built](../design/session-runtime-and-agent-loop.md#retrying)) | — (the part of interrupt and queue it needs is built) | `agent_loop.rs`, `session.rs`, `providers/**` |
 | 2 | [Prompt history](prompt-history.md) | F1, editing keys | new `frontend/history.rs`, `frontend/composer.rs` |
 | 3 | [File mentions](file-mentions.md) | — | new `file_index.rs`, `extensions/host.rs` |
 | 3 | [Context usage](context-usage.md) | — | `frontend/core.rs`, `frontend/ui.rs` |

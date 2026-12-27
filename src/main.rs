@@ -40,7 +40,7 @@ use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
-use mote::terminal::frontend::render::report::{fault_report, retry_line};
+use mote::terminal::frontend::render::report::{countdown_seconds, fault_report, retry_line};
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{
     CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
@@ -591,10 +591,7 @@ fn headless_observe() -> Observe {
                 let _ = writeln!(stdout);
             }
             Event::Retrying(Some(wait)) => {
-                eprintln!(
-                    "mote: {}",
-                    retry_line(wait, wait.delay.as_secs_f64().ceil() as u64)
-                );
+                eprintln!("mote: {}", retry_line(wait, countdown_seconds(wait.delay)));
             }
             _ => {}
         }
@@ -628,10 +625,15 @@ async fn run_headless(
         Some(report) => report.without_next(),
         None => format!("{fault:?}"),
     };
+    // A refusal to retry is a sentence, not a fault to dump.
+    let retry_failure = |fault: Fault| match fault {
+        Fault::Invalid(reason) => reason,
+        fault => format(fault),
+    };
     if let Some((name, arguments)) = invoke {
         let display = name.trim_start_matches('/');
         if display == COMMAND_RETRY && arguments.is_empty() {
-            return headless.retry().await.map_err(format);
+            return headless.retry().await.map_err(retry_failure);
         }
         // Commands route through the registry, never as literal
         // prompt text, so scripts can drive /fork, /compact,
@@ -668,7 +670,7 @@ async fn run_headless(
             break;
         }
         if line == "/retry" {
-            headless.retry().await.map_err(format)?;
+            headless.retry().await.map_err(retry_failure)?;
             continue;
         }
         // A fault (in particular a failed save) exits the headless

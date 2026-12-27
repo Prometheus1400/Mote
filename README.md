@@ -79,7 +79,7 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/retry`, `/reload` and `/history`.
 
 Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
 
