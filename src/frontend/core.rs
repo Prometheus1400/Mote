@@ -5348,6 +5348,33 @@ mod tests {
     }
 
     #[test]
+    fn credentials_never_reach_prompt_history() {
+        let mut core = TerminalCore::new(60, 20);
+        let _ = core.on_attached(idle_snapshot(0));
+        type_text(&mut core, "a prompt");
+        type_text(&mut core, "/logout openai");
+        type_text(&mut core, "/login openai typed-after-the-command");
+        let _ = core.on_provider_login(Ok(ProviderActionReply::Secret {
+            prompt: "API key".to_string(),
+        }));
+        type_text(&mut core, "sk-masked-secret");
+        assert!(core.masked_prompt().is_none(), "the secret was submitted");
+
+        let _ = core.open_prompt_search();
+        let frame = core.live_frame().join("\n");
+        assert!(frame.contains("a prompt"), "{frame}");
+        assert!(
+            !frame.contains("secret") && !frame.contains("log"),
+            "{frame}"
+        );
+        let _ = core.on_input(InputEvent::Escape);
+        for _ in 0..3 {
+            let _ = core.on_input(InputEvent::Up);
+            assert_eq!(core.draft(), "a prompt");
+        }
+    }
+
+    #[test]
     fn definitions_route_by_target_and_shadow_local_shortcuts() {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
