@@ -18,6 +18,7 @@ use crate::contracts::{
 };
 use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
 use crate::providers::EffortRoute;
+use crate::user_shell::ShellRecord;
 
 const FIXED_GUIDANCE: &str = "Report file changes.";
 
@@ -272,6 +273,10 @@ async fn resolve_items(
             if is_host_control(&entry) {
                 continue;
             }
+            // A shell command is conversation, so it takes a prefix.
+            if let Some(run) = ShellRecord::from_entry(&entry) {
+                entry = Entry::User(run.model_text());
+            }
             if let Some(prefix) = &prefix {
                 match &mut entry {
                     Entry::User(text) => text.insert_str(0, prefix),
@@ -320,7 +325,7 @@ fn push_within_budget(
 ) -> ResultOf<()> {
     // Prepared model input never carries child-call records,
     // whether the item came from history or a manager's `New`.
-    let message = message.without_children();
+    let message = message.for_model();
     let next = used.checked_add(estimate(&message)).ok_or(Fault::Budget)?;
     if next > budget {
         return Err(Fault::Budget);

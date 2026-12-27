@@ -15,3 +15,4 @@ pub mod sqlite;
 pub mod store;
 pub mod terminal;
 pub mod tools;
+pub mod user_shell;

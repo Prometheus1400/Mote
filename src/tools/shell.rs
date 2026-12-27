@@ -190,10 +190,53 @@ impl Drop for ShellProcess {
     }
 }
 
+/// Run a command the user typed (shell mode). It is not a tool call: there
+/// are no arguments to check and there is no time limit. `sink` gets all the
+/// output as it arrives, so the receiver bounds what it keeps. The returned
+/// text has the same bounds and last line as a tool call, and cancelling
+/// keeps what the command had printed.
+pub async fn run_user(
+    root: &Path,
+    command: &str,
+    cancel: &CancelToken,
+    sink: Option<StreamSink>,
+) -> (Status, String) {
+    let stopped = "cancelled by the user";
+    if cancel.is_cancelled() {
+        return (Status::Cancelled, stopped.to_string());
+    }
+    let process = match spawn_streaming(root, command, DEFAULT_OUTPUT_BUDGET, usize::MAX, sink) {
+        Ok(process) => process,
+        Err(message) => return (Status::Failed, message),
+    };
+    let stdout = Arc::clone(&process.stdout_text);
+    let stderr = Arc::clone(&process.stderr_text);
+    let outcome = execute(process, "user-shell", cancel, None).await;
+    match outcome.status {
+        Status::Cancelled => {
+            let output = output_so_far(&stdout, &stderr);
+            (Status::Cancelled, format!("{output}{stopped}"))
+        }
+        status => (status, outcome.content),
+    }
+}
+
 pub(crate) fn spawn(
     root: &Path,
     command: &str,
     budget: usize,
+    sink: Option<StreamSink>,
+) -> Result<ShellProcess, String> {
+    spawn_streaming(root, command, budget, budget, sink)
+}
+
+/// [`spawn`] with a separate limit on the bytes of each stream that reach
+/// the sink.
+fn spawn_streaming(
+    root: &Path,
+    command: &str,
+    budget: usize,
+    stream_cap: usize,
     sink: Option<StreamSink>,
 ) -> Result<ShellProcess, String> {
     let mut cmd = shell_command(command);
@@ -202,14 +245,25 @@ pub(crate) fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(false);
+    // A session of its own: the command has no controlling terminal, so it
+    // cannot draw over Mote or stop to wait for a password that nobody can
+    // type. Its process group is its own as well.
     #[cfg(unix)]
-    cmd.process_group(0);
+    // SAFETY: `setsid` is async-signal-safe and touches no memory of ours.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("failed to run shell command `{command}`: {err}"))?;
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
-    let gate = Arc::new(StreamGate::new(sink, budget));
+    let gate = Arc::new(StreamGate::new(sink, stream_cap));
     let stdout_text = Arc::new(Mutex::new(HeadTailBuffer::new(budget)));
     let stderr_text = Arc::new(Mutex::new(HeadTailBuffer::new(budget)));
     Ok(ShellProcess {
@@ -1384,6 +1438,54 @@ mod tests {
         for pid in pids {
             assert_grandchild_dead(pid).await;
         }
+    }
+
+    /// Without a controlling terminal a password prompt fails at once
+    /// instead of drawing over Mote or stopping the process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_leads_a_session_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = spawn(dir.path(), "sleep 30", DEFAULT_OUTPUT_BUDGET, None).unwrap();
+        let pid = process.child.child.as_ref().unwrap().id().unwrap() as i32;
+        // SAFETY: both calls only read the ids of a live process.
+        let (session, own) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
+        assert_eq!(session, pid);
+        assert_ne!(session, own);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_user_command_streams_everything_and_keeps_output_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, chunks) = collect_sink();
+        let (status, output) = run_user(
+            dir.path(),
+            "i=0; while [ $i -lt 4000 ]; do printf '0123456789'; i=$((i+1)); done",
+            &CancelToken::new(),
+            Some(sink),
+        )
+        .await;
+        assert_eq!(status, Status::Succeeded);
+        assert_eq!(chunks.lock().unwrap().concat().len(), 40_000, "no cap");
+        assert!(
+            output.contains("[truncated "),
+            "the result is still bounded"
+        );
+
+        let cancel = CancelToken::new();
+        let (sink, _chunks, printed) = signalling_sink();
+        let run = run_user(dir.path(), "echo begun; sleep 30", &cancel, Some(sink));
+        let stop = async {
+            printed.notified().await;
+            cancel.cancel();
+        };
+        let ((status, output), ()) =
+            tokio::time::timeout(DEADLOCK, async { tokio::join!(run, stop) })
+                .await
+                .expect("cancel did not end the command");
+        assert_eq!(status, Status::Cancelled);
+        assert_eq!(output, "begun\ncancelled by the user");
     }
 
     /// A child that calls setpgid moves out of the command's group; cancel
