@@ -772,7 +772,17 @@ impl Composer {
         match key {
             "ctrl+a" => self.apply_default_key(&KeyStroke::named("home", None)),
             "ctrl+e" => self.apply_default_key(&KeyStroke::named("end", None)),
+            "ctrl+b" => self.apply_default_key(&KeyStroke::named("left", None)),
+            "ctrl+f" => self.apply_default_key(&KeyStroke::named("right", None)),
             "ctrl+h" => self.apply_default_key(&KeyStroke::named("backspace", None)),
+            "ctrl+home" => {
+                self.set_cursor(0);
+                DefaultAction::Edited
+            }
+            "ctrl+end" => {
+                self.set_cursor(self.char_len());
+                DefaultAction::Edited
+            }
             "alt+left" | "ctrl+left" | "alt+b" => {
                 let target = word_start_before(&self.draft, self.cursor);
                 self.set_cursor(target);
@@ -784,10 +794,14 @@ impl Composer {
                 DefaultAction::Edited
             }
             "ctrl+w" | "alt+backspace" | "ctrl+backspace" => {
+                let word_start = match key {
+                    "ctrl+w" => unbroken_text_start_before,
+                    _ => word_start_before,
+                };
                 // Stop at the line start; from there join the lines.
                 let start = match line_start_offset(&self.draft, self.cursor) {
                     start if start == self.cursor => self.previous_grapheme_boundary(self.cursor),
-                    start => word_start_before(&self.draft, self.cursor).max(start),
+                    start => word_start(&self.draft, self.cursor).max(start),
                 };
                 self.kill(start, self.cursor)
             }
@@ -823,6 +837,12 @@ impl Composer {
             // Ctrl+7, which crossterm names Ctrl+7.
             "ctrl+-" | "ctrl+_" | "ctrl+7" | "ctrl+shift+-" | "ctrl+shift+_" => {
                 self.undo();
+                DefaultAction::Edited
+            }
+            // The undo chords with Alt for Ctrl. Without a keyboard protocol
+            // these arrive as Escape and the character, so they stay distinct.
+            "alt+-" | "alt+_" | "alt+shift+-" | "alt+shift+_" => {
+                self.redo();
                 DefaultAction::Edited
             }
             // Left alone on an empty draft, where it means "leave Mote".
@@ -2656,6 +2676,18 @@ fn word_start_before(draft: &str, cursor: usize) -> usize {
         target = start;
     }
     target
+}
+
+/// Start of the text since the last whitespace before the cursor, so a whole
+/// path or flag.
+fn unbroken_text_start_before(draft: &str, cursor: usize) -> usize {
+    word_graphemes(draft)
+        .into_iter()
+        .rev()
+        .skip_while(|(start, _, class)| *start >= cursor || *class == WordClass::Space)
+        .take_while(|(_, _, class)| *class != WordClass::Space)
+        .last()
+        .map_or(0, |(start, _, _)| start)
 }
 
 /// End of the word, or run of punctuation, after the cursor.

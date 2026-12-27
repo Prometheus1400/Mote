@@ -4,11 +4,11 @@
 
 use mote::commands::{CommandDefinition, CommandTarget};
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::StyledLine;
 use mote::terminal::frontend::composer::{
     Composer, ComposerPresentation, DefaultAction, KeyStroke, MenuAction, RouteContext,
     RouteOutcome, Suggestion,
 };
+use mote::terminal::{InputEvent, StyledLine, TerminalCore};
 
 async fn empty_host() -> Loaded {
     host::load_with_home(None, Vec::new(), None)
@@ -463,6 +463,12 @@ fn word_and_line_keys_move_by_grapheme() {
         ("alt+f", 0, 5),
         ("ctrl+a", 19, 17),
         ("ctrl+e", 2, 16),
+        ("ctrl+b", 12, 10),
+        ("ctrl+b", 0, 0),
+        ("ctrl+f", 10, 12),
+        ("ctrl+f", 20, 20),
+        ("ctrl+home", 19, 0),
+        ("ctrl+end", 2, 20),
     ] {
         let mut composer = at(draft, from);
         assert_eq!(press(&mut composer, key), DefaultAction::Edited);
@@ -475,7 +481,13 @@ fn word_and_line_keys_move_by_grapheme() {
 fn kill_keys_delete_words_and_lines_for_yank() {
     for (key, draft, cursor, after, killed) in [
         ("ctrl+w", "one two  ", 9, "one ", "two  "),
+        // Ctrl+W stops only at whitespace; the word keys stop at punctuation.
+        ("ctrl+w", "open src/main.rs", 16, "open ", "src/main.rs"),
+        ("ctrl+w", "open src/main.rs", 13, "open .rs", "src/main"),
+        ("ctrl+w", "a\t--x='👍🏽' ", 12, "a\t", "--x='👍🏽' "),
+        ("ctrl+w", "one\n  ", 6, "one\n", "  "),
         ("alt+backspace", "a.b", 3, "a.", "b"),
+        ("alt+backspace", "src/main.rs", 11, "src/main.", "rs"),
         ("ctrl+backspace", "hi 👍🏽", 5, "hi ", "👍🏽"),
         ("alt+d", "one two", 3, "one", " two"),
         ("alt+delete", "one two", 0, " two", "one"),
@@ -507,6 +519,104 @@ fn kill_keys_delete_words_and_lines_for_yank() {
     assert_eq!(composer.draft(), " two");
     press(&mut composer, "ctrl+7");
     assert_eq!(composer.draft(), "one two");
+}
+
+#[test]
+fn redo_reapplies_each_undone_kill_and_yank() {
+    let states = ["go src/a.rs now", "go src/a.rs ", "go ", "go src/a.rs "];
+    let mut composer = at(states[0], 15);
+    for (key, state) in ["ctrl+w", "ctrl+w", "ctrl+y"].iter().zip(&states[1..]) {
+        press(&mut composer, key);
+        assert_eq!(composer.draft(), *state, "{key}");
+    }
+    for state in states[..3].iter().rev() {
+        press(&mut composer, "ctrl+-");
+        assert_eq!(composer.draft(), *state);
+    }
+    // Every name the undo chord with Alt can arrive under.
+    let names = ["alt+-", "alt+_", "alt+shift+_"];
+    for (key, state) in names.iter().zip(&states[1..]) {
+        assert_eq!(press(&mut composer, key), DefaultAction::Edited);
+        assert_eq!(composer.draft(), *state, "{key}");
+    }
+    // Nothing left to redo, and a new edit discards what was undone.
+    press(&mut composer, "alt+-");
+    assert_eq!(composer.draft(), states[3]);
+    press(&mut composer, "ctrl+-");
+    composer.apply_default_key(&KeyStroke::character('x'));
+    press(&mut composer, "alt+-");
+    assert_eq!(composer.draft(), "go x");
+}
+
+#[tokio::test]
+async fn editors_and_global_actions_take_editing_keys_before_the_defaults() {
+    let keys = [
+        "ctrl+b",
+        "ctrl+f",
+        "ctrl+home",
+        "ctrl+end",
+        "ctrl+w",
+        "alt+-",
+    ];
+    let shortcuts: String = keys
+        .iter()
+        .map(|key| {
+            format!(
+                "mote.register_action('{key}', function() end, \
+                 {{ scope = 'global', shortcut = '{key}' }})\n"
+            )
+        })
+        .collect();
+    let action = format!("return {{ setup = function()\n{shortcuts}end }}");
+    let editor = r#"return { setup = function()
+        mote.register_editor(function(ctx)
+            return { ops = { { op = "insert", text = "[" .. ctx.key .. "]" } } }
+        end)
+    end }"#;
+    let load = async |plugins: &[&str]| {
+        let plugins = plugins.iter().enumerate();
+        let plugins = plugins.map(|(at, source)| (format!("plugin{at}"), source.to_string()));
+        host::load_with_home(None, plugins.collect(), None)
+            .await
+            .expect("fixture loads")
+    };
+    let actions = load(&[&action]).await;
+    let both = load(&[&action, editor]).await;
+    for key in keys {
+        let ctx = RouteContext::composer();
+        let stroke = KeyStroke::named(key, None);
+        let mut composer = at("a/b c", 3);
+        let RouteOutcome::ViewAction(taken) = composer.route_key(&actions, &stroke, &ctx).await
+        else {
+            panic!("{key} did not reach its action");
+        };
+        assert_eq!(taken.action_name, key);
+        assert_eq!((composer.draft(), composer.cursor()), ("a/b c", 3), "{key}");
+
+        composer.route_key(&both, &stroke, &ctx).await;
+        assert_eq!(composer.draft(), format!("a/b[{key}] c"));
+    }
+}
+
+#[test]
+fn editing_keys_work_without_an_extension_host() {
+    let mut core = TerminalCore::new(80, 24);
+    core.on_input(InputEvent::Paste("open src/main.rs".into()));
+    for (key, typed, draft) in [
+        ("ctrl+w", '1', "open 1"),
+        ("ctrl+b", '2', "open 21"),
+        ("ctrl+home", '3', "3open 21"),
+        ("ctrl+f", '4', "3o4pen 21"),
+        ("ctrl+end", '5', "3o4pen 215"),
+    ] {
+        core.on_input(InputEvent::Key(KeyStroke::named(key, None)));
+        core.on_input(InputEvent::Char(typed));
+        assert_eq!(core.draft(), draft, "{key}");
+    }
+    core.on_input(InputEvent::Key(KeyStroke::named("ctrl+-", None)));
+    assert_eq!(core.draft(), "3o4pen 21");
+    core.on_input(InputEvent::Key(KeyStroke::named("alt+-", None)));
+    assert_eq!(core.draft(), "3o4pen 215");
 }
 
 #[test]

@@ -18,7 +18,7 @@ All open plans. The [next round](#next-round) decides what is built first.
 | --- | --- | --- | --- |
 | 0 | [F1 · Action conditions and results](#f1-action-conditions-and-results) | — | `contracts.rs`, `extensions/host.rs`, `frontend/ui.rs`, `frontend/composer.rs` |
 | 1 | [Interrupt and queue](interrupt-and-queue.md) (partly done) | F1 | `session.rs`, `contracts.rs`, `frontend/core.rs` |
-| 1 | [Composer editing keys](composer-editing-keys.md) (partly done) | — | `frontend/composer.rs` |
+| 1 | [Naming composer edits from Lua](composer-editing-keys.md) (the keys are built) | F1 | `frontend/composer.rs` |
 | 4 | [Large pastes](large-pastes.md) (built on `feat/attachments`, not merged) | — | new `frontend/composer_elements.rs`, `frontend/composer.rs` |
 
 When a plan ships, move what lasts into the [design docs](../README.md) and delete the plan.

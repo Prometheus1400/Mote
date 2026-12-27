@@ -739,21 +739,34 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "ctrl+d",
                 "delete at the cursor; leave Mote when the draft is empty and no turn runs",
             ),
-            HelpControl::new("left", "move the cursor left"),
-            HelpControl::new("right", "move the cursor right"),
+            HelpControl::new("left", "move the cursor left (also ctrl+b)"),
+            HelpControl::new("right", "move the cursor right (also ctrl+f)"),
             HelpControl::new("home", "move to the start of the line (also ctrl+a)"),
             HelpControl::new("end", "move to the end of the line (also ctrl+e)"),
+            HelpControl::new("ctrl+home", "move to the start of the draft"),
+            HelpControl::new("ctrl+end", "move to the end of the draft"),
             HelpControl::new("alt+left", "move back one word (also ctrl+left, alt+b)"),
             HelpControl::new(
                 "alt+right",
                 "move forward one word (also ctrl+right, alt+f)",
             ),
-            HelpControl::new("ctrl+w", "delete back one word (also alt+backspace)"),
-            HelpControl::new("alt+d", "delete forward one word (also alt+delete)"),
+            HelpControl::new(
+                "ctrl+w",
+                "delete back to the previous space, such as a whole path",
+            ),
+            HelpControl::new(
+                "alt+backspace",
+                "delete back one word (also ctrl+backspace)",
+            ),
+            HelpControl::new(
+                "alt+d",
+                "delete forward one word (also alt+delete, ctrl+delete)",
+            ),
             HelpControl::new("ctrl+u", "delete to the start of the line"),
             HelpControl::new("ctrl+k", "delete to the end of the line"),
             HelpControl::new("ctrl+y", "insert the last deleted word or line"),
             HelpControl::new("ctrl+-", "undo the last edit (also ctrl+_)"),
+            HelpControl::new("alt+-", "redo the last undone edit (also alt+_)"),
         ],
         HelpFocus::View { .. } => vec![
             HelpControl::new(

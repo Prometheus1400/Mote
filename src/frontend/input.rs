@@ -479,6 +479,9 @@ mod tests {
         // Punctuation chords survive normalization.
         assert_eq!(key(KeyCode::Char('-'), ctrl), rich("ctrl+-"));
         assert_eq!(key(KeyCode::Char('+'), ctrl), rich("ctrl++"));
+        assert_eq!(key(KeyCode::Char('-'), alt), rich("alt+-"));
+        assert_eq!(key(KeyCode::Char('_'), alt), rich("alt+_"));
+        assert_eq!(key(KeyCode::Char('_'), alt | shift), rich("alt+shift+_"));
         assert_eq!(key(KeyCode::Char(' '), ctrl), rich("ctrl+space"));
     }
 

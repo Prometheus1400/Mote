@@ -111,6 +111,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0101. Retry model failures with backoff, and show the wait](0101-retry-with-backoff.md) | Accepted |
 | [0102. Read earlier prompts from saved sessions](0102-prompt-history-from-sessions.md) | Accepted |
 | [0103. Save a rewound session with its first record](0103-rewind-saves-on-first-record.md) | Accepted |
+| [0105. Follow the shell for Ctrl+W and redo with Alt](0105-editing-key-choices.md) | Accepted |
 | [0106. Mention files by path, found by an index of Mote's own](0106-file-mentions.md) | Accepted |
 | [0107. Say once that the context is filling up](0107-context-notice.md) | Accepted; adds one notice to [0089](0089-minimal-native-look-and-notices.md) |
 | [0109. Run `!` commands for the user and save them as extension entries](0109-shell-mode.md) | Accepted |
