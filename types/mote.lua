@@ -94,6 +94,9 @@
 ---@field name string
 ---@field args string
 
+---Token counts of one reply, as its provider sent them. `input_tokens` is the
+---whole prompt, cached tokens included; `output_tokens` the whole reply,
+---reasoning included. `cached_tokens` and `reasoning_tokens` are parts of those.
 ---@class MoteUsage
 ---@field input_tokens? number
 ---@field output_tokens? number
@@ -907,8 +910,9 @@
 ---@field branch? string
 ---@field provider? string
 ---@field model? string
----@field context_window? number
----@field context_used? number
+---@field context_window? number Tokens the request budget allows. Absent when nothing says how large the model's context is
+---@field context_used? number Tokens of the newest request and its reply, as the provider counted them. Absent when unknown
+---@field context_unknown? "compacted"|"uncounted" Why a conversation with replies has no `context_used`
 
 ---@alias MoteStartupHandler fun(ctx: MoteStartupContext): MoteUiReturn
 ---@alias MoteStartupRegistration MoteStartupHandler|MoteUiValue
@@ -945,8 +949,9 @@
 ---@field branch? string
 ---@field provider? string
 ---@field model? string
----@field context_window? number
----@field context_used? number
+---@field context_window? number Tokens the request budget allows. Absent when nothing says how large the model's context is
+---@field context_used? number Tokens of the newest request and its reply, as the provider counted them. Absent when unknown
+---@field context_unknown? "compacted"|"uncounted" Why a conversation with replies has no `context_used`
 ---@field queued_count number
 ---@field effort? string Effort badge, e.g. `medium` or `medium · next high`
 ---@field effort_requested? string Confirmed choice (`default` or a level)

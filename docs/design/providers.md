@@ -20,6 +20,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - Stream previews, then return one complete reply or one typed failure. The end of a stream is not success: the provider must say that the reply finished.
 - Discard every tool call from a reply that failed, was cut off or was cancelled.
 - Say whether a failure is temporary. Retrying belongs to the [loop](session-runtime-and-agent-loop.md#retrying).
+- Report usage with one meaning: input is the whole prompt, cached tokens included, and output is the whole reply, reasoning included. A count the provider did not send is left out, never made up. [Context use](frontend.md#context-use) depends on it.
 - Keep provider data that later requests need, such as reasoning, tagged with its origin. Send it back only to the same provider, connection and model.
 
 ## Configured endpoints
@@ -29,11 +30,15 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. Built-in names are reserved.
 - **Destination.** The transport sends a connection's requests only to its own URL, and follows no redirect. Plain `http` is allowed, because local servers use it.
 - **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent.
-- **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the built-in defaults apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
+- **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [built-in defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Mote does not know what these models support, so only the provider's default is available.
 
 Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Reasoning goes back to the server under the field name it arrived in. Thinking from an Anthropic-compatible server that did not sign it is dropped, because it cannot be sent back.
+
+## Context windows
+
+Mote does not ask providers how large a model's context is. Every built-in model is budgeted at 100,000 tokens with 1,000 kept for the reply, whatever it can hold. A configured endpoint's model uses its `context_window`. Without one it is budgeted the same way, but the server may hold far less, so Mote [shows no percentage](frontend.md#context-use) for it.
 
 ## Choosing a model
 

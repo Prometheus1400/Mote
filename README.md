@@ -63,7 +63,7 @@ Restart Mote, then pick a model in `/models`, or run `mote --connection ollama -
 | `auth` | `"bearer"`, `"none"`, or `{ "header": "api-key" }` for a key in another header. The default is `"bearer"`, or the `x-api-key` header for Anthropic |
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
 | `headers` | Extra headers to send with each request |
-| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens. `max_output_tokens` caps each reply |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply |
 
 ## Use it
 
@@ -79,7 +79,9 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+
+Mote tells you when the context passes 70% full. `/session` shows the number and the session's token counts at any time.
 
 Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
 

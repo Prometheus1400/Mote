@@ -4,13 +4,15 @@
 
 ## Next: terminal features
 
-[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
 
 ## Unverified against real services
 
 - No live request has been made through any provider adapter: OpenAI, ChatGPT, Anthropic or OpenCode Go. Tests use recorded formats.
 - [Configured endpoints](design/providers.md#configured-endpoints) have not been tried with a real server such as Ollama, vLLM or LiteLLM. The accepted format differences come from knowledge of those servers, not from recordings.
 - OpenCode Go: whether the gateway accepts `thinking` and `reasoning_content`, and `deepseek-v4.1-flash` over a long session. See [routing and billing](research/opencode-go.md).
+
+- Token counts: compare `/session` with the provider's own usage for one session on each connection. Only recorded shapes are tested.
 
 ## Known defects
 
@@ -21,6 +23,7 @@
 
 ## Gaps
 
+- Every built-in model is budgeted at 100,000 tokens, so its [context percentage](design/providers.md#context-windows) is of that and not of what the model holds. Real windows would also move the point of automatic compaction.
 - Plugins are not told when the effort level changes.
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
@@ -50,7 +53,8 @@
 
 Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 
-- May the native look show a live row while waiting to retry, and one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
+- May the native look show a live row while waiting to retry? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
+- Accept [0107](decisions/0107-context-notice.md), one notice when the context passes 70%?
 - Are five attempts over about 15 seconds right for model errors? This replaces [0037](decisions/0037-bounded-model-retries.md).
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
 - Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
