@@ -76,6 +76,7 @@ use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
+use crate::terminal::frontend::shown::Shown;
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
 /// names one of these (or `tool.<name>`) in configuration.
@@ -540,6 +541,16 @@ impl Loaded {
     /// every cached row and redraws the transcript.
     pub fn look_revision(&self) -> u64 {
         self.shared.look_revision.load(Ordering::SeqCst)
+    }
+
+    /// The session a plugin wants on screen in place of the open one.
+    pub fn shown(&self) -> Option<Arc<Shown>> {
+        self.shared.shown.lock().unwrap().1.clone()
+    }
+
+    pub fn show(&self, shown: Option<Arc<Shown>>) {
+        let order = self.shared.next_show();
+        self.shared.show(order, shown, self.host.generation());
     }
 
     /// All committed theme definitions by name. Definitions stay structured;
@@ -1098,6 +1109,7 @@ const NOT_IN_A_LOOK: [(&str, &str); 20] = [
 
 /// Reserved refresh target that wakes the frontend after a look swap.
 const LOOK_REFRESH_TARGET: &str = "<look>";
+const SHOWN_REFRESH_TARGET: &str = "<shown>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
@@ -1562,6 +1574,8 @@ struct Shared {
     ui: Mutex<BTreeMap<String, UiSelection>>,
     looks: Mutex<Looks>,
     look_revision: AtomicU64,
+    /// The number of the newest wish, and what is shown.
+    shown: Mutex<(u64, Option<Arc<Shown>>)>,
     /// Where `mote.settings` files live. `None` refuses writes.
     settings_root: Option<PathBuf>,
     /// Owners already told that their settings file is unusable.
@@ -1627,6 +1641,7 @@ impl Shared {
             ui: Mutex::new(BTreeMap::new()),
             looks: Mutex::new(Looks::default()),
             look_revision: AtomicU64::new(0),
+            shown: Mutex::default(),
             settings_root: None,
             settings_reported: Mutex::new(BTreeSet::new()),
             selected_theme: Mutex::new(None),
@@ -2109,6 +2124,26 @@ impl Shared {
     /// Queue one refresh, coalesced per (owner, view): repeat
     /// requests for a view already pending are dropped (decision
     /// 0048 per-frame coalescing).
+    /// Number a wish to show something, so a later one wins even if this one
+    /// takes longer to be ready.
+    fn next_show(&self) -> u64 {
+        let mut shown = self.shown.lock().unwrap();
+        shown.0 += 1;
+        shown.0
+    }
+
+    fn show(&self, order: u64, wanted: Option<Arc<Shown>>, generation: Generation) {
+        {
+            let mut shown = self.shown.lock().unwrap();
+            if shown.0 != order {
+                return;
+            }
+            shown.1 = wanted;
+        }
+        // Wakes the terminal, which then looks here.
+        self.queue_refresh("", SHOWN_REFRESH_TARGET, generation);
+    }
+
     fn queue_refresh(&self, owner: &str, view_id: &str, generation: Generation) {
         {
             let mut queue = self.refresh_queue.lock().unwrap();

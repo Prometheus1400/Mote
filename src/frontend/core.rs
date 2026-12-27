@@ -74,6 +74,8 @@ pub struct PageToken {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Attach,
+    /// Stop showing another session in place of the open one.
+    ShowMain,
     Page(PageToken),
     Prompt(String),
     Steer(TurnId, String),
@@ -640,7 +642,14 @@ pub struct TerminalCore {
     undrawn_notices: BTreeSet<u64>,
     /// Ids of the undelivered batches already restored to the composer (see
     /// `restore_batch`).
-    restored_undelivered: BTreeSet<u64>,
+    restored_undelivered: BTreeSet<(Option<SessionId>, u64)>,
+    /// What the session shown in place of the open one is called.
+    shown: Option<String>,
+    /// The next attach changes only which session is shown, so what belongs
+    /// to the last one is kept for when it comes back.
+    turning: bool,
+    /// Drafts of the sessions that are not on screen, with the cursor.
+    drafts: BTreeMap<Option<SessionId>, (String, usize)>,
     /// Live rows of the last drawn frame above the composer, and how many
     /// of its natural rows were content rather than gap.
     composer_hold: usize,
@@ -740,6 +749,9 @@ impl TerminalCore {
             persist_queue: Vec::new(),
             undrawn_notices: BTreeSet::new(),
             restored_undelivered: BTreeSet::new(),
+            shown: None,
+            turning: false,
+            drafts: BTreeMap::new(),
             composer_hold: 0,
             composer_hold_content: 0,
             composer_hold_gap: 0,
@@ -1267,6 +1279,20 @@ impl TerminalCore {
         }
     }
 
+    /// The notice was saved with the open session while another one is shown,
+    /// so it is not drawn here. The open session's transcript has it.
+    pub fn notice_saved_elsewhere(&mut self, order: u64) {
+        self.undrawn_notices.remove(&order);
+        if let Some(index) = self
+            .replay_notices
+            .iter()
+            .position(|record| record.order == order)
+        {
+            let record = self.replay_notices.remove(index);
+            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(record.text.len());
+        }
+    }
+
     /// The save failed. The notice stays for this run only, and its owner
     /// gets a diagnostic saying so.
     pub fn notice_not_saved(&mut self, order: u64, reason: &str) {
@@ -1572,9 +1598,24 @@ impl TerminalCore {
     }
 
     /// Supply structured above-composer rows from the extension bridge.
-    pub fn set_above_composer_styled_rows(&mut self, rows: Vec<StyledLine>) {
+    pub fn set_above_composer_styled_rows(&mut self, mut rows: Vec<StyledLine>) {
+        // Next to the composer, since it says where the text will go.
+        if let Some(title) = &self.shown {
+            rows.push(self.shown_row(title));
+        }
         self.above_composer = to_plain_lines(&rows);
         self.above_composer_styled = rows;
+    }
+
+    fn shown_row(&self, title: &str) -> StyledLine {
+        let hint = " · esc to go back";
+        let room = self.width().saturating_sub(hint.chars().count());
+        let title = styled::sanitize_text(title);
+        let title = styled::truncate_text(&title, room.max(1), true);
+        StyledLine::new(vec![
+            Span::new(title, Token::new(tokens::ACCENT)),
+            Span::new(hint, Token::new(tokens::TEXT_MUTED)),
+        ])
     }
 
     /// Say how many of the above-composer rows belong to open tool groups.
@@ -1666,6 +1707,30 @@ impl TerminalCore {
 
     // -- attach / snapshot -------------------------------------------------
 
+    /// The next attach shows another session under this title, or the open
+    /// one again.
+    pub fn show(&mut self, title: Option<String>) {
+        self.shown = title;
+        self.turning = true;
+    }
+
+    /// The title of the session shown in place of the open one.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
+    }
+
+    /// Text that was not sent stays with the session it was written in.
+    fn swap_draft(&mut self, next: &Option<SessionId>) {
+        self.collecting = None;
+        self.completion = None;
+        self.pending_completion = None;
+        let cursor = self.composer.cursor();
+        let draft = self.composer.draft().to_string();
+        self.drafts.insert(self.session.clone(), (draft, cursor));
+        let (draft, cursor) = self.drafts.remove(next).unwrap_or_default();
+        self.composer.load_draft(&draft, cursor);
+    }
+
     pub fn on_attached(&mut self, snapshot: Snapshot) -> Vec<Effect> {
         self.attach_with(snapshot, true)
     }
@@ -1682,6 +1747,7 @@ impl TerminalCore {
         self.bump_transcript_revision();
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
+        let turning = std::mem::take(&mut self.turning);
         if !self.started || switched {
             self.startup_dismissed = false;
         }
@@ -1698,10 +1764,18 @@ impl TerminalCore {
             self.active_turn = None;
         }
         self.started = true;
+        if switched && turning {
+            self.swap_draft(&snapshot.session);
+        }
         self.session = snapshot.session.clone();
         self.restore_batch(&snapshot.ended_undelivered);
         self.effort = snapshot.effort.clone();
         if switched {
+            // `/history` depth lasts until the session changes; the
+            // expanded mode is the user's display choice and stays.
+            self.replay_view.history = HistoryDepth::Newest;
+        }
+        if switched && !turning {
             self.replay_notices
                 .retain(|notice| notice.session == self.session);
             self.replay_notice_bytes = self
@@ -1712,9 +1786,6 @@ impl TerminalCore {
             self.replay_streams
                 .retain(|stream| stream.session == self.session);
             self.replay_truncated = false;
-            // `/history` depth lasts until the session changes; the
-            // expanded mode is the user's display choice and stays.
-            self.replay_view.history = HistoryDepth::Newest;
             // The banner is posted once the new session is current, so its
             // replay record belongs to that session and sits at its start.
             let id = snapshot
@@ -2188,7 +2259,9 @@ impl TerminalCore {
     /// turn number is a different batch.
     fn restore_batch(&mut self, batch: &Option<Undelivered>) {
         let Some(batch) = batch else { return };
-        if !self.restored_undelivered.insert(batch.id) {
+        // Sessions of other processes count their batches themselves.
+        let id = (self.session.clone(), batch.id);
+        if !self.restored_undelivered.insert(id) {
             return;
         }
         self.restore_before_draft(&batch.texts.join("\n"));
@@ -2668,10 +2741,13 @@ impl TerminalCore {
             InputEvent::Escape => {
                 // Escape closes a collecting prompt first, then stops an
                 // active turn and keeps the draft. When idle it clears the
-                // draft. It never quits.
+                // draft. It never quits. In a session shown in place of the
+                // open one it goes back, and stops nothing.
                 if self.collecting.take().is_some() {
                     self.clear_draft();
                     vec![self.live()]
+                } else if self.shown.is_some() {
+                    vec![Effect::ShowMain]
                 } else if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
                 } else if !self.composer.draft().is_empty() {
@@ -2687,6 +2763,8 @@ impl TerminalCore {
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
+                } else if self.shown.is_some() {
+                    vec![Effect::ShowMain]
                 } else {
                     self.quit = true;
                     vec![Effect::Quit]
@@ -2740,6 +2818,9 @@ impl TerminalCore {
                 DefaultAction::Unhandled
                     if stroke.key == "ctrl+d" && self.active_turn.is_none() =>
                 {
+                    if self.shown.is_some() {
+                        return vec![Effect::ShowMain];
+                    }
                     self.quit = true;
                     vec![Effect::Quit]
                 }
@@ -3343,6 +3424,13 @@ impl TerminalCore {
         // the same name: route by its target, and prompt locally
         // for missing required arguments instead of a round-trip.
         if let Some(definition) = self.definition(&name).cloned() {
+            if definition.builtin && self.shown.is_some() && is_for_open_session(&name) {
+                self.post_notice(
+                    format!("/{name} belongs to the main conversation; esc goes back to it"),
+                    NoticeLevel::Warning,
+                );
+                return vec![self.live()];
+            }
             if args.len() < definition.required_args {
                 self.take_draft();
                 self.collecting = Some(Collecting {
@@ -4199,6 +4287,16 @@ impl TerminalCore {
     }
 }
 
+/// Builtin commands that act on the open session, so they are refused while
+/// another one is shown. The others only change the screen.
+fn is_for_open_session(name: &str) -> bool {
+    is_provider_command(name)
+        || matches!(
+            name,
+            "fork" | "compact" | "reload" | "resume" | "new" | "name" | "session"
+        )
+}
+
 fn is_provider_command(name: &str) -> bool {
     matches!(name, "models" | "model" | "login" | "logout" | "effort")
 }
@@ -4414,6 +4512,57 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn keys_that_stop_or_quit_go_back_from_a_shown_session() {
+        let shown = |turn| {
+            let mut core = TerminalCore::new(60, 12);
+            let _ = core.on_attached(idle_snapshot(0));
+            core.show(Some("helper".into()));
+            let mut snapshot = idle_snapshot(0);
+            snapshot.session = Some("other".into());
+            snapshot.turn = turn;
+            let _ = core.on_attached(snapshot);
+            core
+        };
+        let ctrl_d = InputEvent::Key(KeyStroke::named("ctrl+d", None));
+        for key in [InputEvent::Escape, InputEvent::InterruptKey, ctrl_d] {
+            let mut core = shown(None);
+            assert_eq!(core.on_input(key), [Effect::ShowMain]);
+            assert!(!core.is_quit());
+        }
+        let mut core = shown(Some(3));
+        assert_eq!(core.on_input(InputEvent::Escape), [Effect::ShowMain]);
+        let stopped = core.on_input(InputEvent::InterruptKey);
+        assert!(stopped.contains(&Effect::Interrupt(3)), "{stopped:?}");
+    }
+
+    #[test]
+    fn notices_and_drafts_stay_with_their_session_while_another_is_shown() {
+        let other = || Snapshot {
+            session: Some("other".into()),
+            ..idle_snapshot(0)
+        };
+        let of = |core: &TerminalCore, session: &Option<SessionId>| {
+            let mine = |notice: &&ReplayNotice| &notice.session == session;
+            core.replay_notices.iter().filter(mine).count()
+        };
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let main = core.session.clone();
+        let _ = core.notify_text(NoticeLevel::Info, "kept");
+        let _ = core.on_input(InputEvent::Char('m'));
+        core.show(Some("helper".into()));
+        let _ = core.on_attached(other());
+        assert_eq!((core.draft(), of(&core, &main)), ("", 1));
+        let _ = core.on_input(InputEvent::Char('h'));
+        core.show(None);
+        let _ = core.on_attached(idle_snapshot(0));
+        assert_eq!((core.draft(), core.shown()), ("m", None));
+        // Changing the open session keeps the draft and drops the notices.
+        let _ = core.on_attached(other());
+        assert_eq!((core.draft(), of(&core, &main)), ("m", 0));
     }
 
     #[test]

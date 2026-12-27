@@ -17,12 +17,17 @@ use tokio::process::ChildStdout;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::{Action, Line, Ready};
+use crate::commands::CommandDefinition;
 use crate::contracts::{
-    CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pending,
+    CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, Page, PageData, Pending,
     PendingInput, PendingKind, Pos, RecordData, ResultOf, Snapshot, TurnId,
 };
+use crate::contracts::{InvokeOutcome, SessionId};
 use crate::extensions::process::{self, Exit, Hears, Process, Spec};
 use crate::terminal::frontend::render::fault_label;
+use crate::terminal::frontend::session_port::{
+    Attached, LiveSource, SessionAppearance, SessionPort,
+};
 
 /// How long a stopped session has to save and to stop what it started itself,
 /// which may include sessions of its own.
@@ -94,11 +99,17 @@ struct State {
     last: Option<TurnEnd>,
     asked: BTreeMap<u64, Asked>,
     next_id: u64,
+    /// How many [`Viewer`]s there are. They keep the process running.
+    viewers: usize,
+    /// No more requests are wanted, except from viewers.
+    finishing: bool,
     /// No more requests are taken.
     closed: bool,
     /// The program wrote something that is not this protocol.
     unreadable: Option<String>,
     ending: Option<Ending>,
+    /// Who else follows the session, by the number of their stream.
+    views: BTreeMap<u64, mpsc::UnboundedSender<LiveEvent>>,
 }
 
 impl State {
@@ -205,12 +216,24 @@ impl Shared {
                     .send_modify(|state| state.ready = Some(ready.clone()));
                 self.tell(Told::Ready(ready));
             }
-            Line::Event { event } => {
+            Line::Event {
+                event,
+                stream: Some(stream),
+            } => {
+                // Events of a view that has just closed may still arrive.
+                if let Some(view) = self.state.borrow().views.get(&stream) {
+                    let _ = view.send(event);
+                }
+            }
+            Line::Event {
+                event,
+                stream: None,
+            } => {
                 self.state.send_modify(|state| state.happened(&event));
                 let missed = event == LiveEvent::Overflow;
                 self.tell(Told::Event(event));
                 if missed {
-                    let _ = self.ask(&Action::Attach {}, Asked::Attach);
+                    let _ = self.ask(&Action::Attach { stream: None }, Asked::Attach);
                 }
             }
             Line::Result { id, result } => {
@@ -221,6 +244,19 @@ impl Shared {
             }
         }
         Ok(())
+    }
+
+    /// Let the process end if it was told to and has no viewer.
+    fn close_if_done(&self) {
+        self.state.send_if_modified(|state| {
+            if state.closed || !state.finishing || state.viewers > 0 {
+                return false;
+            }
+            state.closed = true;
+            // Sent in here, so it comes after every request that was taken.
+            let _ = self.requests.send(None);
+            true
+        });
     }
 
     fn answered(&self, id: &Value, answer: ResultOf<Value>) -> Result<(), ()> {
@@ -260,6 +296,7 @@ impl Shared {
                 state.turn_ended(turn, outcome);
             }
             state.ending = Some(Ending { exit, error });
+            state.views.clear();
             let fault = gone(state);
             for asked in std::mem::take(&mut state.asked).into_values() {
                 if let Asked::Other(waiting) = asked {
@@ -302,6 +339,32 @@ fn ended_with(exit: &Exit, printed: &str) -> String {
         return how;
     }
     format!("{how}: {}", lines.join("\n"))
+}
+
+/// The events of one [`Client::view`]. Ends with the process.
+struct View {
+    stream: u64,
+    events: mpsc::UnboundedReceiver<LiveEvent>,
+    shared: Arc<Shared>,
+}
+
+impl LiveSource for View {
+    fn recv(&mut self) -> Pending<'_, Option<LiveEvent>> {
+        Box::pin(self.events.recv())
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        let stream = self.stream;
+        self.shared.state.send_modify(|state| {
+            state.views.remove(&stream);
+        });
+        let (ignored, _) = oneshot::channel();
+        let _ = self
+            .shared
+            .ask(&Action::Detach { stream }, Asked::Other(ignored));
+    }
 }
 
 /// A session in another process. Clones share it.
@@ -357,7 +420,7 @@ pub fn start(
         }
         writer.close_input().await;
     });
-    let _ = shared.ask(&Action::Attach {}, Asked::Attach);
+    let _ = shared.ask(&Action::Attach { stream: None }, Asked::Attach);
     let (watched, ends) = (process.clone(), Arc::clone(&shared));
     tokio::spawn(async move {
         let exit = tokio::select! {
@@ -472,18 +535,65 @@ impl Client {
         }
     }
 
+    /// Follow the session beside the listener, from exactly the returned state.
+    pub async fn view(&self) -> ResultOf<Attached> {
+        let (sender, events) = mpsc::unbounded_channel();
+        let mut stream = 0;
+        self.shared.state.send_modify(|state| {
+            // Numbers are never used twice, so no event reaches the wrong view.
+            state.next_id += 1;
+            stream = state.next_id;
+            state.views.insert(stream, sender);
+        });
+        let source = Box::new(View {
+            stream,
+            events,
+            shared: Arc::clone(&self.shared),
+        });
+        let stream = Some(stream);
+        let snapshot = self.call(Action::Attach { stream }).await?;
+        Ok(Attached { snapshot, source })
+    }
+
+    pub async fn page(&self, through: Pos, cursor: Pos, limit: usize) -> ResultOf<Page> {
+        let page: PageData = self
+            .call(Action::Page {
+                through,
+                cursor,
+                limit,
+            })
+            .await?;
+        Ok(page.into())
+    }
+
+    pub async fn resume_follow_ups(&self) -> ResultOf<()> {
+        let _: Value = self.call(Action::ResumeFollowUps {}).await?;
+        Ok(())
+    }
+
+    pub async fn remove_follow_up(&self, index: usize, text: String) -> ResultOf<String> {
+        self.call(Action::RemoveFollowUp { index, text }).await
+    }
+
+    /// Wait until the session is open.
+    pub async fn opened(&self) -> ResultOf<Ready> {
+        let mut state = self.shared.state.subscribe();
+        let opened = state
+            .wait_for(|state| state.ready.is_some() || state.ending.is_some())
+            .await
+            .map_err(|_| Fault::Cancelled)?;
+        match (&opened.ready, &opened.ending) {
+            (Some(ready), None) if !opened.closed => Ok(ready.clone()),
+            _ => Err(gone(&opened)),
+        }
+    }
+
     /// The saved records from `first` to `last`.
     pub async fn read(&self, first: Pos, last: Pos) -> ResultOf<Vec<RecordData>> {
         let mut records = Vec::new();
         let mut next = Some(first.max(1));
         while let Some(cursor) = next.filter(|cursor| *cursor <= last) {
-            let page: PageData = self
-                .call(Action::Page {
-                    through: last,
-                    cursor,
-                    limit: MAX_PAGE_ENTRIES,
-                })
-                .await?;
+            let page = PageData::from(&self.page(last, cursor, MAX_PAGE_ENTRIES).await?);
             records.extend(page.records);
             next = page.next;
         }
@@ -499,10 +609,13 @@ impl Client {
         at_rest.ok().and_then(|state| state.last.clone())
     }
 
-    /// Take no more requests. The process ends once its work is done.
+    /// Take no more requests. The process ends once its work is done. Both
+    /// wait until there is no [`Viewer`].
     pub fn finish(&self) {
-        self.shared.state.send_modify(|state| state.closed = true);
-        let _ = self.shared.requests.send(None);
+        self.shared
+            .state
+            .send_modify(|state| state.finishing = true);
+        self.shared.close_if_done();
     }
 
     /// Interrupt what runs, let it save, and wait until the process is gone.
@@ -511,5 +624,114 @@ impl Client {
         let mut state = self.shared.state.subscribe();
         let ended = state.wait_for(|state| state.ending.is_some()).await;
         ended.ok().and_then(|state| state.ending.clone())
+    }
+}
+
+/// The session as something a terminal can show like its own. The process
+/// keeps running, and taking requests, as long as this exists.
+pub struct Viewer(Client);
+
+impl Client {
+    pub fn viewer(&self) -> Viewer {
+        self.shared.state.send_modify(|state| state.viewers += 1);
+        Viewer(self.clone())
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        let shared = &self.0.shared;
+        shared.state.send_modify(|state| state.viewers -= 1);
+        shared.close_if_done();
+    }
+}
+
+impl SessionPort for Viewer {
+    fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
+        Box::pin(self.0.view())
+    }
+
+    fn page(
+        &self,
+        session: Option<SessionId>,
+        through: Pos,
+        cursor: Pos,
+        limit: usize,
+    ) -> Pending<'_, ResultOf<Page>> {
+        Box::pin(async move {
+            if session != self.session_id() {
+                return Err(Fault::Invalid("another session is open".into()));
+            }
+            self.0.page(through, cursor, limit).await
+        })
+    }
+
+    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(self.0.prompt(text))
+    }
+
+    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(self.0.call(Action::Steer { turn, text }))
+    }
+
+    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(self.0.follow_up(text))
+    }
+
+    fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(self.0.call(Action::Interrupt { turn }))
+    }
+
+    fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(self.0.resume_follow_ups())
+    }
+
+    fn remove_followup(&self, index: usize, text: String) -> Pending<'_, ResultOf<String>> {
+        Box::pin(self.0.remove_follow_up(index, text))
+    }
+
+    fn session_id(&self) -> Option<SessionId> {
+        self.0.ready().and_then(|ready| ready.session)
+    }
+
+    fn session_appearance(&self) -> SessionAppearance {
+        let Some(ready) = self.0.ready() else {
+            return SessionAppearance::default();
+        };
+        SessionAppearance {
+            cwd: ready.directory,
+            provider: ready.connection,
+            model: ready.model,
+            context_window: ready.context_window,
+            ..SessionAppearance::default()
+        }
+    }
+
+    // Commands are run where the terminal is.
+
+    fn invoke(&self, _name: &str, _arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
+        Box::pin(async { Ok(InvokeOutcome::Unavailable) })
+    }
+
+    fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn complete_argument(
+        &self,
+        _name: &str,
+        _prefix: &str,
+        _preceding: Vec<String>,
+    ) -> Pending<'_, ResultOf<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn ui_command(
+        &self,
+        _name: &str,
+        _arguments: Vec<String>,
+        _draft: String,
+    ) -> Pending<'_, ResultOf<Option<String>>> {
+        Box::pin(async { Ok(None) })
     }
 }

@@ -6,7 +6,7 @@
 //! same [`SessionPort`], and gets the same snapshot and live events.
 //! [`client`] is the other end.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
@@ -34,8 +34,17 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    /// The current state. Live events follow from exactly that point on.
-    Attach {},
+    /// The current state. Live events follow from exactly that point on. Each
+    /// event of a numbered stream carries its number. Attaching again with the
+    /// same number, or without one, replaces that stream only.
+    Attach {
+        #[serde(default)]
+        stream: Option<u64>,
+    },
+    /// End a numbered stream.
+    Detach {
+        stream: u64,
+    },
     /// Saved records from `cursor` up to `through`.
     Page {
         through: Pos,
@@ -58,6 +67,11 @@ pub enum Action {
         turn: TurnId,
     },
     ResumeFollowUps {},
+    /// Take back the queued prompt at `index`, if it is still `text`.
+    RemoveFollowUp {
+        index: usize,
+        text: String,
+    },
 }
 
 fn first() -> Pos {
@@ -82,15 +96,27 @@ pub struct Ready {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Line {
-    Ready { ready: Ready },
-    Event { event: LiveEvent },
-    Result { id: Value, result: Value },
-    Error { id: Value, error: Fault },
+    Ready {
+        ready: Ready,
+    },
+    Event {
+        event: LiveEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<u64>,
+    },
+    Result {
+        id: Value,
+        result: Value,
+    },
+    Error {
+        id: Value,
+        error: Fault,
+    },
 }
 
 /// Lines waiting to be written. Taking events off the session must never wait
-/// for the program that reads them, so this holds them, and of the previews,
-/// which each contain the one before, only the newest.
+/// for the program that reads them, so this holds them, and of each stream's
+/// previews, which each contain the one before, only the newest.
 #[derive(Default)]
 struct Outbox {
     waiting: Mutex<(VecDeque<Line>, bool)>,
@@ -99,17 +125,22 @@ struct Outbox {
 
 impl Outbox {
     fn push(&self, line: Line) {
-        let is_preview = |line: &Line| {
-            matches!(
-                line,
-                Line::Event {
-                    event: LiveEvent::Preview { .. }
-                }
-            )
+        // The stream of a preview.
+        let preview = |line: &Line| match line {
+            Line::Event {
+                event: LiveEvent::Preview { .. },
+                stream,
+            } => Some(*stream),
+            _ => None,
         };
         let mut waiting = self.waiting.lock().expect("outbox lock poisoned");
-        if is_preview(&line) && waiting.0.back().is_some_and(is_preview) {
-            waiting.0.pop_back();
+        if let Some(stream) = preview(&line) {
+            let newest = waiting.0.iter().rev().map(preview);
+            let mut newest = newest.take_while(Option::is_some);
+            if let Some(back) = newest.position(|of| of == Some(stream)) {
+                let old = waiting.0.len() - 1 - back;
+                waiting.0.remove(old);
+            }
         }
         waiting.0.push_back(line);
         self.changed.notify_one();
@@ -168,7 +199,7 @@ struct Pump {
 }
 
 impl Pump {
-    fn start(mut source: Box<dyn LiveSource>, outbox: Arc<Outbox>) -> Pump {
+    fn start(mut source: Box<dyn LiveSource>, stream: Option<u64>, outbox: Arc<Outbox>) -> Pump {
         let (answers, mut answered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut ended = Ok(());
@@ -200,7 +231,7 @@ impl Pump {
                     }
                     _ => {}
                 }
-                outbox.push(Line::Event { event });
+                outbox.push(Line::Event { event, stream });
             }
         });
         Pump { answers, task }
@@ -215,22 +246,31 @@ impl Pump {
 struct Server {
     port: Arc<dyn SessionPort>,
     outbox: Arc<Outbox>,
-    pump: Option<Pump>,
+    pumps: BTreeMap<Option<u64>, Pump>,
 }
 
 impl Server {
     /// Take the current state and pass on every event after it. `answer` is
     /// written between the two.
-    async fn attach(&mut self, answer: impl FnOnce(&Snapshot) -> Option<Line>) -> ResultOf<()> {
-        if let Some(pump) = self.pump.take() {
-            let _ = pump.finish().await;
-        }
+    async fn attach(
+        &mut self,
+        stream: Option<u64>,
+        answer: impl FnOnce(&Snapshot) -> Option<Line>,
+    ) -> ResultOf<()> {
+        self.detach(stream).await;
         let Attached { snapshot, source } = self.port.attach().await?;
         if let Some(line) = answer(&snapshot) {
             self.outbox.push(line);
         }
-        self.pump = Some(Pump::start(source, Arc::clone(&self.outbox)));
+        let pump = Pump::start(source, stream, Arc::clone(&self.outbox));
+        self.pumps.insert(stream, pump);
         Ok(())
+    }
+
+    async fn detach(&mut self, stream: Option<u64>) {
+        if let Some(pump) = self.pumps.remove(&stream) {
+            let _ = pump.finish().await;
+        }
     }
 
     async fn answer(&mut self, line: &str) {
@@ -244,14 +284,18 @@ impl Server {
             })
             .map_err(|error| Fault::Invalid(error.to_string()));
         let answered = match action {
-            Ok(Action::Attach {}) => {
+            Ok(Action::Attach { stream }) => {
                 let id = id.clone();
-                self.attach(|snapshot| {
+                self.attach(stream, |snapshot| {
                     let result = json!(snapshot);
                     Some(Line::Result { id, result })
                 })
                 .await
                 .map(|()| None)
+            }
+            Ok(Action::Detach { stream }) => {
+                self.detach(Some(stream)).await;
+                Ok(Some(json!({})))
             }
             Ok(action) => self.act(action).await.map(Some),
             Err(fault) => Err(fault),
@@ -265,7 +309,7 @@ impl Server {
 
     /// Write an answer after every event that came before it.
     fn reply(&self, line: Line) {
-        match &self.pump {
+        match self.pumps.get(&None) {
             Some(pump) => {
                 let _ = pump.answers.send(line);
             }
@@ -276,7 +320,9 @@ impl Server {
     async fn act(&self, action: Action) -> ResultOf<Value> {
         let port = &self.port;
         let reply = match action {
-            Action::Attach {} => unreachable!("answered by the caller"),
+            Action::Attach { .. } | Action::Detach { .. } => {
+                unreachable!("answered by the caller")
+            }
             Action::Page {
                 through,
                 cursor,
@@ -290,6 +336,9 @@ impl Server {
             Action::ResumeFollowUps {} => {
                 port.resume_followups().await?;
                 return Ok(json!({}));
+            }
+            Action::RemoveFollowUp { index, text } => {
+                return Ok(json!(port.remove_followup(index, text).await?));
             }
             Action::Prompt { text } => port.prompt(text).await?,
             Action::Steer { turn, text } => port.steer(turn, text).await?,
@@ -370,7 +419,7 @@ pub async fn serve(
     let mut server = Server {
         port,
         outbox: Arc::clone(&outbox),
-        pump: None,
+        pumps: BTreeMap::new(),
     };
     let single = matches!(work, Work::Prompt(_));
     let worked = async {
@@ -383,7 +432,7 @@ pub async fn serve(
                 }
             }
             Work::Prompt(text) => {
-                server.attach(|_| None).await?;
+                server.attach(None, |_| None).await?;
                 server.act(Action::Prompt { text }).await?;
             }
         }
@@ -398,10 +447,13 @@ pub async fn serve(
         server.interrupt().await;
         server.settled().await?;
     }
-    let ended = match server.pump.take() {
+    let ended = match server.pumps.remove(&None) {
         Some(pump) => pump.finish().await,
         None => Ok(()),
     };
+    for pump in server.pumps.into_values() {
+        let _ = pump.finish().await;
+    }
     outbox.close();
     if stopped {
         let _ = tokio::time::timeout(LAST_WORDS, written).await;
@@ -446,12 +498,37 @@ mod tests {
             preview("c d"),
         ];
         for event in events {
-            outbox.push(Line::Event { event });
+            outbox.push(Line::Event {
+                event,
+                stream: None,
+            });
         }
         outbox.close();
         let written: Vec<Line> = std::iter::from_fn(|| outbox.take()).collect();
         let expected = [preview("a b"), confirmed.clone(), confirmed, preview("c d")];
-        assert_eq!(written, expected.map(|event| Line::Event { event }));
+        assert_eq!(
+            written,
+            expected.map(|event| Line::Event {
+                event,
+                stream: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_preview_replaces_only_one_of_its_own_stream() {
+        let outbox = Outbox::default();
+        let line = |text: &str, stream| Line::Event {
+            event: preview(text),
+            stream,
+        };
+        for text in ["a", "a b"] {
+            outbox.push(line(text, None));
+            outbox.push(line(text, Some(1)));
+        }
+        outbox.close();
+        let written: Vec<Line> = std::iter::from_fn(|| outbox.take()).collect();
+        assert_eq!(written, [line("a b", None), line("a b", Some(1))]);
     }
 
     #[test]
@@ -519,7 +596,10 @@ mod tests {
             LiveEvent::Overflow,
         ]);
         for event in events {
-            let line = Line::Event { event };
+            let line = Line::Event {
+                event,
+                stream: Some(1),
+            };
             let text = serde_json::to_string(&line).unwrap();
             assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), line, "{text}");
         }

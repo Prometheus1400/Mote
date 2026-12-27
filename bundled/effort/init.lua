@@ -50,6 +50,7 @@ return {
 			-- and this handler never waits for its confirmation.
 			mote.effort.cycle()
 			mote.ui.after("effort", SETTLE_MS, announce)
-		end, { scope = "global", shortcut = "shift+tab" })
+			-- Another session on screen has an effort of its own.
+		end, { scope = "global", shortcut = "shift+tab", when = { "main" } })
 	end,
 }

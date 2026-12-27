@@ -140,6 +140,7 @@ session:stop()
 - **Ending:** `finish()` lets it complete what it was asked, and `stop()` interrupts it. Both leave it saved. It has 10 seconds to stop, so that it can stop sessions of its own.
 - **Trouble:** a child that crashes or cannot start ends the wait with `state = "failed"` and what it printed last. One that writes anything but the protocol, such as another version of Mote, is stopped.
 - **Lifetime:** as for processes. Reload, a session change and exit stop it.
+- **On screen:** `session:show({ title = "helper" })` puts its conversation in place of the open one, and `mote.session.show_main()` goes back. See [another session on screen](frontend.md#another-session-on-screen).
 
 `mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
 

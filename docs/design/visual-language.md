@@ -178,3 +178,4 @@ selection and search keep working.
 - **Escape** closes the topmost menu, picker or prompt first. Otherwise it
   stops an active turn and keeps your draft. When idle it clears the draft and
   never quits. The `esc to interrupt` hint is true only while a turn runs.
+  While another session is on screen, Escape goes back and Ctrl+C interrupts.

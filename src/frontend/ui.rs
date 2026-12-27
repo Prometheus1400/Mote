@@ -830,6 +830,8 @@ pub struct UiBridge {
     clock_origin: Instant,
     work_started: Option<Instant>,
     last_work_active: bool,
+    /// When the turn began that the open session was left with.
+    work_left: Option<(Instant, crate::contracts::TurnId)>,
     /// Set whenever something that can change a view's inputs
     /// happened (key, live event, tick, resize, refresh wake,
     /// host change). While clean and idle, `refresh` is a no-op
@@ -867,6 +869,7 @@ impl UiBridge {
             clock_origin: Instant::now(),
             work_started: None,
             last_work_active: false,
+            work_left: None,
             dirty: false,
             drawn: None,
             frame: ViewFrame::default(),
@@ -1039,6 +1042,22 @@ impl UiBridge {
         self.dirty = true;
     }
 
+    /// Another session is on screen: forget what was counted for the last.
+    /// A turn that already runs in the next one began at an unknown time,
+    /// unless it is the one the open session was left with.
+    pub fn on_session_changed(&mut self, core: &TerminalCore, next: &crate::contracts::Snapshot) {
+        self.reset_views();
+        self.last_work_active = next.turn.is_some();
+        let left = self.work_started.take().zip(core.active_turn());
+        if core.shown().is_none() {
+            self.work_started = (self.work_left.take())
+                .filter(|(_, turn)| next.turn == Some(*turn))
+                .map(|(started, _)| started);
+        } else if self.work_left.is_none() {
+            self.work_left = left;
+        }
+    }
+
     /// Reset the views after the transcript was replaced, keeping the tool
     /// calls that have no outcome yet: the replacement leaves them out, and
     /// their outcome has to find them.
@@ -1181,15 +1200,20 @@ impl UiBridge {
             self.work_started = None;
             self.last_work_active = false;
         }
-        let elapsed_millis = self
-            .work_started
-            .map(|started| {
-                now.duration_since(started)
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64
-            })
-            .unwrap_or(0);
+        let elapsed_millis = self.work_started.map(|started| {
+            now.duration_since(started)
+                .as_millis()
+                .min(u64::MAX as u128) as u64
+        });
         let mut input = ViewFrameInput::new(core.width());
+        input.shown = core.shown().map(|title| {
+            json!({
+                "title": title,
+                "active": active,
+                "phase": core.phase_label(),
+                "step": core.step(),
+            })
+        });
         input.gap = core.transcript_style().gap;
         input.theme = self.theme.clone();
         input.now_ms = self.now_ms();
@@ -1223,7 +1247,7 @@ impl UiBridge {
             attempt: core.attempt(),
             appearance: self.appearance.clone(),
             queued_count: core.pending_input().len(),
-            elapsed_millis,
+            elapsed_millis: elapsed_millis.unwrap_or(0),
         };
         let startup_warning = self
             .refresh_ui_startup(&loaded, startup_active, core.width(), core.height())
@@ -1506,6 +1530,7 @@ impl UiBridge {
             turn_active: core.active_turn().is_some(),
             draft_present: !core.composer().draft().is_empty(),
             queue_present,
+            shown: core.shown().is_some(),
         });
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
@@ -1515,6 +1540,7 @@ impl UiBridge {
         let context = RouteContext {
             turn_active: core.active_turn().is_some(),
             queue_present,
+            shown: core.shown().is_some(),
             ..RouteContext::composer()
         };
         let outcome = core

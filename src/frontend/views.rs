@@ -161,6 +161,9 @@ pub struct ViewFrameInput {
     /// Caller-supplied data per view, passed as the render table's
     /// `data` field. Missing views receive `{}`.
     pub data: BTreeMap<ViewKey, JsonValue>,
+    /// What the session shown in place of the open one does, passed as
+    /// `shown`.
+    pub shown: Option<JsonValue>,
 }
 
 impl ViewFrameInput {
@@ -172,6 +175,7 @@ impl ViewFrameInput {
             theme: String::new(),
             now_ms: 0,
             data: BTreeMap::new(),
+            shown: None,
         }
     }
 
@@ -1600,6 +1604,7 @@ struct CacheKey {
     theme: String,
     focused: bool,
     data: JsonValue,
+    shown: Option<JsonValue>,
 }
 
 struct CacheEntry {
@@ -1924,6 +1929,7 @@ impl ViewManager {
                 theme: input.theme.clone(),
                 focused,
                 data: data.clone(),
+                shown: input.shown.clone(),
             };
             let cached = self.cache.get(&key);
             let reuse =
@@ -1939,7 +1945,7 @@ impl ViewManager {
                     Some(entry.snapshot.revision),
                 )
             } else {
-                let arg = json!({
+                let mut arg = json!({
                     "width": input.width.max(1),
                     "height": input.max_height.unwrap_or(0),
                     "theme": input.theme,
@@ -1949,6 +1955,9 @@ impl ViewManager {
                     "view": key.view_id,
                     "data": data,
                 });
+                if let Some(shown) = &input.shown {
+                    arg["shown"] = shown.clone();
+                }
                 match loaded
                     .refresh_view(&key.owner, &key.view_id, vec![arg], None)
                     .await

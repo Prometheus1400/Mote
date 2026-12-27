@@ -16,6 +16,7 @@ use super::{
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
 use crate::terminal::frontend::render::fault_label;
+use crate::terminal::frontend::shown::Shown;
 
 /// What a plugin may choose for a new run. What it leaves out is the same as
 /// in the open session.
@@ -68,10 +69,27 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 .map(|link| link.directory.display().to_string()))
         })?,
     )?;
+    let c = ctx.clone();
+    table.raw_set(
+        "show_main",
+        lua.create_function(move |lua, ()| {
+            let order = c.shared.next_show();
+            c.shared.show(order, None, c.generation_for(lua));
+            Ok(())
+        })?,
+    )?;
+    let c = ctx.clone();
+    table.raw_set(
+        "shown",
+        lua.create_function(move |_, ()| {
+            let shown = c.shared.shown.lock().unwrap().1.clone();
+            Ok(shown.and_then(|shown| shown.session.session_id()))
+        })?,
+    )?;
     mote.raw_set("session", table)
 }
 
-async fn start(ctx: &PluginCtx, lua: &Lua, spec: &Table) -> mlua::Result<SessionHandle> {
+async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<SessionHandle> {
     if !ctx.is_committed() {
         return Err(failed("start it from a callback, not during setup"));
     }
@@ -153,7 +171,10 @@ async fn start(ctx: &PluginCtx, lua: &Lua, spec: &Table) -> mlua::Result<Session
                 .collect(),
         },
     );
-    Ok(SessionHandle(client))
+    Ok(SessionHandle {
+        client,
+        ctx: Arc::clone(ctx),
+    })
 }
 
 fn told_json(told: Told) -> JsonValue {
@@ -211,13 +232,16 @@ fn rest_json(last: Option<TurnEnd>, ending: Option<Ending>) -> JsonValue {
 }
 
 /// What `mote.session.start` returns.
-struct SessionHandle(Client);
+struct SessionHandle {
+    client: Client,
+    ctx: Arc<PluginCtx>,
+}
 
 impl mlua::UserData for SessionHandle {
     fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
-        fields.add_field_method_get("pid", |_, this| Ok(this.0.process().pid));
+        fields.add_field_method_get("pid", |_, this| Ok(this.client.process().pid));
         fields.add_field_method_get("id", |_, this| {
-            Ok(this.0.ready().and_then(|ready| ready.session))
+            Ok(this.client.ready().and_then(|ready| ready.session))
         });
     }
 
@@ -225,7 +249,7 @@ impl mlua::UserData for SessionHandle {
         // The borrow must not outlast the call, or two waiting callbacks could
         // not share a handle.
         methods.add_async_method("prompt", |_, this, text: String| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             match client.prompt(text).await.map_err(refused)? {
                 ControlReply::Started(turn) => Ok(Some(turn)),
@@ -233,30 +257,30 @@ impl mlua::UserData for SessionHandle {
             }
         });
         methods.add_async_method("follow_up", |_, this, text: String| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             client.follow_up(text).await.map_err(refused)?;
             Ok(())
         });
         methods.add_async_method("steer", |_, this, text: String| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             client.steer(text).await.map_err(refused)?;
             Ok(())
         });
         methods.add_async_method("interrupt", |_, this, ()| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             client.interrupt().await.map_err(refused)
         });
         methods.add_async_method("read", |lua, this, (first, last): (Pos, Pos)| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             let records = client.read(first, last).await.map_err(refused)?;
             json_to_lua(&lua, &json!(records))
         });
         methods.add_async_method("wait", |lua, this, timeout: Option<f64>| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             let last = match timeout {
                 None => client.wait().await,
@@ -270,16 +294,36 @@ impl mlua::UserData for SessionHandle {
             };
             json_to_lua(&lua, &rest_json(last, client.ending()))
         });
-        methods.add_method("finish", |_, this, ()| {
-            this.0.finish();
+        methods.add_method("show", |lua, this, opts: Option<Table>| {
+            let title = match &opts {
+                Some(opts) => opts.get::<Option<String>>("title")?,
+                None => None,
+            };
+            let generation = this.ctx.generation_for(lua);
+            let shared = Arc::clone(&this.ctx.shared);
+            let client = this.client.clone();
+            let session = Arc::new(client.viewer());
+            let order = shared.next_show();
+            // The terminal waits while it attaches, so it hears of the session
+            // when there is something to attach to.
+            tokio::spawn(async move {
+                if let Ok(ready) = client.opened().await {
+                    let title = title.or(ready.session).unwrap_or_default();
+                    shared.show(order, Some(Arc::new(Shown { session, title })), generation);
+                }
+            });
             Ok(())
         });
-        methods.add_method("exit", |lua, this, ()| match this.0.ending() {
+        methods.add_method("finish", |_, this, ()| {
+            this.client.finish();
+            Ok(())
+        });
+        methods.add_method("exit", |lua, this, ()| match this.client.ending() {
             Some(ending) => json_to_lua(lua, &ending_json(&ending)),
             None => Ok(Value::Nil),
         });
         methods.add_async_method("stop", |lua, this, ()| async move {
-            let client = this.0.clone();
+            let client = this.client.clone();
             drop(this);
             match client.stop().await {
                 Some(ending) => json_to_lua(&lua, &ending_json(&ending)),

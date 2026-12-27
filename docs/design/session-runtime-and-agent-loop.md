@@ -36,15 +36,18 @@ A client attaches by getting [the current state and a subscription together](../
 
 | `do` | Fields | Answer |
 | --- | --- | --- |
-| `attach` | | The current state. Live events follow from exactly that point |
+| `attach` | `stream` (none) | The current state. Live events follow from exactly that point |
+| `detach` | `stream` | `{}` |
 | `page` | `through`, `cursor` (1), `limit` (64, the most) | `records`, and `next` if there are more |
 | `prompt`, `follow_up` | `text` | `state`: `started`, `queued` or `queued_for_later`, with the `turn` |
 | `steer` | `turn`, `text` | The same |
 | `interrupt` | `turn` | `state`: `stopping` |
 | `resume_follow_ups` | | `{}` |
+| `remove_follow_up` | `index` (from 0), `text` | The text removed. Refused if the queue holds something else there |
 
 - **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
 - **Events** are the ones the terminal draws. `preview` holds the whole reply so far, and a slow reader gets only the newest. After `overflow`, attach again. Records have the [Lua shape](../../types/mote.lua), without data that only the provider can read.
+- **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
 - **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1.

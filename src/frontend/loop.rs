@@ -46,6 +46,7 @@ use crate::terminal::frontend::picker::{
 use crate::terminal::frontend::render::MessagePrefixes;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
+use crate::terminal::frontend::shown::Stage;
 use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, parse_transcript_style};
 use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
 use crate::terminal::frontend::theme::{
@@ -595,6 +596,9 @@ where
     I: InputSource,
     S: OutputSink,
 {
+    let port = Arc::new(Stage::new(port));
+    // Why a shown session is gone, to say once the open one is back.
+    let mut lost: Option<String> = None;
     let mut core = TerminalCore::new(config.width, config.height);
     core.set_clock(clock.clone());
     sink.set_color_capability(capability);
@@ -718,6 +722,15 @@ where
             _ => true,
         };
         bridge.sync_host(current_host.clone(), &mut core);
+        // `mote.session` asked for another session on screen, or for the open
+        // one again. A new host shows the open one.
+        let wanted = current_host.as_ref().and_then(|host| host.shown());
+        if port.show(wanted.clone()) {
+            core.show(wanted.map(|shown| shown.title.clone()));
+            if !pending_effects.contains(&Effect::Attach) {
+                pending_effects.push(Effect::Attach);
+            }
+        }
         let mut appearance = port.session_appearance();
         appearance.effort = core.effort_display();
         bridge.set_appearance(appearance);
@@ -843,6 +856,7 @@ where
                     continue;
                 };
                 match port.save_notice(payload).await {
+                    Ok(_) if core.shown().is_some() => core.notice_saved_elsewhere(order),
                     Ok(_) => core.notice_saved(order),
                     Err(fault) => core.notice_not_saved(
                         order,
@@ -869,6 +883,11 @@ where
                     .await?;
                 }
                 match effect {
+                    Effect::ShowMain => {
+                        if let Some(host) = port.ui_host() {
+                            host.show(None);
+                        }
+                    }
                     Effect::Attach => {
                         let first_attach = attached_session.is_none();
                         let was_reload = reload_attach_pending;
@@ -910,7 +929,7 @@ where
                                     .is_some_and(|capture| capture.kind == ReplayKind::Replace);
                                 let retry_was_pending = replace_retry_immediate;
                                 if switched {
-                                    bridge.reset_views();
+                                    bridge.on_session_changed(&core, &snapshot);
                                 }
                                 history_summary = ToolHistorySummaryState::new()
                                     .with_gap(core.transcript_style().gap);
@@ -974,6 +993,12 @@ where
                                         bridge.seed_tool_calls(&open_calls);
                                     }
                                 }
+                                if port.shown().is_none()
+                                    && let Some(why) = lost.take()
+                                {
+                                    pending_effects
+                                        .extend(core.notify_text(NoticeLevel::Warning, why));
+                                }
                                 if first_attach && let Some(query) = port.take_session_picker() {
                                     pending_effects.extend(core.open_sessions(query));
                                 }
@@ -985,6 +1010,11 @@ where
                                         format!("theme: {}", diagnostics.join("; ")),
                                     ));
                                 }
+                            }
+                            Err(fault) if let Some(shown) = port.shown() => {
+                                let why = crate::terminal::frontend::render::fault_label(&fault);
+                                lost = Some(format!("{} cannot be shown: {why}", shown.title));
+                                pending_effects.push(Effect::ShowMain);
                             }
                             Err(fault) => {
                                 finish_editor(&mut editor_job, &mut sink).await;
@@ -1763,7 +1793,14 @@ where
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
                     }
-                    None => source_done = true,
+                    None => match port.shown() {
+                        // Its process has ended.
+                        Some(shown) => {
+                            lost = Some(format!("{} has ended", shown.title));
+                            pending_effects.push(Effect::ShowMain);
+                        }
+                        None => source_done = true,
+                    },
                 }
             }
             input = &mut input_future, if !input_done && editor_job.is_none() => {

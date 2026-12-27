@@ -201,6 +201,46 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
 }
 
 #[tokio::test]
+async fn a_shown_session_stays_until_something_else_is_shown() {
+    let runner = with_program(mote).await;
+    run(
+        &runner,
+        r#"
+        local function sleep() mote.process.spawn({ command = "sleep 0.05" }):wait() end
+        local late = start({})
+        late:show()
+        mote.session.show_main()
+        late:prompt("one")
+        late:wait()
+        out.overtaken = mote.session.shown() or "main"
+        late:stop()
+
+        local session = start({})
+        session:show({ title = "helper" })
+        session:finish()
+        while not mote.session.shown() do sleep() end
+        out.shown = mote.session.shown() == session.id
+        session:prompt("two")
+        out.answer = session:wait().text
+        for _ = 1, 10 do sleep() end
+        out.kept = session:exit() == nil
+        mote.session.show_main()
+        out.after = mote.session.shown() or "main"
+        while not session:exit() do sleep() end
+        out.exit = session:exit()
+        "#,
+    )
+    .await;
+    let out = runner.out().await;
+    assert_eq!(out["overtaken"], "main", "{out}");
+    assert_eq!(out["shown"], true, "{out}");
+    assert_eq!(out["answer"], "(scripted) two");
+    assert_eq!(out["kept"], true, "{out}");
+    assert_eq!(out["after"], "main");
+    assert_eq!(out["exit"], json!({ "code": 0, "stopped": false }));
+}
+
+#[tokio::test]
 async fn a_running_turn_takes_corrections_and_can_be_interrupted() {
     let runner = with_program(mote).await;
     hold(&runner, true);

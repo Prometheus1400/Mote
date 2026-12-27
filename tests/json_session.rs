@@ -295,6 +295,48 @@ async fn a_program_can_prompt_steer_and_read_the_history() {
 }
 
 #[tokio::test]
+async fn a_numbered_stream_comes_and_goes_beside_the_first() {
+    let gate = Arc::new(Notify::new());
+    let answers = vec![Answer::Held(Arc::clone(&gate), "held")];
+    let mut run = Driven::open(answers, None).await;
+    run.ask(json!({ "id": 1, "do": "attach" })).await;
+    let second = run
+        .ask(json!({ "id": 2, "do": "attach", "stream": 7 }))
+        .await;
+    assert_eq!(second["result"]["phase"], "idle");
+    run.send(json!({ "id": 3, "do": "prompt", "text": "question" }))
+        .await;
+    let events = run
+        .until(|line| line["event"]["type"] == "preview" && line["stream"] == 7)
+        .await;
+    let accepted = |stream: Value| {
+        events
+            .iter()
+            .any(|line| line["event"]["type"] == "accepted" && line["stream"] == stream)
+    };
+    assert!(accepted(Value::Null) && accepted(json!(7)), "{events:?}");
+
+    run.ask(json!({ "id": 4, "do": "follow_up", "text": "later" }))
+        .await;
+    let wrong = json!({ "id": 5, "do": "remove_follow_up", "index": 0, "text": "sooner" });
+    assert!(!run.ask(wrong).await["error"].is_null());
+    let right = json!({ "id": 6, "do": "remove_follow_up", "index": 0, "text": "later" });
+    assert_eq!(run.ask(right).await["result"], "later");
+
+    let detached = run
+        .ask(json!({ "id": 8, "do": "detach", "stream": 7 }))
+        .await;
+    assert_eq!(detached["result"], json!({}));
+    gate.notify_one();
+    run.requests = None;
+    let (rest, outcome) = run.finish().await;
+    assert_eq!(outcome, Ok(()));
+    let ended = |line: &&Value| line["event"]["type"] == "completed";
+    assert_eq!(rest.iter().filter(ended).count(), 1, "{rest:?}");
+    assert!(rest.iter().all(|line| line["stream"].is_null()), "{rest:?}");
+}
+
+#[tokio::test]
 async fn a_bad_request_gets_an_answer_and_the_next_one_still_works() {
     let mut run = Driven::open(vec![], None).await;
     let requests = run.requests.clone().unwrap();

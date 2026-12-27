@@ -2214,16 +2214,22 @@ pub enum ActionCondition {
     DraftPresent,
     QueuePresent,
     QueueEmpty,
+    /// The transcript is the open session's.
+    Main,
+    /// Another session is shown in its place.
+    Shown,
 }
 
 impl ActionCondition {
-    pub const NAMES: [(&str, ActionCondition); 6] = [
+    pub const NAMES: [(&str, ActionCondition); 8] = [
         ("turn_active", ActionCondition::TurnActive),
         ("idle", ActionCondition::Idle),
         ("draft_empty", ActionCondition::DraftEmpty),
         ("draft_present", ActionCondition::DraftPresent),
         ("queue_present", ActionCondition::QueuePresent),
         ("queue_empty", ActionCondition::QueueEmpty),
+        ("main", ActionCondition::Main),
+        ("shown", ActionCondition::Shown),
     ];
 }
 
@@ -2233,6 +2239,7 @@ pub struct ActionState {
     pub turn_active: bool,
     pub draft_present: bool,
     pub queue_present: bool,
+    pub shown: bool,
 }
 
 impl ActionState {
@@ -2244,6 +2251,8 @@ impl ActionState {
             ActionCondition::DraftPresent => self.draft_present,
             ActionCondition::QueuePresent => self.queue_present,
             ActionCondition::QueueEmpty => !self.queue_present,
+            ActionCondition::Main => !self.shown,
+            ActionCondition::Shown => self.shown,
         })
     }
 }

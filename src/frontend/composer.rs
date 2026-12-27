@@ -1044,6 +1044,7 @@ impl Composer {
                 turn_active: ctx.turn_active,
                 draft_present: !self.draft().is_empty(),
                 queue_present: ctx.queue_present,
+                shown: ctx.shown,
             },
         );
         if let Some(focused) = &ctx.focused_view {
@@ -1363,6 +1364,8 @@ pub struct RouteContext {
     pub turn_active: bool,
     /// Whether messages wait, for shortcuts that depend on it.
     pub queue_present: bool,
+    /// Whether another session is shown, for the same.
+    pub shown: bool,
 }
 impl Default for RouteContext {
     fn default() -> RouteContext {
@@ -1371,6 +1374,7 @@ impl Default for RouteContext {
             composer_focused: true,
             turn_active: false,
             queue_present: false,
+            shown: false,
         }
     }
 }
@@ -1384,6 +1388,7 @@ impl RouteContext {
             composer_focused: false,
             turn_active: false,
             queue_present: false,
+            shown: false,
         }
     }
 }

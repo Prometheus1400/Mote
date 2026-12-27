@@ -584,6 +584,7 @@
 ---@field owner string
 ---@field view string
 ---@field data MoteJsonValue
+---@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
 
@@ -612,7 +613,8 @@
 ---@field target_id string|nil
 ---@field selected string|nil
 
----@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"
+---`shown` holds while another session is on screen, and `main` while none is.
+---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"
 
 ---@class MoteActionResult
 ---@field focus? string  give the keys to one of your focusable views, or `"composer"`. A view that draws no rows gives them back
@@ -1366,8 +1368,14 @@ function MoteSession:read(first, last) end
 ---@param timeout_ms? integer
 ---@return MoteSessionRest|nil
 function MoteSession:wait(timeout_ms) end
----Take no more requests. The process ends once its work is done.
+---Take no more requests. The process ends once its work is done. While it is
+---shown, both wait until something else is.
 function MoteSession:finish() end
+---Put it on screen in place of the open session, once it is ready. What the
+---user types goes to it. Escape goes back. Returns at once, and does nothing
+---without a terminal.
+---@param opts? { title?: string }  shown above the composer; default its id
+function MoteSession:show(opts) end
 ---How the process ended, or nil while it runs.
 ---@return MoteSessionExit|nil
 function MoteSession:exit() end
@@ -1383,6 +1391,11 @@ mote.session = {}
 ---The folder of the open session. Nil during setup, and while none is open.
 ---@return string|nil
 function mote.session.directory() end
+---Put the open session back on screen.
+function mote.session.show_main() end
+---The id of the session on screen, when that is not the open one.
+---@return string|nil
+function mote.session.shown() end
 ---Start a session. Returns before it is ready; `prompt` waits for that. Raises
 ---an error if it cannot start, or during setup.
 ---@param spec MoteSessionSpec

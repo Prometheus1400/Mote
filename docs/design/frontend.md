@@ -34,6 +34,18 @@ A session whose directory is gone is listed but cannot be opened. When Mote quit
 
 The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit.
 
+## Another session on screen
+
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it.
+
+- **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
+- **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
+- **Refused:** builtin commands that act on the open session, such as `/compact`, `/model` or `/reload`. Those that only change the screen work, and so do commands of plugins.
+- **Back:** Escape. It stops nothing. `mote.session.show_main()` and the end of the shown session go back too.
+- **Drafts:** each session keeps its unsent text until Mote quits.
+
+The terminal knows sessions only through [`SessionPort`](../../src/frontend/session_port.rs), and [`shown.rs`](../../src/frontend/shown.rs) sends each call to one of the two. The shown process stays up while it is on screen, so a resize can read its history again.
+
 ## Who gets a key press
 
 The first stage that handles a key ends the search ([0052](../decisions/0052-input-precedence.md)):
@@ -43,7 +55,7 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 3. Global shortcuts.
 4. Mote's defaults.
 
-A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present` or `queue_empty`. All must hold, or the key goes on to the next stage.
+A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main` or `shown` ([another session is on screen](#another-session-on-screen)). All must hold, or the key goes on to the next stage.
 
 ```lua
 mote.register_action("open", function() return { focus = "jobs" } end,
@@ -54,7 +66,7 @@ An action that returns `focus` hands the keys to one of its own focusable views,
 
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
-Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft.
+Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft. While another session is on screen it goes back instead.
 
 ## Composer
 
