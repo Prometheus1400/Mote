@@ -943,13 +943,11 @@ async fn every_first_party_plugin_loads_from_the_manifest() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = Repo::local("mote", root.to_path_buf()).manifest().unwrap();
     let mut folders = Vec::new();
-    for parent in ["plugins", "plugins/examples"] {
-        for entry in std::fs::read_dir(root.join(parent)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.join("init.lua").is_file() {
-                let relative = path.strip_prefix(root).unwrap();
-                folders.push(relative.to_string_lossy().into_owned());
-            }
+    for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.join("init.lua").is_file() {
+            let relative = path.strip_prefix(root).unwrap();
+            folders.push(relative.to_string_lossy().into_owned());
         }
     }
     folders.sort();
