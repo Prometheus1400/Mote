@@ -156,9 +156,7 @@ impl Write for SharedWriter {
 }
 
 async fn load(owner: Option<&str>) -> Arc<Loaded> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.extend(owner.map(|_| presets::OWNER));
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let specs = BundledSources::embedded_only().specs_for(&THEMES);
     Arc::new(
         presets::load(specs, owner)
             .await

@@ -3,6 +3,8 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test ui <file>::`.
 
+#[path = "../activity_plugin.rs"]
+mod activity_plugin;
 #[path = "../composer_appearance.rs"]
 mod composer_appearance;
 #[path = "../composer_editing.rs"]

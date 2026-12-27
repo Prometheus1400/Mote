@@ -66,12 +66,14 @@ Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` l
 mote.ui.set_theme("tokyo-night")
 
 return {
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },
+    { "Prometheus1400/Mote", plugins = {
+        { "mote.ui.presets", opts = { preset = "quiet" } },
+    } },
     { "./my-plugin.lua", opts = { answer = 42 } },
 }
 ```
 
-Run `/reload` to apply changes. The [plugin guide](plugins/README.md) covers looks, themes, Vim editing and writing your own. [`types/mote.lua`](types/mote.lua) describes the whole API and gives completion in editors that use LuaLS.
+`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to newer commits. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) covers looks, themes, Vim editing and writing your own. [`types/mote.lua`](types/mote.lua) describes the whole API and gives completion in editors that use LuaLS.
 
 | Files | Location |
 | --- | --- |

@@ -220,7 +220,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return { \"./probe_widget.lua\", { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }\n",
+            "return { \"./probe_widget.lua\", { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote-status' } } } } }\n",
         )
         .unwrap();
         seed_store(&store_root, &work, entries);

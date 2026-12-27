@@ -31,11 +31,10 @@ use mote::terminal::frontend::tool_presentation::{
 use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
@@ -1483,7 +1482,12 @@ async fn invalid_tools_hook_falls_back_once_until_the_call_context_changes() {
     let diagnostics: Vec<_> = loaded
         .live_diagnostics()
         .into_iter()
-        .filter(|diagnostic| diagnostic.owner.as_deref() == Some("test.broken-tools"))
+        .filter(|diagnostic| {
+            diagnostic
+                .owner
+                .as_deref()
+                .is_some_and(|owner| owner.ends_with("user-0.lua"))
+        })
         .collect();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(

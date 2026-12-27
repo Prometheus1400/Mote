@@ -38,7 +38,7 @@ pub fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
     std::fs::write(
         &path,
         format!(
-            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}, {{ name = 'mote.ui.presets', opts = {{ preset = 'quiet' }} }}{import} }}"
+            "return {{ {{ name = 'bundled.store', opts = {{ backend = 'jsonl' }} }}, {{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = {{ {{ 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }} }}{import} }}"
         ),
     )
     .unwrap();

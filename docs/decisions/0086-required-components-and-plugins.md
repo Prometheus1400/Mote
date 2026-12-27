@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-26
 Decision maker: Kaleb
 
+Partly superseded by [0098](0098-git-plugin-manager.md): `plugins/` is installed from git instead of embedded, the OptIn policy is gone, and `bundled.memory` is now `mote.memory`.
+
 ## Context
 
 Everything embedded in the binary lived under `bundled/`: the context manager and session store that a session cannot open without, the optional `bundled.memory` strategy, the quiet UI preset, the activity widgets, the themes and the effort key. Every entry except memory started on a fresh install. Two problems followed. A reader could not tell which pieces a session needed from which were choices. And the default look, a complete Lua preset, meant that a missing or broken Lua file changed how Mote looked, not only how it behaved.

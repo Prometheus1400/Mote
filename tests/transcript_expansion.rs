@@ -249,11 +249,10 @@ async fn expanded_replay_renders_persisted_child_calls() {
     }
 }
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 /// The bundled UI plus one extra owner script, loaded offline.
@@ -425,7 +424,7 @@ async fn hidden_extension_records_leave_no_row_and_no_gap_live_and_replayed() {
         vec![
             assistant(1, "first reply", Vec::new()),
             extension(2, "unknown.owner", "note"),
-            extension(3, "bundled.memory", "policy"),
+            extension(3, "mote.memory", "policy"),
             assistant(4, "second reply", Vec::new()),
         ]
     };
@@ -446,7 +445,7 @@ async fn hidden_extension_records_leave_no_row_and_no_gap_live_and_replayed() {
     let rows = replayed_rows(with_hidden(), 4).await;
     assert!(
         rows.iter()
-            .all(|row| !row.contains("unknown.owner") && !row.contains("bundled.memory")),
+            .all(|row| !row.contains("unknown.owner") && !row.contains("mote.memory")),
         "no owner:kind rows: {rows:?}"
     );
 }
@@ -464,7 +463,7 @@ async fn hidden_extension_record_does_not_split_a_tool_group() {
     ];
     let split = vec![
         assistant(1, "", vec![call("c1")]),
-        extension(2, "bundled.memory", "policy"),
+        extension(2, "mote.memory", "policy"),
         tool(3, "c1", Status::Succeeded, "contents"),
     ];
     assert_eq!(

@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-20
 Decision maker: Kaleb
 
+Partly superseded by [0098](0098-git-plugin-manager.md): there is a plugin manager, and a plugin can need another. Deferred loading stays out.
+
 ## Context
 
 The earlier loading example separated a load request from its settings. [Kaleb’s Neovim setup](https://github.com/Prometheus1400/Mote/blob/2d1321c5f37526d239478b37176ba8cb0579a1ef/docs/research/references/extension-runtime.md#programmable-configuration) keeps plugin declarations and options together.

@@ -1,9 +1,9 @@
-//! The reply filter in `bundled/memory/echo.lua`, for every way of splitting
+//! The reply filter in `plugins/memory/echo.lua`, for every way of splitting
 //! a reply into streamed chunks.
 
 use mlua::{Function, Lua, Table};
 
-const ECHO: &str = include_str!("../bundled/memory/echo.lua");
+const ECHO: &str = include_str!("../plugins/memory/echo.lua");
 
 fn filtered(factory: &Function, chunks: &[&str]) -> String {
     let filter: Table = factory.call(()).unwrap();

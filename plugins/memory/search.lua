@@ -1,4 +1,4 @@
-local presentation = require("bundled.memory.presentation")
+local presentation = require("./presentation.lua")
 local M = {}
 
 local function record_text(record)

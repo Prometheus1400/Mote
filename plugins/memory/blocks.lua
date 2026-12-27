@@ -16,7 +16,7 @@ return function(mote, opts)
 	local min_summary_chars = option("min_summary_chars", 50)
 	local max_summary_chars = option("max_summary_chars", 20000)
 
-	local OWNER, KIND = "bundled.memory", "checkpoint"
+	local OWNER, KIND = "mote.memory", "checkpoint"
 	local budget, cached_blocks, cached_records, cached_through, cached_session_id = nil, nil, {}, 0, nil
 	-- The checkpoint and tag edges that the cached records reflect.
 	local cached_checkpoint, cached_edges, closed_count = nil, nil, 0

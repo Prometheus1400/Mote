@@ -24,11 +24,10 @@ use mote::terminal::frontend::session_port::SessionPort;
 use mote::terminal::frontend::styled::StyledLine;
 use mote::terminal::{Effect, PagePurpose};
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {

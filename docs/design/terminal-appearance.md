@@ -6,7 +6,7 @@ A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look
 
 ## The quiet preset
 
-This is the design of the `quiet` look in `mote.ui.presets`, which has been opt-in since [decision 0086](../decisions/0086-required-components-and-plugins.md).
+This is the design of the `quiet` look in `mote.ui.presets`, a [plugin](../../plugins/README.md).
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
@@ -213,12 +213,12 @@ To share a look, put those calls in a [plugin’s `setup` function](extension-ho
 ```lua
 -- init.lua: quiet fills in untouched surfaces, minimal overrides some
 return {
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },
+    { "Prometheus1400/Mote", plugins = { { "mote.ui.presets", opts = { preset = "quiet" } } } },
     { "./presets/minimal.lua" },
 }
 ```
 
-Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over first-party plugins. Within a tier, the last successful registration wins. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
+Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 

@@ -73,6 +73,7 @@ use crate::contracts::{
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
+use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
@@ -658,6 +659,16 @@ impl Loaded {
     /// Take the notices queued by `mote.ui.notify` since the last call.
     pub fn take_notices(&self) -> Vec<PendingNotice> {
         std::mem::take(&mut *self.shared.notices.lock().unwrap())
+    }
+
+    /// Queue a notice from Mote itself, shown like one from `mote.ui.notify`.
+    pub fn notice(&self, text: String, level: &str) {
+        self.shared.notices.lock().unwrap().push(PendingNotice {
+            owner: None,
+            text,
+            level: level.to_string(),
+            persist: false,
+        });
     }
 
     /// Take the `mote.ui.after` requests made since the last call.
@@ -1448,6 +1459,13 @@ struct EventQueue {
 pub type ServicesFactory = Arc<dyn Fn() -> HostServices + Send + Sync>;
 
 struct Shared {
+    /// Where plugin repositories are kept. `None` in tests and embedding
+    /// hosts that allow only local folders.
+    plugin_paths: Option<PluginPaths>,
+    /// Repositories `init.lua` names, in order.
+    repos: Mutex<Vec<Repo>>,
+    /// Folder of each plugin that came from a repository.
+    plugin_folders: Mutex<BTreeMap<String, PathBuf>>,
     /// Per-coroutine services, keyed by Lua thread pointer.
     services: Mutex<HashMap<usize, Arc<HostServices>>>,
     /// Services for view actions invoked without explicit services.
@@ -1513,6 +1531,9 @@ struct Shared {
 impl Shared {
     fn new() -> Shared {
         Shared {
+            plugin_paths: None,
+            repos: Mutex::new(Vec::new()),
+            plugin_folders: Mutex::new(BTreeMap::new()),
             services: Mutex::new(HashMap::new()),
             main_key: OnceLock::new(),
             functions: Mutex::new(BTreeMap::new()),
@@ -1557,6 +1578,14 @@ impl Shared {
             handle: Mutex::new(None),
             counter: AtomicU64::new(0),
         }
+    }
+
+    fn git_repo(&self, location: &str, pin: Pin) -> Result<Repo, String> {
+        let paths = self
+            .plugin_paths
+            .as_ref()
+            .ok_or_else(|| format!("{location}: this session cannot use git plugins"))?;
+        Repo::git(location, pin, &paths.checkouts)
     }
 
     fn next_id(&self) -> u64 {
@@ -5212,7 +5241,22 @@ return {
     loaded.set_metatable(Some(metatable))
 }
 
-fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> mlua::Result<()> {
+/// The file `<plugin>/<path>` means, for a plugin from a repository.
+fn plugin_module(shared: &Shared, name: &str) -> Option<PathBuf> {
+    let (plugin, rest) = name.split_once('/')?;
+    let inside = Path::new(rest)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let folders = shared.plugin_folders.lock().unwrap();
+    let file = folders.get(plugin)?.join(rest);
+    (inside && file.is_file()).then_some(file)
+}
+
+fn install_mote_searcher(
+    lua: &Lua,
+    bundled: Arc<BTreeMap<String, String>>,
+    shared: Arc<Shared>,
+) -> mlua::Result<()> {
     let globals = lua.globals();
     let package: Table = globals.get("package")?;
     let searchers: Table = package.get("searchers")?;
@@ -5220,6 +5264,12 @@ fn install_mote_searcher(lua: &Lua, bundled: Arc<BTreeMap<String, String>>) -> m
     let searcher = lua.create_function(move |lua, name: String| -> mlua::Result<Value> {
         if let Some(source) = bundled.get(&name) {
             let loader = make_module_loader(lua, &name, &name, source)?;
+            return Ok(Value::Function(loader));
+        }
+        if let Some(file) = plugin_module(&shared, &name) {
+            let source = std::fs::read_to_string(&file)
+                .map_err(|err| runtime_err(format!("cannot require '{name}': {err}")))?;
+            let loader = make_module_loader(lua, &name, &file.display().to_string(), &source)?;
             return Ok(Value::Function(loader));
         }
         if !is_explicit_module_path(&name) {
@@ -5298,7 +5348,11 @@ struct Spec {
     source: Option<String>,
     inline: Option<(Function, Table)>,
     enabled: bool,
-    opts: JsonValue,
+    /// The entry's `opts` as written, functions included. `None` when it
+    /// has none; `setup` then gets an empty table.
+    opts: Option<Value>,
+    /// Plugins that must be set up before this one.
+    needs: Vec<String>,
 }
 
 fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
@@ -5306,25 +5360,23 @@ fn spec_index(specs: &[Spec], owner: &str) -> Option<usize> {
 }
 
 fn upsert_named_spec(
+    lua: &Lua,
     specs: &mut Vec<Spec>,
     shared: &Shared,
     name: &str,
     enabled: bool,
-    opts: Option<JsonValue>,
+    opts: Option<Value>,
     base_dir: &Path,
 ) {
     if let Some(index) = spec_index(specs, name) {
         specs[index].enabled = enabled;
-        if let Some(opts) = opts {
-            specs[index].opts = opts;
-        }
+        add_opts(lua, shared, &mut specs[index], opts);
         return;
     }
-    let candidate = absolute_path(&if Path::new(name).is_absolute() {
-        PathBuf::from(name)
-    } else {
-        base_dir.join(name)
-    });
+    let mut candidate = absolute_path(&user_path(name, base_dir));
+    if candidate.is_dir() {
+        candidate.push("init.lua");
+    }
     match std::fs::read_to_string(&candidate) {
         Ok(text) => {
             specs.push(Spec {
@@ -5333,12 +5385,23 @@ fn upsert_named_spec(
                 source: Some(text),
                 inline: None,
                 enabled,
-                opts: opts.unwrap_or_else(|| json!({})),
+                opts: None,
+                needs: Vec::new(),
             });
+            add_opts(lua, shared, specs.last_mut().expect("just added"), opts);
         }
         Err(err) => {
             shared.diagnostic(Some(name), format!("cannot load extension '{name}': {err}"));
         }
+    }
+}
+
+/// A path as written in `init.lua`: absolute, from the home folder with `~/`,
+/// or relative to `base_dir`.
+fn user_path(written: &str, base_dir: &Path) -> PathBuf {
+    match (written.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => base_dir.join(written),
     }
 }
 
@@ -5350,15 +5413,68 @@ fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
     table.get::<Option<bool>>(field).ok().flatten()
 }
 
-fn table_opts(table: &Table) -> Option<JsonValue> {
-    for field in ["opts", "options"] {
-        if let Ok(value) = table.raw_get::<Value>(field) {
-            if !matches!(value, Value::Nil) {
-                return lua_to_json(&value).ok();
-            }
+fn table_opts(table: &Table) -> Option<Value> {
+    ["opts", "options"]
+        .into_iter()
+        .find_map(|field| match table.raw_get::<Value>(field) {
+            Ok(Value::Nil) | Err(_) => None,
+            Ok(value) => Some(value),
+        })
+}
+
+/// Combine an entry's `opts` with those of earlier entries for the same
+/// plugin, so a look can configure a plugin and the user can adjust it. Tables
+/// merge key by key and lists are replaced whole. A function gets the options
+/// so far, and may change them or return new ones.
+fn add_opts(lua: &Lua, shared: &Shared, spec: &mut Spec, opts: Option<Value>) {
+    let Some(opts) = opts else { return };
+    let result = match (&spec.opts, &opts) {
+        (before, Value::Function(change)) => (|| {
+            let nothing = Value::Table(lua.create_table()?);
+            let so_far = merged(lua, &nothing, before.as_ref().unwrap_or(&nothing))?;
+            Ok(match change.call::<Value>(so_far.clone())? {
+                Value::Nil => so_far,
+                returned => returned,
+            })
+        })(),
+        (Some(before), after) => merged(lua, before, after),
+        (None, after) => Ok(after.clone()),
+    };
+    match result {
+        Ok(value) => spec.opts = Some(value),
+        Err(error) => shared.diagnostic(
+            Some(&spec.owner),
+            format!("`opts` failed, so this entry's options are ignored: {error}"),
+        ),
+    }
+}
+
+/// `after` over `before`, as new tables all the way down, so that neither
+/// input can change through the result.
+fn merged(lua: &Lua, before: &Value, after: &Value) -> mlua::Result<Value> {
+    let keyed = |value: &Value| match value {
+        Value::Table(table) if table.raw_len() == 0 && table.metatable().is_none() => {
+            Some(table.clone())
+        }
+        _ => None,
+    };
+    let Some(after_table) = keyed(after) else {
+        return Ok(after.clone());
+    };
+    let out = lua.create_table()?;
+    let nothing = Value::Table(lua.create_table()?);
+    if let Some(before) = keyed(before) {
+        for pair in before.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            out.raw_set(key, merged(lua, &nothing, &value)?)?;
         }
     }
-    None
+    for pair in after_table.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let old = out.raw_get::<Value>(key.clone())?;
+        out.raw_set(key, merged(lua, &old, &value)?)?;
+    }
+    Ok(Value::Table(out))
 }
 
 /// Fresh environment for one inline spec entry: a shallow copy of the
@@ -5482,7 +5598,12 @@ fn process_spec_entry(
                 .to_str()
                 .map(|text| text.to_string())
                 .unwrap_or_default();
-            upsert_named_spec(specs, shared, &name, true, None, base_dir);
+            if plugins::is_shorthand(&name) {
+                let repo = shared.git_repo(&name, Pin::Default);
+                process_repo(lua, repo, None, true, None, shared, specs);
+                return;
+            }
+            upsert_named_spec(lua, specs, shared, &name, true, None, base_dir);
         }
         Value::Function(func) => {
             let owner = fresh_inline_owner(specs);
@@ -5493,7 +5614,8 @@ fn process_spec_entry(
                 source: None,
                 inline: Some((func, env)),
                 enabled: true,
-                opts: json!({}),
+                opts: None,
+                needs: Vec::new(),
             });
         }
         Value::Table(table) => {
@@ -5510,15 +5632,18 @@ fn process_spec_entry(
                 .or_else(|| table.get::<Option<Function>>("register").ok().flatten());
             let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
             let opts = table_opts(&table);
+            if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
+                let list = table.get::<Option<Table>>("plugins").ok().flatten();
+                process_repo(lua, repo, list, enabled, opts, shared, specs);
+                return;
+            }
             if let Some(func) = setup_fn {
                 let owner =
                     table_string_field(&table, "name").unwrap_or_else(|| fresh_inline_owner(specs));
                 let env = inline_env_for(lua, &func, init_env);
                 if let Some(index) = spec_index(specs, &owner) {
                     specs[index].enabled = enabled;
-                    if let Some(opts) = opts {
-                        specs[index].opts = opts;
-                    }
+                    add_opts(lua, shared, &mut specs[index], opts);
                     specs[index].inline = Some((func, env));
                 } else {
                     specs.push(Spec {
@@ -5527,7 +5652,8 @@ fn process_spec_entry(
                         source: None,
                         inline: Some((func, env)),
                         enabled,
-                        opts: opts.unwrap_or_else(|| json!({})),
+                        opts,
+                        needs: Vec::new(),
                     });
                 }
                 return;
@@ -5544,7 +5670,7 @@ fn process_spec_entry(
                     _ => None,
                 });
             match name {
-                Some(name) => upsert_named_spec(specs, shared, &name, enabled, opts, base_dir),
+                Some(name) => upsert_named_spec(lua, specs, shared, &name, enabled, opts, base_dir),
                 None => shared.diagnostic(
                     Some(INIT_OWNER),
                     "unrecognized extension spec entry in init.lua",
@@ -5558,6 +5684,248 @@ fn process_spec_entry(
             );
         }
     }
+}
+
+/// The repository an entry names: `dir`, `url`, or `owner/repo` first.
+fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<Result<Repo, String>> {
+    if let Some(written) = table_string_field(table, "dir") {
+        let path = user_path(&written, base_dir);
+        return Some(Ok(Repo::local(&written, path)));
+    }
+    let location = table_string_field(table, "url").or_else(|| {
+        table
+            .raw_get::<Option<String>>(1)
+            .ok()
+            .flatten()
+            .filter(|text| plugins::is_shorthand(text))
+    })?;
+    let mut pins = [
+        ("branch", Pin::Branch as fn(String) -> Pin),
+        ("tag", Pin::Tag),
+        ("commit", Pin::Commit),
+    ]
+    .into_iter()
+    .filter_map(|(field, pin)| table_string_field(table, field).map(pin));
+    let pin = pins.next().unwrap_or_default();
+    if pins.next().is_some() {
+        return Some(Err(format!(
+            "{location}: use only one of branch, tag and commit"
+        )));
+    }
+    Some(shared.git_repo(&location, pin))
+}
+
+/// Add the plugins an entry enables from its repository. `list` is the
+/// entry's `plugins`; without one the repository must hold a single plugin.
+fn process_repo(
+    lua: &Lua,
+    repo: Result<Repo, String>,
+    list: Option<Table>,
+    enabled: bool,
+    opts: Option<Value>,
+    shared: &Shared,
+    specs: &mut Vec<Spec>,
+) {
+    let report = |message: String| shared.diagnostic(Some(INIT_OWNER), message);
+    let repo = match repo {
+        Ok(repo) => repo,
+        Err(message) => return report(message),
+    };
+    {
+        let mut repos = shared.repos.lock().unwrap();
+        match repos.iter().find(|known| known.root == repo.root) {
+            Some(known) if known.source != repo.source => {
+                drop(repos);
+                return report(format!(
+                    "{} is listed twice with different settings; the first one is used",
+                    repo.name
+                ));
+            }
+            Some(_) => {}
+            None => repos.push(repo.clone()),
+        }
+    }
+    if !enabled {
+        return;
+    }
+    if !repo.is_installed() {
+        return report(match repo.source {
+            Source::Local => format!("there is no folder '{}'", repo.root.display()),
+            Source::Git { .. } => format!(
+                "{} is not installed; run `mote plugins install`, then /reload",
+                repo.name
+            ),
+        });
+    }
+    let manifest = match repo.manifest() {
+        Ok(manifest) => manifest,
+        Err(message) => return report(message),
+    };
+    let offered = || {
+        manifest
+            .plugins
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut wanted: Vec<(String, bool, Option<Value>)> = Vec::new();
+    match list {
+        Some(list) => {
+            for entry in list.sequence_values::<Value>() {
+                match entry {
+                    Ok(Value::String(name)) => {
+                        wanted.push((name.to_string_lossy().to_string(), true, None));
+                    }
+                    Ok(Value::Table(entry)) => {
+                        let name = table_string_field(&entry, "name")
+                            .or_else(|| entry.raw_get::<Option<String>>(1).ok().flatten());
+                        match name {
+                            Some(name) => wanted.push((
+                                name,
+                                table_bool_field(&entry, "enabled").unwrap_or(true),
+                                table_opts(&entry),
+                            )),
+                            None => report(format!("{}: a plugin entry has no name", repo.name)),
+                        }
+                    }
+                    _ => report(format!("{}: `plugins` holds names or tables", repo.name)),
+                }
+            }
+        }
+        None if manifest.plugins.len() == 1 => {
+            wanted.extend(
+                manifest
+                    .plugins
+                    .keys()
+                    .map(|name| (name.clone(), true, opts.clone())),
+            );
+        }
+        None => {
+            return report(format!(
+                "{} holds several plugins; list the ones you want in `plugins`: {}",
+                repo.name,
+                offered()
+            ));
+        }
+    }
+    for (name, enabled, opts) in wanted {
+        let Some(plugin) = manifest.plugins.get(&name) else {
+            report(format!(
+                "{} has no plugin '{name}'; it has: {}",
+                repo.name,
+                offered()
+            ));
+            continue;
+        };
+        let folder = repo.root.join(&plugin.path);
+        let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+        let path = folder.join("init.lua");
+        if let Some(index) = spec_index(specs, &name) {
+            if specs[index].path.as_ref() != Some(&path) {
+                report(format!(
+                    "{}: the name '{name}' is already used by another plugin",
+                    repo.name
+                ));
+                continue;
+            }
+            specs[index].enabled = enabled;
+            add_opts(lua, shared, &mut specs[index], opts);
+            continue;
+        }
+        if assets::is_reserved_owner(&name) {
+            report(format!(
+                "{}: the name '{name}' is reserved for Mote",
+                repo.name
+            ));
+            continue;
+        }
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                report(format!("cannot read '{}': {error}", path.display()));
+                continue;
+            }
+        };
+        shared
+            .plugin_folders
+            .lock()
+            .unwrap()
+            .insert(name.clone(), folder);
+        specs.push(Spec {
+            owner: name,
+            path: Some(path),
+            source: Some(source),
+            inline: None,
+            enabled,
+            opts: None,
+            needs: plugin.needs.clone(),
+        });
+        add_opts(lua, shared, specs.last_mut().expect("just added"), opts);
+    }
+}
+
+/// Order specs so that what a plugin needs is set up first, otherwise keeping
+/// the written order. A plugin whose needs cannot be met is switched off.
+fn order_by_needs(specs: Vec<Spec>, shared: &Shared) -> Vec<Spec> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Open,
+        Done,
+        Off,
+    }
+    fn visit(
+        index: usize,
+        specs: &[Spec],
+        marks: &mut [Mark],
+        order: &mut Vec<usize>,
+        shared: &Shared,
+    ) {
+        marks[index] = Mark::Open;
+        let spec = &specs[index];
+        let mut usable = spec.enabled;
+        for need in spec.needs.iter().filter(|_| spec.enabled) {
+            let problem = match spec_index(specs, need) {
+                None => Some("which is not enabled in init.lua"),
+                Some(other) => {
+                    if marks[other] == Mark::New {
+                        visit(other, specs, marks, order, shared);
+                    }
+                    match marks[other] {
+                        Mark::Open => Some("which needs it in turn"),
+                        Mark::Off => Some("which is off"),
+                        Mark::New | Mark::Done => None,
+                    }
+                }
+            };
+            if let Some(problem) = problem {
+                shared.diagnostic(
+                    Some(&spec.owner),
+                    format!("not loaded: it needs '{need}', {problem}"),
+                );
+                usable = false;
+            }
+        }
+        marks[index] = if usable { Mark::Done } else { Mark::Off };
+        order.push(index);
+    }
+    let mut marks = vec![Mark::New; specs.len()];
+    let mut order = Vec::with_capacity(specs.len());
+    for index in 0..specs.len() {
+        if marks[index] == Mark::New {
+            visit(index, &specs, &mut marks, &mut order, shared);
+        }
+    }
+    let mut slots: Vec<Option<Spec>> = specs.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|index| {
+            let mut spec = slots[index].take().expect("each spec is placed once");
+            spec.enabled = marks[index] == Mark::Done;
+            spec
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5808,7 +6176,7 @@ async fn call_lua_services(
 /// active (the session layer's guard), then bump the old generation so
 /// outstanding callbacks are cancelled and late results discarded.
 pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> ResultOf<Loaded> {
-    load_inner(init, bundled, None, None).await
+    load_inner(init, bundled, None, None, None).await
 }
 
 /// [`load`] with an explicit home directory for context discovery
@@ -5822,7 +6190,7 @@ pub async fn load_with_home(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), None).await
+    load_inner(init, bundled, Some(home), None, None).await
 }
 
 /// [`load_with_home`] with the directory `mote.settings` writes under.
@@ -5832,30 +6200,169 @@ pub async fn load_with_settings(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
     settings_root: Option<PathBuf>,
+    plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), settings_root).await
+    load_inner(init, bundled, Some(home), settings_root, plugin_paths).await
+}
+
+/// The plugin repositories `init` names, and what is wrong with its entries.
+/// Runs `init.lua` but sets up no plugin.
+pub async fn plugin_repos(
+    init: &Path,
+    bundled: Vec<(String, String)>,
+    plugin_paths: PluginPaths,
+) -> ResultOf<(Vec<Repo>, Vec<Diagnostic>)> {
+    let vm = LoadVm::new(&bundled, None, Some(plugin_paths))?;
+    vm.resolve_specs(Some(init), &bundled, None);
+    let repos = vm.shared.repos.lock().unwrap().clone();
+    let diagnostics = vm.shared.diagnostics.lock().unwrap().clone();
+    Ok((repos, diagnostics))
 }
 
 fn is_embedded_module(owner: &str) -> bool {
     assets::embedded_modules().any(|module| module.owner == owner)
 }
 
-/// Whether an embedded extension waits for `init.lua` to name it. The memory
-/// strategy always needs an explicit choice. Any other opt-in extension runs
-/// when it is supplied alone, but a full catalogue (every embedded extension,
-/// as a release build supplies) starts only the ones `init.lua` names.
-fn is_opt_in(owner: &str, supplied: &[(String, String)]) -> bool {
-    if assets::load_policy(owner) != Some(assets::Load::OptIn) {
-        return false;
+/// A fresh VM ready to read `init.lua`.
+struct LoadVm {
+    lua: Lua,
+    shared: Arc<Shared>,
+    bundled_map: Arc<BTreeMap<String, String>>,
+    services: Arc<HostServices>,
+    main_key: usize,
+}
+
+impl LoadVm {
+    fn new(
+        bundled: &[(String, String)],
+        settings_root: Option<PathBuf>,
+        plugin_paths: Option<PluginPaths>,
+    ) -> ResultOf<LoadVm> {
+        let lua = new_lua_vm();
+        let shared = Arc::new(Shared {
+            settings_root,
+            plugin_paths,
+            ..Shared::new()
+        });
+        let main_key = lua.current_thread().to_pointer() as usize;
+        let _ = shared.main_key.set(main_key);
+        let services = Arc::new(HostServices::new(
+            1,
+            CancelToken::new(),
+            Arc::new(CharEstimator),
+        ));
+        shared
+            .services
+            .lock()
+            .unwrap()
+            .insert(main_key, services.clone());
+        let bundled_map: Arc<BTreeMap<String, String>> =
+            Arc::new(bundled.iter().cloned().collect());
+        install_mote_searcher(&lua, bundled_map.clone(), shared.clone()).map_err(|err| {
+            Fault::extension(
+                INIT_OWNER,
+                format!("installing module searchers failed: {err}"),
+            )
+        })?;
+        Ok(LoadVm {
+            lua,
+            shared,
+            bundled_map,
+            services,
+            main_key,
+        })
     }
-    if owner == assets::ASSET_MEMORY.owner {
-        return true;
+
+    /// Embedded extensions plus what `init.lua` adds, in setup order.
+    fn resolve_specs(
+        &self,
+        init: Option<&Path>,
+        bundled: &[(String, String)],
+        install_home: Option<Option<PathBuf>>,
+    ) -> Vec<Spec> {
+        let LoadVm {
+            lua,
+            shared,
+            bundled_map,
+            ..
+        } = self;
+        let mut specs: Vec<Spec> = Vec::new();
+        for (owner, source) in bundled {
+            if is_embedded_module(owner) {
+                continue;
+            }
+            if spec_index(&specs, owner).is_none() {
+                specs.push(Spec {
+                    owner: owner.clone(),
+                    path: None,
+                    source: Some(source.clone()),
+                    inline: None,
+                    enabled: true,
+                    opts: None,
+                    needs: Vec::new(),
+                });
+            }
+        }
+
+        // --- init.lua: inline registrations + declarative specs ---
+        if let Some(init_path) = init {
+            let resolved_init = absolute_path(init_path);
+            let base_dir = resolved_init
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            match std::fs::read_to_string(init_path) {
+                Ok(source) => {
+                    let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
+                    let env_result = make_env(lua, &init_ctx, install_home.clone());
+                    match env_result {
+                        Ok(env) => {
+                            let chunk = lua
+                                .load(&source)
+                                .set_name(format!("@{}", resolved_init.display()))
+                                .set_environment(env.clone());
+                            match chunk.call::<Value>(()) {
+                                Ok(returned) => {
+                                    let mut visited = BTreeSet::new();
+                                    process_spec_value(
+                                        lua,
+                                        &returned,
+                                        &base_dir,
+                                        &env,
+                                        bundled_map,
+                                        shared,
+                                        &mut specs,
+                                        0,
+                                        &mut visited,
+                                    );
+                                    init_ctx.commit();
+                                }
+                                Err(err) => {
+                                    shared.diagnostic(
+                                        Some(INIT_OWNER),
+                                        format!("init.lua failed: {err}"),
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            shared.diagnostic(
+                                Some(INIT_OWNER),
+                                format!("creating init environment failed: {err}"),
+                            );
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    // No init file is a normal quiet default: bundled set only.
+                }
+                Err(err) => {
+                    shared.diagnostic(None, format!("cannot read {}: {err}", init_path.display()));
+                }
+            }
+        }
+        order_by_needs(specs, shared)
     }
-    supplied
-        .iter()
-        .filter(|(candidate, _)| assets::load_policy(candidate) == Some(assets::Load::OptIn))
-        .count()
-        > 1
 }
 
 async fn load_inner(
@@ -5863,117 +6370,25 @@ async fn load_inner(
     bundled: Vec<(String, String)>,
     install_home: Option<Option<PathBuf>>,
     settings_root: Option<PathBuf>,
+    plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
-    let lua = new_lua_vm();
-    let shared = Arc::new(Shared {
-        settings_root,
-        ..Shared::new()
-    });
-
-    let main_key = lua.current_thread().to_pointer() as usize;
-    let _ = shared.main_key.set(main_key);
-    let load_cancel = CancelToken::new();
-    let load_services = Arc::new(HostServices::new(
-        1,
-        load_cancel.clone(),
-        Arc::new(CharEstimator),
-    ));
-    shared
-        .services
-        .lock()
-        .unwrap()
-        .insert(main_key, load_services.clone());
-
-    let bundled_map: Arc<BTreeMap<String, String>> = Arc::new(bundled.iter().cloned().collect());
+    let vm = LoadVm::new(&bundled, settings_root, plugin_paths)?;
+    let specs = vm.resolve_specs(init, &bundled, install_home.clone());
+    let LoadVm {
+        lua,
+        shared,
+        bundled_map,
+        services: load_services,
+        main_key,
+    } = vm;
     let bundled_names: BTreeSet<String> = bundled
         .iter()
-        .filter(|(owner, _)| !is_embedded_module(owner) && !is_opt_in(owner, &bundled))
+        .filter(|(owner, _)| !is_embedded_module(owner))
         .map(|(owner, _)| owner.clone())
         .collect();
 
-    install_mote_searcher(&lua, bundled_map.clone()).map_err(|err| {
-        Fault::extension(
-            INIT_OWNER,
-            format!("installing module searchers failed: {err}"),
-        )
-    })?;
-
-    let mut specs: Vec<Spec> = Vec::new();
-    for (owner, source) in &bundled {
-        if is_embedded_module(owner) {
-            continue;
-        }
-        if spec_index(&specs, owner).is_none() {
-            specs.push(Spec {
-                owner: owner.clone(),
-                path: None,
-                source: Some(source.clone()),
-                inline: None,
-                enabled: !is_opt_in(owner, &bundled),
-                opts: json!({}),
-            });
-        }
-    }
-
-    // --- init.lua: inline registrations + declarative specs ---
-    if let Some(init_path) = init {
-        let resolved_init = absolute_path(init_path);
-        let base_dir = resolved_init
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        match std::fs::read_to_string(init_path) {
-            Ok(source) => {
-                let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
-                let env_result = make_env(&lua, &init_ctx, install_home.clone());
-                match env_result {
-                    Ok(env) => {
-                        let chunk = lua
-                            .load(&source)
-                            .set_name(format!("@{}", resolved_init.display()))
-                            .set_environment(env.clone());
-                        match chunk.call::<Value>(()) {
-                            Ok(returned) => {
-                                let mut visited = BTreeSet::new();
-                                process_spec_value(
-                                    &lua,
-                                    &returned,
-                                    &base_dir,
-                                    &env,
-                                    &bundled_map,
-                                    &shared,
-                                    &mut specs,
-                                    0,
-                                    &mut visited,
-                                );
-                                init_ctx.commit();
-                            }
-                            Err(err) => {
-                                shared.diagnostic(
-                                    Some(INIT_OWNER),
-                                    format!("init.lua failed: {err}"),
-                                );
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        shared.diagnostic(
-                            Some(INIT_OWNER),
-                            format!("creating init environment failed: {err}"),
-                        );
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // No init file is a normal quiet default: bundled set only.
-            }
-            Err(err) => {
-                shared.diagnostic(None, format!("cannot read {}: {err}", init_path.display()));
-            }
-        }
-    }
-
     // --- setup phase: each enabled spec exactly once, transactional ---
+    let mut failed: BTreeSet<String> = BTreeSet::new();
     for spec in &specs {
         if spec.owner == crate::contracts::MODEL_OWNER {
             shared.diagnostic(Some(&spec.owner), "reserved model selection namespace");
@@ -5984,6 +6399,14 @@ async fn load_inner(
             continue;
         }
         if !spec.enabled {
+            continue;
+        }
+        if let Some(need) = spec.needs.iter().find(|need| failed.contains(*need)) {
+            shared.diagnostic(
+                Some(&spec.owner),
+                format!("not loaded: it needs '{need}', which failed to load"),
+            );
+            failed.insert(spec.owner.clone());
             continue;
         }
         let ui_rank = if spec.inline.is_none() && bundled_map.contains_key(&spec.owner) {
@@ -6031,7 +6454,10 @@ async fn load_inner(
             };
             let _ = returned;
             if let Some(setup_fn) = setup_fn {
-                let opts = json_to_lua(&lua, &spec.opts).map_err(|err| err.to_string())?;
+                let opts = match &spec.opts {
+                    Some(opts) => opts.clone(),
+                    None => Value::Table(lua.create_table().map_err(|err| err.to_string())?),
+                };
                 call_lua_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
                     .await?;
             }
@@ -6042,6 +6468,7 @@ async fn load_inner(
             Ok(()) => ctx.commit(),
             Err(message) => {
                 shared.diagnostic(Some(&spec.owner), message);
+                failed.insert(spec.owner.clone());
             }
         }
     }
@@ -6788,6 +7215,7 @@ mote.register_export("probe", {
             bundled(&[(owner, SETTINGS_PROBE)]),
             None,
             root.map(Path::to_path_buf),
+            None,
         )
         .await
         .unwrap()
@@ -6955,6 +7383,295 @@ return {
     end,
 }
 "#;
+
+    /// Load `init` against a local plugin repository. `manifest` lists the
+    /// plugins; each file is `(path, source)`.
+    async fn load_repo(manifest: &str, files: &[(&str, &str)], init: &str) -> Loaded {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !manifest.is_empty() {
+            write_file(&repo, plugins::MANIFEST, manifest);
+        }
+        for (path, source) in files {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let init = write_file(dir.path(), "init.lua", init);
+        load(Some(&init), Vec::new()).await.unwrap()
+    }
+
+    fn messages(loaded: &Loaded) -> String {
+        let lines: Vec<&str> = loaded
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        lines.join("\n")
+    }
+
+    const PAIR: &str = r#"{ "api": 1, "plugins": {
+        "x.base": { "path": "base" },
+        "x.top": { "path": "top", "needs": ["x.base"] }
+    } }"#;
+    const BASE: (&str, &str) = (
+        "base/init.lua",
+        r#"return { setup = function(opts)
+            mote.register_export("name", { get = function() return opts.name or "base" end })
+        end }"#,
+    );
+    const TOP: (&str, &str) = (
+        "top/init.lua",
+        r#"local own = require("./part.lua")
+        return { setup = function()
+            local base = mote.extensions.get("x.base", "name")
+            local shared = require("x.base/shared.lua")
+            mote.register_export("all", { get = function()
+                return base.get() .. " " .. own .. " " .. shared
+            end })
+        end }"#,
+    );
+
+    #[tokio::test]
+    async fn a_repository_sets_up_needed_plugins_first_and_shares_modules() {
+        let loaded = load_repo(
+            PAIR,
+            &[
+                BASE,
+                TOP,
+                ("top/part.lua", "return 'part'"),
+                ("base/shared.lua", "return 'shared'"),
+            ],
+            r#"return { { dir = "repo", plugins = {
+                "x.top", { "x.base", opts = { name = "renamed" } },
+            } } }"#,
+        )
+        .await;
+        assert_eq!(messages(&loaded), "");
+        assert_eq!(
+            call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
+            json!("renamed part shared")
+        );
+    }
+
+    #[tokio::test]
+    async fn unmet_needs_switch_a_plugin_off_and_name_the_cause() {
+        let files = [BASE, TOP, ("top/part.lua", "return 1")];
+        for (init, expected) in [
+            (
+                r#"return { { dir = "repo", plugins = { "x.top" } } }"#,
+                "it needs 'x.base', which is not enabled in init.lua",
+            ),
+            (
+                r#"return { { dir = "repo", plugins = {
+                    { "x.base", enabled = false }, "x.top" } } }"#,
+                "it needs 'x.base', which is off",
+            ),
+        ] {
+            let loaded = load_repo(PAIR, &files, init).await;
+            assert!(
+                messages(&loaded).contains(expected),
+                "{}",
+                messages(&loaded)
+            );
+            assert!(!loaded.owners().contains(&"x.top".to_string()));
+        }
+        let failing = ("base/init.lua", "error('broken')");
+        let all = r#"return { { dir = "repo", plugins = { "x.top", "x.base" } } }"#;
+        let loaded = load_repo(PAIR, &[failing, TOP], all).await;
+        assert!(messages(&loaded).contains("it needs 'x.base', which failed to load"));
+
+        let cycle = r#"{ "api": 1, "plugins": {
+            "x.base": { "path": "base", "needs": ["x.top"] },
+            "x.top": { "path": "top", "needs": ["x.base"] } } }"#;
+        let loaded = load_repo(cycle, &files, all).await;
+        assert!(messages(&loaded).contains("which needs it in turn"));
+        assert!(loaded.owners().iter().all(|owner| !owner.starts_with("x.")));
+    }
+
+    /// Files, folders and functions in `init.lua` need no manifest, no
+    /// lockfile and no plugin manager.
+    #[tokio::test]
+    async fn local_plugins_work_without_the_plugin_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mine")).unwrap();
+        let plugin = |name: &str| {
+            format!(
+                r#"return {{ setup = function(opts) mote.register_command("{name}", function() end) end }}"#
+            )
+        };
+        write_file(dir.path(), "one.lua", &plugin("one"));
+        write_file(&dir.path().join("mine"), "init.lua", &plugin("two"));
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"
+mote.register_command("three", function() end)
+return { "./one.lua", { "./mine", opts = {} },
+    function() mote.register_command("four", function() end) end }"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        assert_eq!(messages(&loaded), "");
+        let mut names: Vec<_> = loaded
+            .command_registrations()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["four", "one", "three", "two"]);
+    }
+
+    #[tokio::test]
+    async fn repository_mistakes_are_explained() {
+        let one = &[BASE][..];
+        let single = r#"{ "api": 1, "plugins": { "x.base": { "path": "base" } } }"#;
+        for (manifest, init, expected) in [
+            (
+                PAIR,
+                r#"return { { dir = "repo" } }"#,
+                "list the ones you want",
+            ),
+            (
+                PAIR,
+                r#"return { { dir = "repo", plugins = { "x.typo" } } }"#,
+                "has no plugin 'x.typo'; it has: x.base, x.top",
+            ),
+            (
+                r#"{ "api": 999, "plugins": {} }"#,
+                r#"return { { dir = "repo", plugins = {} } }"#,
+                "update Mote",
+            ),
+            (
+                r#"{ "api": 1, "plugins": { "bundled.store": { "path": "base" } } }"#,
+                r#"return { { dir = "repo" } }"#,
+                "reserved for Mote",
+            ),
+            (
+                single,
+                r#"return { { dir = "gone" } }"#,
+                "there is no folder",
+            ),
+            (
+                single,
+                r#"return { "owner/repo" }"#,
+                "cannot use git plugins",
+            ),
+            (single, r#"return { { dir = "repo" } }"#, ""),
+        ] {
+            let loaded = load_repo(manifest, one, init).await;
+            let found = messages(&loaded);
+            assert!(found.contains(expected), "{init}: {found}");
+            assert_eq!(expected.is_empty(), found.is_empty(), "{init}: {found}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_git_plugin_never_blocks_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return { "owner/repo", { "owner/pinned", tag = "v1", commit = "abcdef0" } }"#,
+        );
+        let paths = PluginPaths {
+            checkouts: dir.path().join("plugins"),
+            lockfile: dir.path().join(plugins::LOCKFILE),
+        };
+        let loaded = load_with_settings(Some(&init), Vec::new(), None, None, Some(paths.clone()))
+            .await
+            .unwrap();
+        assert!(messages(&loaded).contains("github.com/owner/repo is not installed"));
+        assert!(messages(&loaded).contains("use only one of branch, tag and commit"));
+        let (repos, _) = plugin_repos(&init, Vec::new(), paths).await.unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].name, "github.com/owner/repo");
+    }
+
+    /// A preset is a file of entries whose options may replace how a plugin
+    /// draws, so functions must survive, also through an import.
+    #[tokio::test]
+    async fn options_keep_functions_and_imported_entries() {
+        let plugin = r#"return { setup = function(opts)
+            mote.register_export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
+        end }"#;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "look.lua",
+            r#"return { { "imported", opts = {
+                icon = "!", render = function(n) return "look " .. n end,
+            } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"local prefix = "init "
+            return {
+                { "direct", opts = { icon = "?", render = function(n) return prefix .. n end } },
+                { import = "look.lua" },
+            }"#,
+        );
+        let loaded = load(
+            Some(&init),
+            bundled(&[("direct", plugin), ("imported", plugin)]),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        for (owner, expected) in [("direct", "init 7?"), ("imported", "look 7!")] {
+            assert_eq!(
+                call_ok(
+                    &loaded,
+                    owner,
+                    "row.draw",
+                    CallbackKind::Export,
+                    vec![json!(7)]
+                )
+                .await,
+                json!(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_entries_merge_their_options() {
+        let plugin = r#"return { setup = function(opts)
+            mote.register_export("opts", { read = function() return opts end })
+        end }"#;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "plugin.lua", plugin);
+        write_file(
+            dir.path(),
+            "look.lua",
+            r#"return { { "./plugin.lua", opts = { rows = 4, icons = { ok = "a", bad = "b" }, frames = { 1, 2, 3 } } } }"#,
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return {
+                { import = "look.lua" },
+                { "./plugin.lua", opts = { icons = { ok = "c" }, frames = { 9 } } },
+                { "./plugin.lua", opts = function(opts) opts.rows = opts.rows + 1 end },
+                { "./plugin.lua", opts = function() error("broken") end },
+            }"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        assert!(messages(&loaded).contains("broken"));
+        assert_eq!(loaded.diagnostics.len(), 1);
+        let opts = call_ok(
+            &loaded,
+            "./plugin.lua",
+            "opts.read",
+            CallbackKind::Export,
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            opts,
+            json!({ "rows": 5, "icons": { "ok": "c", "bad": "b" }, "frames": [9] })
+        );
+    }
 
     #[tokio::test]
     async fn options_disabled_and_unlisted_files() {

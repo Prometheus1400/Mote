@@ -19,11 +19,10 @@ use port::ScriptPort;
 mod writer;
 use writer::SharedWriter;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 const WIDTH: u16 = 40;

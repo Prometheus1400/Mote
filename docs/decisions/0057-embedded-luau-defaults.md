@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-20
 Decision maker: Kaleb
 
+Partly superseded by [0098](0098-git-plugin-manager.md): only `bundled/` is embedded again.
 Partly superseded by [0086](0086-required-components-and-plugins.md): the embedded set now covers `plugins/` as well as `bundled/`, and load policy decides what starts.
 Partial supersession: [Decision 0082](0082-lua54-extension-runtime.md) replaces bundled Luau source language and `.luau` filenames with Lua 5.4 and `.lua`; embedded release and development-source behavior remains accepted.
 

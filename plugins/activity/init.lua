@@ -1,0 +1,201 @@
+-- mote.activity: one row above the composer. It shows what Mote is doing while
+-- a turn runs, and what the turn took when it ends. Built on the session events
+-- of the public API. See README.md for the options and types.lua for the types.
+
+local VIEW = "activity"
+local AGE_MS = 60000
+
+local DEFAULTS = {
+	view = true,
+	separator = " · ",
+	working = {
+		frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
+		interval_ms = 100,
+		label = "working",
+		parts = { "attempt", "elapsed", "output" },
+		tokens = { icon = "accent", label = "text.primary", parts = "text.muted" },
+	},
+	summary = {
+		parts = { "status", "input", "output", "cache", "elapsed", "age" },
+		token = "text.muted",
+	},
+}
+
+-- The user's options over the defaults. Lists replace, `false` turns a part off.
+local function with_defaults(defaults, given)
+	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
+		if given == nil then return defaults end
+		return given
+	end
+	local out = {}
+	for key, value in pairs(given) do out[key] = value end
+	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
+	return out
+end
+
+local function count(value)
+	if value < 1000 then return string.format("%d", value) end
+	local unit, scaled = "K", value / 1000
+	if scaled >= 999.5 then unit, scaled = "M", value / 1000000 end
+	return (string.format(scaled < 9.95 and "%.1f" or "%.0f", scaled):gsub("%.0$", "")) .. unit
+end
+
+local function duration(ms)
+	local seconds = ms // 1000
+	if seconds < 60 then return seconds .. "s" end
+	if seconds < 3600 then return string.format("%dm %02ds", seconds // 60, seconds % 60) end
+	return string.format("%dh %02dm", seconds // 3600, seconds % 3600 // 60)
+end
+
+local function age(ms)
+	local minutes = ms // 60000
+	if minutes < 1 then return nil end
+	if minutes < 60 then return minutes .. "m ago" end
+	if minutes < 1440 then return (minutes // 60) .. "h ago" end
+	return (minutes // 1440) .. "d ago"
+end
+
+return {
+	setup = function(opts)
+		opts = with_defaults(DEFAULTS, opts)
+		-- The turn as other plugins see it, and this row's own clock readings.
+		local turn, calls, began, ended = nil, {}, nil, nil
+
+		local function describe(now)
+			local usage, text = turn.usage, {}
+			if turn.status == "interrupted" then text.status = "stopped" end
+			if turn.status == "failed" then text.status = "failed" end
+			if turn.step > 0 then text.step = "step " .. turn.step end
+			if turn.attempt > 1 then text.attempt = "attempt " .. turn.attempt end
+			if #turn.running > 0 then text.tools = table.concat(turn.running, ", ") end
+			if usage.input_tokens then text.input = count(usage.input_tokens) .. " in" end
+			if usage.output_tokens then text.output = count(usage.output_tokens) .. " out" end
+			if usage.cached_tokens and (usage.input_tokens or 0) > 0 then
+				text.cache = string.format("cache %d%%", usage.cached_tokens * 100 // usage.input_tokens)
+			end
+			text.elapsed = duration(turn.elapsed_ms)
+			if ended and now then text.age = age(now - ended) end
+			turn.text = text
+		end
+
+		local function copy()
+			if turn == nil then return nil end
+			local out = {}
+			for key, value in pairs(turn) do
+				if type(value) == "table" then
+					local inner = {}
+					for k, v in pairs(value) do inner[k] = v end
+					value = inner
+				end
+				out[key] = value
+			end
+			return out
+		end
+
+		local function changed()
+			turn.running = {}
+			for _, call in ipairs(calls) do turn.running[#turn.running + 1] = call.name end
+			describe()
+			if opts.view then mote.ui.request_refresh(VIEW) end
+			mote.emit("activity.changed", copy())
+		end
+
+		mote.on("turn_started", function(event)
+			calls, began, ended = {}, nil, nil
+			turn = { turn = event.turn, status = "running", step = 0, attempt = 1, elapsed_ms = 0, usage = {} }
+			changed()
+		end)
+
+		mote.on("reply_accepted", function(event)
+			if turn == nil or turn.turn ~= event.turn then return end
+			turn.step, turn.attempt, turn.usage = event.step, 1, event.turn_usage or turn.usage
+			calls = {}
+			for index, call in ipairs(event.calls) do calls[index] = call end
+			changed()
+		end)
+
+		mote.on("step_retrying", function(event)
+			if turn == nil or turn.turn ~= event.turn then return end
+			turn.attempt = event.attempt
+			changed()
+		end)
+
+		mote.on("tool_result_accepted", function(event)
+			for index, call in ipairs(calls) do
+				if call.id == event.outcome.id then
+					table.remove(calls, index)
+					return changed()
+				end
+			end
+		end)
+
+		mote.on("turn_ended", function(event)
+			if turn == nil or turn.turn ~= event.turn then return end
+			turn.status, turn.step, turn.error = event.status, event.steps, event.error
+			turn.elapsed_ms, turn.usage = event.elapsed_ms, event.usage or turn.usage
+			calls = {}
+			changed()
+		end)
+
+		local function join(shown, parts)
+			local out = {}
+			for _, part in ipairs(parts) do out[#out + 1] = shown.text[part] end
+			return table.concat(out, opts.separator)
+		end
+
+		local function working(ctx)
+			local style = opts.working
+			local frames, interval = style.frames, style.interval_ms
+			if #frames < 2 then interval = 1000 end
+			mote.ui.request_refresh(VIEW, interval)
+			local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1]
+			local spans = {}
+			if frame then spans[1] = { text = frame .. " ", token = style.tokens.icon } end
+			spans[#spans + 1] = { text = turn.text.tools or style.label, token = style.tokens.label }
+			local rest = join(turn, style.parts)
+			if rest ~= "" then
+				spans[#spans + 1] = { text = opts.separator .. rest, token = style.tokens.parts }
+			end
+			return { spans = spans }
+		end
+
+		local function summary(ctx)
+			mote.ui.request_refresh(VIEW, AGE_MS)
+			local parts = { table.unpack(opts.summary.parts) }
+			local text = join(turn, parts)
+			while #parts > 1 and utf8.len(text) > ctx.width do
+				table.remove(parts, 1)
+				text = join(turn, parts)
+			end
+			return { spans = { { text = text, token = opts.summary.token } } }
+		end
+
+		if opts.view then
+			mote.register_view({
+				id = VIEW,
+				area = "above-composer",
+				render = function(ctx)
+					-- A blank row, so the composer stays where it is.
+					local blank = { lines = { "" } }
+					if turn == nil then return blank end
+					local style, draw = opts.summary, summary
+					if turn.status == "running" then
+						style, draw = opts.working, working
+						began = began or ctx.now_ms
+						turn.elapsed_ms = ctx.now_ms - began
+					else
+						ended = ended or ctx.now_ms
+					end
+					if not style then return blank end
+					describe(ctx.now_ms)
+					local row = draw(ctx)
+					if style.render then row = style.render(copy(), ctx, row) end
+					return { lines = { row or "" } }
+				end,
+			})
+		end
+
+		mote.register_export("get", copy)
+		mote.register_export("format", join)
+	end,
+}

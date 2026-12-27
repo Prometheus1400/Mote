@@ -174,7 +174,7 @@ async fn window_latency() {
     std::fs::write(work.join("small.txt"), "hello\n").unwrap();
     let init = work.join("init.lua");
     let memory = if manager == "memory" {
-        "{name='bundled.memory'},"
+        "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory'} } },"
     } else {
         ""
     };

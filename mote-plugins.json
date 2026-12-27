@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "plugins": {
+    "mote.activity": {
+      "path": "plugins/activity",
+      "description": "A working row while a turn runs, then a summary of tokens and time"
+    },
+    "mote.examples.notice-footer": {
+      "path": "plugins/examples/notice-footer",
+      "description": "Example: show notices in the footer for a few seconds"
+    },
+    "mote.memory": {
+      "path": "plugins/memory",
+      "description": "The model folds finished work into summaries and can read the originals back"
+    },
+    "mote.ui.presets": {
+      "path": "plugins/presets",
+      "description": "Complete looks, switched with /preset"
+    },
+    "mote.vim": {
+      "path": "plugins/vim",
+      "description": "Vim editing for the composer"
+    }
+  }
+}

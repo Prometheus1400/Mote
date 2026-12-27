@@ -155,6 +155,8 @@ pub struct ViewFrameInput {
     /// loop may still drop older rows to fit the terminal height).
     pub max_height: Option<usize>,
     pub theme: String,
+    /// Frontend clock, passed as `now_ms`. It never causes a redraw by itself.
+    pub now_ms: u64,
     /// Caller-supplied data per view, passed as the render table's
     /// `data` field. Missing views receive `{}`.
     pub data: BTreeMap<ViewKey, JsonValue>,
@@ -167,6 +169,7 @@ impl ViewFrameInput {
             gap: DEFAULT_GAP,
             max_height: None,
             theme: String::new(),
+            now_ms: 0,
             data: BTreeMap::new(),
         }
     }
@@ -1929,6 +1932,7 @@ impl ViewManager {
                     "width": input.width.max(1),
                     "height": input.max_height.unwrap_or(0),
                     "theme": input.theme,
+                    "now_ms": input.now_ms,
                     "focused": focused,
                     "owner": key.owner,
                     "view": key.view_id,
@@ -2841,8 +2845,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_cycles_exactly_once_through_the_global_action_path() {
-        let source = include_str!("../../plugins/effort/init.lua");
-        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
+        let source = include_str!("../../bundled/effort/init.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
             .await
             .unwrap();
         let fake = Arc::new(FakeEffort {
@@ -2865,7 +2869,7 @@ mod tests {
             .filter(|action| action.shortcut.as_deref() == Some("shift+tab"))
             .collect();
         assert_eq!(shift_tab.len(), 1, "one bundled Shift+Tab binding");
-        assert_eq!(shift_tab[0].owner, "mote.keys.effort");
+        assert_eq!(shift_tab[0].owner, "bundled.effort");
         assert_eq!(shift_tab[0].scope, ActionScope::Global);
 
         let manager = ViewManager::new();
@@ -2897,8 +2901,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_shift_tab_explains_a_fixed_route_and_changes_nothing() {
-        let source = include_str!("../../plugins/effort/init.lua");
-        let loaded = load(None, vec![("mote.keys.effort".into(), source.into())])
+        let source = include_str!("../../bundled/effort/init.lua");
+        let loaded = load(None, vec![("bundled.effort".into(), source.into())])
             .await
             .unwrap();
         struct Fixed;
@@ -3045,12 +3049,10 @@ mod tests {
         let init = dir.path().join("init.lua");
         std::fs::write(
             &init,
-            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote-status' } } } } }",
         )
         .unwrap();
-        let specs = crate::extensions::assets::BundledSources::embedded_only()
-            .specs_for(&["mote.ui.presets"]);
-        let loaded = load(Some(&init), specs).await.unwrap();
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
         let registrations = loaded.view_registrations();
         assert_eq!(registrations.len(), 2, "{registrations:?}");
         assert!(

@@ -19,11 +19,10 @@ use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 const SURFACES: [&str; 6] = [
@@ -46,7 +45,7 @@ async fn load_ui_files(
     // The bundled look these tests build on is quiet, unless a test names its own preset.
     let mut returned = String::new();
     if !extra_specs.contains("mote.ui.presets") {
-        returned.push_str("{ name = \"mote.ui.presets\", opts = { preset = \"quiet\" } },\n");
+        returned.push_str("{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } },\n");
     }
     returned.push_str(extra_specs);
     for (name, _) in files {
@@ -68,7 +67,7 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
 async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
     load_ui_files(
         "",
-        &format!("{{ name = \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }},"),
+        &format!("{{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = {{ {{ \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }} }} }},"),
         &[],
     )
     .await
@@ -151,7 +150,6 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
         "bundled.theme.default-dark",
         "bundled.theme.default-light",
         "bundled.theme.terminal",
-        "mote.ui.presets",
     ] {
         let source = sources.source_for(owner).expect("embedded UI asset");
         assert!(!source.trim().is_empty(), "{owner}");
@@ -682,7 +680,7 @@ async fn ordinary_plugin_spec_can_disable_bundled_ui_hooks() {
         &init,
         r#"
 return {
-    { name = "mote.ui.presets", enabled = false },
+    { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { { "mote.ui.presets", enabled = false } } },
 }
 "#,
     )

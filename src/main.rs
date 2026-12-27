@@ -60,6 +60,7 @@ Usage:
   mote --connection chatgpt --model ID [--account ID] [options]
   mote --connection anthropic --model ID [options]
   mote --connection opencode-go --model ID [options]
+  mote plugins [list|check|install|update [REPO]|restore|clean]
   mote --list-models
   mote --models
   mote --login chatgpt [--account ID]
@@ -826,7 +827,57 @@ impl PlannedSession {
     }
 }
 
+const PLUGINS_USAGE: &str = "\
+usage: mote plugins [list|check|install|update [REPO]|restore|clean] [--init PATH]
+
+  list      Show each repository in init.lua and its commit (default).
+  check     Fetch and show the commits an update would bring.
+  install   Clone what is missing, at the locked commit if there is one.
+  update    Move to the newest commits and rewrite plugins.lock.json.
+  restore   Return every checkout to the commit in plugins.lock.json.
+  clean     Delete checkouts that init.lua no longer names.
+";
+
+/// `mote plugins ...`: manage plugin repositories without opening a session.
+async fn run_plugins(mut args: Vec<String>) -> Result<(), String> {
+    let usage = || PLUGINS_USAGE.to_string();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{PLUGINS_USAGE}");
+        return Ok(());
+    }
+    let mut explicit = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--init") {
+        if at + 1 >= args.len() {
+            return Err(usage());
+        }
+        explicit = Some(PathBuf::from(args.remove(at + 1)));
+        args.remove(at);
+    }
+    let known = |word: &String| mote::plugins::ACTIONS.contains(&word.as_str());
+    if args.len() > 2 || !args.first().is_none_or(known) {
+        return Err(usage());
+    }
+    let app = AppPaths::resolve()?;
+    let paths = app.plugins(explicit.as_deref());
+    let init = app
+        .resolve_init(explicit.as_deref())
+        .ok_or_else(|| format!("there is no {}", app.config.join("init.lua").display()))?;
+    let listing = args.first().is_none_or(|action| action == "list");
+    let outcome = mote::plugins::command(&args, &init, paths).await?;
+    println!("{}", outcome.text);
+    match outcome.failed {
+        _ if listing => Ok(()),
+        0 => Ok(()),
+        1 => Err("1 repository failed".to_string()),
+        n => Err(format!("{n} repositories failed")),
+    }
+}
+
 async fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("plugins") {
+        return run_plugins(args.collect()).await;
+    }
     let cli = match parse_cli()? {
         Some(cli) => cli,
         None => {
@@ -978,7 +1029,8 @@ async fn run() -> Result<(), String> {
         options,
     )
     .with_provider_actions(runtime.clone())
-    .with_settings_root(paths.config.clone());
+    .with_settings_root(paths.config.clone())
+    .with_plugin_paths(paths.plugins(cli.init.as_deref()));
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }
@@ -1774,7 +1826,7 @@ mod tests {
             let init = tmp.path().join("init.lua");
             std::fs::write(
                 &init,
-                "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+                "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
             )
             .unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {

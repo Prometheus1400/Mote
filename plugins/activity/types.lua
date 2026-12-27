@@ -1,0 +1,45 @@
+---@meta
+-- Options, exports and events of mote.activity.
+
+---@class MoteActivityTurn
+---@field turn integer
+---@field status "running"|"completed"|"failed"|"interrupted"
+---@field step integer model replies so far
+---@field attempt integer above 1 while a request is being retried
+---@field running string[] names of the tools running now
+---@field elapsed_ms integer
+---@field usage MoteUsage the turn so far; a counter the provider does not report is missing
+---@field error? string
+---@field text table<MoteActivityPart, string> ready-made text; a part with nothing to say is missing
+
+---@alias MoteActivityPart "status"|"step"|"attempt"|"tools"|"input"|"output"|"cache"|"elapsed"|"age"
+
+---Draw a row yourself. `default` is what the plugin would have drawn.
+---@alias MoteActivityRender fun(turn: MoteActivityTurn, ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn
+
+---@class MoteActivityWorking
+---@field frames? string[] one frame stops the animation
+---@field interval_ms? integer time between frames
+---@field label? string shown when no tool runs
+---@field parts? MoteActivityPart[]
+---@field tokens? { icon?: MoteSemanticToken, label?: MoteSemanticToken, parts?: MoteSemanticToken }
+---@field render? MoteActivityRender
+
+---@class MoteActivitySummary
+---@field parts? MoteActivityPart[] the first ones are dropped when the row is too narrow
+---@field token? MoteSemanticToken
+---@field render? MoteActivityRender
+
+---@class MoteActivityOptions
+---@field view? boolean `false` draws nothing; the exports and the event still work
+---@field separator? string
+---@field working? MoteActivityWorking|false
+---@field summary? MoteActivitySummary|false
+
+---Exports: `mote.extensions.get("mote.activity", "get")`
+---@class MoteActivityExports
+---@field get fun(): MoteActivityTurn|nil the running turn, or the last one of this session
+---@field format fun(turn: MoteActivityTurn, parts: MoteActivityPart[]): string
+
+---Event `activity.changed`, with the turn as `get` returns it: sent when a turn
+---starts or ends, a reply arrives, a tool finishes or a request is retried.

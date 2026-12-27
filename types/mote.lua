@@ -555,6 +555,7 @@
 ---@field width number
 ---@field height number
 ---@field theme string
+---@field now_ms integer  monotonic milliseconds from the frontend clock when this was drawn; a view is redrawn only when something changes or it asks
 ---@field focused boolean
 ---@field owner string
 ---@field view string
@@ -1424,9 +1425,45 @@ function mote.ui.split_span_lines(spans) end
 -- Root API and event/callback registration
 -- ---------------------------------------------------------------------------
 
+--- Session events. Except for `tool_result_accepted`, the session does not wait
+--- for their listeners.
+
+---@class MoteTurnStarted
+---@field turn integer
+---@field pos integer  position of the user message
+---@field text string
+
+---@class MoteReplyAccepted
+---@field turn integer
+---@field step integer  model replies in this turn so far
+---@field pos integer
+---@field calls {id: string, name: string}[]  tools the model asked for
+---@field usage? MoteUsage  this reply, when the provider reported it
+---@field turn_usage? MoteUsage  the turn so far
+---@field model? string
+
+---@class MoteStepRetrying
+---@field turn integer
+---@field step integer
+---@field attempt integer
+
+---@class MoteTurnEnded
+---@field turn integer
+---@field status "completed"|"failed"|"interrupted"
+---@field elapsed_ms integer
+---@field steps integer
+---@field tools integer  top-level tool calls that finished
+---@field usage? MoteUsage  the whole turn
+---@field error? string
+
+---Listen for an event sent with `mote.emit`, or a session event.
 ---@param event string
 ---@param listener fun(payload: MoteJsonValue): nil
 ---@return nil
+---@overload fun(event: "turn_started", listener: fun(payload: MoteTurnStarted): nil)
+---@overload fun(event: "reply_accepted", listener: fun(payload: MoteReplyAccepted): nil)
+---@overload fun(event: "step_retrying", listener: fun(payload: MoteStepRetrying): nil)
+---@overload fun(event: "turn_ended", listener: fun(payload: MoteTurnEnded): nil)
 function mote.on(event, listener) end
 
 ---@param event string

@@ -4034,8 +4034,8 @@ end }
     #[tokio::test]
     async fn shift_tab_routes_once_to_the_bundled_effort_action_and_keeps_the_draft() {
         let loaded = load_plugins(&[(
-            "mote.keys.effort",
-            include_str!("../../plugins/effort/init.lua"),
+            "bundled.effort",
+            include_str!("../../bundled/effort/init.lua"),
         )])
         .await;
         let mut c = Composer::new();
@@ -4052,7 +4052,7 @@ end }
             .await;
         match out {
             RouteOutcome::ViewAction(action) => {
-                assert_eq!(action.owner, "mote.keys.effort");
+                assert_eq!(action.owner, "bundled.effort");
                 assert_eq!(action.action_name, "cycle-effort");
                 assert_eq!(action.scope, ActionScope::Global);
             }
@@ -4074,7 +4074,7 @@ end }}"#
 
     #[tokio::test]
     async fn user_shift_tab_action_follows_the_global_priority_rules() {
-        let bundled = include_str!("../../plugins/effort/init.lua");
+        let bundled = include_str!("../../bundled/effort/init.lua");
         let press = |loaded: Loaded| async move {
             let mut c = Composer::new();
             let ctx = RouteContext::composer();
@@ -4090,7 +4090,7 @@ end }}"#
 
         // Equal priority: a tie invokes neither action and reports the owners.
         let tied = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(0).as_str()),
         ])
         .await;
@@ -4101,7 +4101,7 @@ end }}"#
                     panic!("expected a tie resolution");
                 };
                 assert!(
-                    warning.contains("mote.keys.effort") && warning.contains("user.keys"),
+                    warning.contains("bundled.effort") && warning.contains("user.keys"),
                     "{warning}"
                 );
             }
@@ -4110,7 +4110,7 @@ end }}"#
 
         // Higher priority: the user action overrides the bundled binding.
         let overriding = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(1).as_str()),
         ])
         .await;
@@ -4124,12 +4124,12 @@ end }}"#
 
         // Lower priority: the bundled action keeps shift+tab.
         let losing = load_plugins(&[
-            ("mote.keys.effort", bundled),
+            ("bundled.effort", bundled),
             ("user.keys", user_shift_tab(-1).as_str()),
         ])
         .await;
         match press(losing).await {
-            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "mote.keys.effort"),
+            RouteOutcome::ViewAction(action) => assert_eq!(action.owner, "bundled.effort"),
             other => panic!("expected the bundled action, got {other:?}"),
         }
     }

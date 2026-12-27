@@ -37,8 +37,13 @@ Setup should only register things. The session and other plugins may not be read
 ```lua
 return {
     { "./edit-stats.lua", opts = { tool = "write" } },              -- a file, relative to init.lua
-    { name = "mote.ui.presets", opts = { preset = "quiet" } },      -- a plugin Mote ships
-    { name = "mote.keys.effort", enabled = false },                 -- switch one off
+    "~/code/my-plugin",                                             -- a folder with an init.lua
+    function() mote.register_command("hi", function() end) end,     -- written right here
+    { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
+        { "mote.ui.presets", opts = { preset = "quiet" } },
+    } },
+    { dir = "~/Projects/Mote", plugins = { "mote.vim" } },          -- the same, from a local checkout
+    { name = "bundled.effort", enabled = false },                   -- switch off one of Mote's own
     { import = "work" },                                            -- more entries, from work.lua
 }
 ```
@@ -49,7 +54,24 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 | --- | --- |
 | Required: a session cannot open without one | Context manager, prompt builder, session store |
 | Default: on unless disabled | Themes, Shift+Tab for effort |
-| Opt-in: only when named | UI presets, memory |
+
+`opts` reaches `setup` as the Lua value you wrote, so it can hold functions. When several entries name the same plugin, their options merge: tables key by key, lists replaced whole. `opts = function(opts) ... end` gets the options so far, to change them or return new ones. So an imported look can set a plugin up, and your own entry after it can adjust it.
+
+**Your own code needs no plugin manager.** Files, folders and functions load straight from `init.lua`, with no manifest, lockfile or git. Start a relative path with `./`, since `owner/repo` means GitHub.
+
+**Repositories** are for plugins other people publish, or folders that hold several ([decision 0098](../decisions/0098-git-plugin-manager.md)). `owner/repo` is GitHub over HTTPS, `url` is any git URL (`https://`, `ssh://`, `git@`, `file://`), and `dir` is a folder on disk that Mote only reads. A git entry can be pinned with one of:
+
+| Pin | `mote plugins update` moves to |
+| --- | --- |
+| none | The newest commit on the default branch |
+| `branch = "next"` | The newest commit on that branch |
+| `tag = "v1.*"` | The newest release that matches; `"*"` takes any. Pre-releases such as `v2.0.0-rc1` are skipped |
+| `tag = "v1.2.0"` | That release only |
+| `commit = "2af7908"` | That commit only |
+
+A release is a git tag, so this works on any host. The repository's `mote-plugins.json` gives the plugin API version it was written for and, for each plugin, its `path`, `description` and `needs`. A repository with no manifest is one plugin at its root. What a plugin needs is set up first. A plugin is skipped, with a notice, when its repository is missing or a need is off or failed.
+
+`mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted.
 
 A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). A debug build reads it from the repository, so `/reload` picks up your edits.
 
@@ -59,6 +81,20 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 - **Roles** have one owner: a tool name, a command, the editor, the context manager, the store. One replacement beats Mote's version. With two, Mote [warns and keeps its own](../decisions/0042-select-replacements.md) until you choose: `mote.extensions.use("tool.edit", "rust-editor")`.
 - **UI hooks** resolve per surface: `init.lua`, then user plugins, then Mote's. Within a level, the last one wins.
 - **Shortcuts** that tie [do nothing](../decisions/0023-shortcut-precedence.md), and Mote warns.
+
+## Session events
+
+`mote.on(name, listener)` hears what the session does:
+
+| Event | When | Carries |
+| --- | --- | --- |
+| `turn_started` | A prompt or queued message starts a turn. Steering does not | Its text and position |
+| `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
+| `tool_result_accepted` | A tool's result is in history | The call and its outcome |
+| `step_retrying` | A request is tried again | The attempt number |
+| `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
+
+The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
 
 ## Working together
 
@@ -80,9 +116,8 @@ If `setup` throws, Mote names the plugin, drops everything it registered and loa
 
 ## Modules
 
-`require` works as in standard Lua, and also finds embedded modules and paths relative to the calling file. Two things to know:
+`require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/kit.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.
 
-- Modules are cached by the exact string passed to `require`. Two plugins that both ask for `./helper.lua` share one copy, so give helpers distinct names.
-- A module does not see your plugin's `mote`. Pass it in.
+A module does not see your plugin's `mote`. Pass it in.
 
 Native modules must be built for Lua 5.4. They run inside Mote's process with your permissions. There is no sandbox.

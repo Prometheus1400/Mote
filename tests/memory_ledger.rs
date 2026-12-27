@@ -1,6 +1,6 @@
 use mlua::{Lua, Table};
 
-const LEDGER: &str = include_str!("../bundled/memory/ledger.lua");
+const LEDGER: &str = include_str!("../plugins/memory/ledger.lua");
 
 fn ledger() -> (Lua, Table) {
     let lua = Lua::new();

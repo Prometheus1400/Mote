@@ -28,9 +28,7 @@ const WIDTHS: [usize; 3] = [20, 40, 100];
 
 /// Loads the presets plugin on `preset`, through an init.lua as a user does.
 async fn load_with(preset: &str) -> Arc<Loaded> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.push(presets::OWNER);
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let specs = BundledSources::embedded_only().specs_for(&THEMES);
     Arc::new(
         presets::load(specs, Some(preset))
             .await
@@ -906,7 +904,10 @@ impl Home {
         } else {
             headless
         };
-        let hl = StdArc::new(headless);
+        let hl = StdArc::new(headless.with_plugin_paths(mote::plugins::PluginPaths {
+            checkouts: self.path("checkouts"),
+            lockfile: self.path("plugins.lock.json"),
+        }));
         within(hl.create(id)).await.unwrap();
         hl
     }
@@ -942,9 +943,7 @@ async fn drawn(hl: &PersistentHeadless) -> Option<Vec<String>> {
 
 /// The rows that the named preset draws when it is loaded fresh.
 async fn expected(preset: &str) -> Vec<String> {
-    let mut wanted: Vec<&str> = THEMES.to_vec();
-    wanted.push(presets::OWNER);
-    let specs = BundledSources::embedded_only().specs_for(&wanted);
+    let specs = BundledSources::embedded_only().specs_for(&THEMES);
     let loaded = presets::load(specs, Some(preset)).await.unwrap();
     let fixture = scenarios(false).remove(0).1;
     text_of(&render(&loaded, 100, false, vec![fixture]).await)
@@ -956,7 +955,8 @@ fn has(notices: &[(String, String)], level: &str, needle: &str) -> bool {
         .any(|(found, text)| found == level && text.contains(needle))
 }
 
-const ENABLE: &str = "return { \"mote.ui.presets\" }";
+const ENABLE: &str =
+    "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } } }";
 
 #[tokio::test]
 async fn preset_lists_every_look_and_marks_the_current_one() {
@@ -964,7 +964,7 @@ async fn preset_lists_every_look_and_marks_the_current_one() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } } }",
         )
         .await;
     let listed = preset(&hl, &[]).await;
@@ -1018,7 +1018,7 @@ async fn init_lua_beats_the_saved_preset_at_startup() {
     let second = home
         .open(
             "s2",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"codex\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"codex\" } } } } }",
         )
         .await;
     assert_eq!(drawn(&second).await, Some(expected("codex").await));
@@ -1036,7 +1036,7 @@ async fn an_unknown_saved_preset_warns_and_draws_the_native_look() {
         end }",
     );
     let first = home
-        .open("s1", "return { \"mote.ui.presets\", \"./retro.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./retro.lua\" }")
         .await;
     preset(&first, &["retro"]).await;
     drop(first);
@@ -1054,7 +1054,7 @@ async fn an_unknown_argument_warns_and_changes_nothing() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } } }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } } }",
         )
         .await;
     let before = drawn(&hl).await;
@@ -1085,7 +1085,7 @@ async fn a_failing_added_preset_keeps_the_old_look() {
     let hl = home
         .open(
             "s1",
-            "return { { name = \"mote.ui.presets\", opts = { preset = \"quiet\" } }, \"./broken.lua\" }",
+            "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } }, \"./broken.lua\" }",
         )
         .await;
     let before = drawn(&hl).await;
@@ -1108,7 +1108,7 @@ async fn another_plugin_adds_a_preset_that_switches_like_a_built_in() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     let listed = preset(&hl, &[]).await;
     assert!(has(&listed, "info", "loud"), "{listed:?}");
@@ -1129,7 +1129,7 @@ async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
         end }",
     );
     let first = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     preset(&first, &["loud"]).await;
     drop(first);
@@ -1141,7 +1141,7 @@ async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
 
     // With the plugin, its setup adds the name and the saved choice applies.
     let with = home
-        .open("s3", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s3", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     assert_eq!(drawn(&with).await, Some(vec!["LOUD TOOLS".to_string()]));
 }
@@ -1162,7 +1162,7 @@ async fn duplicate_and_invalid_added_names_are_clear_errors() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./checks.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./checks.lua\" }")
         .await;
     let texts: Vec<String> = notices(&hl).into_iter().map(|(_, text)| text).collect();
     assert!(
@@ -1272,7 +1272,7 @@ async fn preset_completes_the_names_including_added_ones() {
         end }",
     );
     let hl = home
-        .open("s1", "return { \"mote.ui.presets\", \"./loud.lua\" }")
+        .open("s1", "return { { dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.ui.presets\" } }, \"./loud.lua\" }")
         .await;
     let all = within(hl.complete_command_argument("preset", "", vec![]))
         .await
@@ -1347,4 +1347,56 @@ async fn preset_notices_wrap_onto_indented_rows_at_a_narrow_width() {
             );
         }
     }
+}
+
+/// `/plugins` in a session installs from git, says to reload, and the plugin
+/// works after `/reload`.
+#[tokio::test]
+async fn plugins_command_installs_and_reload_enables_the_plugin() {
+    let home = Home::new();
+    let remote = home.path("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(&remote)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    home.file(
+        "remote/init.lua",
+        "return { setup = function(opts) mote.register_command('greet', function() mote.ui.notify(opts.text()) end) end }",
+    );
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let init = format!(
+        "return {{ {{ url = 'file://{}', opts = {{ text = function() return 'hello' end }} }} }}",
+        remote.display()
+    );
+    let hl = home.open("s1", &init).await;
+    let invoke = async |name: &str, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let outcome = within(hl.invoke_command(name, args)).await;
+        let host = hl.ui_host().unwrap();
+        let texts: Vec<String> = host.take_notices().into_iter().map(|n| n.text).collect();
+        (outcome, texts.join("\n"))
+    };
+
+    let (_, listed) = invoke("plugins", &[]).await;
+    assert!(listed.contains("not installed"), "{listed}");
+    assert!(invoke("plugins", &["bogus"]).await.0.is_err());
+    let (outcome, installed) = invoke("plugins", &["install"]).await;
+    assert_eq!(outcome.unwrap(), InvokeOutcome::Handled);
+    assert!(installed.contains("  installed "), "{installed}");
+    assert!(installed.contains("/reload"), "{installed}");
+    assert_eq!(
+        invoke("greet", &[]).await.0.unwrap(),
+        InvokeOutcome::Unavailable
+    );
+    invoke("reload", &[]).await.0.unwrap();
+    assert_eq!(invoke("greet", &[]).await.1, "hello");
 }

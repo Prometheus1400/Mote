@@ -27,11 +27,10 @@ use mote::terminal::frontend::ui::{
 };
 use mote::terminal::{InputEvent, StyledLine, TerminalCore, Token};
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 async fn load_ui() -> Arc<Loaded> {

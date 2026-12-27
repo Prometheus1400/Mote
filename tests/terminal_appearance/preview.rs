@@ -623,17 +623,13 @@ async fn load_appearance_host() -> Arc<Loaded> {
     let specs: Vec<(String, String)> = BundledSources::embedded_only()
         .specs()
         .into_iter()
-        .filter(|(owner, _)| {
-            owner == "mote.ui.presets"
-                || owner.starts_with("mote.ui.presets/")
-                || owner.starts_with("bundled.theme.")
-        })
+        .filter(|(owner, _)| owner.starts_with("bundled.theme."))
         .collect();
     let dir = tempfile::tempdir().unwrap();
     let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
-        "return { { name = 'mote.ui.presets', opts = { preset = 'quiet' } } }",
+        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
     )
     .unwrap();
     host::load_with_home(Some(&init), specs, None)

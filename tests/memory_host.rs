@@ -78,7 +78,7 @@ async fn replacement_manager_sees_limits_clock_and_real_json_tier_roundtrip() {
     let fx = Fixture::new();
     let plugin_dir = fx.work.join("plugins");
     std::fs::create_dir_all(&plugin_dir).unwrap();
-    let policy_source = include_str!("../bundled/memory/policy.lua");
+    let policy_source = include_str!("../plugins/memory/policy.lua");
     assert!(
         !policy_source.contains("]=]"),
         "policy source conflicts with Lua test delimiter"

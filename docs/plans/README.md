@@ -2,6 +2,8 @@
 
 **Proposed · 2026-12-26** · [Interrupt and queue](interrupt-and-queue.md) and [composer editing keys](composer-editing-keys.md#status) are partly built · [Evidence and ranking](../research/ux-gaps.md) · [Frontend design](../design/frontend.md)
 
+The [plugin manager and first-party plugins](plugins.md) have a plan of their own, with its own stages.
+
 Ten plans close the serious gaps. Two small foundations come first because several plans need them. Work then runs in four waves, limited mainly by who owns `src/frontend/core.rs`.
 
 ## Order
@@ -40,7 +42,7 @@ Several plans change the same files. Have one person or agent change a file at a
 
 ## F1: Action conditions and results
 
-**Problem.** A global Lua action can bind a key, but it runs in every state and can do almost nothing. Only the effort owner's (`mote.keys.effort`) result reaches the status line (`src/frontend/ui.rs:1308` `after_action_with_result`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
+**Problem.** A global Lua action can bind a key, but it runs in every state and can do almost nothing. Only the effort owner's (`bundled.effort`) result reaches the status line (`src/frontend/ui.rs:1308` `after_action_with_result`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
 
 **Change.** Actions gain conditions, a fuller context and a result table. The effort action's string result keeps working and becomes available to every owner.
 

@@ -1,5 +1,5 @@
 -- Opt-in reversible working-memory context manager.
-local OWNER = "bundled.memory"
+local OWNER = "mote.memory"
 local POLICY_KIND = "policy"
 local POLICY_KEY = "policy_version"
 local MAX_REPLAY_RECORDS = 512
@@ -27,9 +27,9 @@ local function setup(mote, opts, blocks, runtime)
 		error("memory manager options must be a table")
 	end
 	runtime = runtime or { snapshot = nil, report = nil }
-	local projection = require("bundled.memory.projection")
-	local ledger = require("bundled.memory.ledger")
-	local policy = require("bundled.memory.policy")
+	local projection = require("./projection.lua")
+	local ledger = require("./ledger.lua")
+	local policy = require("./policy.lua")
 	local preserve = opts.preserve_recent_tokens
 	if preserve == nil then
 		preserve = 5000
@@ -629,7 +629,7 @@ local function setup(mote, opts, blocks, runtime)
 		if cost >= original_cost or cost > remaining then
 			return nil
 		end
-		return { owner = "bundled.memory", covered_through = cutoff, payload = text }
+		return { owner = "mote.memory", covered_through = cutoff, payload = text }
 	end
 	mote.register_context({ select = select, compact = compact })
 end

@@ -2,6 +2,8 @@
 
 **Proposed · 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on [Decision 0026](../decisions/0026-composer-editing-behavior.md)
 
+> The picker now belongs to the [plugin plan](plugins.md#stash-queue-and-history), which follows Kaleb's Pi setup.
+
 **Goal:** Up brings back what you typed before, in this session or an earlier one, and recalling an old prompt never costs you the draft you were writing.
 
 ## Today

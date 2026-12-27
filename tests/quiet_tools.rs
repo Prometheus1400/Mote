@@ -12,11 +12,10 @@ use mote::extensions::host::Loaded;
 use mote::terminal::frontend::styled::tokens;
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 async fn load_preset() -> Arc<Loaded> {

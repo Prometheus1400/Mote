@@ -208,6 +208,7 @@ pub const COMMAND_THEME: &str = "theme";
 pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
+pub const COMMAND_PLUGINS: &str = "plugins";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -420,6 +421,14 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
             0,
         ),
     ];
+    let mut plugins = builtin(
+        COMMAND_PLUGINS,
+        "Plugin repositories: /plugins [list|check|install|update [REPO]|restore|clean]",
+        CommandTarget::Session,
+        0,
+    );
+    plugins.completions = crate::plugins::ACTIONS.map(str::to_string).to_vec();
+    definitions.push(plugins);
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
 }
@@ -812,26 +821,16 @@ pub struct BuiltinHandlers {
     pub fork: Option<LifecycleFn>,
     pub compact: Option<LifecycleFn>,
     pub reload: Option<LifecycleFn>,
+    pub plugins: Option<LifecycleFn>,
 }
 
 impl BuiltinHandlers {
-    pub fn new(
-        fork: Option<LifecycleFn>,
-        compact: Option<LifecycleFn>,
-        reload: Option<LifecycleFn>,
-    ) -> BuiltinHandlers {
-        BuiltinHandlers {
-            fork,
-            compact,
-            reload,
-        }
-    }
-
     fn handler_for(&self, name: &str) -> Option<&LifecycleFn> {
         match name {
             COMMAND_FORK => self.fork.as_ref(),
             COMMAND_COMPACT => self.compact.as_ref(),
             COMMAND_RELOAD => self.reload.as_ref(),
+            COMMAND_PLUGINS => self.plugins.as_ref(),
             _ => None,
         }
     }
@@ -1409,7 +1408,7 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "fork", "help", "history", "login", "logout", "model",
-                "models", "reload", "theme"
+                "models", "plugins", "reload", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

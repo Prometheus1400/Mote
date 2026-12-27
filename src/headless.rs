@@ -394,6 +394,8 @@ struct State {
     diagnostics: Vec<Diagnostic>,
     /// Where extensions' `mote.settings` are stored.
     settings_root: Option<PathBuf>,
+    /// Where git plugins are kept. Without it, only local folders load.
+    plugin_paths: Option<crate::plugins::PluginPaths>,
     last_recovery: Vec<Pos>,
     last_preparations: usize,
     /// Selected command registry for the current VM generation,
@@ -462,6 +464,7 @@ impl PersistentHeadless {
                 route: None,
                 diagnostics: Vec::new(),
                 settings_root: None,
+                plugin_paths: None,
                 commands: None,
                 last_recovery: Vec::new(),
                 last_preparations: 0,
@@ -503,6 +506,11 @@ impl PersistentHeadless {
 
     /// Let extensions save settings under `root` (`mote.settings`). Without
     /// this they read defaults and cannot save.
+    pub fn with_plugin_paths(self, paths: crate::plugins::PluginPaths) -> PersistentHeadless {
+        self.core.state.lock().unwrap().plugin_paths = Some(paths);
+        self
+    }
+
     pub fn with_settings_root(self, root: PathBuf) -> PersistentHeadless {
         self.core.state.lock().unwrap().settings_root = Some(root);
         self
@@ -711,7 +719,56 @@ impl HeadlessCore {
                 Ok(InvokeOutcome::Handled)
             })
         });
-        BuiltinHandlers::new(Some(fork), Some(compact), Some(reload))
+        let plugins_weak = self.weak_self();
+        let plugins: LifecycleFn = Arc::new(move |args: Vec<String>| {
+            let weak = plugins_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                core.plugins(args).await?;
+                Ok(InvokeOutcome::Handled)
+            })
+        });
+        BuiltinHandlers {
+            fork: Some(fork),
+            compact: Some(compact),
+            reload: Some(reload),
+            plugins: Some(plugins),
+        }
+    }
+
+    /// `/plugins`: the same work as `mote plugins`, reported as a notice. It
+    /// changes files only; the running plugins change on `/reload`.
+    async fn plugins(&self, args: Vec<String>) -> ResultOf<()> {
+        let (loaded, paths) = {
+            let state = self.state.lock().unwrap();
+            (state.loaded.clone(), state.plugin_paths.clone())
+        };
+        let init = self.cfg.init.as_deref().ok_or_else(|| {
+            Fault::Invalid("there is no init.lua, so no plugins to manage".to_string())
+        })?;
+        let (Some(loaded), Some(paths)) = (loaded, paths) else {
+            return Err(Fault::Invalid(
+                "this session cannot manage plugins".to_string(),
+            ));
+        };
+        let outcome = crate::plugins::command(&args, init, paths)
+            .await
+            .map_err(Fault::Invalid)?;
+        let mut text = outcome.text;
+        if outcome.changed {
+            text.push_str("\nRun /reload to use the new versions.");
+        }
+        loaded.notice(
+            text,
+            if outcome.failed > 0 {
+                "warning"
+            } else {
+                "info"
+            },
+        );
+        Ok(())
     }
 
     /// The current generation's registry, if a VM is open. Cloned
@@ -865,12 +922,16 @@ impl HeadlessCore {
         // release, disk on reload in debug; user plugins still load
         // from disk inside `load_with_home`.
         let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
-        let settings_root = self.state.lock().unwrap().settings_root.clone();
+        let (settings_root, plugin_paths) = {
+            let state = self.state.lock().unwrap();
+            (state.settings_root.clone(), state.plugin_paths.clone())
+        };
         let loaded = load_with_settings(
             self.cfg.init.as_deref(),
             bundled,
             self.cfg.home.clone(),
             settings_root,
+            plugin_paths,
         )
         .await?;
         // Required services only — never silently substitute a
@@ -1073,6 +1134,7 @@ impl HeadlessCore {
             id.to_string(),
             opened,
             Arc::clone(&self.cfg.observe),
+            Some(crate::session_events::hook(&loaded)),
         ));
         let recovery = match session.recover_tail().await {
             Ok(recovery) => recovery,

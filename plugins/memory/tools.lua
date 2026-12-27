@@ -1,6 +1,6 @@
-local search = require("bundled.memory.search")
-local presentation = require("bundled.memory.presentation")
-local projection = require("bundled.memory.projection")
+local search = require("./search.lua")
+local presentation = require("./presentation.lua")
+local projection = require("./projection.lua")
 local M = {}
 
 function M.setup(mote, opts, blocks, runtime)

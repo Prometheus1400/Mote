@@ -1192,6 +1192,7 @@ impl UiBridge {
         let mut input = ViewFrameInput::new(core.width());
         input.gap = core.transcript_style().gap;
         input.theme = self.theme.clone();
+        input.now_ms = self.now_ms();
         let registrations = loaded.view_registrations();
         for registration in &registrations {
             let data = match registration.view_id.as_str() {

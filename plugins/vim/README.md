@@ -1,24 +1,23 @@
 # Vim editing for the composer
 
-Vim keys for writing prompts. It uses only Mote's public Lua API and is not built into the binary, so load it by path from `init.lua`:
+Vim keys for writing prompts. It uses only Mote's public Lua API. Add it to `init.lua`, then run `mote plugins install` and `/reload`:
 
 ```lua
 return {
-    { "/path/to/mote/plugins/vim/init.lua" },
+    { "Prometheus1400/Mote", plugins = { "mote.vim" } },
 }
 ```
 
-A path that starts with `./` is relative to `init.lua`. Copy or link the whole folder, since `init.lua` needs the files beside it.
+To use your own copy, name the folder instead: `"~/path/to/vim"`. Copy the whole folder, since `init.lua` needs the files beside it.
 
 ## Options
 
 Bind two typed characters to an action, by mode:
 
 ```lua
-{
-    "/path/to/mote/plugins/vim/init.lua",
-    opts = { keys = { insert = { jj = "normal_mode" } } },
-}
+{ "Prometheus1400/Mote", plugins = {
+    { "mote.vim", opts = { keys = { insert = { jj = "normal_mode" } } } },
+} }
 ```
 
 | Option | Default | Meaning |

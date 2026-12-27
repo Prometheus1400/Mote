@@ -2511,13 +2511,11 @@ mod tests {
         let init = dir.path().join("init.lua");
         std::fs::write(
             &init,
-            "return { { name = 'mote.ui.presets', opts = { preset = 'mote-status' } } }",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'mote-status' } } } } }",
         )
         .unwrap();
-        let specs = crate::extensions::assets::BundledSources::embedded_only()
-            .specs_for(&["mote.ui.presets"]);
         Arc::new(
-            crate::extensions::host::load(Some(&init), specs)
+            crate::extensions::host::load(Some(&init), Vec::new())
                 .await
                 .expect("fixture host loads"),
         )

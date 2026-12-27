@@ -35,7 +35,6 @@ pub const BUNDLED_CONTEXT_OWNER: &str = "bundled.context";
 pub const BUNDLED_PROMPT_OWNER: &str = "bundled.prompt";
 pub const BUNDLED_PROJECT_GUIDANCE_OWNER: &str = "bundled.project-guidance";
 pub const BUNDLED_SKILL_GUIDANCE_OWNER: &str = "bundled.skill-guidance";
-pub const BUNDLED_MEMORY_OWNER: &str = "bundled.memory";
 
 pub fn bundled_contributor_owners() -> Vec<String> {
     vec![
@@ -60,7 +59,6 @@ pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(
         BUNDLED_PROMPT_OWNER,
         BUNDLED_PROJECT_GUIDANCE_OWNER,
         BUNDLED_SKILL_GUIDANCE_OWNER,
-        BUNDLED_MEMORY_OWNER,
     ])
 }
 

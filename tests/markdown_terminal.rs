@@ -27,11 +27,10 @@ use serde_json::json;
 mod port;
 use port::ScriptPort;
 
-const UI_OWNERS: [&str; 4] = [
+const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
     "bundled.theme.default-light",
     "bundled.theme.terminal",
-    "mote.ui.presets",
 ];
 
 fn bundled_ui() -> Vec<(String, String)> {
@@ -43,7 +42,7 @@ fn bundled_ui() -> Vec<(String, String)> {
 async fn load_probe_host(init: &Path) -> Arc<Loaded> {
     let source = std::fs::read_to_string(init).unwrap();
     let enabled = format!(
-        "{source}\nreturn {{ {{ name = 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }}\n"
+        "{source}\nreturn {{ {{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = {{ {{ 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }} }} }}\n"
     );
     let dir = tempfile::tempdir().unwrap();
     let with_look = dir.path().join("init.lua");

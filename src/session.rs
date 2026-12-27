@@ -181,6 +181,7 @@ pub fn start(store: Arc<dyn Store>, observe: Observe) -> Session {
     start_inner(
         store,
         observe,
+        None,
         AcceptedHistory::new(1),
         0,
         false,
@@ -188,6 +189,10 @@ pub fn start(store: Arc<dyn Store>, observe: Observe) -> Session {
         None,
     )
 }
+
+/// Called with every reliable live event as the session publishes it, on the
+/// session's own task, so it must return at once.
+pub type LiveHook = Arc<dyn Fn(&LiveEvent) + Send + Sync>;
 
 /// Backend-backed session starting at the opened session's confirmed
 /// position. Nothing is preloaded: views read the persisted prefix from
@@ -199,6 +204,7 @@ pub fn start_backend(
     id: impl Into<SessionId>,
     opened: OpenedSession,
     observe: Observe,
+    live: Option<LiveHook>,
 ) -> Session {
     let session_id: SessionId = id.into();
     let confirmed = opened.descriptor.confirmed;
@@ -206,6 +212,7 @@ pub fn start_backend(
     start_inner(
         store,
         observe,
+        live,
         AcceptedHistory::new(confirmed + 1),
         confirmed,
         true,
@@ -218,6 +225,7 @@ pub fn start_backend(
 fn start_inner(
     store: Arc<dyn Store>,
     observe: Observe,
+    live: Option<LiveHook>,
     history_init: AcceptedHistory,
     start_confirmed: Pos,
     release_on_ack: bool,
@@ -237,6 +245,7 @@ fn start_inner(
         Arc::clone(&history),
         Arc::clone(&confirmed),
         observe,
+        live,
         start_confirmed,
         release_on_ack,
         backend.clone(),
@@ -1095,6 +1104,7 @@ struct InboxState {
     session_id: Option<SessionId>,
     release_on_ack: bool,
     observe: Observe,
+    live: Option<LiveHook>,
     next_pos: Pos,
     next_turn_id: TurnId,
     last_turn_id: TurnId,
@@ -1155,6 +1165,7 @@ impl InboxState {
         history: Arc<Mutex<AcceptedHistory>>,
         confirmed: Arc<AtomicU64>,
         observe: Observe,
+        live: Option<LiveHook>,
         start_confirmed: Pos,
         release_on_ack: bool,
         backend: Option<Arc<dyn SessionBackend>>,
@@ -1169,6 +1180,7 @@ impl InboxState {
             session_id,
             release_on_ack,
             observe,
+            live,
             next_pos: start_confirmed + 1,
             next_turn_id: 1,
             last_turn_id: 0,
@@ -1436,6 +1448,9 @@ impl InboxState {
     }
 
     fn broadcast_reliable(&mut self, event: LiveEvent) {
+        if let Some(live) = &self.live {
+            live(&event);
+        }
         let mut index = 0;
         while index < self.subscribers.len() {
             match self.subscribers[index].reliable.try_send(event.clone()) {
@@ -3430,7 +3445,7 @@ mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = start_backend(backend.clone(), "s1", opened, observe);
+        let session = start_backend(backend.clone(), "s1", opened, observe, None);
         // Starting is lazy: nothing was read from the backend.
         assert!(reads.lock().unwrap().is_empty());
         assert_eq!(session.confirmed_through(), 2);
@@ -4017,7 +4032,7 @@ mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = Arc::new(start_backend(backend, "s1", opened, observe));
+        let session = Arc::new(start_backend(backend, "s1", opened, observe, None));
 
         let (turn_id, submit_pos, turn) = session.submit("fix it".into()).await.unwrap();
         assert_eq!((turn_id, submit_pos), (1, 2));
@@ -5337,7 +5352,7 @@ mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = start_backend(backend.clone(), "s1", opened, observe);
+        let session = start_backend(backend.clone(), "s1", opened, observe, None);
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "persist me").await;
         assert_eq!(

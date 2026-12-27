@@ -2,11 +2,11 @@
 
 use mlua::{Lua, Table};
 
-const BLOCKS: &str = include_str!("../bundled/memory/blocks.lua");
-const PROJECTION: &str = include_str!("../bundled/memory/projection.lua");
-const TOOLS: &str = include_str!("../bundled/memory/tools.lua");
-const PRESENTATION: &str = include_str!("../bundled/memory/presentation.lua");
-const SEARCH: &str = include_str!("../bundled/memory/search.lua");
+const BLOCKS: &str = include_str!("../plugins/memory/blocks.lua");
+const PROJECTION: &str = include_str!("../plugins/memory/projection.lua");
+const TOOLS: &str = include_str!("../plugins/memory/tools.lua");
+const PRESENTATION: &str = include_str!("../plugins/memory/presentation.lua");
+const SEARCH: &str = include_str!("../plugins/memory/search.lua");
 
 fn fixture() -> (Lua, Table, Table, Table) {
     let lua = Lua::new();
@@ -14,9 +14,11 @@ fn fixture() -> (Lua, Table, Table, Table) {
         .set("presentation_source", PRESENTATION)
         .unwrap();
     lua.globals().set("search_source", SEARCH).unwrap();
+    lua.globals().set("projection_source", PROJECTION).unwrap();
     lua.load(r#"
-        package.preload['bundled.memory.presentation'] = function() return assert(load(presentation_source))() end
-        package.preload['bundled.memory.search'] = function() return assert(load(search_source))() end
+        package.preload['./presentation.lua'] = function() return assert(load(presentation_source))() end
+        package.preload['./projection.lua'] = function() return assert(load(projection_source))() end
+        package.preload['./search.lua'] = function() return assert(load(search_source))() end
     "#).exec().unwrap();
     let mote = lua.create_table().unwrap();
     mote.set("null", false).unwrap();
@@ -140,7 +142,7 @@ fn fixture() -> (Lua, Table, Table, Table) {
             lua.create_function(move |lua, (kind, payload): (String, Table)| {
                 let entry = lua.create_table()?;
                 entry.set("kind", "extension")?;
-                entry.set("owner", "bundled.memory")?;
+                entry.set("owner", "mote.memory")?;
                 entry.set("entry_kind", kind)?;
                 entry.set("payload", payload)?;
                 let record = lua.create_table()?;
@@ -317,7 +319,7 @@ fn b02_closed_tool_group_protection_matches_compress_validation() {
 #[test]
 fn b03_t2_bridges_metadata_only_gap_and_compress_accepts_full_span() {
     let (lua, _mote, blocks, history) = fixture();
-    let checkpoint: Table = lua.load("return {pos=7,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='b1',first=1,last=2,topic='a',summary='A',children={}},{id='b2',first=4,last=5,topic='b',summary='B',children={}}}}}} ").eval().unwrap();
+    let checkpoint: Table = lua.load("return {pos=7,entry={kind='extension',owner='mote.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='b1',first=1,last=2,topic='a',summary='A',children={}},{id='b2',first=4,last=5,topic='b',summary='B',children={}}}}}} ").eval().unwrap();
     history
         .set(
             "latest",
@@ -441,7 +443,7 @@ fn multi_result_tool_group_cannot_be_split_and_malformed_checkpoint_is_rejected(
     assert!(matches!(value, mlua::Value::Nil));
     assert!(error.contains("boundary"), "{error}");
 
-    let malformed: Table = lua.load("return {pos=7,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='bad',first=2,last=3,topic='x',summary='x',children='not-an-array'}}}}}").eval().unwrap();
+    let malformed: Table = lua.load("return {pos=7,entry={kind='extension',owner='mote.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='bad',first=2,last=3,topic='x',summary='x',children='not-an-array'}}}}}").eval().unwrap();
     let malformed_for_latest = malformed.clone();
     history
         .set(
@@ -457,7 +459,7 @@ fn multi_result_tool_group_cannot_be_split_and_malformed_checkpoint_is_rejected(
     assert!(matches!(value, mlua::Value::Nil));
     assert!(error.contains("malformed checkpoint block"), "{error}");
 
-    let missing_blocks: Table = lua.load("return {pos=8,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1}}}").eval().unwrap();
+    let missing_blocks: Table = lua.load("return {pos=8,entry={kind='extension',owner='mote.memory',entry_kind='checkpoint',payload={version=1}}}").eval().unwrap();
     history
         .set(
             "latest",
@@ -475,7 +477,7 @@ fn multi_result_tool_group_cannot_be_split_and_malformed_checkpoint_is_rejected(
 #[test]
 fn nested_checkpoint_is_loaded_and_revision_requires_exact_range() {
     let (lua, _mote, blocks, history) = fixture();
-    let checkpoint: Table = lua.load("return {pos=7,entry={kind='extension',owner='bundled.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='b1',first=2,last=4,topic='outer',summary='outer summary',children={{id='b2',first=2,last=3,topic='inner',summary='inner summary',children={}}}}}}}}").eval().unwrap();
+    let checkpoint: Table = lua.load("return {pos=7,entry={kind='extension',owner='mote.memory',entry_kind='checkpoint',payload={version=1,blocks={{id='b1',first=2,last=4,topic='outer',summary='outer summary',children={{id='b2',first=2,last=3,topic='inner',summary='inner summary',children={}}}}}}}}").eval().unwrap();
     let saved = checkpoint.clone();
     history
         .set(

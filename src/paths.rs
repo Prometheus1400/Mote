@@ -79,6 +79,16 @@ impl AppPaths {
         })
     }
 
+    /// Checkouts are data. The lockfile sits beside the init file in use, so
+    /// it can be kept with the user's dotfiles.
+    pub fn plugins(&self, explicit_init: Option<&Path>) -> crate::plugins::PluginPaths {
+        let folder = explicit_init.and_then(Path::parent).unwrap_or(&self.config);
+        crate::plugins::PluginPaths {
+            checkouts: self.data.join("plugins"),
+            lockfile: folder.join(crate::plugins::LOCKFILE),
+        }
+    }
+
     /// An explicit `--init` always wins. Otherwise use the default
     /// config init file when it exists; a missing default is quiet.
     pub fn resolve_init(&self, explicit: Option<&Path>) -> Option<PathBuf> {

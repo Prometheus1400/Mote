@@ -61,8 +61,7 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
 }
 
 async fn load_default_ui() -> Arc<Loaded> {
-    let mut specs = bundled_specs(None);
-    specs.extend(BundledSources::embedded_only().specs_for(&["mote.ui.presets"]));
+    let specs = bundled_specs(None);
     Arc::new(
         presets::load(specs, Some("quiet"))
             .await

@@ -35,7 +35,7 @@ It keeps recent messages word for word and [summarises older ones](../decisions/
 
 A summary is saved as an [extension entry](../decisions/0043-bundled-context-summaries.md) that says which records it covers. The originals stay readable. A failed or cancelled summary is never saved. Only one context operation runs at a time.
 
-[Reversible memory](memory.md) is the opt-in alternative.
+[Reversible memory](memory.md) is the alternative, installed as a plugin.
 
 ## The store
 

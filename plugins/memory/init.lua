@@ -1,0 +1,9 @@
+return function(opts)
+	local blocks = require("./blocks.lua")(mote, opts)
+	local runtime = { snapshot = nil, report = nil, session_id = nil }
+	require("./manager.lua").setup(mote, opts, blocks, runtime)
+	require("./tools.lua").setup(mote, opts, blocks, runtime)
+	require("./guidance.lua").setup(mote, opts)
+	mote.register_reply_filter(require("./echo.lua"))
+	return true
+end

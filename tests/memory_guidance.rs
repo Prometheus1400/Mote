@@ -2,7 +2,7 @@
 
 use mlua::{Function, Lua, Table};
 
-const GUIDANCE: &str = include_str!("../bundled/memory/guidance.lua");
+const GUIDANCE: &str = include_str!("../plugins/memory/guidance.lua");
 
 fn registered_contributor(usage: i64) -> (Lua, Function) {
     let lua = Lua::new();
