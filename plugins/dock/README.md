@@ -1,0 +1,64 @@
+# mote.dock
+
+One place above the composer for work that goes on beside the conversation. It shows rows from any plugin that offers them, such as [`mote.processes`](../processes/README.md), and nothing while there are none.
+
+```text
+2 processes · down to open
+```
+
+```text
+› web-dev · running 3m 12s · npm run dev
+  tests · running 8s · cargo test
+enter look · x stop · escape back
+```
+
+```lua
+{ "Prometheus1400/Mote", plugins = { "mote.processes", "mote.dock" } }
+```
+
+| Key | Result |
+| --- | --- |
+| Down, with an empty composer | Opens the list |
+| Up, Down | Selects a row. Up on the first one goes back to the composer |
+| Enter | Shows its details, such as the newest output |
+| x | Stops it |
+| Esc | Back |
+
+## Options
+
+These are the defaults. Give only what you want to change; a list replaces the default list.
+
+```lua
+{ "mote.dock", opts = {
+    max_rows = 6,
+    inspect_rows = 12,
+    refresh_ms = 1000,
+    separator = " · ",
+    marker = "› ",
+    hints = true,
+    keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
+    tokens = {
+        summary = "text.secondary", hint = "text.muted", label = "text.primary", selected = "accent",
+        status = "text.secondary", detail = "text.muted", title = "accent", output = "text.secondary", error = "error",
+    },
+} }
+```
+
+`render(rows, ctx, default)` draws it yourself. `ctx.focused` says whether it is open.
+
+## Show rows from your plugin
+
+Export `dock_rows`. You do not need to know whether the dock is there.
+
+```lua
+mote.register_export("dock_rows", function()
+    return { {
+        id = "sync", label = "sync", status = "running", singular = "job",
+        inspect = function(lines) return { title = "sync", lines = log } end,
+        stop = function() cancel() end,
+    } }
+end)
+mote.emit("dock.changed", {})   -- after your rows change
+```
+
+[`types.lua`](types.lua) lists every field.

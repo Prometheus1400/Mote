@@ -80,6 +80,7 @@ Kaleb's aim (2026-12-26): each plugin can be restyled and works with the others,
 | State | Exports to read it (`list`, `get`) and to act on it (`stop`, `send`). No other plugin reads its internals |
 | Changes | One documented event per kind of change, named `<plugin>.<what>`, such as `processes.changed` |
 | Types | Options, exports and events are declared in the plugin's `types.lua` and listed in its README |
+| Looks | Every look presents the plugin's tools as well as it does `shell` and `edit`: a fitting verb, the thing acted on and a useful body, in that look's own style |
 | Independence | A missing partner is normal. The dock shows whoever exports `dock_rows`; processes and subagents never name the dock |
 
 A preset is then an ordinary file of plugin entries:
@@ -108,7 +109,7 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | Plugin | In Pi | In Mote |
 | --- | --- | --- |
 | `mote.activity` | Two extensions with placement markers that a third reads | One view fed by session events. It exports the turn's numbers, so a footer or a look can draw them instead |
-| `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions |
+| `mote.dock` | Collects rows over an event bus, with its own registration call | Reads the `dock_rows` export of any plugin. Uses Mote's view focus, row keys and actions. Sits above the composer, where all views are |
 | `mote.processes` | A tool with many actions, plus a settings file to block `&` in shell commands | A small tool. A tool check on `shell` catches `&` and says what to use. What wakes the agent is a Lua function in `opts` |
 | `mote.subagents` | Six tools, Markdown definitions, and allow and block lists for models | Agents are Lua tables in `opts`. A `launch` function in `opts` can change or refuse any run. Parallel work is [Code Mode](../design/tool-system.md#code-mode) with `Promise.all`, so one tool covers foreground runs |
 | `mote.todo` | State rebuilt from tool results | A history record, which forks inherit. A [completion check](../decisions/0053-independent-completion-checks.md) can remind the agent about open items |
@@ -148,6 +149,25 @@ Kaleb wants these three to behave as they do in Pi (2026-12-26). The keys below 
 
 This changes two older plans. [Prompt history](prompt-history.md) proposed a Rust feature where Up walks back one prompt at a time, with a separate history file. [Interrupt and queue](interrupt-and-queue.md) proposed Alt+Up to take queued text back. Its fixes to stopping and quitting still stand.
 
+### Tools in every look
+
+Kaleb wants all looks, such as `codex` and `claude-code`, to support every tool in this repository properly (2026-12-26). Today a look knows `shell`, `read`, `edit`, `write` and `codemode`. Any other tool is drawn as `Called process(...)` with its raw text.
+
+Naming each tool in each look would leave out other people's plugins and looks. Instead the tool says what a call means, and the look decides how that is drawn:
+
+```lua
+display = { describe = function(call)          -- its arguments, status and output
+    return { verb = "Started", subject = "web-dev", detail = "npm run dev", body = {} }
+end }
+```
+
+| Look | That call |
+| --- | --- |
+| `codex` | `• Started web-dev npm run dev` |
+| `claude-code` | `⏺ Process(web-dev)` with `⎿  Started` below |
+
+This is a general part of the tool API, so Rust's native look uses it too. Each look is then checked against every tool here, running, finished and failed. The fields are a proposal.
+
 Names and fields here are a sketch. Each stage settles its own API before writing the plugin.
 
 ## What the core lacks
@@ -156,17 +176,16 @@ Read from the source on 2026-12-26. Lua cannot do these today:
 
 | Need | Today | Used by |
 | --- | --- | --- |
-| Start, watch, write to and stop a process | Nothing | processes, subagents |
-| Send the agent a message, waking it when idle | Nothing | processes, subagents |
-| Wait inside a tool until something happens | Only on Rust calls | ask, subagents |
+| Wait inside a tool until something happens | Only for a process to end | ask |
 | Structured output from a headless run | Plain text | subagents |
 | Read and change the queue: steer, remove, reorder, send now | Rust commands only | queue |
 | Read and set the draft from an action or command | Only inside an editor | stash, history, queue |
-| Bind a key only in some states, such as an empty composer | [Planned as F1](README.md#f1-action-conditions-and-results) | queue, history |
 | List past prompts across sessions | Nothing | history |
 | HTTP requests | Nothing | web search |
 
 A subagent is a separate `mote --headless` process, because [a process runs one session](../decisions/0072-session-extension-lifetime.md). Rows reach the dock through [exports](../decisions/0027-extension-communication.md), so processes and subagents work without it.
+
+Rust gets only general parts, with their own tests, that know nothing of these plugins (Kaleb, 2026-12-26).
 
 ## Stages
 
@@ -174,11 +193,12 @@ Each stage ends with the full test suite passing and its design docs updated.
 
 1. **Layout and manager** (done). Lua values in `opts`, manifest, git specs, lockfile, commands. Move memory and the effort key. Stop embedding `plugins/`.
 2. **Events and `mote.activity`** (done). Working row, then a summary of time, tokens and cache use when the turn ends.
-3. **Processes and `mote.dock`.** Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
-4. **`mote.subagents`.** Agents defined in Lua, foreground and background runs, follow-up messages, questions to the parent, and a hook that can change or refuse a run.
-5. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
-6. **`mote.todo`, `mote.ask`, `mote.web-search`.**
-7. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
+3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
+4. **Tools in every look.** `describe` for tools, used by the native look and each preset, first for `process` and the memory tools. Later tools ship with it.
+5. **`mote.subagents`.** Agents defined in Lua, foreground and background runs, follow-up messages, questions to the parent, and a hook that can change or refuse a run.
+6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
+7. **`mote.todo`, `mote.ask`, `mote.web-search`.**
+8. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
 
 ## Open questions
 

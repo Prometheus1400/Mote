@@ -1,0 +1,56 @@
+---@meta
+-- Options, exports and events of mote.dock, and the rows it shows.
+
+---What a `dock_rows` export returns a list of.
+---@class MoteDockRow
+---@field id string stable, and unique within your plugin
+---@field label string
+---@field status? string
+---@field token? MoteSemanticToken colour of the status
+---@field detail? string cut off first when the row is too narrow
+---@field parent? string `id` of another of your rows, to show this one below it
+---@field singular? string what the summary counts, such as `process`
+---@field plural? string default `singular` with an s
+---@field inspect? fun(lines: integer): { title?: string, lines: string[] } called on every redraw while open
+---@field stop? fun()
+
+---@class MoteDockEntry
+---@field key string
+---@field row MoteDockRow
+---@field depth integer
+
+---@class MoteDockTokens
+---@field summary? MoteSemanticToken
+---@field hint? MoteSemanticToken
+---@field label? MoteSemanticToken
+---@field selected? MoteSemanticToken
+---@field status? MoteSemanticToken
+---@field detail? MoteSemanticToken
+---@field title? MoteSemanticToken
+---@field output? MoteSemanticToken
+---@field error? MoteSemanticToken
+
+---@class MoteDockKeys
+---@field open? string[] work only while the composer is empty
+---@field up? string on the first row it returns to the composer
+---@field down? string
+---@field inspect? string
+---@field stop? string
+---@field close? string
+
+---@class MoteDockOptions
+---@field max_rows? integer
+---@field inspect_rows? integer
+---@field refresh_ms? integer how often it asks for rows again while any are shown
+---@field separator? string
+---@field marker? string
+---@field hints? boolean
+---@field keys? MoteDockKeys
+---@field tokens? MoteDockTokens
+---@field render? fun(rows: MoteDockEntry[], ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself; `ctx.focused` says whether it is open
+
+---Exports: `mote.extensions.get("mote.dock", "rows")`
+---@class MoteDockExports
+---@field rows fun(): MoteDockEntry[] every plugin's rows, in order
+
+---Send the event `dock.changed` after your rows change, to redraw at once.

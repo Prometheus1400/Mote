@@ -98,7 +98,7 @@ The turn waits for `tool_result_accepted` listeners. The others run [soon after]
 
 ## Processes and messages to the agent
 
-These let a plugin work beside the conversation.
+These let a plugin work beside the conversation. [`mote.processes`](../../plugins/processes/README.md) is built on them, and any other plugin can be too.
 
 ```lua
 local server = mote.process.spawn({

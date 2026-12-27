@@ -9,7 +9,9 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | Path | Plugin | What it does |
 | --- | --- | --- |
 | `activity/` | `mote.activity` | A working row while a turn runs, then tokens, cache use and time. See [its README](activity/README.md) |
+| `dock/` | `mote.dock` | Running work from any plugin above the composer, to look at or stop. See [its README](dock/README.md) |
 | `memory/` | `mote.memory` | The model folds finished work into summaries and can read the originals back. See [reversible memory](../docs/design/memory.md) |
+| `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `examples/notice-footer/` | `mote.examples.notice-footer` | Example: shows each notice in the footer for four seconds instead of the transcript. Copy it as a starting point |
