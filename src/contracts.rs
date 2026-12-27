@@ -2185,6 +2185,8 @@ pub struct AutocompleteContributorRef {
     pub owner: String,
     pub source: String,
     pub export: String,
+    /// Called only while the cursor's line holds this text before the cursor.
+    pub trigger: Option<String>,
 }
 
 /// One independent autocomplete filter/annotation step applied to

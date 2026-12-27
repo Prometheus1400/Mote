@@ -50,12 +50,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
+
+mod files;
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
@@ -756,7 +758,8 @@ impl Loaded {
             if cancel.is_cancelled() || self.host.generation() != generation {
                 return false;
             }
-            if self.has_refresh(generation) {
+            if self.has_refresh(generation) || self.shared.suggestions_stale.load(Ordering::SeqCst)
+            {
                 return true;
             }
             tokio::select! {
@@ -987,7 +990,8 @@ struct PendingRegs {
         Value,
     )>,
     editors: Vec<Value>,
-    autocomplete_contributors: Vec<(String, Value)>,
+    /// Source, callback and trigger.
+    autocomplete_contributors: Vec<(String, Value, Option<String>)>,
     autocomplete_filters: Vec<Value>,
     autocomplete_rankers: Vec<Value>,
     /// View ID, generation and delay in milliseconds (0 is immediate).
@@ -1498,6 +1502,9 @@ struct Shared {
     /// (`Notified::enable`), so a push racing the check is never
     /// missed.
     refresh_notify: tokio::sync::Notify,
+    /// Set when autocomplete suggestions already given are out of date.
+    suggestions_stale: AtomicBool,
+    files: files::SessionFiles,
     view_revisions: Mutex<BTreeMap<(String, String), u64>>,
     ui_revision: AtomicU64,
     events: Mutex<EventQueue>,
@@ -1551,6 +1558,8 @@ impl Shared {
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
+            suggestions_stale: AtomicBool::new(false),
+            files: files::SessionFiles::default(),
             view_revisions: Mutex::new(BTreeMap::new()),
             ui_revision: AtomicU64::new(0),
             events: Mutex::new(EventQueue::default()),
@@ -1752,7 +1761,7 @@ impl Shared {
                 export,
             });
         }
-        for (source, value) in pending.autocomplete_contributors {
+        for (source, value, trigger) in pending.autocomplete_contributors {
             let export = format!("autocomplete.contribute:{source}");
             self.insert_function(owner, &export, value);
             let mut contributors = self.autocomplete_contributors.lock().unwrap();
@@ -1761,6 +1770,7 @@ impl Shared {
                 owner: owner.to_string(),
                 source,
                 export,
+                trigger,
             });
         }
         for value in pending.autocomplete_filters {
@@ -2500,16 +2510,18 @@ impl PluginCtx {
         }
     }
 
-    fn add_autocomplete_contributor(&self, source: String, value: Value) {
+    fn add_autocomplete_contributor(&self, source: String, value: Value, trigger: Option<String>) {
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
-            Some(pending) => pending.autocomplete_contributors.push((source, value)),
+            Some(pending) => pending
+                .autocomplete_contributors
+                .push((source, value, trigger)),
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        autocomplete_contributors: vec![(source, value)],
+                        autocomplete_contributors: vec![(source, value, trigger)],
                         ..PendingRegs::default()
                     },
                 );
@@ -4247,8 +4259,12 @@ end"#,
     {
         let c = ctx.clone();
         let make_contributor = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (source, func): (String, Function)| {
-                c.add_autocomplete_contributor(source, Value::Function(func));
+            move |_lua: &Lua, (source, func, opts): (String, Function, Option<Table>)| {
+                let trigger = match opts {
+                    Some(opts) => opts.get::<Option<String>>("trigger")?,
+                    None => None,
+                };
+                c.add_autocomplete_contributor(source, Value::Function(func), trigger);
                 Ok(())
             }
         };
@@ -5017,6 +5033,11 @@ end"#,
         // `load_with_home`: explicit home (tests/embedders inject fixtures).
         Some(home) => crate::context::install_api_with_home(lua, &mote, home.clone())?,
     }
+    let home = match &install_home {
+        None => std::env::var_os("HOME").map(PathBuf::from),
+        Some(home) => home.clone(),
+    };
+    files::install(lua, &mote, &ctx.shared, home)?;
 
     // --- looks and settings (decision 0090) ---
     {

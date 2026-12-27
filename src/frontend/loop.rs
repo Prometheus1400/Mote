@@ -1790,6 +1790,7 @@ where
             }
             ready = &mut refresh_wait, if bridge.has_host() && !eof_drain => {
                 if ready {
+                    bridge.refresh_late_suggestions(&mut core).await;
                     bridge.mark_dirty();
                     pending_effects.push(core.render_live());
                 } else {
