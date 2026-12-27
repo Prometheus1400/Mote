@@ -1,6 +1,6 @@
 # Images and large pastes
 
-**Proposed · 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0004](../decisions/0004-extension-history-entries.md), [0077](../decisions/0077-context-input.md) and [0078](../decisions/0078-request-budget.md)
+**[Next round](README.md#next-round) · checked against `96ed416`, 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0077](../decisions/0077-context-input.md), [0078](../decisions/0078-request-budget.md) and [0093](../decisions/0093-editor-contract.md)
 
 **Goal:** paste a log and still see your prompt; drop in a screenshot and have the model see it.
 
@@ -73,31 +73,37 @@ impl Composer {
 
 - The draft remains an ordinary string that contains the label. Existing editors and widgets keep working.
 - `splice` (`composer.rs`) is the only place text changes. It shifts later ranges and widens any edit that cuts into an element to cover all of it.
-- Undo snapshots and kill-ring entries carry the elements they contain.
+- Undo snapshots (`Snapshot`) and the single Ctrl+Y slot (`killed`) carry the elements they contain.
 - `take_draft` becomes `take_expanded`. If submission is rejected, the core restores the unexpanded draft with its elements, not the expanded text.
-- Custom Lua editors receive `elements = { { start, stop, kind, label } }` in their input table. Edits they return go through the same `splice`.
+- Custom Lua editors receive `elements = { { start, stop, kind, label } }` in their input table, beside `rows`. Edits they return go through the same `splice`. A cursor or selection end they place inside an element moves to its nearer edge, so Vim motions need no changes. Add Vim cases for `x`, `dw` and `p` on a placeholder.
+- A paste arrives in two places, `apply_default_key` (`paste`) and `TerminalCore::on_input`. Both call one new method that decides whether to collapse.
 
 ### Images in history
 
-Store the image as an extension entry immediately before the user entry it belongs to:
+The user entry holds its images:
 
-```json
-{ "owner": "mote.attachment", "kind": "image",
-  "payload": { "sha256": "…", "media_type": "image/png", "width": 1280, "height": 720, "bytes": 184201, "name": "login.png" } }
+```rust
+// src/contracts.rs
+pub enum Entry { User(UserInput), /* unchanged */ }
+pub struct UserInput { pub text: String, pub images: Vec<StoredImage> }
+pub struct StoredImage {
+    pub sha256: String, pub media_type: String,
+    pub width: u32, pub height: u32, pub bytes: u64, pub name: Option<String>,
+}
 ```
 
-- This leaves `Entry::User(String)` alone, along with every store and saved session. Extension entries are already valid history, are copied by forks and are ignored by fork boundaries.
+- **Why not an extension entry before the prompt?** That was the first design, chosen to leave `Entry::User(String)` alone. It then needs rules for accepting two entries together, for a context range or fork that falls between them, and for adapters that skip extension entries and would drop an image silently. With one entry those cases cannot happen, and the compiler lists every place to update: about 30 in `src/`, most of them one line, plus tests.
+- `EntryData::User` gains `images`, left out when empty, so a text prompt is saved exactly as now. Stores keep entries as opaque JSON and do not change.
+- `Entry::user(text)` builds a text-only entry, which keeps the test changes small.
 - The bytes go to `<store root>/attachments/<sha256>`, written to a temporary file and renamed before the entry is accepted. Forks share the file.
-- `Session::submit`, `steer` and `follow_up` take `UserInput { text, images: Vec<StoredImage> }`. The session accepts image entries and the user entry together, so nothing can land between them. Queued messages keep their images.
-- Do not add `mote.attachment` to `is_host_control`. That list is for records the model must never see.
+- `Session::submit`, `steer` and `follow_up` take `UserInput`. `PendingInput` and `Undelivered` ([0097](../decisions/0097-undelivered-input.md)) carry it too, so queued and returned messages keep their images.
 
 ### Requests
 
-- `resolve_items_with` (`src/prepare.rs`) turns an attachment entry followed by its user entry into one message: `Message::UserWithImages { text, images }`. Rust loads the bytes at this point.
-- Context managers continue to choose history ranges. If a range would separate an image from its prompt, include both.
-- Older adapters ignore extension entries (`src/providers/openai.rs:341`), so an adapter without image support sends text only. That must be an error, not silence: `ProviderDecoder::encode` returns `unsupported_input`.
+- Rust loads the bytes while preparing the request (`src/prepare.rs`) and passes them beside the messages, keyed by `sha256`. History, events and Lua see only the description.
+- An adapter that cannot send an image fails with `unsupported_input` before any request. It never sends the text alone.
 - Wire formats: `input_image` parts for OpenAI Responses, `image_url` parts for OpenCode Go's chat format, and `genai` image content for Anthropic. Confirm each against current provider documentation when writing the fixtures.
-- **Budget.** `TokenEstimator::entry` (`src/contracts.rs:1614`) counts an image as `max(85, width × height / 750)`. This is a rough allowance, corrected by the provider's own count. Check it against each provider's published rule.
+- **Budget.** `TokenEstimator::entry` (`src/contracts.rs`) counts an image as `max(85, width × height / 750)`. This is a rough allowance, corrected by the provider's own count. Check it against each provider's published rule.
 - Support comes from an `image_input: Option<bool>` on the catalog's model data. `None` means unknown.
 
 ### Lua
@@ -114,16 +120,16 @@ Store the image as an extension entry immediately before the user entry it belon
 | `src/frontend/core.rs`, `input.rs` | Paste handling, submit, restore |
 | `src/attachments.rs` (new) | Detect, scale, hash, store, load |
 | `src/contracts.rs`, `src/session.rs`, `src/headless.rs`, `session_port.rs` | `UserInput` through every submission path |
-| `src/prepare.rs`, `src/providers/**` | Pairing, budget, encoding |
+| `src/prepare.rs`, `src/providers/**` | Loading, budget, encoding |
 | `Cargo.toml` | `image` with only the needed formats; `arboard` for the clipboard. Both need review for size and licence. |
 
 ## Work orders
 
 | Order | Work | Needs |
 | --- | --- | --- |
-| A | Composer elements and collapsed text | Editing keys, prompt history |
+| A | Composer elements and collapsed text | — |
 | B | Attachment files, `UserInput`, session acceptance | A's types |
-| C | Pairing, budget and one adapter at a time | B |
+| C | Loading, budget and one adapter at a time | B |
 | D | Path paste, mentions, clipboard | A, B |
 | E | Transcript rendering, resume, rewind | B |
 
@@ -140,12 +146,12 @@ Store the image as an extension entry immediately before the user entry it belon
 | `random_edits_keep_ranges_valid` | `composer_elements.rs` | A seeded edit sequence never leaves a bad range |
 | `image_type_comes_from_content` | `attachments.rs` | A text file named `.png` is refused |
 | `oversized_image_is_scaled` | `attachments.rs` | Longest side and aspect ratio |
-| `image_and_prompt_are_accepted_together` | `session.rs` | Adjacent positions, also for steering and follow-ups |
+| `queued_and_returned_input_keeps_images` | `session.rs` | Steering, follow-ups and undelivered text |
 | `each_adapter_encodes_image_fixture` | `src/providers/**` | Exact request body through the fixture transport |
 | `adapter_without_images_fails_before_sending` | `src/providers.rs` | Error, and the transport saw no request |
 | `resume_and_fork_keep_images` | `tests/extensions_storage.rs` | Same bytes in the next scripted request |
 | `missing_blob_warns_and_continues` | `tests/extensions_storage.rs` | Text stand-in, one warning |
-| `old_sessions_open_unchanged` | `tests/sqlite_bundled.rs` | An existing fixture |
+| `text_prompt_is_saved_without_images_field` | `src/contracts.rs` | Exact JSON |
 
 Fixtures are tiny generated images. Clipboard access sits behind a trait, so tests never touch the real clipboard.
 
@@ -160,7 +166,7 @@ Fixtures are tiny generated images. Clipboard access sits behind a trait, so tes
 | Question | Recommendation |
 | --- | --- |
 | A custom store on another machine would hold entries without the bytes. | Accept it for now and show `[image unavailable]`. Offer store-owned blobs when a real remote store exists. |
-| Is an extension entry the right place, or should user entries become structured? | Use the extension entry. It avoids changing every match on `Entry::User`. Revisit if audio or files follow. |
+| Should user entries become structured? | Yes, as [above](#images-in-history). It changes a shared contract, so it needs a decision record. |
 | Who deletes unused image files? | Nobody yet. Add cleanup together with session deletion. |
 | Images already sent stay in every later request and cost tokens. | Managers can drop old ranges. Measure before adding special rules. |
 | Should `read` return images to the model? | Later. Tool results are text only, and changing that is a separate contract. |

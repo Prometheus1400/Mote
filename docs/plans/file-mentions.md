@@ -1,6 +1,6 @@
 # File mentions
 
-**Proposed · 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0026](../decisions/0026-composer-editing-behavior.md), [0031](../decisions/0031-autocomplete-ranking.md) and [0050](../decisions/0050-composer-menu-input.md)
+**[Next round](README.md#next-round) · checked against `96ed416`, 2026-12-26** · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0026](../decisions/0026-composer-editing-behavior.md), [0031](../decisions/0031-autocomplete-ranking.md) and [0050](../decisions/0050-composer-menu-input.md)
 
 **Goal:** type `@` and a few letters, pick the right file, and carry on typing, even in a large repository.
 
@@ -69,7 +69,7 @@ impl FileIndex {
 - `search` waits at most 30 ms for a first result, then returns what it has.
 - Rebuild in the background when a new mention starts and the index is more than 5 seconds old. Serve the old entries meanwhile.
 - Match with `nucleo-matcher`. Break ties by file-name match, then shallower path, then shorter path, then alphabetical order.
-- Both crates are new direct dependencies. Say why in the change that adds them.
+- Both crates are new direct dependencies. `ignore` is Unlicense or MIT. `nucleo-matcher` is MPL-2.0, which is fine for an unmodified dependency but differs from the rest, so confirm it is acceptable. Say why each is needed in the change that adds them.
 - The index belongs to the host generation and is rebuilt when a session switch changes the directory.
 
 ### Lua API
@@ -113,7 +113,7 @@ end)
 
 When a walk finishes while an incomplete menu is open, `on_ready` marks the bridge dirty and `UiBridge::refresh_suggestions` (`src/frontend/ui.rs:1337`) runs again. It must keep the highlighted item and must not reopen a menu the user dismissed.
 
-Contributors run one after another inside key handling today, so a slow one delays typing. Give each contributor 50 ms. If it runs over, show the other suggestions and use the late answer only if the draft has not changed.
+Contributors run one after another inside key handling today (`refresh_suggestions_for`, awaited with no limit), so a slow one delays typing. Give each contributor 50 ms. If it runs over, show the other suggestions and use the late answer only if the draft has not changed.
 
 ## Files
 
@@ -167,4 +167,5 @@ No saved format changes.
 | Should mentions attach file contents? | No, for the reasons above. A plugin can do it with a prompt filter. |
 | Outside a Git repository, should `.gitignore` files still apply? | Yes. Codex applies them only inside a repository, which surprises people working in an exported tree. |
 | Starting Mote in the home directory could walk a huge tree. | The entry limit bounds it. Also skip the recursive walk when the root is the home directory or `/`. |
-| Images | `@shot.png` becomes an attachment once [attachments](attachments.md) lands. |
+| Images | `@shot.png` is plain text here. It becomes an attachment in step 4 of the [round](README.md#next-round). |
+| The Vim plugin and other editors see keys too. | An open menu takes its keys first, as for slash commands. Add one Vim case for accepting a mention. |
