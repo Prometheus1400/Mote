@@ -124,7 +124,7 @@ A message is not the user's. It is saved as a `user` entry with `from`, the mode
 
 ## The queue
 
-`mote.queue` changes the messages that wait in [the session on screen](frontend.md#another-session-on-screen).
+`mote.queue` changes the messages that wait in [the session on screen](frontend.md#another-session-on-screen). [`mote.queue` the plugin](../../plugins/queue/README.md) is built on it.
 
 | Call | Result |
 | --- | --- |

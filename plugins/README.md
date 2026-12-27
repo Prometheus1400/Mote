@@ -13,6 +13,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
 | `memory/` | `mote.memory` | The model folds finished work into summaries and can read the originals back. See [reversible memory](../docs/design/memory.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
+| `queue/` | `mote.queue` | Queues what you send while a turn runs, to steer, edit, remove or send now. See [its README](queue/README.md) |
 | `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |

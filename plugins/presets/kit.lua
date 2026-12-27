@@ -31,6 +31,7 @@
 ---@field diff_lines fun(call: MoteToolGroupCall, width: integer, indent: string, limit: integer?, suffix?: string): MoteUiLine[]
 ---@field detail_lines fun(detail: any, indent: string, width: integer): MoteUiLine[]
 ---@field head_tail fun(rows: string[], limit: integer?, total: integer?, tail: string[]?): string[], string[], integer
+---@field draws_queue fun(): boolean
 ---@field child_lines fun(call: MoteToolGroupCall, width: integer, lead: string): MoteUiLine[]
 
 ---@param text any
@@ -475,6 +476,16 @@ return function(mote)
             if spans ~= nil then out[#out + 1] = kit.line(kit.fit(spans, width)) end
         end
         return out
+    end
+
+    -- Whether the look draws the queue itself. mote.queue does it when it is
+    -- there, with the options the look offers as `queue`.
+    ---@return boolean
+    function kit.draws_queue()
+        for _, owner in ipairs(mote.extensions.owners()) do
+            if owner == "mote.queue" then return false end
+        end
+        return true
     end
 
     return kit

@@ -59,6 +59,7 @@ pub struct Session {
     _root: tempfile::TempDir,
     pub model: Arc<Script>,
     pub headless: Arc<PersistentHeadless>,
+    #[allow(dead_code)]
     calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -118,7 +119,14 @@ impl Session {
         }
     }
 
+    /// The folder the session works in.
+    #[allow(dead_code)]
+    pub fn work(&self) -> PathBuf {
+        self._root.path().join("work")
+    }
+
     /// Run one turn in which the model calls `name`, and return the result.
+    #[allow(dead_code)]
     pub async fn call(&self, name: &str, args: Value) -> (Status, String) {
         let id = format!(
             "c{}",

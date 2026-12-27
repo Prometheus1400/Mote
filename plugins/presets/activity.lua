@@ -51,6 +51,8 @@
 ---@class PresetViewResult
 ---@field lines string[]
 
+local make_kit = require('./kit.lua')
+
 local FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
 ---@param arg PresetStatusViewArg?
@@ -113,10 +115,13 @@ end
 
 ---@param mote table
 return function(mote)
+	local kit = make_kit(mote)
 	---@type MoteViewSpec
 	local spinner = { id = "spinner", area = "above-composer", focusable = false, render = render_spinner }
 	---@type MoteViewSpec
-	local queue = { id = "queue", area = "above-composer", focusable = false, render = render_queue }
+	local queue = { id = "queue", area = "above-composer", focusable = false, render = function(arg)
+		return kit.draws_queue() and render_queue(arg) or { lines = {} }
+	end }
 	mote.register_view(spinner)
 	mote.register_view(queue)
 end

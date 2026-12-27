@@ -168,7 +168,9 @@ selection and search keep working.
   bring their own. [`mote.line`](../../plugins/line/README.md) draws the footer,
   the way the look asks for. Its items share one row by default, so that the
   composer does not move when one appears.
-- Queued messages are muted rows under the activity area: ` ↳ 1. text`.
+- Queued messages are muted rows under the activity area: ` ↳ 1. text`. With
+  [`mote.queue`](../../plugins/queue/README.md) that plugin draws them, in the
+  words and colours the look offers.
 - While a failed request waits to be sent again, the native look draws one muted
   row above them ([0101](../decisions/0101-retry-with-backoff.md)).
 - **Command outcomes.** A command that succeeds with no message of its own posts

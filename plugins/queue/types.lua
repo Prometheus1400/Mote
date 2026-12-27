@@ -1,0 +1,46 @@
+---@meta
+-- Options and exports of mote.queue.
+
+---@class MoteQueueKeys
+---@field send? string|false on an empty composer with a queue
+---@field manage? string|false moves the keys to the list
+---@field up? string
+---@field down? string
+---@field act? string steers or sends the selected message
+---@field leave? string
+---@field edit? string|string[]|false
+---@field remove? string|string[]|false
+
+---@class MoteQueueWords
+---@field header? string has `%d` for how many wait
+---@field paused? string
+---@field more? string has `%d` for how many are not shown
+---@field steering? string before a message that goes to the running turn
+---@field follow_up? string before one that waits for its end
+---@field steer? string
+---@field stop_and_send? string
+---@field send? string
+---@field to? string
+---@field manage? string
+---@field select? string
+---@field edit? string
+---@field remove? string
+---@field back? string
+
+---@class MoteQueueOptions
+---@field enter? boolean Enter queues what you write while a turn runs. With `false` it steers, as without this plugin
+---@field keys? MoteQueueKeys the user's only: a look cannot change them
+---@field max_rows? integer|false messages shown at once
+---@field preview_columns? integer
+---@field indent? string
+---@field marker? string before the selected message
+---@field separator? string
+---@field header? boolean
+---@field hints? boolean the row that names the keys
+---@field words? MoteQueueWords
+---@field tokens? table<"header"|"paused"|"hint"|"marker"|"selected"|"steering"|"follow_up"|"text", MoteSemanticToken>
+---@field render? fun(items: MoteQueueRow[], ctx: MoteViewContext, default: MoteUiReturn): MoteUiReturn has the last word
+
+---What a look can export for it.
+---@class MoteQueueExports
+---@field queue_options? fun(): MoteQueueOptions|nil the user's options win

@@ -23,7 +23,8 @@
 --
 -- `mote.line` draws the footer. A look says how it wants that by returning
 -- `{ line = <options of mote.line> }`, and how it wants the rows above the
--- composer with `widgets = <options of mote.widgets>`.
+-- composer with `widgets = <options of mote.widgets>`. `queue` is the same for
+-- mote.queue.
 
 local NATIVE = "mote"
 local SETTING = "preset"
@@ -42,7 +43,7 @@ return {
 
         ---@type string[]
         local order = { NATIVE }
-        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table }|nil>
+        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table }|nil>
         local builds = {}
         ---@type string|nil
         -- The native look is on until a preset is applied.
@@ -147,7 +148,7 @@ return {
         })
 
         ---@param name string
-        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table }|nil
+        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table }|nil
         local function add(name, build)
             if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
                 error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
@@ -173,5 +174,6 @@ return {
         mote.register_export("add", add)
         mote.register_export("line_options", function() return drawn.line end)
         mote.register_export("widgets_options", function() return drawn.widgets end)
+        mote.register_export("queue_options", function() return drawn.queue end)
     end,
 }

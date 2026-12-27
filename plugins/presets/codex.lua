@@ -348,6 +348,7 @@ return function(mote, opts)
             render = function(arg)
                 local data = (arg and arg.data) or {}
                 local pending = type(data.pending_input) == "table" and data.pending_input or {}
+                if not kit.draws_queue() then pending = {} end
                 local width = kit.width(arg and arg.width)
                 local lines = {}
                 local held = false
@@ -375,7 +376,11 @@ return function(mote, opts)
         -- Footer: `model effort · directory · N% context left`. Shape from the
         -- codex-rs/tui status line and footer (`N% context left`); the joins
         -- and order are Mote's choice. Absent or unknown values are left out.
-        return { line = {
+        return { queue = {
+            header = false,
+            words = { steering = "↳ next · ", follow_up = "↳ " },
+            tokens = { marker = "text.primary", selected = "text.primary" },
+        }, line = {
             lines = { { left = { "model", "cwd", "context", "*" } } },
             padding = 0,
             items = {

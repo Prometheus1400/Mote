@@ -35,6 +35,8 @@ mod markdown_stream;
 mod markdown_terminal;
 #[path = "../processes_plugin.rs"]
 mod processes_plugin;
+#[path = "../queue_plugin.rs"]
+mod queue_plugin;
 #[path = "../quiet_tools.rs"]
 mod quiet_tools;
 #[path = "../quiet_transcript.rs"]

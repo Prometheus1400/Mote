@@ -128,10 +128,6 @@ Kaleb wants these three to behave as they do in Pi (2026-12-26). The keys below 
 | --- | --- | --- |
 | `mote.stash` | Ctrl+Shift+S | Puts the draft aside. With a stash, swaps the two, or restores it into an empty composer |
 | | `/stash pop`, `/stash clear` | Restores or discards it. The footer shows `stash` and a preview |
-| `mote.queue` | Enter while a turn runs | Queues the message for after the turn. Mote's own Enter steers |
-| | Enter, empty composer | First press: every queued message steers the turn. Second: interrupts and sends them now. Idle: sends them all |
-| | Up, empty composer | Manage: Up and Down select, Enter steers or sends that one, Tab or `e` edits, Backspace or `d` removes, Esc leaves |
-| | Esc | Stops the turn. The queue stays and nothing is sent |
 | `mote.history` | Up, empty composer, nothing queued | A picker with fuzzy search and a preview of the whole prompt |
 | | Tab in the picker | Switches between this session, this repository and all |
 | | Enter, Esc in the picker | Loads the prompt without sending it, or closes |
@@ -169,7 +165,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
 5. **`mote.subagents`** (done). Agents defined in Markdown, foreground and background runs, follow-ups, a list above the composer, and opening an agent to talk to it. See [its README](../../plugins/subagents/README.md). Not built: how many agents an agent has started, progress inside the tool call (Lua tools cannot stream it), and permission prompts from an agent. Left out (Kaleb, 2026-12-27): Ctrl+B to send a waiting call to the background, `@name` in the composer, `/agents`, `/ps`, and finished agents in the dock.
-6. **`mote.stash`** (done; see [its README](../../plugins/stash/README.md)), **`mote.queue`, `mote.history`.** Queue API, prompt search.
+6. **`mote.stash` and `mote.queue`** (done; see [the stash](../../plugins/stash/README.md) and [the queue](../../plugins/queue/README.md)), **`mote.history`.** Prompt search.
 7. **`mote.line` and `mote.widgets`** (done; see [the footer](../../plugins/line/README.md) and [the rows above the composer](../../plugins/widgets/README.md)). `mote.widgets` only places views, which stay with their plugins, because keys, focus and clicks belong to them.
 8. **`mote.todo`, `mote.ask`, `mote.web-search`.**
 9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.

@@ -325,6 +325,7 @@ return function(mote, opts)
             render = function(arg)
                 local data = (arg and arg.data) or {}
                 local pending = type(data.pending_input) == "table" and data.pending_input or {}
+                if not kit.draws_queue() then pending = {} end
                 local width = kit.width(arg and arg.width)
                 local lines = {}
                 local held = false
@@ -352,7 +353,12 @@ return function(mote, opts)
         -- Footer: one quiet muted line, `model effort · directory · N% context
         -- left`. UNVERIFIED against Claude Code (see the header note); Mote's
         -- choice of fields and wording. Absent or unknown values are left out.
-        return { line = {
+        return { queue = {
+            header = false,
+            indent = "  ⎿ ",
+            words = { steering = "Next: ", follow_up = "Queued: " },
+            tokens = { marker = "text.primary", selected = "text.primary" },
+        }, line = {
             lines = { { left = { "model", "cwd", "context", "*" } } },
             padding = 0,
             items = {
