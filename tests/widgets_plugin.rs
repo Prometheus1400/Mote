@@ -405,3 +405,92 @@ async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
         assert!(screen.bridge.refresh(&mut screen.core).await);
     }
 }
+
+/// Two that take the place of the composer: `one` until ctrl+o, then `two`.
+const IN_PLACE: &str = r#"plugin("me.form", function()
+    local open, picked = "one", ""
+    mote.register_view({ id = "one", area = "composer", render = function(ctx)
+        if open ~= "one" then return nil end
+        local state = "height " .. ctx.height .. (ctx.data.draft_empty and " empty" or " typed") .. picked
+        local lines = { state, { text = "pick a", key = "a", action = "pick" }, "the end" }
+        return { lines = lines, input = { after = 2, prompt = "name:", placeholder = "nobody" } }
+    end })
+    mote.register_view({ id = "two", area = "composer", render = function()
+        if open then return { lines = { "the other" } } end
+    end })
+    mote.register_action("pick", function(ctx) picked = " " .. ctx.target_id mote.ui.request_refresh("one") end, { view = "one" })
+    mote.register_action("open", function()
+        open = open == "one" and "two" or nil
+        mote.ui.request_refresh("one") mote.ui.request_refresh("two")
+    end, { scope = "global", shortcut = "ctrl+o" })
+end)"#;
+
+#[tokio::test]
+async fn a_view_in_place_of_the_composer_takes_the_text_and_gives_the_draft_back() {
+    let mut screen = Screen::new("").await;
+    for input in [
+        InputEvent::Paste("a draft".into()),
+        InputEvent::Left,
+        InputEvent::Left,
+    ] {
+        screen.core.on_input(input);
+    }
+    let with_form = Screen::new(IN_PLACE).await;
+    screen
+        .bridge
+        .sync_host(Some(Arc::clone(&with_form.loaded)), &mut screen.core);
+    screen.bridge.refresh(&mut screen.core).await;
+
+    // It is alone in its place, and the draft is out of sight.
+    let tail = |screen: &Screen| {
+        let rows = screen.rows();
+        let start = rows.iter().position(|row| row == "last").unwrap() + 1;
+        rows[start..].join("|").trim_matches('|').to_string()
+    };
+    let shown = tail(&screen);
+    assert!(
+        shown.starts_with("height 2") && shown.contains("empty|pick a|name: ▏ nobody|the end"),
+        "{shown}"
+    );
+    screen.core.on_input(InputEvent::Paste("Ada".into()));
+    screen.bridge.refresh(&mut screen.core).await;
+    let shown = tail(&screen);
+    assert!(shown.contains("typed|pick a|name: Ada▏|the end"), "{shown}");
+
+    // Clicks reach its rows, on both sides of the text field.
+    let rows = screen.rows();
+    screen.bridge.note_drawn(Some((0, 0, rows.len())));
+    let press = InputEvent::Pointer(PointerInput {
+        column: 1,
+        row: rows.iter().position(|row| row == "pick a").unwrap() as u16,
+        kind: PointerKind::Down(crossterm::event::MouseButton::Left),
+    });
+    screen.bridge.route_input(&mut screen.core, &press).await;
+    screen.bridge.refresh(&mut screen.core).await;
+    assert!(tail(&screen).contains("typed a|"), "{}", tail(&screen));
+
+    // The next one waited, and has no text field.
+    let open = InputEvent::Key(KeyStroke::new("ctrl+o"));
+    screen.bridge.route_input(&mut screen.core, &open).await;
+    screen.bridge.refresh(&mut screen.core).await;
+    assert_eq!(tail(&screen), "the other");
+    screen.bridge.route_input(&mut screen.core, &open).await;
+    screen.bridge.refresh(&mut screen.core).await;
+    assert!(tail(&screen).contains("a dra▏ft"), "{}", tail(&screen));
+}
+
+#[tokio::test]
+async fn a_low_terminal_cuts_the_view_and_keeps_its_text_field() {
+    let mut screen = Screen::new(&format!("{IN_PLACE},\n{BELOW}")).await;
+    let size = InputEvent::Resize {
+        width: 80,
+        height: 5,
+    };
+    screen.core.on_input(size);
+    screen.bridge.mark_dirty();
+    screen.bridge.refresh(&mut screen.core).await;
+    let rows = screen.rows().join("|");
+    assert!(rows.contains("height 2 empty|pick a|name:"), "{rows}");
+    assert!(!rows.contains("the end") && !rows.contains("job"), "{rows}");
+    assert!(rows.contains("the footer"), "{rows}");
+}

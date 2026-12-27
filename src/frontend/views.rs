@@ -55,8 +55,8 @@ use serde_json::{Value as JsonValue, json};
 
 use super::clock::Clock;
 use super::composer::{
-    ShortcutResolution, ViewFocus, applicable_actions, resolve_global_shortcut,
-    resolve_local_shortcut,
+    ComposerPresentation, ShortcutResolution, ViewFocus, applicable_actions,
+    resolve_global_shortcut, resolve_local_shortcut,
 };
 use super::native;
 use super::render::{render_call, wrap_line};
@@ -219,6 +219,8 @@ pub struct ViewFrameInput {
     /// Row cap per view; `None` = unbounded (inside the live area the
     /// loop may still drop older rows to fit the terminal height).
     pub max_height: Option<usize>,
+    /// The same for a view in place of the composer.
+    pub max_height_in_place: Option<usize>,
     pub theme: String,
     /// Frontend clock, passed as `now_ms`. It never causes a redraw by itself.
     pub now_ms: u64,
@@ -238,6 +240,7 @@ impl ViewFrameInput {
             width: width.max(1),
             gap: DEFAULT_GAP,
             max_height: None,
+            max_height_in_place: None,
             theme: String::new(),
             now_ms: 0,
             data: BTreeMap::new(),
@@ -282,15 +285,71 @@ pub struct DisplayedView {
     pub selected_target: Option<String>,
     pub pointer_targets: Vec<PointerTarget>,
     pub focused: bool,
+    /// Its text field, for a view in place of the composer.
+    pub input: Option<ViewInput>,
 }
 
-/// The area between the composer and the footer. Views of any other area are
-/// drawn above the composer.
+/// The area between the composer and the footer.
 pub const BELOW_COMPOSER: &str = "below-composer";
+/// A view of this area is drawn in place of the composer while it has rows.
+/// The composer keeps the keys. One view can have the place at a time.
+pub const IN_PLACE: &str = "composer";
+
+/// Where a view is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Above,
+    InPlace,
+    Below,
+}
+
+impl Place {
+    pub fn of(area: &str) -> Place {
+        match area {
+            BELOW_COMPOSER => Place::Below,
+            IN_PLACE => Place::InPlace,
+            _ => Place::Above,
+        }
+    }
+}
+
+/// Where a view that is drawn in place of the composer has its text field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewInput {
+    /// After this many of its rows.
+    pub after: usize,
+    pub look: ComposerPresentation,
+}
+
+impl ViewInput {
+    /// Read `input` of what the view returned: `after` and any field of
+    /// `mote.register_ui_composer`. Without a frame unless it asks for one.
+    fn parse(tree: &JsonValue) -> Result<Option<ViewInput>, String> {
+        let Some(given) = tree.get("input").filter(|input| !input.is_null()) else {
+            return Ok(None);
+        };
+        let given = given.as_object().ok_or("'input' must be a table")?;
+        let after = match given.get("after") {
+            None => usize::MAX,
+            Some(after) => after
+                .as_u64()
+                .ok_or("'after' of 'input' must be a whole number")?
+                as usize,
+        };
+        let mut look = json!({
+            "prompt": "", "placeholder": "", "cursor": "▏", "cursor_blink": true, "border": false,
+        });
+        for (field, value) in given {
+            look[field] = value.clone();
+        }
+        let look = ComposerPresentation::from_json(&look)?;
+        Ok(Some(ViewInput { after, look }))
+    }
+}
 
 impl DisplayedView {
-    pub fn below(&self) -> bool {
-        self.area == BELOW_COMPOSER
+    pub fn place(&self) -> Place {
+        Place::of(&self.area)
     }
 }
 
@@ -2027,7 +2086,12 @@ impl ViewManager {
         } in placements
         {
             let registration = self.registrations.get(&key).unwrap().clone();
-            let max_height = max_rows.or(input.max_height);
+            let max_height = match Place::of(&registration.area) {
+                Place::InPlace => (max_rows.into_iter())
+                    .chain(input.max_height_in_place)
+                    .min(),
+                _ => max_rows.or(input.max_height),
+            };
             let focused = self.focus.view_key() == Some(&key);
             let data = input.data.get(&key).cloned().unwrap_or_else(|| json!({}));
             let cache_key = CacheKey {
@@ -2117,14 +2181,27 @@ impl ViewManager {
                     }
                 }
             };
-            let area = &registration.area;
+            let place = Place::of(&registration.area);
             let first = frame
                 .views
                 .iter()
-                .all(|view| view.rows.is_empty() || view.below() != (area == BELOW_COMPOSER));
+                .all(|view| view.rows.is_empty() || view.place() != place);
+            let mut targets = targets;
+            let mut input_field = None;
+            if place == Place::InPlace && !first {
+                rows.clear();
+                styled_rows.clear();
+                targets.clear();
+            } else if place == Place::InPlace && !rows.is_empty() {
+                let tree = self.cache.get(&key).map(|entry| &entry.snapshot.tree);
+                match tree.map_or(Ok(None), ViewInput::parse) {
+                    Ok(found) => input_field = found,
+                    Err(problem) => frame.warnings.push(format!("view {key}: {problem}")),
+                }
+            }
             let gap = if rows.is_empty() {
                 0
-            } else if first && area == BELOW_COMPOSER {
+            } else if first && place != Place::Above {
                 0
             } else if first {
                 let blank = rows.iter().take_while(|row| row.is_empty()).count();
@@ -2152,8 +2229,9 @@ impl ViewManager {
                 selected_target: selected,
                 pointer_targets: targets,
                 focused,
+                input: input_field,
             };
-            if !displayed.below() {
+            if displayed.place() == Place::Above {
                 frame.rows.extend(displayed.rows.iter().cloned());
                 frame
                     .styled_rows

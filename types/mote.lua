@@ -567,6 +567,7 @@
 ---@field label? string
 ---@field title? string
 ---@field heading? string
+---@field input? MoteViewInput  only in what a view of the area `"composer"` returns
 ---@field status? string
 ---@field type? MoteUiNodeType
 ---@field kind? MoteUiNodeType
@@ -613,25 +614,37 @@
 ---@field focused boolean
 ---@field owner string
 ---@field view string
----@field data MoteJsonValue
+---@field data MoteJsonValue  for a view of the area `"composer"`: `draft_empty`, whether nothing is typed
 ---@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
 
+---Above the composer by default. `"below-composer"` is between the composer and
+---the footer. A view of the area `"composer"` is drawn in place of the composer
+---while it has rows, and `input` of what it returns says where the typed text
+---goes.
+---@alias MoteViewArea "above-composer"|"composer"|"below-composer"
+
+---Where a view of the area `"composer"` shows the text the user types. Without
+---it the text does not show. The other fields are those of the composer, which
+---has no prompt, placeholder or border here unless they are given.
+---@class MoteViewInput: MoteComposerStyle
+---@field after? integer  after how many rows of the view; after all of them by default
+
 ---@class MoteViewOpts
----@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
+---@field area? MoteViewArea
 ---@field focusable? boolean
 
 ---@class MoteViewTable
 ---@field id? string
 ---@field view_id? string
 ---@field name? string
----@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
+---@field area? MoteViewArea
 ---@field focusable? boolean
 
 ---@class MoteViewSpec
 ---@field id string
----@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
+---@field area? MoteViewArea
 ---@field focusable? boolean
 ---@field render MoteViewRenderer
 

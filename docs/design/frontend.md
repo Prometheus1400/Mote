@@ -226,6 +226,14 @@ Rust calls the function again when the view asks for it, or when its width, them
 
 A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Views are drawn in the order they were registered. `mote.register_ui_views` chooses another one: it gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden: it is not asked to draw and cannot have the keys. When the hook fails, all are drawn as registered. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
 
+With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so.
+
+- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view gets `ctx.data.draft_empty`, and Rust draws the text without asking the view again.
+- The draft from before is set aside with its session, and comes back with its cursor when the view has no rows. What was typed meanwhile is dropped, so take it with an action first.
+- `ctx.height` is the room there is. Rows beyond it are cut off.
+- One view can have the place. Others wait until it has no rows.
+- Lists, a masked prompt and the search still come before it.
+
 Give list rows stable keys. Mote passes the selected key to the action, so a row that moves while you press Enter still gets the right action, and one that has gone gets none.
 
 If a view throws, Mote warns once and keeps the last good version. If it returns something invalid, the view disappears. Tool results are kept separately, so they are still readable without the plugin.

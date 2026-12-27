@@ -54,7 +54,8 @@ use super::input::{
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
-    ActionOutcome, ViewFrame, ViewFrameInput, ViewKey, ViewManager, ViewPlacement, parse_ui_lines,
+    ActionOutcome, DisplayedView, IN_PLACE, Place, ViewFrame, ViewFrameInput, ViewKey, ViewManager,
+    ViewPlacement, parse_ui_lines,
 };
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::{
@@ -1009,14 +1010,25 @@ impl UiBridge {
         frame
     }
 
+    fn views_in(&self, place: Place) -> impl Iterator<Item = &DisplayedView> {
+        self.frame
+            .views
+            .iter()
+            .filter(move |view| view.place() == place)
+    }
+
     /// The rows of views between the composer and the footer. A low terminal
     /// cuts them off before it does the composer.
     fn below_rows(&self, core: &TerminalCore) -> Vec<StyledLine> {
         const COMPOSER_ROWS: usize = 4;
+        let mut in_place = self
+            .views_in(Place::InPlace)
+            .filter(|view| !view.rows.is_empty());
+        let composer = (in_place.next()).map_or(COMPOSER_ROWS, |view| view.rows.len() + 2);
         let room = core
             .height()
-            .saturating_sub(self.style_rows.len() + COMPOSER_ROWS);
-        let views = self.frame.views.iter().filter(|view| view.below());
+            .saturating_sub(self.style_rows.len() + composer);
+        let views = self.views_in(Place::Below);
         views
             .flat_map(|view| view.styled_rows.iter().cloned())
             .take(room)
@@ -1077,6 +1089,7 @@ impl UiBridge {
         if self.host.is_none() {
             core.set_above_composer_rows(Vec::new());
             core.set_above_composer_styled_rows(Vec::new());
+            core.replace_composer(None);
         }
     }
 
@@ -1272,7 +1285,9 @@ impl UiBridge {
             None => true,
         };
         let draft_empty = core.composer().draft().is_empty();
-        if self.draft_was_empty != draft_empty && !core.pending_input().is_empty() {
+        if self.draft_was_empty != draft_empty
+            && (!core.pending_input().is_empty() || core.is_replaced())
+        {
             self.dirty = true;
         }
         self.draft_was_empty = draft_empty;
@@ -1303,6 +1318,9 @@ impl UiBridge {
                 .min(u64::MAX as u128) as u64
         });
         let mut input = ViewFrameInput::new(core.width());
+        // One row is for its text field, and one parts it from the text.
+        let free = core.height().saturating_sub(self.style_rows.len() + 2);
+        input.max_height_in_place = Some(free.max(1));
         input.shown = core.shown().map(|title| {
             json!({
                 "title": title,
@@ -1333,6 +1351,10 @@ impl UiBridge {
                     "pending_input": queue_data(core.pending_input()),
                     "active": active,
                     "draft_empty": draft_empty,
+                }),
+                // Text from before the view was there is set aside.
+                _ if registration.area == IN_PLACE => json!({
+                    "draft_empty": draft_empty || !core.is_replaced(),
                 }),
                 _ => continue,
             };
@@ -1371,6 +1393,11 @@ impl UiBridge {
             .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
         self.frame = frame;
+        let in_place = self
+            .views_in(Place::InPlace)
+            .find(|view| !view.rows.is_empty());
+        let replaced = core.is_replaced();
+        core.replace_composer(in_place.map(|view| (view.styled_rows.clone(), view.input.clone())));
         core.set_footer_height(self.below_rows(core).len() + self.style_rows.len());
         core.set_external_widgets(status_owned);
         core.set_external_queue(queue_owned);
@@ -1384,7 +1411,8 @@ impl UiBridge {
         }
         self.post_warnings(core, warnings);
         self.start_timers(&loaded);
-        self.dirty = false;
+        // With the draft swapped, the next frame draws the views for the other one.
+        self.dirty = replaced != core.is_replaced();
         true
     }
 
@@ -1708,7 +1736,7 @@ impl UiBridge {
         let tool_rows = self.views.tool_live_rows_styled();
         core.set_above_composer_tool_rows(tool_rows.len());
         rows.extend(tool_rows);
-        for view in self.frame.views.iter().filter(|view| !view.below()) {
+        for view in self.views_in(Place::Above) {
             rows.extend(view.styled_rows.iter().cloned());
         }
         // Next to the composer, since it says where the text will go.
@@ -2088,8 +2116,28 @@ impl UiBridge {
         let relative = start + relative;
         if (below_start..below_start + below).contains(&relative) {
             return self
-                .press_view_row(core, loaded, true, relative - below_start)
+                .press_view_row(core, loaded, Place::Below, relative - below_start)
                 .await;
+        }
+        let composer_rows = core.composer_rows();
+        let in_place = self
+            .views_in(Place::InPlace)
+            .find(|view| !view.rows.is_empty());
+        if let Some(view) = in_place
+            && relative < below_start
+            && let Some(row) = (relative + composer_rows).checked_sub(below_start)
+        {
+            let after = match &view.input {
+                Some(input) => input.after.min(view.rows.len()),
+                None => view.rows.len(),
+            };
+            let field = composer_rows.saturating_sub(view.rows.len());
+            if row >= after && row < after + field {
+                self.views.set_focus_composer();
+                return vec![core.render_live()];
+            }
+            let row = if row < after { row } else { row - field };
+            return self.press_view_row(core, loaded, Place::InPlace, row).await;
         }
         let Some(above_start) = core.above_composer_start() else {
             self.views.set_focus_composer();
@@ -2104,26 +2152,26 @@ impl UiBridge {
             self.views.set_focus_composer();
             return vec![core.render_live()];
         }
-        let above = self.frame.views.iter().filter(|view| !view.below());
+        let above = self.views_in(Place::Above);
         let view_rows: usize = above.map(|view| view.rows.len()).sum();
         let tool_rows = self.frame.rows.len().saturating_sub(view_rows);
         if above_relative < tool_rows {
             return vec![core.render_live()];
         }
-        self.press_view_row(core, loaded, false, above_relative - tool_rows)
+        self.press_view_row(core, loaded, Place::Above, above_relative - tool_rows)
             .await
     }
 
-    /// A press on this row of the views above or below the composer.
+    /// A press on this row of the views of one place.
     async fn press_view_row(
         &mut self,
         core: &mut TerminalCore,
         loaded: &Loaded,
-        below: bool,
+        place: Place,
         mut row_in_views: usize,
     ) -> Vec<Effect> {
         for view in self.frame.views.clone() {
-            if view.below() != below {
+            if view.place() != place {
                 continue;
             }
             if row_in_views >= view.rows.len() {

@@ -37,7 +37,9 @@ use crate::contracts::{
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
-use crate::terminal::frontend::composer::{Composer, ComposerStyle, DefaultAction, KeyStroke};
+use crate::terminal::frontend::composer::{
+    Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke,
+};
 use crate::terminal::frontend::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS,
 };
@@ -60,6 +62,7 @@ use crate::terminal::frontend::spacing::{
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
+use crate::terminal::frontend::views::ViewInput;
 
 /// Longest wait for a submitted prompt's record before a frame is drawn
 /// without it.
@@ -701,6 +704,10 @@ pub struct TerminalCore {
     turning: bool,
     /// Drafts of the sessions that are not on screen, with the cursor.
     drafts: BTreeMap<Option<SessionId>, (String, usize)>,
+    /// A view drawn in place of the composer, and where its text field is.
+    replacement: Option<(Vec<StyledLine>, Option<ViewInput>)>,
+    /// The draft from before that view came, and its session.
+    set_aside: Option<(Option<SessionId>, String, usize)>,
     /// Live rows of the last drawn frame above the composer, and how many
     /// of its natural rows were content rather than gap.
     composer_hold: usize,
@@ -815,6 +822,8 @@ impl TerminalCore {
             shown: None,
             turning: false,
             drafts: BTreeMap::new(),
+            replacement: None,
+            set_aside: None,
             composer_hold: 0,
             composer_hold_content: 0,
             composer_hold_gap: 0,
@@ -1787,6 +1796,36 @@ impl TerminalCore {
     /// The title of the session shown in place of the open one.
     pub fn shown(&self) -> Option<&str> {
         self.shown.as_deref()
+    }
+
+    /// Draw these rows in place of the composer, or the composer again. What is
+    /// typed meanwhile is for the view, so the draft is set aside and comes
+    /// back after it.
+    pub fn replace_composer(&mut self, view: Option<(Vec<StyledLine>, Option<ViewInput>)>) {
+        if view.is_some() && self.set_aside.is_none() {
+            let (draft, cursor) = (self.composer.draft().to_string(), self.composer.cursor());
+            self.set_aside = Some((self.session.clone(), draft, cursor));
+            self.composer.load_draft("", 0);
+        } else if view.is_none()
+            && let Some((session, draft, cursor)) = self.set_aside.take()
+        {
+            if session == self.session {
+                self.composer.load_draft(&draft, cursor);
+            } else {
+                self.drafts.insert(session, (draft, cursor));
+            }
+        }
+        self.replacement = view;
+    }
+
+    /// Whether a view is drawn in place of the composer.
+    pub fn is_replaced(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    /// Rows of the composer in the last frame, or of what replaces it.
+    pub fn composer_rows(&self) -> usize {
+        self.last_composer_rows.get()
     }
 
     /// Text that was not sent stays with the session it was written in.
@@ -4322,6 +4361,7 @@ impl TerminalCore {
             let default_presentation = native::default_composer_presentation(width);
             let structured = match &self.composer_style {
                 Some(ComposerStyle::Structured(presentation)) => Some(presentation),
+                _ if self.replacement.is_some() => Some(&default_presentation),
                 Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => None,
                 _ if self.collecting.is_none() => Some(&default_presentation),
                 _ => None,
@@ -4329,12 +4369,14 @@ impl TerminalCore {
             match structured {
                 Some(presentation) => {
                     let transcript_gap = self.transcript_style.gap;
-                    let configured_gap = if presentation.gap_above_from_transcript {
-                        transcript_gap
-                    } else {
-                        presentation.gap_above
-                    }
-                    .min(input_budget.saturating_sub(1));
+                    let replacement = self.replacement.as_ref();
+                    let configured_gap =
+                        if presentation.gap_above_from_transcript || replacement.is_some() {
+                            transcript_gap
+                        } else {
+                            presentation.gap_above
+                        }
+                        .min(input_budget.saturating_sub(1));
                     let mut gap = 0usize;
                     if !self.has_visible_transcript() {
                         // Nothing to separate the composer from.
@@ -4372,16 +4414,25 @@ impl TerminalCore {
                     }
                     composer_gap = gap;
                     let mut lines = vec![StyledLine::default(); gap];
-                    lines.extend(
+                    let room = input_budget.saturating_sub(gap);
+                    let editor = |look: &ComposerPresentation, taken: usize| {
+                        let room = room.saturating_sub(taken).max(1);
                         self.composer
-                            .styled_frame_with_cursor(
-                                width,
-                                input_budget.saturating_sub(gap).max(1),
-                                presentation,
-                                cursor_visible,
-                            )
-                            .lines(),
-                    );
+                            .styled_frame_with_cursor(width, room, look, cursor_visible)
+                            .lines()
+                    };
+                    match replacement {
+                        None => lines.extend(editor(presentation, 0)),
+                        Some((rows, input)) => {
+                            let after = input.as_ref().map_or(0, |input| input.after);
+                            let (before, rest) = rows.split_at(after.min(rows.len()));
+                            lines.extend(before.iter().cloned());
+                            if let Some(input) = input {
+                                lines.extend(editor(&input.look, rows.len()));
+                            }
+                            lines.extend(rest.iter().cloned());
+                        }
+                    }
                     lines
                 }
                 None => match &self.composer_style {
@@ -4404,6 +4455,7 @@ impl TerminalCore {
             && self.plugin_picker.is_none()
             && self.prompt_search.is_none()
             && self.picker.is_none()
+            && self.replacement.is_none()
         {
             input_styled.extend(self.shell_hint_rows());
         }
