@@ -21,6 +21,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - Discard every tool call from a reply that failed, was cut off or was cancelled.
 - Say whether a failure is temporary. Retrying belongs to the [loop](session-runtime-and-agent-loop.md#retrying).
 - Report usage with one meaning: input is the whole prompt, cached tokens included, and output is the whole reply, reasoning included. A count the provider did not send is left out, never made up. [Context use](frontend.md#context-use) depends on it.
+- Send the [images](tool-system.md#images) of a tool result. OpenAI Responses and Anthropic take them inside the result. Chat Completions does not, so they follow in a user message after the results of that step.
 - Keep provider data that later requests need, such as reasoning, tagged with its origin. Send it back only to the same provider, connection and model.
 
 ## Configured endpoints

@@ -123,6 +123,9 @@ pub struct EndpointModel {
     pub context_window: Option<usize>,
     /// Most tokens in one reply. Sent with each request when set.
     pub max_output_tokens: Option<u32>,
+    /// Whether the model can be sent images.
+    #[serde(default)]
+    pub images: bool,
 }
 
 #[derive(Deserialize)]
@@ -349,6 +352,7 @@ fn built_in_sizes(name: &str, spec: BuiltInSpec) -> Result<Vec<(ModelKey, usize)
             id: model.id.clone(),
             context_window: Some(model.context_window),
             max_output_tokens: None,
+            images: true,
         })
         .collect();
     validate_models(&models)?;
@@ -409,6 +413,15 @@ impl Endpoints {
         let spec = serde_json::from_value(value).map_err(|error| error.to_string())?;
         self.configured.push(Arc::new(Endpoint::new(name, spec)?));
         Ok(())
+    }
+
+    /// Whether `model` can be sent images. Every model Mote knows on a
+    /// built-in connection takes them. A configured server has to say so: one
+    /// that refuses an image would refuse each later request too, because the
+    /// image stays in history.
+    pub fn accepts_images(&self, connection: &str, model: &str) -> bool {
+        self.get(connection)
+            .is_none_or(|endpoint| endpoint.model(model).is_some_and(|model| model.images))
     }
 
     /// Request budget for `model` on any connection, and what its window
@@ -663,6 +676,28 @@ mod tests {
         assert_eq!(pair("plain"), (100_000, 1_000));
         assert_eq!(pair("small"), (16_000, 4_000));
         assert_eq!(pair("both"), (200_000, 32_000));
+    }
+
+    #[test]
+    fn a_configured_model_takes_images_only_when_the_file_says_so() {
+        let endpoints = Endpoints::parse(
+            r#"{"box": {"api": "openai-chat", "base_url": "http://x", "models": [
+                {"id": "sees", "images": true}, {"id": "plain"}
+            ]}}"#,
+        )
+        .unwrap();
+        for (connection, model, accepts) in [
+            ("box", "sees", true),
+            ("box", "plain", false),
+            ("box", "unlisted", false),
+            ("anthropic", "claude-next", true),
+        ] {
+            assert_eq!(
+                endpoints.accepts_images(connection, model),
+                accepts,
+                "{model}"
+            );
+        }
     }
 
     #[test]

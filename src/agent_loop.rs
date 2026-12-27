@@ -404,6 +404,7 @@ fn skipped_outcomes(calls: &[Call]) -> Vec<Outcome> {
         .iter()
         .map(|call| Outcome {
             children: Vec::new(),
+            images: Vec::new(),
             id: call.id.clone(),
             status: Status::Cancelled,
             content: "cancelled before dispatch: the tool did not run".to_string(),
@@ -414,6 +415,7 @@ fn skipped_outcomes(calls: &[Call]) -> Vec<Outcome> {
 fn unresolved_outcome(call: &Call) -> Outcome {
     Outcome {
         children: Vec::new(),
+        images: Vec::new(),
         id: call.id.clone(),
         status: Status::Unresolved,
         content: "outcome unknown: cancellation grace expired before the tool settled; the operation may have taken effect".to_string(),
@@ -920,6 +922,7 @@ mod tests {
             self.calls.lock().unwrap().push(call.clone());
             let outcome = self.planned.lock().unwrap().pop_front().unwrap_or(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: call.id,
                 status: Status::Succeeded,
                 content: format!("ran {}", call.name),
@@ -951,6 +954,7 @@ mod tests {
     fn outcome(id: &str, status: Status, content: &str) -> Outcome {
         Outcome {
             children: Vec::new(),
+            images: Vec::new(),
             id: id.to_owned(),
             status,
             content: content.to_owned(),
@@ -1608,6 +1612,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id,
                     status: Status::Succeeded,
                     content: "settled after cancel".to_string(),
@@ -1904,6 +1909,7 @@ mod tests {
             } else {
                 let outcome = Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: call.id.clone(),
                     status: Status::Succeeded,
                     content: format!("ran {}", call.name),

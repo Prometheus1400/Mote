@@ -266,6 +266,14 @@ pub fn normalize_command_name(name: &str) -> String {
         .to_string()
 }
 
+/// What follows the `/` when `draft` is a command. No command name holds a
+/// second `/`, so a message that starts with a path is not one.
+pub fn command_text(draft: &str) -> Option<&str> {
+    let command = draft.strip_prefix('/')?;
+    let name = command.split_whitespace().next().unwrap_or_default();
+    (!name.contains('/')).then_some(command)
+}
+
 /// A registrable command name: non-empty after normalization, with no
 /// whitespace, `/` or control characters.
 pub fn is_valid_command_name(name: &str) -> bool {

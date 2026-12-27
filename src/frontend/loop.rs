@@ -3086,6 +3086,7 @@ mod tests {
                             status: Status::Succeeded,
                             content: "live-out".to_string(),
                             children: Vec::new(),
+                            images: Vec::new(),
                         }),
                     },
                 },

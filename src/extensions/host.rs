@@ -6490,6 +6490,7 @@ mote.register_export("api_probe", {
             Box::pin(async move {
                 Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: String::new(),
                     status: Status::Failed,
                     content: "direct run unsupported".to_string(),
@@ -6508,6 +6509,7 @@ mote.register_export("api_probe", {
                 let Some(host) = host else {
                     return Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Failed,
                         content: "no host".to_string(),
@@ -6525,6 +6527,7 @@ mote.register_export("api_probe", {
                 match host.invoke(req).await {
                     Ok(value) => Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Succeeded,
                         content: value
@@ -6534,6 +6537,7 @@ mote.register_export("api_probe", {
                     },
                     Err(fault) => Outcome {
                         children: Vec::new(),
+                        images: Vec::new(),
                         id: call.id.clone(),
                         status: Status::Failed,
                         content: format!("{fault:?}"),

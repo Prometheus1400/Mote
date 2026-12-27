@@ -13,6 +13,40 @@ use tokio::sync::{Notify, mpsc};
 pub type Pos = u64;
 pub type TurnId = u64;
 
+/// One image a tool returned. History keeps this description, and the bytes
+/// are a file named by `sha256` beside the session store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Image {
+    pub sha256: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    /// Size of the encoded file.
+    pub bytes: u64,
+    /// The encoded file, on a request about to be sent. It is never
+    /// serialized, so stores and Lua see only the description.
+    #[serde(skip)]
+    pub data: Option<Arc<[u8]>>,
+}
+
+/// `sha256` identifies the content, so whether it is loaded makes no
+/// difference.
+impl PartialEq for Image {
+    fn eq(&self, other: &Image) -> bool {
+        self.sha256 == other.sha256 && self.media_type == other.media_type
+    }
+}
+
+impl Eq for Image {}
+
+impl Image {
+    /// A rough input allowance: one token for each 28 by 28 patch. The
+    /// provider's own count corrects it.
+    pub fn estimated_tokens(&self) -> usize {
+        (self.width.div_ceil(28) as usize).saturating_mul(self.height.div_ceil(28) as usize)
+    }
+}
+
 /// Steering that one ended turn never delivered, in send order. `id` is
 /// unique in this process, so two batches that end the same turn number
 /// (a reopened session counts turns from 1 again) are told apart by
@@ -450,6 +484,9 @@ pub struct Outcome {
     pub id: String,
     pub status: Status,
     pub content: String,
+    /// Images the model sees with `content`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     /// Compact child records for nested calls made while producing
     /// this outcome. Absent/empty for top-level and pre-existing
     /// rows (`#[serde(default)]`); skipped when empty so existing
@@ -464,6 +501,7 @@ impl Outcome {
             id: id.into(),
             status,
             content: content.into(),
+            images: Vec::new(),
             children: Vec::new(),
         }
     }
@@ -718,6 +756,8 @@ pub struct OutcomeData {
     pub id: String,
     pub status: Status,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }
 
 impl From<&Outcome> for OutcomeData {
@@ -729,6 +769,7 @@ impl From<&Outcome> for OutcomeData {
             id: outcome.id.clone(),
             status: outcome.status.clone(),
             content: outcome.content.clone(),
+            images: outcome.images.clone(),
         }
     }
 }
@@ -739,6 +780,7 @@ impl From<OutcomeData> for Outcome {
             id: data.id,
             status: data.status,
             content: data.content,
+            images: data.images,
             children: Vec::new(),
         }
     }
@@ -1833,6 +1875,11 @@ impl TokenEstimator for CharEstimator {
                         Status::Cancelled => "cancelled",
                         Status::Unresolved => "unresolved",
                     })
+                    + outcome
+                        .images
+                        .iter()
+                        .map(Image::estimated_tokens)
+                        .sum::<usize>()
             }
             Entry::Extension(ext) => {
                 self.text(&ext.owner) + self.text(&ext.kind) + self.text(&ext.payload.to_string())

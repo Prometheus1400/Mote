@@ -88,6 +88,7 @@ mod tests {
             status: Status::Succeeded,
             content: String::new(),
             children: Vec::new(),
+            images: Vec::new(),
         })
     }
 

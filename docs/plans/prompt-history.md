@@ -140,4 +140,4 @@ Tests use temporary directories and an injected clock, never the user's data dir
 | Prompts can contain secrets. | The session store already saves the same text. Use a private file, document the leading-space rule and offer `persist = false`. |
 | Directory or global scope by default? | Directory. Prompts from other projects are mostly noise. |
 | Should Up take back queued messages first, as Claude Code does? | No. Alt+Up does that, and one meaning per key is easier to learn. |
-| Large collapsed pastes in history | Save the full text. [Attachments](attachments.md) collapses it again on recall. |
+| Large collapsed pastes in history | Save the full text. [Large pastes](large-pastes.md) collapses it again on recall. |

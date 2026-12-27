@@ -28,7 +28,7 @@ flowchart LR
 
 | Tool | Behaviour |
 | --- | --- |
-| `read` | UTF-8 files up to 10 MiB |
+| `read` | UTF-8 files, and [images](#images), up to 10 MiB |
 | `edit` | Replaces one exact match. No match, or several, is an error. Fails if the file changed since it was read |
 | `write` | Creates or replaces a file |
 | `shell` | Runs in the session directory and streams output. Keeps the start and end of long output, 32 KiB of each of stdout and stderr. No time limit unless the call sets `timeout_seconds` |
@@ -37,6 +37,19 @@ flowchart LR
 A command runs in a session of its own with no controlling terminal, so it cannot draw over Mote or wait for a password. [Shell mode](frontend.md#shell-mode) uses the same runner for commands you type.
 
 File tools refuse anything that is not a regular file. `edit` and `write` [replace the file through a temporary file](../decisions/0094-native-tool-limits.md) where they can, so a failure leaves the original. Stopping a command also stops its descendants. A process that fully detaches cannot be found and keeps running.
+
+## Images
+
+An image reaches the model as [a file it reads](../decisions/0111-images-are-read-from-files.md). Type or paste a path, drop a file on the terminal, or [mention one with `@`](frontend.md#file-mentions): the message stays text, and the model opens the path with `read`. A message that starts with a path such as `/tmp/a.png` is not taken for a slash command. It can also open images it finds or makes itself.
+
+[`images.rs`](../../src/images.rs) recognises PNG, JPEG, GIF and WebP by content, not by name. A side over 2,000 pixels is scaled down, a file over 3.75 MB is compressed, and the result text gives both sizes. A damaged image, or one over 100 million pixels, is an error. macOS puts a narrow no-break space in screenshot names, so `read` also finds the one file whose name differs only in the kind of space or apostrophe.
+
+- **What is kept.** History holds the type, size and digest. The bytes that were sent are in `<store root>/images`, shared by forks, so a conversation keeps what the model saw when the original changes. Nothing deletes them yet. If one is missing, the model is told.
+- **What is sent.** Each request carries the images of the history it uses, newest first, up to 15 MB and 100 images. An older one is replaced by a note to read it again.
+- **Budget.** An image counts as one token for each 28 × 28 patch, until the provider's own count arrives.
+- **Which models.** All models on the built-in connections are sent images. A model in `connections.json` needs `"images": true`. Others get a note instead, because a refused image would stay in history and fail every later request.
+- **Scripts.** Code Mode results are text, so a script that reads an image is told to have the model read it directly.
+- **Plugins.** Outcomes have an `images` list, so a plugin that wraps `read` can pass it on. `edit`, `shell` and MCP tools return no images.
 
 ## Controlling tools
 

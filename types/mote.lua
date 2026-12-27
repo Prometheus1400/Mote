@@ -116,10 +116,19 @@
 ---@field usage? MoteUsage
 ---@field metadata? MoteProviderMetadata
 
+---An image `read` returned. The bytes stay with the session store.
+---@class MoteImage
+---@field sha256 string
+---@field media_type string
+---@field width integer
+---@field height integer
+---@field bytes integer
+
 ---@class MoteOutcomeData
 ---@field id string
 ---@field status MoteOutcomeStatus
 ---@field content string
+---@field images? MoteImage[] Shown to the model with `content`. A tool that wraps `read` passes them on by returning the outcome
 
 ---@class MoteChildCallRecord
 ---@field id string

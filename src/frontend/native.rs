@@ -785,6 +785,7 @@ mod tests {
             content: content.to_string(),
             status,
             children: Vec::new(),
+            images: Vec::new(),
         });
         Tool::from_recorded(&call, outcome.as_ref())
     }

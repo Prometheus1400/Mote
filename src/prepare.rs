@@ -189,6 +189,11 @@ impl Estimator {
         self.text(&outcome.id)
             + self.text(&outcome.content)
             + self.text(status_name(&outcome.status))
+            + outcome
+                .images
+                .iter()
+                .map(crate::contracts::Image::estimated_tokens)
+                .sum::<usize>()
     }
 
     fn definition(&self, definition: &Definition) -> usize {
@@ -1676,6 +1681,7 @@ return {
                 3,
                 Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "got it".into(),
@@ -1774,6 +1780,7 @@ return {
                 })),
                 Message::Conversation(Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "r1".into(),
                     status: Status::Succeeded,
                     content: "got it".into(),

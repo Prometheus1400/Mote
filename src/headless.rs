@@ -54,6 +54,7 @@ use crate::extensions::host::{
     load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
+use crate::images::{ImageModel, ImageStore};
 use crate::prepare::ContextAdapter;
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
@@ -228,6 +229,10 @@ pub trait ProviderActions: Send + Sync {
         Ok(Vec::new())
     }
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
+    /// Whether images can be sent to this model.
+    fn accepts_images(&self, _connection: &str, _model: &str) -> bool {
+        true
+    }
     /// Where the window of `key`'s limits comes from, for what is shown.
     fn window_source(&self, _key: &ModelKey) -> WindowSource {
         WindowSource::Stated
@@ -908,7 +913,8 @@ impl HeadlessCore {
             }
         }
         CheckedTools::new_with_options(
-            Arc::new(NativeTools::new(directory)) as Arc<dyn Tools>,
+            Arc::new(NativeTools::new(directory).with_images(ImageStore::new(&self.cfg.store_root)))
+                as Arc<dyn Tools>,
             Some(loaded.host.clone()),
             loaded.tool_checks().to_vec(),
             loaded.tool_filters().to_vec(),
@@ -936,7 +942,8 @@ impl HeadlessCore {
             }),
             // Connected once the session is open, if a model is chosen.
             (None, _) => None,
-        };
+        }
+        .map(|route| self.with_images(route));
         // One unified loader for every bundled ID (6A): embedded in
         // release, disk on reload in debug; user plugins still load
         // from disk inside `load_with_home`.
@@ -1647,6 +1654,21 @@ impl HeadlessCore {
         })
     }
 
+    /// `route`, with each request's images loaded just before it is sent.
+    fn with_images(&self, mut route: ActiveRoute) -> ActiveRoute {
+        let actions = self.provider_actions();
+        route.model = Arc::new(ImageModel {
+            inner: route.model,
+            store: ImageStore::new(&self.cfg.store_root),
+            accepts: Arc::new(move |connection, model| {
+                actions
+                    .as_ref()
+                    .is_none_or(|actions| actions.accepts_images(connection, model))
+            }),
+        });
+        route
+    }
+
     fn current_route(&self) -> ResultOf<ActiveRoute> {
         self.state
             .lock()
@@ -1657,8 +1679,9 @@ impl HeadlessCore {
     }
 
     fn install_route(&self, prepared: PreparedRoute, key: ModelKey) {
+        let route = self.with_images(ActiveRoute::keyed(prepared, key));
         let mut state = self.state.lock().unwrap();
-        state.route = Some(ActiveRoute::keyed(prepared, key));
+        state.route = Some(route);
         state.unconnected = None;
     }
 

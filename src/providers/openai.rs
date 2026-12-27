@@ -62,6 +62,7 @@ use crate::contracts::{
     Request, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort};
+use crate::images;
 use crate::providers::{
     ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
     SessionUpdate, default_http_error, encode_json,
@@ -332,10 +333,24 @@ fn encode_input(
                     }
                 }
                 Entry::Tool(outcome) => {
+                    let (text, images) = images::to_send(outcome);
+                    let output = if images.is_empty() {
+                        json!(text)
+                    } else {
+                        let mut parts = vec![json!({ "type": "input_text", "text": text })];
+                        parts.extend(images.iter().map(|image| {
+                            json!({
+                                "type": "input_image",
+                                "detail": "auto",
+                                "image_url": image.url(),
+                            })
+                        }));
+                        json!(parts)
+                    };
                     items.push(json!({
                         "type": "function_call_output",
                         "call_id": outcome.id,
-                        "output": outcome.content,
+                        "output": output,
                     }));
                 }
                 // Bookkeeping, not conversation (see module docs).
@@ -1655,6 +1670,7 @@ mod tests {
                 Message::Conversation(Entry::Assistant(assistant)),
                 Message::Conversation(Entry::Tool(Outcome {
                     children: Vec::new(),
+                    images: Vec::new(),
                     id: "call_prev".to_string(),
                     status: Status::Succeeded,
                     content: "contents".to_string(),
@@ -2543,6 +2559,7 @@ mod tests {
             Message::Conversation(Entry::Assistant(reply)),
             Message::Conversation(Entry::Tool(Outcome {
                 children: Vec::new(),
+                images: Vec::new(),
                 id: "call_1".to_string(),
                 status: Status::Succeeded,
                 content: "contents".to_string(),
@@ -2778,5 +2795,44 @@ mod tests {
         let reply = completed(run_stream(after_message, ConnectionKind::ApiKey));
         assert!(reply.replay.is_none());
         assert_eq!(reply.text, "hi");
+    }
+
+    fn image_result(id: &str) -> Message {
+        let mut outcome = crate::contracts::Outcome::new(
+            id,
+            crate::contracts::Status::Succeeded,
+            "Read image a.png: 1×1",
+        );
+        outcome.images = vec![crate::contracts::Image {
+            sha256: "0".repeat(64),
+            media_type: "image/png".to_string(),
+            width: 1,
+            height: 1,
+            bytes: 3,
+            data: Some(std::sync::Arc::from(&b"png"[..])),
+        }];
+        Message::Conversation(Entry::Tool(outcome))
+    }
+
+    #[test]
+    fn an_image_travels_inside_its_tool_result() {
+        let mut req = request();
+        req.input = vec![image_result("call_1")];
+        let body = encode_body(&resolved(ConnectionKind::ApiKey), &req);
+        assert_eq!(
+            body["input"],
+            json!([{
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [
+                    { "type": "input_text", "text": "Read image a.png: 1×1" },
+                    {
+                        "type": "input_image",
+                        "detail": "auto",
+                        "image_url": "data:image/png;base64,cG5n",
+                    },
+                ],
+            }])
+        );
     }
 }

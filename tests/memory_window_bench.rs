@@ -129,6 +129,7 @@ fn seed(root: &std::path::Path, tokens: usize) -> (PathBuf, u64) {
             let content = "let value = compute(input); // example source line\n".repeat(60);
             chars += content.len();
             put(Entry::Tool(Outcome {
+                images: Vec::new(),
                 id,
                 status: Status::Succeeded,
                 content,

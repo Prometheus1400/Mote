@@ -740,6 +740,7 @@ fn render(call_id: &str, status: &std::process::ExitStatus, mut content: String)
     content.push_str(&format!("exit status: {status_text}"));
     Outcome {
         children: Vec::new(),
+        images: Vec::new(),
         id: call_id.to_string(),
         status: if status.code() == Some(0) {
             Status::Succeeded
@@ -788,6 +789,7 @@ fn exit_status_text(status: &std::process::ExitStatus) -> String {
 fn failed(id: &str, content: String) -> Outcome {
     Outcome {
         children: Vec::new(),
+        images: Vec::new(),
         id: id.to_string(),
         status: Status::Failed,
         content,
@@ -797,6 +799,7 @@ fn failed(id: &str, content: String) -> Outcome {
 fn cancelled(id: &str) -> Outcome {
     Outcome {
         children: Vec::new(),
+        images: Vec::new(),
         id: id.to_string(),
         status: Status::Cancelled,
         content: "cancelled".to_string(),

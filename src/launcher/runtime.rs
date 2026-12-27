@@ -1654,6 +1654,10 @@ impl ProviderActions for Runtime {
         self.state.remember(key);
     }
 
+    fn accepts_images(&self, connection: &str, model: &str) -> bool {
+        self.state.endpoints.accepts_images(connection, model)
+    }
+
     fn window_source(&self, key: &ModelKey) -> WindowSource {
         self.state.endpoints.budget(&key.connection, &key.model).1
     }
