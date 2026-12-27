@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mote::contracts::{Limits, Model, ModelResolver};
+use mote::contracts::{Entry, ExtensionEntry, Limits, Model, ModelResolver, Record, RecordData};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::{InputEvent, SessionPort as _};
@@ -221,4 +221,85 @@ end }"#,
 
     within(finish_terminal(input, handle)).await.unwrap();
     within(hl.shutdown()).await;
+}
+
+/// What a first Up or Ctrl+R costs, run by hand:
+/// `cargo test --release --locked --test ui recall::time_reading -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "measurement"]
+async fn time_reading_saved_prompts() {
+    // (sessions, records each). One record in ten is a prompt; the rest are
+    // 2 KiB of other history.
+    for (sessions, records) in [(1, 10_000), (20, 500), (100, 20), (500, 20)] {
+        for store in STORES {
+            let fx = Fixture::new();
+            seed(&fx, store, sessions, records).await;
+            let hl = open(&fx, store, &fx.work, QueueModel::new()).await;
+            let start = std::time::Instant::now();
+            let prompts = hl.saved_prompts(false).await.unwrap();
+            println!(
+                "{store}: {sessions} sessions of {records}: {} prompts in {:?}",
+                prompts.len(),
+                start.elapsed()
+            );
+            hl.shutdown().await;
+        }
+    }
+}
+
+async fn seed(fx: &Fixture, store: &str, sessions: usize, records: usize) {
+    let filler = "x".repeat(2048);
+    let line = |session: usize, pos: usize| {
+        let entry = if pos % 10 == 1 {
+            Entry::User(format!("prompt {session} {pos}"))
+        } else {
+            Entry::Extension(ExtensionEntry {
+                owner: "bench".into(),
+                kind: "filler".into(),
+                payload: serde_json::json!({ "text": filler }),
+            })
+        };
+        let record = Record {
+            pos: pos as u64,
+            entry,
+        };
+        serde_json::to_string(&RecordData::from(&record)).unwrap()
+    };
+    let directory = fx.work.display().to_string();
+    if store == "jsonl" {
+        for session in 0..sessions {
+            let id = format!("seed-{session:04}");
+            let header = serde_json::json!({"mote_header": 1, "id": id, "directory": directory});
+            let mut text = format!("{header}\n");
+            for pos in 1..=records {
+                text.push_str(&line(session, pos));
+                text.push('\n');
+            }
+            std::fs::write(fx.store_root.join(format!("{id}.jsonl")), text).unwrap();
+        }
+        return;
+    }
+    // One real turn makes the database.
+    save(fx, store, &fx.work, &["template"]).await;
+    let mut database = rusqlite::Connection::open(fx.store_root.join("sessions.sqlite3")).unwrap();
+    let transaction = database.transaction().unwrap();
+    for session in 0..sessions {
+        let id = format!("seed-{session:04}");
+        transaction
+            .execute(
+                "INSERT INTO sessions(id,directory,confirmed,created_at,updated_at) \
+                 VALUES(?1,?2,?3,1,1)",
+                rusqlite::params![id, directory, records as i64],
+            )
+            .unwrap();
+        for pos in 1..=records {
+            transaction
+                .execute(
+                    "INSERT INTO records(session_id,pos,encoded,metadata) VALUES(?1,?2,?3,'{}')",
+                    rusqlite::params![id, pos as i64, line(session, pos)],
+                )
+                .unwrap();
+        }
+    }
+    transaction.commit().unwrap();
 }

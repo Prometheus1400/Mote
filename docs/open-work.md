@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[Plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
 
 ## Unverified against real services
 
@@ -24,6 +24,7 @@
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.
+- A draft cleared with Esc or Ctrl+C is not among the [earlier prompts](design/frontend.md#earlier-prompts). Record it there if undoing the clear turns out not to be enough.
 
 ## Memory
 

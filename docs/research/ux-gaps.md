@@ -17,7 +17,8 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | Errors and retry | Open. A failed turn now always leaves a transcript line, but it names only the category |
 | First run | Open. The startup screen is now part of an opt-in look, so by default nothing explains the scripted replies |
 | Sessions | Built: [changing session](../design/frontend.md#changing-session) |
-| Prompt history, file mentions, context usage, attachments, rewind | Open |
+| Prompt history | Built: [earlier prompts](../design/frontend.md#earlier-prompts) |
+| File mentions, context usage, attachments, rewind | Open |
 
 ## Method and sources
 
@@ -59,7 +60,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | 2 | Sessions (built) | 3 × 3 × 2 = 18 | Rust owns switching; the bundled store lacks times and titles |
 | 3 | [Errors and retry](../plans/errors-and-retry.md) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
 | 4 | [First run](../plans/first-run.md) | 2 × 3 × 2 = 12 | It is every new user's first minute |
-| 5 | [Prompt history](../plans/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
+| 5 | [Prompt history](../design/frontend.md#earlier-prompts), built | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
 | 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
 | 7 | [File mentions](../plans/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
 | 8 | [Context usage](../plans/context-usage.md) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |

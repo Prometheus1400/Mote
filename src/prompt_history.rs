@@ -49,11 +49,11 @@ pub async fn saved_prompts(
     let mut seen = HashSet::new();
     let mut records = 0;
     let used = sessions.into_iter().filter(|session| session.confirmed > 0);
-    for session in used.take(SESSION_LIMIT) {
+    'sessions: for session in used.take(SESSION_LIMIT) {
         let mut end = session.confirmed;
         while end > 0 {
             if prompts.len() >= PROMPT_LIMIT || records >= RECORD_LIMIT {
-                return Ok(prompts);
+                break 'sessions;
             }
             let start = end.saturating_sub(PAGE - 1).max(1);
             let Ok(page) = store.read(&session.id, start, end).await else {
