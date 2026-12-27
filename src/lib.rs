@@ -4,6 +4,7 @@ pub mod context;
 pub mod contracts;
 pub mod effort;
 pub mod extensions;
+pub mod file_index;
 pub mod headless;
 pub mod paths;
 pub mod prepare;
