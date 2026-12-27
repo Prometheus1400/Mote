@@ -37,8 +37,10 @@ Test files compile into three suites, so few binaries are linked: `agent`, `ui` 
 
 - **Never call a real model in a test**, even when credentials or a local server are available. Use scripted replies or a fixture transport. A missing fixture must fail the test. ([0080](docs/decisions/0080-offline-model-tests.md))
 - **No backward compatibility.** Mote is in active development: no aliases, no migrations, no readers for old data. Change the contract, update every caller and delete the old path.
-- **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do. Rust owns execution, cancellation and the terminal; Lua supplies replaceable behaviour.
+- **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do.
+- **Rust provides capabilities and enforces invariants. Lua decides how those capabilities become features.** Rust owns execution, cancellation and the terminal. You should be able to explain a new extension API in terms of Mote even if you delete the plugin that motivated it.
 - **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
+- **Core tests must pass without optional plugins.** Test the engine and public API contracts in Rust, using fixture Lua where needed. Test plugin behaviour in Lua. Use integration and end-to-end tests to verify that real plugins work with Mote and each other.
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
 - Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.
