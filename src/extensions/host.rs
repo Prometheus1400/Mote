@@ -98,6 +98,7 @@ pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
 mod pick;
 pub use pick::{PickRequest, PickRow, PickRows, PickTab};
+mod prompts;
 mod queue;
 mod sessions;
 pub use sessions::{SessionPrograms, SessionRun};
@@ -1545,6 +1546,8 @@ pub struct SessionLink {
     /// The messages the user wrote that wait to be sent.
     pub queue: Arc<dyn Fn() -> Vec<PendingInput> + Send + Sync>,
     pub change_queue: queue::ChangeQueue,
+    /// What the user wrote in the saved sessions, newest first.
+    pub prompts: prompts::ReadPrompts,
     /// How to run another session.
     pub programs: SessionPrograms,
 }
@@ -4815,6 +4818,7 @@ end"#,
                 Ok(estimator.message(&message))
             })?,
         )?;
+        prompts::install(lua, &history, ctx)?;
         {
             let c = ctx.clone();
             history.raw_set(

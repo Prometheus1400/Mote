@@ -4,10 +4,10 @@
 //! and searching belong to the frontend.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::contracts::{Entry, Pos, ResultOf, SessionBackend};
+use crate::contracts::{Entry, Pos, ResultOf, SessionBackend, SessionDescriptor};
 
 /// Most prompts offered. Older ones are still in their sessions.
 const PROMPT_LIMIT: usize = 500;
@@ -28,17 +28,55 @@ pub struct SavedPrompt {
     pub directory: PathBuf,
 }
 
-/// The newest prompts of the sessions of `directory`, or of every directory
-/// in the store, each text once. Session `current` goes first, then the
-/// others from the last used; a store that records no times keeps its own
-/// order. A session that cannot be read is left out.
+/// Whose prompts to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptScope {
+    /// The open session.
+    Session,
+    /// Sessions of exactly this directory.
+    Directory(PathBuf),
+    /// Sessions of this directory and of those in it, links resolved.
+    Under(PathBuf),
+    /// Every session in the store.
+    All,
+}
+
+impl PromptScope {
+    fn keep(&self, sessions: &mut Vec<SessionDescriptor>, current: Option<&str>) {
+        match self {
+            PromptScope::Session => {
+                sessions.retain(|session| Some(session.id.as_str()) == current);
+            }
+            PromptScope::Directory(directory) => {
+                sessions.retain(|session| session.directory == *directory);
+            }
+            PromptScope::Under(directory) => {
+                let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+                let top = resolved(directory);
+                // Many sessions share few directories.
+                let mut inside: HashMap<PathBuf, bool> = HashMap::new();
+                sessions.retain(|session| {
+                    *inside
+                        .entry(session.directory.clone())
+                        .or_insert_with(|| resolved(&session.directory).starts_with(&top))
+                });
+            }
+            PromptScope::All => {}
+        }
+    }
+}
+
+/// The newest prompts of the sessions in `scope`, each text once. Session
+/// `current` goes first, then the others from the last used; a store that
+/// records no times keeps its own order. A session that cannot be read is left
+/// out.
 pub async fn saved_prompts(
     store: &dyn SessionBackend,
     current: Option<&str>,
-    directory: Option<&Path>,
+    scope: &PromptScope,
 ) -> ResultOf<Vec<SavedPrompt>> {
     let mut sessions = store.list().await?;
-    sessions.retain(|session| directory.is_none_or(|directory| session.directory == directory));
+    scope.keep(&mut sessions, current);
     sessions.sort_by_key(|session| {
         let other = Some(session.id.as_str()) != current;
         (other, Reverse(session.updated_at))

@@ -1221,6 +1221,22 @@ function mote.history.boundaries(records) end
 ---@return MoteRecordData[]
 function mote.history.read(first, last) end
 
+---@class MoteSavedPrompt
+---@field text string
+---@field directory string  of its session
+---@field used_at? integer  Unix milliseconds when its session was last used. Prompts have no time of their own
+
+---@class MotePromptsOptions
+---@field session? boolean  only the open session
+---@field under? string  only sessions of this folder and those in it
+
+---What the user wrote in the saved sessions of this store, each text once: the
+---open session first, then the last used. At most 500. Commands are not saved.
+---Not during setup.
+---@param opts? MotePromptsOptions
+---@return MoteSavedPrompt[]
+function mote.history.prompts(opts) end
+
 ---@param owner string
 ---@param key string
 ---@return MoteRecordData|nil

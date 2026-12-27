@@ -57,7 +57,7 @@ use crate::extensions::host::{
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::images::{ImageModel, ImageStore};
 use crate::prepare::ContextAdapter;
-use crate::prompt_history::{SavedPrompt, saved_prompts};
+use crate::prompt_history::{PromptScope, SavedPrompt, saved_prompts};
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::remote::client::Program;
@@ -1447,12 +1447,20 @@ impl HeadlessCore {
     /// the store, newest first. This does not hold the operation lock: it can
     /// take a while, and must not refuse `/resume` or `/new` meanwhile.
     pub async fn saved_prompts(&self, all_directories: bool) -> ResultOf<Vec<SavedPrompt>> {
+        let scope = if all_directories {
+            PromptScope::All
+        } else {
+            PromptScope::Directory(self.directory())
+        };
+        self.prompts_in(scope).await
+    }
+
+    async fn prompts_in(&self, scope: PromptScope) -> ResultOf<Vec<SavedPrompt>> {
         let Some(backend) = self.state.lock().unwrap().backend.clone() else {
             return Ok(Vec::new());
         };
-        let (current, here) = (self.session_id(), self.directory());
-        let directory = (!all_directories).then_some(here.as_path());
-        saved_prompts(backend.as_ref(), current.as_deref(), directory).await
+        let current = self.session_id();
+        saved_prompts(backend.as_ref(), current.as_deref(), &scope).await
     }
 
     /// The most recently used session of the current directory.
@@ -2313,6 +2321,11 @@ impl HeadlessCore {
             core.map(|core| core.port_queue()).unwrap_or_default()
         };
         let weak = self.weak_self();
+        let prompts = move |scope: PromptScope| -> Pending<'static, ResultOf<Vec<SavedPrompt>>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move { core.ok_or(Fault::Cancelled)?.prompts_in(scope).await })
+        };
+        let weak = self.weak_self();
         let change_queue = move |change: QueueChange| -> Pending<'static, ResultOf<Vec<String>>> {
             let core = weak.as_ref().and_then(Weak::upgrade);
             Box::pin(async move {
@@ -2325,6 +2338,7 @@ impl HeadlessCore {
             directory,
             queue: Arc::new(queue),
             change_queue: Arc::new(change_queue),
+            prompts: Arc::new(prompts),
             send: Arc::new(send),
             programs: Arc::new(programs),
         });
