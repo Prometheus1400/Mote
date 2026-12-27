@@ -8,6 +8,7 @@
 | Start to an editable prompt, 10,000 entries | 50 ms | **Missed**: 50–66 ms |
 | Resize to stable output, 10,000 entries | | Within 104 ms, including the 75 ms wait |
 | Ctrl+O | | Under 10 ms, without tool groups or Lua hooks |
+| Key press in an `@` mention, 200,000 files | 50 ms | 7.6 ms at most once walked; 33 ms for the first `@` |
 | Resume a 10 MiB session: prompt, then transcript | | 13 ms, then 134 ms (medians). One cold run took 355 ms |
 
 ## Where the evidence is
@@ -19,6 +20,7 @@
 | Resume, as seen in the terminal | [Interactive resume](../experiments/06-session-resume/interactive/README.md) |
 | Memory search, recall and resume | [Memory probe](../experiments/06-session-resume/memory.md) |
 | Cost of a key press with the Vim plugin | [Vim editor contract](../experiments/07-vim-editor-contract/README.md) |
+| Indexing and typing in a large tree | [File mentions](../experiments/08-file-mentions/README.md) |
 
 Each report gives its commands. The benchmarks in `tests/suites/bench.rs` are ignored by default:
 

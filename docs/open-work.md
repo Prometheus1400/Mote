@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[Plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
 
 ## Unverified against real services
 
@@ -22,6 +22,8 @@
 ## Gaps
 
 - Plugins are not told when the effort level changes.
+- [File mentions](design/frontend.md#file-mentions): a bare `@` does not put files changed in Git first, Tab does not complete a path typed without `@`, and a linked directory cannot be browsed.
+- A slow autocomplete contributor delays typing. Nothing limits it.
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
@@ -53,7 +55,6 @@ Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 - May the native look show a live row while waiting to retry, and one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
 - Are five attempts over about 15 seconds right for model errors? This replaces [0037](decisions/0037-bounded-model-retries.md).
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
-- Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
 
 Others:
 

@@ -11,6 +11,7 @@ These are Mote's own Lua 5.4 extensions. They use the public API, so your `init.
 | `presets/` | `mote.ui.presets` | OptIn | The UI looks, one plugin. `/preset` lists and switches them. See below |
 | `examples/notice-footer/` | `mote.examples.notice-footer` | OptIn | Example, not a look: shows each notice in the footer for four seconds instead of the transcript. Uses only the public API, so copy it as a starting point |
 | `effort/` | `mote.keys.effort` | Default | Shift+Tab cycles reasoning effort |
+| `mentions/` | `mote.mentions` | Default | `@` suggests [files](../docs/design/frontend.md#file-mentions) to mention |
 | `vim/` | its path | By path | Vim editing for the composer. Not in the binary. See [its README](vim/README.md) |
 
 **Default** plugins start on a fresh install. **OptIn** plugins start only when `init.lua` names them. A **By path** plugin is loaded from disk like one of your own.
