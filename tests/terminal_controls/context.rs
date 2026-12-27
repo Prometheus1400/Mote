@@ -83,7 +83,7 @@ async fn a_look_with_a_footer_shows_the_number_and_posts_no_notice() {
     for event in prompt_events("one") {
         input.push(event);
     }
-    wait_for(|| latest_live_contains(&trace, "92% context used · /compact")).await;
+    wait_for(|| latest_live_contains(&trace, "92% context · /compact")).await;
     assert_eq!(notices(&trace), Vec::<String>::new());
     finish_terminal(input, handle).await.unwrap();
     within(hl.shutdown()).await;
