@@ -150,7 +150,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return {{name='bundled.store',opts={backend='jsonl'}}, { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets',opts={preset='quiet'}} } }, \"./noop.lua\" }\n",
+            "return {{name='bundled.store',opts={backend='jsonl'}}, { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets',opts={preset='quiet'}} } }, \"./noop.lua\" }\n",
         )
         .unwrap();
         let mut text = String::new();

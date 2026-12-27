@@ -71,7 +71,7 @@ Read from its source and docs at commit [`bd97f99`](https://github.com/folke/laz
 
 ## What every plugin must offer
 
-Kaleb's aim (2026-12-26): each plugin can be restyled and works with the others, so that a preset can become Lua you copy into your config instead of a plugin.
+Kaleb's aim (2026-12-26): each plugin can be restyled and works with the others, so that a preset is Lua you can copy into your config.
 
 | Part | Rule |
 | --- | --- |
@@ -83,24 +83,7 @@ Kaleb's aim (2026-12-26): each plugin can be restyled and works with the others,
 | Looks | Every look presents the plugin's tools as well as it does `shell` and `edit`: a fitting verb, the thing acted on and a useful body, in that look's own style |
 | Independence | A missing partner is normal. The dock shows whoever exports `dock_rows`; processes and subagents never name the dock |
 
-A preset is then an ordinary file of plugin entries:
-
-```lua
--- ~/.config/mote/looks/calm.lua, enabled with { import = "looks/calm.lua" }
-return {
-    { "Prometheus1400/Mote", plugins = {
-        { "mote.activity", opts = {
-            icons = { working = "●" },
-            summary = { render = function(turn, ctx, default)
-                return { spans = { { text = turn.text.elapsed, token = "text.muted" } } }
-            end },
-        } },
-        { "mote.dock", opts = { max_rows = 4, tokens = { running = "accent" } } },
-    } },
-}
-```
-
-`mote.ui.presets` stays until the separate plugins can reproduce its looks. Then each look becomes a file to copy, and the presets plugin goes.
+A preset is then one short file, which returns options for each plugin and can be [copied and changed](../../plugins/README.md#make-your-own).
 
 ## Designed for Mote
 
@@ -150,4 +133,4 @@ Each stage ends with the full test suite passing and its design docs updated.
 6. **`mote.stash`, `mote.queue` and `mote.history`** (done; see [the stash](../../plugins/stash/README.md), [the queue](../../plugins/queue/README.md) and [the history](../../plugins/history/README.md)). Lists match words, as all of Mote's do, not letters in between.
 7. **`mote.line` and `mote.widgets`** (done; see [the footer](../../plugins/line/README.md) and [the rows above the composer](../../plugins/widgets/README.md)). `mote.widgets` only places views, which stay with their plugins, because keys, focus and clicks belong to them.
 8. **`mote.todo` and `mote.ask`** (done; see [the list](../../plugins/todo/README.md) and [the questions](../../plugins/ask/README.md)). **`mote.web-search`** (done; see [its README](../../plugins/web-search/README.md); not yet tried with a real provider).
-9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.
+9. **Presets as files** (done). Each look is one file of options for the separate plugins, to [copy and change](../../plugins/README.md#make-your-own). `mote.tools` draws the tool calls. `mote.ui.presets` stays, because Kaleb wants to keep switching with `/preset` (2026-12-27).

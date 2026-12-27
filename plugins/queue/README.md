@@ -60,6 +60,6 @@ These are the defaults. Give only what you want to change.
 
 `up`, `down`, `act` and `leave` need a key. [`types.lua`](types.lua) lists every word and token.
 
-A look can export `queue_options`, a function that returns options as above. Your own win. It cannot change the keys. The looks of [`mote.ui.presets`](../README.md) do this, and leave the queue to this plugin when it is there.
+A look can export `queue_options`, a function that returns options as above. Your own win. It cannot change the keys. The looks of [`mote.ui.presets`](../README.md#looks) do this. Without this plugin, Mote shows the queue as muted rows.
 
 It is built on [`mote.queue`](../../docs/design/extension-host.md#the-queue) in the API, which any plugin can use. To move the list, use [`mote.widgets`](../widgets/README.md) with the name `mote.queue/queue`.

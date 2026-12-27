@@ -26,14 +26,13 @@ const UI_OWNERS: [&str; 3] = [
     "bundled.theme.terminal",
 ];
 
-const SURFACES: [&str; 6] = [
-    "composer", "messages", "tools", "status", "picker", "markdown",
-];
+const SURFACES: [&str; 5] = ["composer", "messages", "tools", "status", "picker"];
 
-/// The looks leave the footer to `mote.line`.
+/// The looks leave the footer to `mote.line` and tool calls to `mote.tools`.
 fn first_party_owner(surface: &str) -> &'static str {
     match surface {
         "status" => "mote.line",
+        "tools" => "mote.tools",
         _ => "mote.ui.presets",
     }
 }
@@ -54,7 +53,8 @@ async fn load_ui_files(
     // The bundled look these tests build on is quiet, unless a test names its own preset.
     let mut returned = String::new();
     if !extra_specs.contains("mote.ui.presets") {
-        returned.push_str("{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.line\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } },\n");
+        returned.push_str("{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = { \"mote.line\", \"mote.tools\", { \"mote.ui.presets\", opts = { preset = \"quiet\" } } } },\n");
+        returned.push_str("{ name = os.getenv(\"CARGO_MANIFEST_DIR\") .. \"/tests/fixtures/activity_views.lua\" },\n");
     }
     returned.push_str(extra_specs);
     for (name, _) in files {
@@ -73,10 +73,11 @@ async fn load_ui(plugins: &[(&str, &str)]) -> Arc<Loaded> {
     load_ui_files("", "", plugins).await
 }
 
-async fn load_default_ui_opts(opts: &str) -> Arc<Loaded> {
+/// The quiet look, with the user's own options for tool calls.
+async fn load_tools_opts(opts: &str) -> Arc<Loaded> {
     load_ui_files(
         "",
-        &format!("{{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = {{ \"mote.line\", {{ \"mote.ui.presets\", opts = {{ preset = \"quiet\", {opts} }} }} }} }},"),
+        &format!("{{ dir = os.getenv(\"CARGO_MANIFEST_DIR\"), plugins = {{ {{ \"mote.tools\", opts = {{ summary = {{ {opts} }} }} }}, {{ \"mote.ui.presets\", opts = {{ preset = \"quiet\" }} }} }} }},"),
         &[],
     )
     .await
@@ -202,31 +203,17 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
 }
 
 #[tokio::test]
-async fn bundled_preset_options_change_composer_startup_and_tool_rendering() {
-    let loaded = load_default_ui_opts(
+async fn tool_options_win_over_those_of_the_look() {
+    let loaded = load_tools_opts(
         r#"
-            composer = { max_rows = 3 },
-            startup = { enabled = false },
-            tools = {
-                diff_rows = 1,
-                command_rows = 1,
-                code_rows = 2,
-                show_duration = false,
-                hide_successful_todos = false,
-            }
+            diff_rows = 1,
+            command_rows = 1,
+            code_rows = 2,
+            duration = false,
+            done_todos = true,
         "#,
     )
     .await;
-
-    assert!(loaded.ui_component("startup").is_none());
-    let composer = surface_value(&loaded, "composer", json!({})).await;
-    let ComposerStyle::Structured(composer) = parse_composer_style(&composer).unwrap() else {
-        panic!("bundled composer remains structured");
-    };
-    assert_eq!(composer.max_rows, 3);
-    assert_eq!(composer.cursor, "▏");
-    assert!(composer.cursor_blink);
-    assert_eq!(composer.padding, Padding::new(1, 1, 1, 1));
 
     let tool_lines = parse_ui_lines(
         &surface_value(
@@ -272,23 +259,14 @@ async fn bundled_preset_options_change_composer_startup_and_tool_rendering() {
     assert!(rendered.contains("+1 more lines"), "{rendered}");
     assert!(
         rendered.contains("todo"),
-        "hide_successful_todos=false keeps successful todo visible: {rendered}"
+        "done_todos=true keeps successful todo visible: {rendered}"
     );
-    assert!(
-        !rendered.contains("1.2s"),
-        "show_duration=false: {rendered}"
-    );
+    assert!(!rendered.contains("1.2s"), "duration=false: {rendered}");
 }
 
 #[tokio::test]
-async fn bundled_preset_tool_layout_overrides_are_per_tool() {
-    let loaded = load_default_ui_opts(
-        r#"tools = {
-            shell = { layout = "individual", icon = ">" },
-            read = { layout = "summary" },
-        }"#,
-    )
-    .await;
+async fn tool_layouts_and_icons_are_per_tool() {
+    let loaded = load_tools_opts(r#"icons = { shell = ">" }, layouts = { shell = "one" }"#).await;
     let lines = parse_ui_lines(
         &surface_value(
             &loaded,
@@ -311,8 +289,8 @@ async fn bundled_preset_tool_layout_overrides_are_per_tool() {
         rendered.contains("> shell"),
         "per-tool icon override: {rendered}"
     );
-    // `individual` puts each shell command on its own row; a summary layout
-    // would put both on one row.
+    // "one" gives each shell command its own preview; otherwise two commands
+    // share a row.
     assert!(
         rows.iter()
             .any(|row| row.contains("echo one") && !row.contains("echo two")),
@@ -610,7 +588,7 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
         "first messages"
     );
     assert_eq!(
-        loaded.ui_component("markdown").unwrap().owner(),
+        loaded.ui_component("picker").unwrap().owner(),
         Some("mote.ui.presets")
     );
 
@@ -818,13 +796,10 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
     bridge.sync_host(Some(loaded.clone()), &mut core);
     assert!(bridge.refresh(&mut core).await);
     let dark = composed_frame_text(&bridge, &core);
-    assert!(
-        dark.contains("⠋"),
-        "bundled spinner widget survived:\n{dark}"
-    );
+    assert!(dark.contains("⠋"), "spinner widget survived:\n{dark}");
     assert!(
         dark.contains("↳ 1. follow up"),
-        "bundled queue widget survived:\n{dark}"
+        "queue widget survived:\n{dark}"
     );
     assert!(
         dark.contains("custom-tool-view theme=default-dark"),

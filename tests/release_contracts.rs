@@ -165,7 +165,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { { "mote.ui.presets", opts = { preset = "mote" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { "mote.queue", "mote.activity", "mote.tools", { "mote.ui.presets", opts = { preset = "mote" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -229,13 +229,12 @@ impl Fx {
 fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
     let host = hl.ui_host().expect("VM opened by create");
     let views = host.view_registrations();
-    for id in ["spinner", "queue"] {
+    for (owner, id) in [("mote.activity", "activity"), ("mote.queue", "queue")] {
         let view = views
             .iter()
-            .find(|v| v.owner == "mote.ui.presets" && v.view_id == id)
+            .find(|v| v.owner == owner && v.view_id == id)
             .unwrap_or_else(|| panic!("mote view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
-        assert!(!view.focusable, "{view:?}");
     }
     let widget = views
         .iter()

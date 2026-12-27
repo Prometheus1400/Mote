@@ -1,33 +1,13 @@
-local make_summaries = require('./summaries.lua')
-local make_previews = require('./previews.lua')
+-- Routine calls share one row. Edits, and a command by itself, get a preview.
+local make_rows = require('./summary/rows.lua')
+local make_previews = require('./summary/previews.lua')
 
-return function(mote, options)
-    options = type(options) == "table" and options or {}
+return function(mote, kit, options)
     local PAD = 1
     ---@type MoteTextAttributes
     local DIM = { dim = true }
     ---@type MoteTextAttributes
     local BOLD = { bold = true }
-    ---@type table<string, string>
-    local ICONS = {
-        shell = "\u{e795}",
-        read = "\u{f0219}",
-        edit = "\u{f03eb}",
-        write = "\u{f0752}",
-        codemode = "\u{f031e}",
-        skill = "\u{f00ba}",
-    }
-    ---@type table<string, string>
-    local TOOL_TOKENS = {
-        shell = "tool.shell",
-        read = "tool.read",
-        edit = "tool.edit",
-        write = "tool.write",
-        codemode = "tool.codemode",
-    }
-    ---@type string
-    local FAIL_ICON = "\u{f0156}"
-
     ---@param text string?
     ---@param token string?
     ---@param attributes MoteTextAttributes?
@@ -285,9 +265,7 @@ return function(mote, options)
     ---@return string icon
     ---@return string token
     local function tool_style(kind)
-        local icon = ICONS[kind] or "\u{f013}"
-        local token = TOOL_TOKENS[kind] or "tool.read"
-        return icon, token
+        return options.icons[kind] or options.icons.other, options.tokens[kind] or options.tokens.other
     end
 
     ---@param call MoteToolGroupCall
@@ -341,87 +319,41 @@ return function(mote, options)
         return nil
     end
 
-    local tool_options = type(options.tools) == "table" and options.tools or {}
     local helpers = {
         kind_key = kind_key, tool_style = tool_style, sp = sp, dim = DIM, bold = BOLD,
         append_spans = append_spans, line_obj = line_obj, clip_spans = clip_spans,
         clip_string = clip_string, spans_width = spans_width, status_breakdown = status_breakdown,
         is_error = is_error, is_success = is_success, status_of = status_of,
         status_token = status_token, status_label = status_label, tool_label = tool_label, verb = verb,
-        path_text = path_text, fail_icon = FAIL_ICON, one_line = one_line,
+        path_text = path_text, fail_icon = options.icons.failed, one_line = one_line,
         split_lines = split_lines, error_line = error_line,
         format_duration = format_duration, elapsed_of = elapsed_of,
         bounded_width = bounded_width,
     }
-    local summaries = make_summaries(mote, options, helpers)
+    local rows = make_rows(mote, options, helpers)
     local previews = make_previews(mote, options, helpers)
-    local per_tool = tool_options
-    local defaults = {
-        edit = { layout = "individual", preview = "file" },
-        write = { layout = "individual", preview = "file" },
-        shell = { layout = "individual_if_single", preview = "shell" },
-        codemode = { layout = "individual_if_single", preview = "shell", codemode = true },
-        todo = { layout = "summary", hide_successful = tool_options.hide_successful_todos ~= false },
+    local PREVIEWS = { edit = "file", write = "file", shell = "shell", codemode = "shell" }
+
+    -- One call as a single row.
+    local STATES = {
+        running = { "▸", "text.muted" }, success = { "▸", "text.muted" }, error = { "✗", "tool.error" },
+        interrupted = { "⊘", "text.muted" }, unresolved = { "?", "text.muted" },
     }
-
-    local function policy(call)
-        local kind = helpers.kind_key(call)
-        local base = defaults[kind] or { layout = "summary" }
-        local override = type(per_tool[kind]) == "table" and per_tool[kind] or {}
-        local layout = override.layout or base.layout
-        if layout ~= "individual" and layout ~= "individual_if_single" then layout = "summary" end
-        return { layout = layout, icon = override.icon, preview = base.preview, codemode = base.codemode, hide_successful = base.hide_successful }
+    local function single(call)
+        local state = STATES[call.status] or STATES.success
+        local spans = { sp(state[1] .. " ", state[2]), sp((call.verb or "") ~= "" and call.verb or call.name, "tool.name") }
+        if (call.argument or "") ~= "" then append_spans(spans, { sp(" ", "text.muted"), sp(call.argument, "tool.argument") }) end
+        local summary = call.name == "shell" and call.exit or call.name ~= "shell" and call.summary or ""
+        if summary ~= "" then append_spans(spans, { sp(" · ", "text.muted"), sp(summary, "text.muted") }) end
+        if call.nested then spans[#spans + 1] = sp(" ⋯", "text.muted") end
+        return { line_obj(spans) }
     end
-
-    local function register_detail(name)
-        mote.register_tool_detail(name, function(ctx)
-            local chunks = {}
-            if name == "edit" and type(ctx.input) == "table" and type(ctx.input.diff) == "table" then
-                for _, line in ipairs(mote.ui.detail_diff_rows(ctx.input.diff, ctx.width)) do
-                    chunks[#chunks + 1] = line
-                end
-            elseif name == "write" and type(ctx.input) == "table" and type(ctx.input.content) == "string" then
-                local rows = {}
-                if ctx.input.content ~= "" then
-                    rows = mote.ui.split_span_lines({ { text = ctx.input.content, token = "diff.added" } })
-                    if string.sub(ctx.input.content, -1) == "\n" then table.remove(rows) end
-                end
-                for _, spans in ipairs(rows) do
-                    table.insert(spans, 1, { text = "+", token = "diff.added" })
-                    chunks[#chunks + 1] = { spans = spans }
-                end
-            elseif name == "codemode" and type(ctx.input) == "table" and type(ctx.input.code) == "string" then
-                chunks[#chunks + 1] = ctx.input.code
-            end
-            if type(ctx.result) == "table" and type(ctx.result.content) == "string" then
-                chunks[#chunks + 1] = ctx.result.content
-            end
-            local out = {}
-            for _, chunk in ipairs(chunks) do
-                if type(chunk) == "table" and chunk.spans ~= nil then
-                    out[#out + 1] = chunk
-                elseif chunk ~= "" then
-                    local rows = mote.ui.split_span_lines({ { text = chunk, token = "text.muted" } })
-                    if string.sub(chunk, -1) == "\n" then table.remove(rows) end
-                    for _, spans in ipairs(rows) do
-                        out[#out + 1] = { spans = spans }
-                    end
-                end
-            end
-            return out
-        end)
-    end
-    register_detail("read")
-    register_detail("edit")
-    register_detail("write")
-    register_detail("shell")
-    register_detail("codemode")
 
     local function render(ctx)
         local all_calls = type(ctx.calls) == "table" and ctx.calls or {}
         local calls = {}
         for _, call in ipairs(all_calls) do
-            if ctx.expanded or not (policy(call).hide_successful and helpers.is_success(call)) then
+            if ctx.expanded or not (not options.done_todos and helpers.kind_key(call) == "todo" and helpers.is_success(call)) then
                 calls[#calls + 1] = call
             end
         end
@@ -436,42 +368,59 @@ return function(mote, options)
         local units, run = {}, {}
         local function flush()
             if #run > 0 then
-                units[#units + 1] = summaries.compact(run, inner, policy)
+                units[#units + 1] = rows.compact(run, inner)
                 run = {}
             end
         end
-        -- One call in full: its row, then every line it returned.
+        -- One call in full: its row, then all of it.
         local function whole(call)
-            local lines = summaries.compact({ call }, inner, policy, true)
-            local token = helpers.is_error(call) and "error" or "text.muted"
-            local rows = mote.ui.split_span_lines({ { text = call.output or "", token = token } })
-            while #rows > 0 and mote.ui.spans_width(rows[#rows]) == 0 do table.remove(rows) end
-            for _, spans in ipairs(rows) do
-                table.insert(spans, 1, sp("  ", "text.muted"))
-                lines[#lines + 1] = helpers.line_obj(spans)
+            local loose = call.kind == "generic" or call.kind == "mcp"
+            local lines = loose and rows.compact({ call }, inner, true) or single(call)
+            if not loose then lines[1].spans = clip_spans(lines[1].spans, inner) end
+            local function add(text, token)
+                local split = mote.ui.split_span_lines({ { text = text or "", token = token } })
+                while #split > 0 and mote.ui.spans_width(split[#split]) == 0 do table.remove(split) end
+                -- Whole rows, however long: nothing is cut in here.
+                for _, spans in ipairs(split) do
+                    local row = ""
+                    for _, span in ipairs(spans) do row = row .. (span.text or "") end
+                    repeat
+                        local head = mote.ui.truncate_text(row, math.max(inner - 2, 2), false)
+                        if head == "" then head = row end
+                        lines[#lines + 1] = helpers.line_obj({ sp("  ", "text.muted"), sp(head, token) })
+                        row = row:sub(#head + 1)
+                    until row == ""
+                end
+                return #split
             end
-            local cut = (tonumber(call.output_lines) or 0) - #rows
+            if call.kind == "codemode" then add(call.code, "text.secondary") end
+            if kit.applied(call) then
+                for _, line in ipairs(kit.diff_lines(call, inner, "  ", nil, nil, { ["+"] = "diff.added", ["-"] = "diff.removed" })) do
+                    line.padding = { left = PAD }
+                    lines[#lines + 1] = line
+                end
+            elseif PREVIEWS[call.kind] == "file" and kit.state(call) ~= "running" then
+                add("not applied", "text.muted")
+            end
+            local shown = add(call.output, helpers.is_error(call) and "error" or "text.muted")
+            local cut = (tonumber(call.output_lines) or 0) - shown
             if cut > 0 then lines[#lines + 1] = helpers.line_obj({ sp(("  … +%d lines"):format(cut), "text.muted") }) end
+            for _, line in ipairs(kit.child_lines(call, inner, "  • ")) do
+                line.padding = { left = PAD }
+                lines[#lines + 1] = line
+            end
             return lines
         end
         for _, call in ipairs(calls) do
             local kind = helpers.kind_key(call)
-            local item_policy = policy(call)
-            local individual = item_policy.layout == "individual"
-                or (item_policy.layout == "individual_if_single" and kind_counts[kind] == 1)
-            local loose = call.kind == "generic" or call.kind == "mcp"
-            if ctx.expanded and loose then
+            local how, preview = options.layouts[kind], PREVIEWS[kind]
+            local alone = how == "one" or how == "one_if_alone" and kind_counts[kind] == 1
+            if ctx.expanded then
                 flush()
                 units[#units + 1] = whole(call)
-            elseif individual and item_policy.preview == "file" then
+            elseif alone then
                 flush()
-                units[#units + 1] = previews.file(call, inner, item_policy.icon)
-            elseif individual and item_policy.preview == "shell" then
-                flush()
-                units[#units + 1] = previews.shell(call, inner, item_policy.codemode == true, item_policy.icon)
-            elseif individual then
-                flush()
-                units[#units + 1] = summaries.compact({ call }, inner, policy)
+                units[#units + 1] = preview and previews[preview](call, inner) or rows.compact({ call }, inner)
             else
                 run[#run + 1] = call
             end
@@ -483,5 +432,5 @@ return function(mote, options)
         end
         return out
     end
-    return render, helpers
+    return { group = render, single = single }
 end

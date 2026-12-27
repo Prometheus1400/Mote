@@ -2049,7 +2049,7 @@ mod tests {
             let init = tmp.path().join("init.lua");
             std::fs::write(
                 &init,
-                "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
+                "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
             )
             .unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {

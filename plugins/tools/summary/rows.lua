@@ -1,7 +1,5 @@
 -- Shared tool summary model and compact/expanded summary renderers.
 return function(mote, options, helpers)
-    options = type(options) == "table" and options or {}
-    local tool_options = type(options.tools) == "table" and options.tools or {}
     local function model(calls)
         local groups, by_kind = {}, {}
         local failures, children, child_failures, elapsed, has_elapsed = 0, 0, 0, 0, false
@@ -28,10 +26,8 @@ return function(mote, options, helpers)
         end
         return { groups = groups, failures = failures, children = children, child_failures = child_failures, elapsed = elapsed, has_elapsed = has_elapsed }
     end
-    local function chip(group, policy_for, counts)
+    local function chip(group, counts)
         local icon, token = helpers.tool_style(group.kind)
-        local policy = type(policy_for) == "function" and policy_for(group.calls[1]) or nil
-        if type(policy) == "table" and policy.icon then icon = policy.icon end
         local icon_token = token
         for _, call in ipairs(group.calls) do
             if helpers.status_of(call) == "error" then icon_token = "error"; break end
@@ -192,11 +188,11 @@ return function(mote, options, helpers)
         for _, row in ipairs(previews or {}) do out[#out + 1] = helpers.line_obj(row.spans) end
         return out
     end
-    local function expanded(calls, width, summary, policy_for, whole)
+    local function expanded(calls, width, summary, whole)
         summary = summary or model(calls)
         local lines = {}
         for index, group in ipairs(summary.groups) do
-            local title = chip(group, policy_for, false)
+            local title = chip(group, false)
             local nested = group.children
             local inline_nested = nested > 0 and helpers.sp(" → " .. nested .. (nested == 1 and " child" or " children"), "text.muted", helpers.dim) or nil
             local tally = helpers.sp(" " .. #group.calls, "text.muted", helpers.dim)
@@ -213,7 +209,7 @@ return function(mote, options, helpers)
             local row_title = {}
             helpers.append_spans(row_title, title)
             if not stack_nested and inline_nested then row_title[#row_title + 1] = inline_nested end
-            local duration = group.has_elapsed and tool_options.show_duration ~= false and helpers.format_duration(group.elapsed) or nil
+            local duration = group.has_elapsed and options.duration and helpers.format_duration(group.elapsed) or nil
             local time = duration and { helpers.sp(duration, "text.muted", helpers.dim) } or nil
             local show_time = time ~= nil and fixed + helpers.spans_width(row_title) + 3 + helpers.spans_width(time) <= width
             local body_width = show_time and math.max(0, width - helpers.spans_width(time) - 2) or width
@@ -248,10 +244,10 @@ return function(mote, options, helpers)
         return lines
     end
     -- `whole` leaves errors out, for a caller that shows the output itself.
-    local function compact(calls, width, policy_for, whole)
+    local function compact(calls, width, whole)
         local summary, parts = model(calls), {}
         for _, group in ipairs(summary.groups) do
-            local part = chip(group, policy_for)
+            local part = chip(group)
             local only = group.calls[1]
             if #group.calls == 1 and only ~= nil and (only.kind == "generic" or only.kind == "mcp") then
                 -- One unknown or MCP call: its identifying argument, then the
@@ -280,7 +276,7 @@ return function(mote, options, helpers)
             if i > 1 then spans[#spans + 1] = helpers.sp(" · ", "text.muted") end
             helpers.append_spans(spans, part)
         end
-        if summary.has_elapsed and tool_options.show_duration ~= false then
+        if summary.has_elapsed and options.duration then
             local duration = helpers.format_duration(summary.elapsed)
             if duration then
                 local with_time = {}
@@ -289,10 +285,10 @@ return function(mote, options, helpers)
                 if helpers.spans_width(with_time) <= width then spans = with_time end
             end
         end
-        if helpers.spans_width(spans) > width then return expanded(calls, width, summary, policy_for, whole) end
+        if helpers.spans_width(spans) > width then return expanded(calls, width, summary, whole) end
         local lines = { helpers.line_obj(helpers.clip_spans(spans, width, true)) }
         for _, row in ipairs(whole and {} or error_rails(calls, width)) do lines[#lines + 1] = row end
         return lines
     end
-    return { model = model, compact = compact, expanded = expanded }
+    return { compact = compact }
 end

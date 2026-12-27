@@ -19,7 +19,8 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
 | `todo/` | `mote.todo` | What is left to do, kept by the model and shown above the composer. See [its README](todo/README.md) |
-| `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See below |
+| `tools/` | `mote.tools` | How tool calls and notices look in the transcript. See [its README](tools/README.md) |
+| `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See [below](#looks) |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `web-search/` | `mote.web-search` | The model searches the web. See [its README](web-search/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |
@@ -34,6 +35,8 @@ return {
     { "Prometheus1400/Mote", plugins = {
         "mote.vim",
         "mote.line",
+        "mote.tools",
+        "mote.activity",
         { "mote.ui.presets", opts = { preset = "quiet" } },
     } },
 }
@@ -41,9 +44,11 @@ return {
 
 Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins check` shows what is new, `mote plugins update` moves to it, and `mote plugins restore` goes back to the ones in `plugins.lock.json`. Add `tag = "v1.*"` to follow releases, or pin a `branch`, `tag` or `commit` ([pins](../docs/design/extension-host.md#which-plugins-load)). To use a checkout you are editing, write `dir = "~/path/to/Mote"` in place of the repository name.
 
-Inside `presets/`, the looks are `mote` (the native look plus a working indicator and a queue preview), `quiet`, `codex` and `claude-code`. The footer of every look is drawn by [`mote.line`](line/README.md), so enable that too. The shared helpers are `kit.lua` and `activity.lua`. Everything in that folder is one plugin, so it can move to a repository of its own.
+## Looks
 
-## Enable the presets
+A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](presets/looks/quiet.lua), [`codex`](presets/looks/codex.lua) and [`claude-code`](presets/looks/claude-code.lua).
+
+A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
 
 `init.lua` lives in `$XDG_CONFIG_HOME/mote` (or `~/.config/mote`), or wherever `--init PATH` points. Pick a look with `opts.preset`, as above.
 
@@ -55,44 +60,34 @@ Use `/preset` to list the looks, with the current one marked, or to switch:
 - `/preset codex` switches and remembers the choice for the next start. If the switch fails, the previous look stays.
 - `/preset mote` returns to the native look. When it is already on, Mote says so and changes nothing.
 
-Pass options with `opts`, or switch a plugin off with `enabled = false`. Options such as `composer` and `startup` belong to the look you chose, and go in the same table:
-
-```lua
-{ "mote.ui.presets", opts = { preset = "quiet", startup = { enabled = false } } },
-```
-
 To remove the presets altogether, delete the entry, or set `enabled = false`.
 
-## Pick a theme
+### Make your own
 
-Themes need no entry; they are bundled in [`bundled/themes/`](../bundled/themes). `/theme` opens the picker and saves the choice to `theme.json`, which takes priority. Without a saved choice, `init.lua` may choose one:
-
-```lua
-mote.ui.set_theme("terminal")
-```
-
-The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day`, `rose-pine-main`, `rose-pine-moon` and `rose-pine-dawn`.
-
-## Add a look of your own
-
-The presets plugin exports `add(name, build)`. A look is a function of `mote` and the plugin's options. It makes ordinary UI registrations, and it appears in `/preset` and its completions. What it returns as `line` are [options of `mote.line`](line/README.md#options), which draws the footer, and `widgets` are [those of `mote.widgets`](widgets/README.md#options):
+Copy one of the files next to your `init.lua`, change it, and add it. It then appears in `/preset`:
 
 ```lua
--- my-look.lua, enabled after mote.ui.presets
-return {
-    setup = function()
-        local add = mote.extensions.get("mote.ui.presets", "add")
-        add("loud", function(mote, opts)
-            mote.register_ui_composer({ prompt = "» ", border = false })
-            return { line = { lines = { { left = { "model", "*" } } }, items = { model = { token = "accent" } } } }
-        end)
-    end,
-}
+{ "mote.ui.presets", opts = {
+    looks = { calm = require("./looks/calm.lua") },
+} },
 ```
 
-Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. If the name you add is the one saved by `/preset`, it applies as soon as it is added.
+```lua
+-- looks/calm.lua
+return function(mote)
+    mote.register_ui_composer({ prompt = "» ", border = false })
+    return {
+        margin = 0,                             -- blank columns at the sides of every plugin's rows
+        tools = { layout = "blocks", blocks = { mark = "* " } },
+        line = { items = { model = { token = "accent" } } },
+        todo = { widget = { heading = "" } },
+    }
+end
+```
 
-`mote.ui.presets/kit.lua` is the shared helper module that the presets use. It is available while the presets plugin is enabled. A look you copy out of this folder should bring its own copy of `kit.lua`.
+It returns options for each plugin, under the plugin's name without `mote.`. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
+
+Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. Another plugin can add a look with `mote.extensions.get("mote.ui.presets", "add")(name, look)`. If that is the one saved by `/preset`, it applies as soon as it is added.
 
 To switch the look yourself, without the presets plugin, use `mote.ui.set_look` and `mote.settings`. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md):
 
@@ -120,6 +115,16 @@ return {
 ```
 
 A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path is named by its `init.lua`, not its folder.
+
+## Pick a theme
+
+Themes need no entry; they are bundled in [`bundled/themes/`](../bundled/themes). `/theme` opens the picker and saves the choice to `theme.json`, which takes priority. Without a saved choice, `init.lua` may choose one:
+
+```lua
+mote.ui.set_theme("terminal")
+```
+
+The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day`, `rose-pine-main`, `rose-pine-moon` and `rose-pine-dawn`.
 
 ## Write a tool that displays well
 

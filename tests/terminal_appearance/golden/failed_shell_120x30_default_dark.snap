@@ -16,4 +16,5 @@ row 06:
   [fg=#9399b2 bg=default attrs=-] "shell cargo test"
 row 07:
   [fg=default bg=default attrs=-] " "
-  [fg=#9399b2 bg=default attrs=-] "exit status 1: stderr line"
+  [fg=#9399b2 bg=default attrs=-] "  "
+  [fg=#f38ba8 bg=default attrs=-] "exit status 1: stderr line"

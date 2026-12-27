@@ -1,42 +1,31 @@
--- mote.ui.presets: the first-party looks behind one opt-in plugin.
+-- mote.ui.presets: `/preset` switches between looks, which are files such as
+-- those in looks/. Copy one, change it, and add it with `opts.looks`:
 --
--- Enable it in init.lua, optionally naming a look with `opts.preset`:
+--     { "mote.ui.presets", opts = { looks = { calm = require("./calm.lua") } } }
 --
---     return { { name = "mote.ui.presets", opts = { preset = "quiet" } } }
+-- A look is a function of this plugin's `mote`. It registers the composer, the
+-- messages and whatever else belongs to no plugin, and returns options for the
+-- plugins that draw the rest, under their names without `mote.`. `margin` is
+-- how many blank columns all of them have at the sides. A switch goes through
+-- `mote.ui.set_look`, so the registrations of the look before are dropped as
+-- one. `mote`, the native look, has none of either.
 --
--- Without `opts.preset`, the choice saved by `/preset` is used. With neither,
--- the look is `mote`: the native one with a working row and the queue.
---
--- Each look is a function `build(mote, opts)` that makes ordinary UI
--- registrations. A switch goes through `mote.ui.set_look`, so the previous
--- look's registrations are dropped as one unit. `mote` is this plugin's table,
--- so the look belongs to it. The plugin has no names that Rust knows; it uses
--- only the public API, and its modules are requirable from here as "./name.lua".
---
--- Other plugins add looks with the `add` export:
---
---     local add = mote.extensions.get("mote.ui.presets", "add")
---     add("loud", function(mote, opts) ... end)
---
--- Names are lowercase letters, digits and hyphens, and "mote" is reserved.
---
--- `mote.line` draws the footer. A look says how it wants that by returning
--- `{ line = <options of mote.line> }`, and how it wants the rows above the
--- composer with `widgets = <options of mote.widgets>`. `queue`,
--- `history`, `todo`, `ask`, `activity`, `dock` and `subagents` are the same for
--- those plugins, and `margin` is how many blank columns all of them have at the
--- sides, as in `mote.widgets`.
+-- `opts.preset` names the look to start with. Without it, the choice saved by
+-- `/preset` is used, and `mote` without one. Other plugins add looks with the
+-- `add` export, which takes a name and the function.
 
 local NATIVE = "mote"
 local SETTING = "preset"
 local MAX_NAME = 32
 
 local BUILT_IN = {
-    { name = NATIVE, build = require("./activity.lua") },
-    { name = "quiet", build = require("./quiet.lua") },
-    { name = "codex", build = require("./codex.lua") },
-    { name = "claude-code", build = require("./claude-code.lua") },
+    { name = NATIVE, build = function() return {} end },
+    { name = "quiet", build = require("./looks/quiet.lua") },
+    { name = "codex", build = require("./looks/codex.lua") },
+    { name = "claude-code", build = require("./looks/claude-code.lua") },
 }
+-- The plugins that take options from a look.
+local PLUGINS = { "tools", "line", "widgets", "queue", "history", "todo", "ask", "activity", "dock", "subagents" }
 
 return {
     setup = function(opts)
@@ -44,7 +33,7 @@ return {
 
         ---@type string[]
         local order = {}
-        ---@type table<string, fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table, ask?: table, activity?: table, dock?: table, subagents?: table, margin?: integer|table }|nil>
+        ---@type table<string, MotePresetLook>
         local builds = {}
         ---@type string|nil
         -- The native look is on until a preset is applied.
@@ -75,11 +64,41 @@ return {
         -- Switch the look. The previous look stays when `set_look` raises.
         local function apply(name)
             local make, returned = builds[name], nil
-            local ok, err = pcall(mote.ui.set_look, function() returned = make(mote, opts) end)
+            local ok, err = pcall(mote.ui.set_look, function() returned = make(mote) end)
             if not ok then return false, tostring(err) end
             current, drawn = name, returned or {}
             return true
         end
+
+        ---@param name string
+        ---@param build MotePresetLook
+        local function add(name, build)
+            if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
+                error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
+            end
+            if builds[name] then
+                error('preset "' .. name .. '" is already defined', 2)
+            end
+            if type(build) ~= "function" then
+                error('preset "' .. name .. '" needs a build function', 2)
+            end
+            builds[name] = build
+            order[#order + 1] = name
+            if pending == name then
+                pending = nil
+                local ok, err = apply(name)
+                if ok then
+                    say("preset: " .. name)
+                else
+                    say(string.format('preset "%s" did not load: %s', name, err), "error")
+                end
+            end
+        end
+
+        local own = {}
+        for name in pairs(type(opts.looks) == "table" and opts.looks or {}) do own[#own + 1] = name end
+        table.sort(own)
+        for _, name in ipairs(own) do add(name, opts.looks[name]) end
 
         -- Startup choice: init.lua first, then the saved one.
         local origin = "init.lua"
@@ -145,32 +164,8 @@ return {
             end,
         })
 
-        ---@param name string
-        ---@param build fun(mote: table, opts: table): { line?: table, widgets?: table, queue?: table, history?: table, todo?: table, ask?: table, activity?: table, dock?: table, subagents?: table, margin?: integer|table }|nil
-        local function add(name, build)
-            if type(name) ~= "string" or name == NATIVE or #name > MAX_NAME or not name:match("^[a-z][a-z0-9%-]*$") then
-                error('preset names are lowercase letters, digits and hyphens, starting with a letter; "mote" is reserved', 2)
-            end
-            if builds[name] then
-                error('preset "' .. name .. '" is already defined', 2)
-            end
-            if type(build) ~= "function" then
-                error('preset "' .. name .. '" needs a build function', 2)
-            end
-            builds[name] = build
-            order[#order + 1] = name
-            if pending == name then
-                pending = nil
-                local ok, err = apply(name)
-                if ok then
-                    say("preset: " .. name)
-                else
-                    say(string.format('preset "%s" did not load: %s', name, err), "error")
-                end
-            end
-        end
         mote.register_export("add", add)
-        for _, name in ipairs({ "line", "widgets", "queue", "history", "todo", "ask", "activity", "dock", "subagents" }) do
+        for _, name in ipairs(PLUGINS) do
             mote.register_export(name .. "_options", function() return drawn[name] end)
         end
         mote.register_export("margin", function() return drawn.margin end)

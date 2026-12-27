@@ -2,11 +2,11 @@
 
 Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
-A **preset** is an ordinary Lua 5.4 plugin that groups UI calls. Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The quiet preset, [`plugins/presets/quiet.lua`](../../plugins/presets/quiet.lua), is opt-in: name it in `init.lua` to load it. You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
+A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships three more, and `/preset` switches between them and [your own](../../plugins/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 ## The quiet preset
 
-This is the design of the `quiet` look in `mote.ui.presets`, a [plugin](../../plugins/README.md).
+This is the design of [`quiet`](../../plugins/presets/looks/quiet.lua), a look of `mote.ui.presets`. Its tool calls are the `summary` layout of [`mote.tools`](../../plugins/tools/README.md).
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
@@ -124,7 +124,7 @@ flowchart LR
     E --> F[Rust wrapping and layout]
 ```
 
-An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal first-party, plugin and user priority. The quiet preset registers native detail bodies through this same API. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
+An unselected tool implementation cannot supply the selected implementation's default renderer. For native or MCP tools without a selected Lua implementation, renderer-only registrations use the normal first-party, plugin and user priority. Rust retains header decoration, layout, child identity rows and fallback rendering; callbacks never rerun tools. `mote.ui.detail_diff_rows(rows, width)` returns wrapped styled diff lines for detailed bodies, so Lua does not need to implement diff gutters or wrapping.
 
 ### Expansion controls
 
@@ -200,7 +200,7 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet preset registers `startup`, `composer`, `messages`, `tools`, `tool_group`, `picker` and `markdown` through the root `mote.register_ui_*` functions. When a `tools`, `tool_group` or `notice` callback returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
+Each root `mote.register_ui_*` hook accepts a table or a callback that returns one. The quiet look registers `startup`, `composer`, `messages` and `picker`, and `mote.tools` registers `tools`, `tool_group` and `notice`. When one of those three returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.register_ui_status(function(ctx)

@@ -40,6 +40,7 @@ return {
     "~/code/my-plugin",                                             -- a folder with an init.lua
     function() mote.register_command("hi", function() end) end,     -- written right here
     { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
+        "mote.line", "mote.tools", "mote.activity",
         { "mote.ui.presets", opts = { preset = "quiet" } },
     } },
     { dir = "~/Projects/Mote", plugins = { "mote.vim" } },          -- the same, from a local checkout
@@ -185,7 +186,7 @@ If `setup` throws, Mote names the plugin, drops everything it registered and loa
 
 ## Modules
 
-`require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/kit.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.
+`require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/looks/codex.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.
 
 A module does not see your plugin's `mote`. Pass it in. As in standard Lua, a module gets its name and its file (`local name, file = ...`), so it can find other files next to it with `mote.fs.list` and `mote.fs.read_text`.
 

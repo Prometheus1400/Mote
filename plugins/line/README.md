@@ -10,7 +10,7 @@ The footer, in as many rows as you like. It shows facts about the session and it
 { "Prometheus1400/Mote", plugins = { "mote.stash", "mote.line" } }
 ```
 
-Only one plugin can draw the footer: the last one in `init.lua`. The looks of [`mote.ui.presets`](../README.md#enable-the-presets) leave it to this plugin and only tell it how they want it, so without `mote.line` they have no footer.
+Only one plugin can draw the footer: the last one in `init.lua`. The looks of [`mote.ui.presets`](../README.md#looks) leave it to this plugin and only tell it how they want it, so without `mote.line` they have no footer.
 
 ## Options
 

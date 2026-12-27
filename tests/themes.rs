@@ -839,17 +839,9 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
 }
 
 #[tokio::test]
-async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_colors() {
-    let loaded = load_default_ui().await;
-    let component = loaded
-        .ui_component("markdown")
-        .expect("bundled markdown hook");
-    assert_eq!(component.owner(), Some("mote.ui.presets"));
-    let value = loaded
-        .invoke_ui_component(&component, vec![json!({})], None)
-        .await
-        .expect("bundled markdown hook returns style choices");
-    let style = parse_style_choices(&value).expect("bundled markdown style parses");
+async fn the_default_markdown_style_resolves_distinct_inline_and_fenced_markdown_colors() {
+    let value = json!({});
+    let style = parse_style_choices(&value).expect("default markdown style parses");
     assert_eq!(
         style.inline_code.token,
         Token::new(tokens::MARKDOWN_INLINE_CODE)
@@ -886,7 +878,7 @@ async fn bundled_default_preset_resolves_distinct_inline_and_fenced_markdown_col
         "rendered fenced code keeps semantic token: {rendered:?}"
     );
 
-    let definitions = loaded.theme_definitions();
+    let definitions = load_default_ui().await.theme_definitions();
     for (name, expected_block, expected_inline) in bundled_markdown_colors() {
         let session = ThemeSession::load(
             definitions.clone(),

@@ -295,21 +295,17 @@ async fn any_plugin_hears_of_the_queue_and_can_send_the_draft() {
 #[tokio::test]
 async fn a_look_leaves_the_working_row_to_the_activity_plugin() {
     for look in ["claude-code", "codex", "quiet", "mote"] {
-        for (opts, own) in [("{}", false), ("{ working = false }", true)] {
-            let more = format!(
-                ", {{ 'mote.activity', opts = {opts} }}, \
-                 {{ 'mote.ui.presets', opts = {{ preset = '{look}' }} }}"
-            );
-            let run = Run::open("{}", &more).await;
-            run.start("go").await;
-            run.terminal.send("idea");
-            let live = run.shows(&["idea"], &[]).await;
-            let working = |live: &str| {
-                let rows = live.lines().filter(|row| !row.contains("while ["));
-                rows.filter(|row| row.contains("shell") || row.to_lowercase().contains("working"))
-                    .count()
-            };
-            assert_eq!(working(&live), 1, "{look}, its own: {own}\n{live}");
-        }
+        let more = format!(
+            ", 'mote.activity', 'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = '{look}' }} }}"
+        );
+        let run = Run::open("{}", &more).await;
+        run.start("go").await;
+        run.terminal.send("idea");
+        let live = run.shows(&["idea"], &[]).await;
+        let rows = live.lines().filter(|row| !row.contains("while ["));
+        let working = rows
+            .filter(|row| row.contains("shell") || row.to_lowercase().contains("working"))
+            .count();
+        assert_eq!(working, 1, "{look}\n{live}");
     }
 }

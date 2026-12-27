@@ -312,7 +312,7 @@ fn all_scenarios() -> Vec<Scenario> {
         events: Vec::new(),
         inputs: vec![ctrl_o()],
         kind: FrameKind::Expanded,
-        expected: &["parent finished", "• read k1", "× grep k2"],
+        expected: &["parent finished", "• read", "• grep · failed"],
         absent: &[],
         expected_tokens: &[tokens::TOOL_NAME],
     });
@@ -624,7 +624,7 @@ async fn load_appearance_host() -> Arc<Loaded> {
     let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
-        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
+        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }, { name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/activity_views.lua' } }",
     )
     .unwrap();
     host::load_with_home(Some(&init), specs, None)

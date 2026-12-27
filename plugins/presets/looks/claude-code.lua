@@ -1,0 +1,110 @@
+-- claude-code: after Claude Code. Copy this file to make a look of your own;
+-- see ../../README.md. Its source is not available, so the marks and wording
+-- are not checked against it.
+
+local SPINNER = { "✻", "✽", "✶", "✳", "✢" }
+
+-- `gpt-5 medium`
+local function model(_, ctx)
+	local parts = {}
+	for _, part in ipairs({ ctx.model or "", ctx.effort_effective or ctx.effort or "" }) do
+		if type(part) == "string" and part ~= "" then parts[#parts + 1] = part end
+	end
+	return table.concat(parts, " ")
+end
+
+-- `75% context left`
+local function context(_, ctx)
+	local window, used = tonumber(ctx.context_window), tonumber(ctx.context_used)
+	if not window or not used or window <= 0 then return nil end
+	local left = (window - used) / window * 100
+	return ("%d%% context left"):format(math.max(0, math.min(100, math.floor(left + 0.5))))
+end
+
+return function(mote)
+	mote.register_ui_composer({
+		prompt = ">",
+		cursor = "▏",
+		cursor_blink = true,
+		border = true,
+		border_glyph = "─",
+		padding = { top = 0, right = 1, bottom = 0, left = 0 },
+	})
+	mote.register_ui_messages(function(ctx)
+		if ctx.role == "assistant" then return { { spans = { { text = "⏺ ", token = "text.primary" } } } } end
+		return {
+			spans = { { text = "> ", token = "message.user", attributes = { bold = true } } },
+			background = "message.userBackground",
+			padding = { top = 1, right = 1, bottom = 1, left = 1 },
+		}
+	end)
+
+	-- Options for the other plugins.
+	return {
+		margin = 0,
+		tools = {
+			layout = "blocks",
+			blocks = {
+				header = "name",
+				mark = "⏺ ",
+				names = { shell = "Bash", read = "Read", edit = "Update", write = "Write", codemode = "Code" },
+				mcp = "%s - %s (MCP)",
+				explored = false,
+				result = {
+					first = "  ⎿  ", rest = "     ", child = "     ↳ ", rows = 3, tail = false, diff_rows = 6, status = true,
+					hint = " (ctrl+o to expand)",
+				},
+				tokens = {
+					mark = { running = "tool.running", success = "tool.success", failed = "tool.error" },
+					command = "tool.argument", failed_output = "text.secondary",
+				},
+			},
+			notices = {
+				info = { mark = "  ⎿  ", token = "text.muted", text = "text.muted" },
+				warning = { mark = "  ⎿  ", token = "text.muted", text = "text.warning" },
+				error = { mark = "  ⎿  ", token = "text.muted", text = "text.error" },
+				rest = "       ",
+			},
+		},
+		activity = {
+			working = { frames = SPINNER, label = "Working", suffix = "…", around = { " (", ")" }, hint = "to interrupt" },
+			summary = { prefix = "✻ Worked for ", parts = { "elapsed", "status", "input", "output", "cache", "age" } },
+		},
+		subagents = { widget = {
+			frames = SPINNER,
+			rail = { row = "  ├─ ", last = "  └─ " },
+			tokens = { heading = "text.primary" },
+		} },
+		dock = { marker = "❯ ", tokens = { selected = "text.primary", title = "text.primary" } },
+		ask = { widget = {
+			frame = { top = "─", bottom = "─", background = false },
+			mark = "⏺ ",
+			marker = "❯ ",
+			icons = { checked = "☒", unchecked = "☐" },
+			preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
+			words = { waiting = "Waiting for you" },
+			tokens = { mark = "text.primary" },
+		} },
+		todo = { widget = {
+			heading = "",
+			rail = { row = "  ", last = "  " },
+			icons = { done = "☒", active = "☐", open = "☐" },
+			tokens = { done_icon = "text.muted", active_icon = "text.primary" },
+		} },
+		queue = {
+			header = false,
+			marker = "❯ ",
+			indent = "  ⎿ ",
+			words = { steering = "Next: ", follow_up = "Queued: " },
+			tokens = { marker = "text.primary", selected = "text.primary" },
+		},
+		line = {
+			lines = { { left = { "model", "cwd", "context", "*" } } },
+			items = {
+				model = { token = "text.muted", render = model },
+				cwd = { token = "text.muted" },
+				context = { render = context },
+			},
+		},
+	}
+end

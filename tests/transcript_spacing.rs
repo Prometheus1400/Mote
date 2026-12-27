@@ -60,21 +60,21 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "quiet",
         entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
         ],
         composer_gap: 1,
     },
     Preset {
         name: "codex",
         entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'codex' } } } }",
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }",
         ],
         composer_gap: 1,
     },
     Preset {
         name: "claude-code",
         entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }",
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }",
         ],
         // Its idle activity row is one blank line, which is the gap.
         composer_gap: 1,

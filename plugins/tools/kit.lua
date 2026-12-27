@@ -1,7 +1,6 @@
--- Helpers shared by the codex and claude-code presets (require("./kit.lua")).
--- Text shaping and layout arithmetic only. Glyphs, verbs, spacing and
--- colour choices stay in each preset. Modules have no `mote` global, so
--- this returns a constructor that takes the caller's `mote`.
+-- Text shaping and layout arithmetic for tool calls. Glyphs, words and colours
+-- are options. Modules have no `mote` global, so this returns a constructor
+-- that takes the caller's `mote`.
 
 ---@class MoteKitApi
 ---@field width fun(value: any): integer
@@ -24,15 +23,10 @@
 ---@field limit_rows fun(rows: string[], limit: integer?, total: integer?): string[], integer
 ---@field plural fun(count: integer, word: string): string
 ---@field more fun(count: integer, suffix?: string): string
----@field elapsed fun(ms: any): string?
----@field model_and_effort fun(default: table, ctx: MoteStatusContext): string
----@field context_left fun(default: table, ctx: MoteStatusContext): string?
 ---@field nested fun(call: MoteToolGroupCall): string?
 ---@field diff_lines fun(call: MoteToolGroupCall, width: integer, indent: string, limit: integer?, suffix?: string): MoteUiLine[]
 ---@field detail_lines fun(detail: any, indent: string, width: integer): MoteUiLine[]
 ---@field head_tail fun(rows: string[], limit: integer?, total: integer?, tail: string[]?): string[], string[], integer
----@field draws_queue fun(): boolean
----@field draws_working fun(data: table): boolean
 ---@field child_lines fun(call: MoteToolGroupCall, width: integer, lead: string): MoteUiLine[]
 
 ---@param text any
@@ -112,18 +106,6 @@ return function(mote)
     ---@return MoteStyledSpan[]
     function kit.fit(spans, width)
         return mote.ui.truncate_spans(spans, width, true)
-    end
-
-    --- Footer items of `mote.line`: `gpt-5 medium` and `75% context left`.
-    function kit.model_and_effort(_, ctx)
-        return clean(clean(ctx.model) .. " " .. clean(ctx.effort_effective or ctx.effort))
-    end
-
-    function kit.context_left(_, ctx)
-        local window, used = tonumber(ctx.context_window), tonumber(ctx.context_used)
-        if not (window and used and window > 0) then return nil end
-        local left = math.floor((window - used) / window * 100 + 0.5)
-        return math.max(0, math.min(100, left)) .. "% context left"
     end
 
     --- Concatenate span lists into one list (empty lists are skipped).
@@ -359,14 +341,6 @@ return function(mote)
         return "… +" .. number_text(count) .. " " .. (tonumber(count) == 1 and "line" or "lines") .. (suffix or "")
     end
 
-    ---@param ms any
-    ---@return string?
-    function kit.elapsed(ms)
-        local n = tonumber(ms)
-        if n == nil then return nil end
-        return number_text(n / 1000) .. "s"
-    end
-
     --- `2 nested calls, 1 failed`, or nil when the call has no children.
     ---@param call MoteToolGroupCall
     ---@return string?
@@ -388,8 +362,9 @@ return function(mote)
     ---@param indent string
     ---@param limit integer?
     ---@param suffix string?
+    ---@param signs table<string, string>? the token of each sign, instead of a muted one
     ---@return MoteUiLine[]
-    function kit.diff_lines(call, width, indent, limit, suffix)
+    function kit.diff_lines(call, width, indent, limit, suffix, signs)
         local rows = type(call.diff) == "table" and call.diff or {}
         local shown = take(rows, limit)
         local total = tonumber(call.diff_rows) or (#rows + (tonumber(call.more) or 0))
@@ -406,7 +381,8 @@ return function(mote)
             if sign == "-" then background = "diff.removedBackground" end
             local emphasis = sign == "+" and "diff.addedEmphasis" or "diff.removedEmphasis"
             local spans = {
-                kit.span(indent .. right_align(number_text(row.number), digits) .. " " .. sign .. " ", "text.muted", nil, background),
+                kit.span(indent .. right_align(number_text(row.number), digits) .. " ", "text.muted", nil, background),
+                kit.span(sign .. " ", signs and signs[sign] or "text.muted", nil, background),
             }
             for _, part in ipairs(row.spans or {}) do
                 if type(part) == "table" then
@@ -477,26 +453,6 @@ return function(mote)
             if spans ~= nil then out[#out + 1] = kit.line(kit.fit(spans, width)) end
         end
         return out
-    end
-
-    -- Whether the look draws the working row. mote.activity does when it is
-    -- there, except for the wait before a failed request is sent again.
-    ---@param data table
-    ---@return boolean
-    function kit.draws_working(data)
-        if data.active and data.retry then return true end
-        local activity = mote.extensions.exports()["mote.activity"]
-        return not (activity and mote.extensions.get("mote.activity", "draws_working")())
-    end
-
-    -- Whether the look draws the queue itself. mote.queue does it when it is
-    -- there, with the options the look offers as `queue`.
-    ---@return boolean
-    function kit.draws_queue()
-        for _, owner in ipairs(mote.extensions.owners()) do
-            if owner == "mote.queue" then return false end
-        end
-        return true
     end
 
     return kit

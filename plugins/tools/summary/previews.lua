@@ -1,7 +1,5 @@
 -- File, shell, and codemode previews use the shared Rust row/preview layout.
 return function(mote, options, helpers)
-    options = type(options) == "table" and options or {}
-    local tool_options = type(options.tools) == "table" and options.tools or {}
     local function span(text, token, attributes)
         return { text = text or "", token = token or "text.primary", attributes = attributes }
     end
@@ -10,9 +8,8 @@ return function(mote, options, helpers)
         if n == nil or n ~= n then return fallback end
         return math.max(0, math.floor(n))
     end
-    local function header(call, kind, shell, icon_override, content)
+    local function header(call, kind, shell, content)
         local icon, style_token = helpers.tool_style(kind)
-        icon = icon_override or icon
         local state = helpers.status_of(call)
         local success, failed = state == "success", state == "error"
         local lead = span(icon, helpers.status_token(call, style_token))
@@ -40,12 +37,12 @@ return function(mote, options, helpers)
             local count = tonumber(call.output_nonempty_line_count)
             if count and count > 0 then right_parts[#right_parts + 1] = tostring(math.floor(count)) .. (count == 1 and " line" or " lines") end
         end
-        local duration = tool_options.show_duration ~= false and helpers.format_duration(call.elapsed_ms) or nil
+        local duration = options.duration and helpers.format_duration(call.elapsed_ms) or nil
         if duration then right_parts[#right_parts + 1] = duration end
         local right = #right_parts > 0 and span(table.concat(right_parts, " · "), "text.muted", { dim = true }) or nil
         return { prefix = prefix, content = content, suffix = suffix, right = right, min_left = 10, gap = 2, content_gap = 2 }
     end
-    local function file(call, w, icon_override)
+    local function file(call, w)
         local kind = helpers.kind_key(call)
         local rows = type(call.diff) == "table" and call.diff or {}
         if #rows == 0 and kind == "write" and type(call.code) == "string" and call.code ~= "" then
@@ -54,7 +51,7 @@ return function(mote, options, helpers)
                 rows[#rows + 1] = { number = i, sign = "+", spans = { span(text, "text.primary") } }
             end
         end
-        local limit = width(tool_options.diff_rows, 8)
+        local limit = width(options.diff_rows, 8)
         local more = math.max(0, math.floor(tonumber(call.more) or 0))
         ---@type MoteUiPreviewBody[]
         local body = {}
@@ -66,7 +63,7 @@ return function(mote, options, helpers)
             body[1] = { type = "diff", rows = rows, max_rows = limit, omitted_rows = more }
         end
         local spec = {
-            header = header(call, kind, false, icon_override,
+            header = header(call, kind, false,
                 { type = "path", path = helpers.path_text(call.path or call.argument or ""), overflow = "start" }),
             body = body, gutter = "│ ", final_gutter = "╰ ", gutter_token = "text.muted", show_omitted = true,
         }
@@ -74,7 +71,8 @@ return function(mote, options, helpers)
         for i = 1, #lines do lines[i].padding = { left = 1 } end
         return lines
     end
-    local function shell(call, w, codemode, icon_override)
+    local function shell(call, w)
+        local codemode = helpers.kind_key(call) == "codemode"
         local kind = codemode and "codemode" or "shell"
         local spans = codemode and (call.code_spans or {}) or (call.command_spans or {})
         if #spans == 0 then
@@ -84,16 +82,16 @@ return function(mote, options, helpers)
         ---@type MoteUiPreviewBody[]
         local body = {}
         if codemode then
-            body[#body + 1] = { type = "code", spans = spans, max_rows = width(tool_options.code_rows, 5) }
+            body[#body + 1] = { type = "code", spans = spans, max_rows = width(options.code_rows, 5) }
         else
-            body[#body + 1] = { type = "code", spans = spans, max_rows = width(tool_options.command_rows, 2), first_line = "inline" }
+            body[#body + 1] = { type = "code", spans = spans, max_rows = width(options.command_rows, 2), first_line = "inline" }
         end
         local output = call.output or ""
         if output ~= "" or call.output_truncated then
             body[#body + 1] = {
                 type = "text", text = output,
                 token = helpers.status_of(call) == "error" and "error" or "text.muted",
-                max_rows = 5, overflow = "tail",
+                max_rows = width(options.output_rows, 5), overflow = "tail",
                 truncated = call.output_truncated == true,
                 total_lines = call.output_line_count,
                 omitted_bytes = call.output_omitted_bytes,
@@ -101,7 +99,7 @@ return function(mote, options, helpers)
             }
         end
         local lines = mote.ui.preview({
-            header = header(call, kind, true, icon_override, nil), body = body,
+            header = header(call, kind, true, nil), body = body,
             gutter = "│ ", final_gutter = "╰ ", gutter_token = "text.muted",
             tab_width = 2, show_omitted = true,
         }, w)

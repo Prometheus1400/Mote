@@ -107,7 +107,7 @@ mote.register_action("edit-queue", function() return { command = "/edit-queue" }
 
 `after_action` (`src/frontend/ui.rs:1323`) already treats a global action named `interrupt` as an interrupt. Vim-style editors still see Esc first.
 
-Queue views (`render_queue` in `plugins/presets/activity.lua`, and the claude-code and codex presets) receive `pending_input` as rows of `{ id, kind, text, number, held }`. `number` is set on follow-ups only and `held` marks a paused queue. Steering has no `number` key, so a plugin never shows one for it. Mote is pre-release, so the old flat array is gone.
+A view named `queue` receives `pending_input` as rows of `{ id, kind, text, number, held }`. `number` is set on follow-ups only and `held` marks a paused queue. Steering has no `number` key, so a plugin never shows one for it. Mote is pre-release, so the old flat array is gone.
 
 ## Files
 
@@ -120,7 +120,7 @@ Queue views (`render_queue` in `plugins/presets/activity.lua`, and the claude-co
 | `src/frontend/composer.rs` | `clear_undoable` |
 | `src/frontend/ui.rs:906` | Queue view data |
 | `src/commands.rs:337` | `/edit-queue` definition, frontend target |
-| `plugins/presets/activity.lua` (queue rows in the presets), `src/frontend/native.rs` (queue rows with no preset) | Defaults |
+| `plugins/queue/` (`mote.queue`), `src/frontend/native.rs` (queue rows without it) | Defaults |
 
 No saved format changes. The queue stays in memory.
 

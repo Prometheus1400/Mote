@@ -16,7 +16,7 @@ async fn look(name: &str) -> Arc<Loaded> {
     let init = dir.path().join("init.lua");
     let preset = match name {
         "native" => String::new(),
-        name => format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
+        name => format!(", 'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
     };
     let source = format!(
         "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents', 'mote.todo', 'mote.ask', 'mote.web-search'{preset} }} }} }}",
