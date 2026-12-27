@@ -84,6 +84,11 @@ normal("|abc", "Vv", nil, VISUAL)
 normal("|abc", "vlv", "a|bc", NORMAL)
 normal("|abc", "vl<Esc>", "a|bc", NORMAL)
 
+local LABELS = { labels = { normal = "N", visual = false } }
+normal("|abc", "", "|abc", { opts = LABELS, want = { label = "N" } })
+normal("|abc", "v", nil, { opts = LABELS, want = { label = false } })
+normal("|abc", "V", nil, { opts = LABELS, want = { label = "V-LINE" } })
+
 -- Insert mode bindings. There are none by default.
 local JJ = { keys = { insert = { jj = "normal_mode" } } }
 local NORMAL_JJ = { opts = JJ, want = NORMAL.want }

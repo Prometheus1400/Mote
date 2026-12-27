@@ -75,7 +75,7 @@ Kaleb's aim (2026-12-26): each plugin can be restyled and works with the others,
 
 | Part | Rule |
 | --- | --- |
-| Appearance | `opts` sets icons, theme tokens, labels and row limits. A `render` option replaces the drawing and gets the same data the default one gets |
+| Appearance | `opts` sets icons, theme tokens, every word on screen, the order of parts and row limits. A `render` option replaces the drawing and gets the same data the default one gets |
 | Placement | Each view can be turned off or moved. The plugin keeps working with no view |
 | State | Exports to read it (`list`, `get`) and to act on it (`stop`, `send`). No other plugin reads its internals |
 | Changes | One documented event per kind of change, named `<plugin>.<what>`, such as `processes.changed` |
@@ -168,7 +168,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 2. **Events and `mote.activity`** (done). Working row, then a summary of time, tokens and cache use when the turn ends.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
-5. **`mote.subagents`** (works; rows that stay visible, colours and Ctrl+B are left). Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
+5. **`mote.subagents`** (works; start time and memory of an agent are not measured). Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
 6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
 7. **`mote.todo`, `mote.ask`, `mote.web-search`.**
 8. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.

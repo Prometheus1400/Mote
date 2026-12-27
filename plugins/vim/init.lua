@@ -58,6 +58,7 @@ local VISUAL_OPERATORS = {
     p = { "p" }, P = { "p" }, J = { "J" }, u = { "u" }, U = { "U" }, ["~"] = { "~" },
 }
 
+-- What the composer shows in each mode, unless `opts.labels` says otherwise.
 local LABELS = { normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }
 
 local DEFER = { handled = false }
@@ -65,9 +66,10 @@ local DEFER = { handled = false }
 -- What `opts.keys` can bind, by mode.
 local BINDABLE = { insert = { normal_mode = true } }
 
----@param opts? {keys?: {insert?: table<string, "normal_mode">}, key_timeout_ms?: integer}
+---@param opts? {keys?: {insert?: table<string, "normal_mode">}, key_timeout_ms?: integer, labels?: table<"normal"|"visual"|"lines", string|false>}
 ---@return table<string, table<string, string>> bindings by mode, then by keys
 ---@return integer timeout
+---@return table<string, string|false> labels
 local function read_options(opts)
     opts = opts or {}
     local bindings = { insert = {} }
@@ -90,11 +92,19 @@ local function read_options(opts)
     if type(timeout) ~= "number" or timeout < 1 or timeout % 1 ~= 0 then
         error("vim: key_timeout_ms must be a whole number of milliseconds above 0")
     end
-    return bindings, timeout
+    local labels = {}
+    for mode, label in pairs(LABELS) do labels[mode] = label end
+    if opts.labels ~= nil and type(opts.labels) ~= "table" then error("vim: labels must be a table of modes") end
+    for mode, label in pairs(opts.labels or {}) do
+        if not LABELS[mode] then error(("vim: labels has no mode %q; use normal, visual or lines"):format(tostring(mode))) end
+        if label ~= false and type(label) ~= "string" then error(("vim: labels.%s must be a text or false"):format(mode)) end
+        labels[mode] = label
+    end
+    return bindings, timeout, labels
 end
 
 local function setup(opts)
-    local bindings, key_timeout = read_options(opts)
+    local bindings, key_timeout, labels = read_options(opts)
     local starts = {} -- first characters of the Insert mode bindings
     for pair in pairs(bindings.insert) do starts[pair:sub(1, 1)] = true end
 
@@ -143,7 +153,7 @@ local function setup(opts)
             ops = ops,
             undo_group = undo_group,
             menu = "dismiss",
-            presentation = { cursor = "block", label = LABELS[mode] },
+            presentation = { cursor = "block", label = labels[mode] or nil },
         }
     end
 
@@ -349,7 +359,7 @@ local function setup(opts)
                 return {
                     ops = ops,
                     menu = "dismiss",
-                    presentation = { cursor = "block", label = LABELS.normal },
+                    presentation = { cursor = "block", label = labels.normal or nil },
                 }
             elseif key == "." then
                 if last then

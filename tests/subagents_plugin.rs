@@ -157,18 +157,37 @@ fn mote(root: &Path, endpoint: &Endpoint) -> Program {
 
 /// `opts` are fields of the plugin's options. `files` are agents of the project.
 async fn open(endpoint: &Endpoint, opts: &str, files: &[(&str, &str)]) -> Session {
+    open_with("", endpoint, opts, files).await
+}
+
+/// A command of the user's own, built on what the plugin exports.
+const COMMAND: &str = "mote.register_command('agents', function(ctx)
+    mote.extensions.get('mote.subagents', ctx.arguments[1])(ctx.arguments[2])
+end, { description = 'Show or stop an agent' })";
+
+/// `before` is Lua that the user's `init.lua` runs first.
+async fn open_with(
+    before: &str,
+    endpoint: &Endpoint,
+    opts: &str,
+    files: &[(&str, &str)],
+) -> Session {
     let plugins = format!(
         "{{ 'mote.subagents', opts = {{ {opts} models = {{ {{ name = 'm', connection = 'box', model = 'm' }}, \
          {{ name = 'fast', connection = 'box', model = 'small' }} }} }} }}, 'mote.processes', 'mote.dock', 'mote.activity'"
     );
-    Session::open(&plugins, |root, headless| {
-        for (name, text) in files {
-            let path = root.join("work/.agents/agents").join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        headless.with_program(mote(root, endpoint))
-    })
+    Session::open_with(
+        &format!("{COMMAND}\n{before}"),
+        &plugins,
+        |root, headless| {
+            for (name, text) in files {
+                let path = root.join("work/.agents/agents").join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            headless.with_program(mote(root, endpoint))
+        },
+    )
     .await
 }
 
@@ -261,6 +280,7 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
             "general.md",
             "---\ndescription: 'Mine: all # of it' # really\n---\nMy own words.",
         ),
+        ("red.md", "---\ndescription: x\ncolor: red\n---\nHi"),
         ("odd.md", "---\ndescription: x\npermissionMode: plan\n---\n"),
         ("bare.md", "Just text"),
         ("none.md", "---\nname: none\n---\nHi"),
@@ -322,12 +342,6 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
     let mut hidden = waiting("psst");
     hidden["agent"] = json!("secret");
     assert_eq!(session.call("agent", hidden).await.0, Status::Succeeded);
-
-    let outcome = session
-        .headless
-        .invoke_command("agents", vec!["defined".into()])
-        .await;
-    assert_eq!(outcome, Ok(InvokeOutcome::Handled));
 }
 
 #[tokio::test]
@@ -526,9 +540,9 @@ const FRIEND: &str = r#"{ name = "friend", setup = function()
     mote.register_view({ id = "seen", area = "above-composer", render = function()
         local rows = agents("dock_rows")()
         local row = rows[1]
-        local lines = row and { agents("get")("a1").answer }
+        local run = agents("list")()[1]
         return { text = mote.json.encode({ seen = seen, status = row and row.status, detail = row and row.detail,
-            lines = lines, can_stop = row and row.stop ~= nil, problems = #mote.extensions.owners() }) }
+            rows = #rows, answer = run and run.answer, can_stop = row and row.stop ~= nil, problems = #mote.extensions.owners() }) }
     end })
 end }"#;
 
@@ -590,8 +604,9 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
     assert!(told.ends_with("answer to HOLD the line"), "{told}");
     let row = shown().await;
     assert_eq!(
-        (&row["lines"], &row["can_stop"]),
-        (&json!(["answer to HOLD the line"]), &json!(false))
+        (&row["answer"], &row["rows"]),
+        (&json!("answer to HOLD the line"), &json!(0)),
+        "a finished agent has no row"
     );
     let seen = row["seen"].as_array().unwrap();
     assert_eq!(
@@ -725,7 +740,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
         .await;
     session
         .headless
-        .invoke("agents", vec!["open".into(), "a1".into()])
+        .invoke("agents", vec!["show".into(), "a1".into()])
         .await
         .unwrap();
     let (transcript, live) = terminal
@@ -780,7 +795,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     assert_eq!(session.model.requests.lock().unwrap().len(), asked);
 
     terminal.input.push(InputEvent::Escape);
-    let (transcript, live) = terminal
+    let (_, live) = terminal
         .until("went back", |transcript, live| {
             transcript.contains("started general") && !live.contains(BACK)
         })
@@ -804,11 +819,16 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     }
     let told = told.expect("the main agent hears of it");
     assert!(told.ends_with("answer to and five"), "{told}");
+    terminal
+        .until("listed the finished agent nowhere", |_, live| {
+            !live.contains("Agents\n") && !live.contains("1 agent")
+        })
+        .await;
 
     // Its process is gone, and it opens again with all it said and the draft.
     session
         .headless
-        .invoke("agents", vec!["open".into(), "a1".into()])
+        .invoke("agents", vec!["show".into(), "a1".into()])
         .await
         .unwrap();
     terminal
@@ -828,9 +848,17 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     terminal
         .until("showed the agents", |_, live| live.contains("1 agent"))
         .await;
+    // The list is the plugin's own, and the dock has the agent too.
+    terminal
+        .until("listed the agent", |_, live| {
+            live.contains("Agents\n╰ ") && live.contains(" Look around · ")
+        })
+        .await;
     terminal.input.push(InputEvent::Down);
     terminal
-        .until("listed them", |_, live| live.contains("enter open"))
+        .until("listed them", |_, live| {
+            live.contains("› general · running") && live.contains("enter open")
+        })
         .await;
     terminal.input.push(InputEvent::Enter);
     terminal
@@ -854,7 +882,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     // An agent that is stopped while it is on screen leaves the main one there.
     session
         .headless
-        .invoke("agents", vec!["open".into(), "a1".into()])
+        .invoke("agents", vec!["show".into(), "a1".into()])
         .await
         .unwrap();
     terminal
@@ -871,4 +899,135 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
         })
         .await;
     assert!(!terminal.running.is_finished());
+}
+
+#[tokio::test]
+async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
+    let endpoint = Endpoint::start();
+    let files = [(
+        "reviewer.md",
+        "---\ndescription: x\ncolor: warning\n---\nHi",
+    )];
+    let session = open(
+        &endpoint,
+        "widget = { max_rows = 2, frames = { '*' } },",
+        &files,
+    )
+    .await;
+    let host = session.headless.ui_host().unwrap();
+    let drawn = async |width: usize| -> Value {
+        let ctx = json!({ "width": width, "now_ms": 0 });
+        let view = host.refresh_view("mote.subagents", "agents", vec![ctx], None);
+        view.await.unwrap().tree
+    };
+    let rows = |tree: &Value| -> Vec<String> {
+        let lines = tree["lines"].as_array().cloned().unwrap_or_default();
+        let row = |line: &Value| {
+            let spans = line["spans"].as_array().unwrap();
+            spans
+                .iter()
+                .map(|span| span["text"].as_str().unwrap())
+                .collect()
+        };
+        lines.iter().map(row).collect()
+    };
+    assert!(rows(&drawn(80).await).is_empty(), "nothing runs");
+
+    let mut review = start("HOLD one");
+    review["agent"] = json!("reviewer");
+    review["title"] = json!("Check the whole session diff");
+    session.call("agent", review).await;
+    let tree = drawn(80).await;
+    let wide = rows(&tree);
+    assert_eq!(wide[0], "Agents");
+    assert!(wide[1].starts_with("╰ * reviewer · Check the whole session diff · "));
+    assert!(wide[1].ends_with(" · thinking"), "{wide:?}");
+    let name = &tree["lines"][1]["spans"][2];
+    assert_eq!(
+        (&name["text"], &name["token"]),
+        (&json!("reviewer"), &json!("warning"))
+    );
+
+    // The name goes first, then the end of the title. The time stays.
+    for width in [44, 36] {
+        let narrow = rows(&drawn(width).await);
+        assert!(!narrow[1].contains("reviewer"), "{narrow:?}");
+        assert!(
+            narrow[1].contains("Check") && narrow[1].contains("s · "),
+            "{narrow:?}"
+        );
+        assert!(narrow[1].chars().count() <= width, "{narrow:?}");
+    }
+
+    for task in ["HOLD two", "HOLD three"] {
+        session.call("agent", start(task)).await;
+    }
+    let many = rows(&drawn(80).await);
+    assert_eq!(many.len(), 4, "{many:?}");
+    assert!(many[2].starts_with("│ * Look around · "), "{many:?}");
+    assert_eq!(many[3], "╰ +1 more");
+}
+
+#[tokio::test]
+async fn the_list_of_agents_takes_other_parts_words_and_a_drawing_of_its_own() {
+    let endpoint = Endpoint::start();
+    let parts = "widget = { heading = '', frames = {}, separator = ' / ', rail = { last = '> ' },
+        parts = { 'id', 'title', 'activity', 'model' }, words = { thinking = 'busy' } },";
+    let own = "widget = { render = function(runs, ctx, default)
+        return { text = #runs .. ' of ' .. ctx.width .. ' ' .. runs[1].title .. ' ' .. #default.lines }
+    end },";
+    let mut drawn = Vec::new();
+    for opts in [parts, own, "widget = false,"] {
+        let session = open(&endpoint, opts, &[]).await;
+        session.call("agent", start("HOLD one")).await;
+        let host = session.headless.ui_host().unwrap();
+        let ctx = json!({ "width": 60, "now_ms": 0 });
+        let view = host.refresh_view("mote.subagents", "agents", vec![ctx], None);
+        drawn.push(view.await.map(|view| view.tree).ok());
+    }
+    let lines = drawn[0].as_ref().unwrap()["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "no heading: {lines:?}");
+    let row: String = lines[0]["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|span| span["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(row, "> a1 / Look around / busy / m");
+    assert_eq!(drawn[1].as_ref().unwrap()["text"], "1 of 60 Look around 2");
+    assert_eq!(drawn[2], None, "`false` registers no view");
+}
+
+#[tokio::test]
+async fn a_look_can_draw_the_row_that_names_another_session() {
+    let own = "return { text = '<< ' .. ctx.title .. (ctx.active and ' at work ' or ' ') .. ('x'):rep(200) }";
+    let cases = [
+        (own, "<< general · Look around at work xx", false),
+        ("return nil", "general · Look around", true),
+        ("return false", "", false),
+        ("error('no')", "general · Look around", true),
+    ];
+    for (body, wanted, native) in cases {
+        let endpoint = Endpoint::start();
+        let hook = format!("mote.register_ui_shown(function(ctx) {body} end)");
+        let session = open_with(&hook, &endpoint, "widget = false,", &[]).await;
+        session.call("agent", start("count to HOLD three")).await;
+        endpoint.until_asked("count to HOLD three").await;
+        let terminal = Terminal::open(&session);
+        let open = vec!["show".into(), "a1".into()];
+        session.headless.invoke("agents", open).await.unwrap();
+        let (_, live) = terminal
+            .until("showed the agent", |transcript, live| {
+                transcript.contains("count to HOLD three") && live.contains(wanted)
+            })
+            .await;
+        assert_eq!(live.contains(BACK), native, "{body}: {live}");
+        assert!(!live.contains(&"x".repeat(100)), "{body}: cut off: {live}");
+        terminal.input.push(InputEvent::Escape);
+        terminal
+            .until("went back", |transcript, live| {
+                transcript.contains("started general") && !live.contains("<<")
+            })
+            .await;
+    }
 }

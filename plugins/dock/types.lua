@@ -7,6 +7,7 @@
 ---@field label string
 ---@field status? string
 ---@field token? MoteSemanticToken colour of the status
+---@field label_token? MoteSemanticToken colour of the label
 ---@field detail? string cut off first when the row is too narrow
 ---@field parent? string `id` of another of your rows, to show this one below it
 ---@field singular? string what the summary counts, such as `process`
@@ -47,6 +48,7 @@
 ---@field separator? string
 ---@field marker? string
 ---@field main? string label of the row that goes back to the main conversation
+---@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string } in the hints, and after a row that is on screen
 ---@field hints? boolean
 ---@field keys? MoteDockKeys
 ---@field tokens? MoteDockTokens

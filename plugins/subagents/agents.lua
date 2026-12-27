@@ -26,12 +26,20 @@ local function word(text)
 	return text
 end
 
+local COLORS = {
+	accent = true, success = true, warning = true, error = true,
+	["text.primary"] = true, ["text.secondary"] = true, ["text.muted"] = true,
+}
+
 -- field = check(text), which returns the value, or nil and what it must be
 local FIELDS = {
 	name = word,
 	description = function(text) return text end,
 	model = function(text) return text end,
-	color = function(text) return text end,
+	color = function(text)
+		if not COLORS[text] then return nil, "must be a colour of the theme: accent, success, warning, error or text.*" end
+		return text
+	end,
 	effort = function(text)
 		if not EFFORTS[text] then return nil, "must be an effort level, such as `high`" end
 		return text

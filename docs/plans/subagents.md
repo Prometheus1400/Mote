@@ -1,6 +1,6 @@
 # mote.subagents
 
-**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 to 4 are built
+**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 to 5 are built
 
 The agent gives a task to another agent, carries on, and gets a message with the answer.
 
@@ -50,7 +50,7 @@ Review only the diff you are given. ...
 
 | Field | Meaning | Default |
 | --- | --- | --- |
-| `name` | What the model and `@name` use | The file's name |
+| `name` | What the model calls it | The file's name |
 | `description` | Tells the parent when to use it | Required |
 | `tools` | The only tools it gets | All except `hide` |
 | `model`, `effort` | What it runs on | Same as the parent |
@@ -82,8 +82,7 @@ A file with a missing description or an unknown field is reported by name, and t
     launch = function(run) return run end,   -- change a run, or refuse it: return nil, "why"
     notify = function(run, event) end,       -- as in mote.processes
     dock = { ... },              -- wording, colours and rows, as in mote.processes
-    keep_finished = 30,          -- seconds an ended row stays
-    keys = { background = "ctrl+b" },
+    widget = { ... },            -- the list above the composer
 } }
 ```
 
@@ -99,13 +98,13 @@ An agent waits for the agents it starts, because its own turn, and so its proces
 
 Kaleb wants the feel of Claude Code's subagents, without copying them exactly (2026-12-26). Its behaviour here is from its [subagent](https://code.claude.com/docs/en/sub-agents), [keyboard](https://code.claude.com/docs/en/interactive-mode) and [team](https://code.claude.com/docs/en/agent-teams) pages, read on 2026-12-26. The drawings show the native look and are sketches.
 
-**Running agents stay in view** above the composer, one row each. Down on an empty composer moves into them, as in the dock today.
+**Running agents stay in view** above the composer, in a list that this plugin draws, as in pi. They are also in the dock, if `mote.dock` is enabled: Down on an empty composer opens it.
 
 ```text
- 2 agents
- › reviewer   Check the session diff     reading src/store.rs    1m 12s · 41k
-   general    Find every caller of send  $ rg "send\("            48s · 12k
-   enter open · x stop · escape back
+ Agents
+ │ ⠹ reviewer · Check the session diff · 41k · 1m 12s · read src/store.rs
+ ╰ ⠹ Find every caller of send · 12k · 48s · $ rg "send\("
+ 2 agents · down to open
 ```
 
 **Enter opens one, and its conversation replaces the transcript.** You see its whole conversation in your own look, live, and what you type goes to it. The rows stay, with one for the main agent, so you can move between them. Escape goes back to the main agent.
@@ -128,28 +127,20 @@ Kaleb wants the feel of Claude Code's subagents, without copying them exactly (2
 - Your unsent text stays with the conversation you wrote it in.
 - The main agent keeps working while you look at another one.
 - A finished agent opens too, and a message continues it.
-- Builtin commands that act on the main conversation are refused here with a note. Those that only change the screen work, and so do commands of plugins, such as `/agents`.
+- Builtin commands that act on the main conversation are refused here with a note. Those that only change the screen work, and so do commands of plugins.
 - Switching clears the terminal's scrollback and prints the other conversation, as a resize or `/reload` does today ([0081](../decisions/0081-rebuildable-terminal-output.md)). Very long conversations show their newest part.
 
-**When the agent waits for an answer**, the call shows what is happening. Ctrl+B sends it to the background and the turn goes on.
-
-```text
- · reviewer Check the session diff  14 calls · 41k · 1m 12s
-   • read src/store.rs
-   ctrl+b to run in the background
-```
+**An agent that the main one waits for** is in the same list, so its progress can be followed there. The call itself shows none.
 
 An agent that has started others shows how many: `reviewer (+1)`. They appear as calls in its conversation and have no rows of their own yet.
 
-**When it ends**, its row stays for 30 seconds, and the answer arrives as a message:
+**When it ends**, it leaves the list and the dock, and the answer arrives as a message:
 
 ```text
  ◇ reviewer finished: Check the session diff  31 calls · 88k · 3m 02s
    One bug: src/session.rs:412 drains the queue twice when ...
 ```
 
-- `@reviewer` completes in the composer, so you can ask for an agent by name.
-- `/agents` lists this session's agents, also finished ones, to reopen or continue.
 - Each agent can have a colour, a theme token such as `accent`.
 
 | Claude Code | Here |
@@ -157,7 +148,7 @@ An agent that has started others shows how many: `reviewer (+1)`. They appear as
 | Opening an agent shows its transcript | The same, printed into normal scrollback, so the terminal's own scrolling, search and copying work |
 | Escape in an opened agent: its pages disagree on what it does | Always goes back |
 | Permission prompts from an agent appear in the main session | Not yet. Mote has no permission prompts; `mote.ask` can add this later |
-| The panel is built in | Rows come from `mote.dock`, which gains rows that stay visible while it is closed. Without the dock, the tool and `/agents` still work |
+| The panel is built in | Rows come from `mote.dock`, and the list above the composer from this plugin. Without the dock, the tool and the list still work, but you cannot open an agent by hand |
 
 ## For other plugins
 
@@ -173,7 +164,6 @@ Each part is useful without this plugin, names no plugin, and gets its own tests
 | `mote.session` for Lua | **Done.** [A plugin starts such a run](../design/extension-host.md#sessions-of-a-plugin), steers it, waits for its answer and hears its events. It uses the current model and account unless told otherwise |
 | `handle:show()` | **Done.** [The terminal shows that session](../design/frontend.md#another-session-on-screen) in place of the open one, and `mote.session.show_main()` goes back |
 | `mote.fs.list(folder)` | **Done.** Agents are found with it. A module also learns its own path, which is how the plugin finds its `general.md` |
-| Live progress from a Lua tool | Native tools can already stream a preview; Lua tools cannot |
 
 **Why this fits.** The terminal knows a session only through [`SessionPort`](../../src/frontend/session_port.rs): attach, read a page, prompt, steer, interrupt. When the session behind it changes, it already clears the screen and prints the new one. The JSON run offers the same operations, so an opened agent is drawn by the same code, with the same look, as the main conversation. Plugins, keys and rows stay those of the main Mote.
 
@@ -205,5 +195,11 @@ The child's side needs nothing new. The parent sets an environment variable. In 
 2. `mote.session` (done).
 3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart, `describe` for every look, dock rows, README (done).
 4. An agent's conversation in place of the main one, and going back while either side is working (done).
-5. Rows that stay visible, agent colours, tool progress, Ctrl+B, `@name`, choosing an agent from the `/agents` list.
+5. The list above the composer, and agent colours (done).
 6. Measure how long a child takes to start, and its memory.
+
+Not built: the count of agents that an agent has started (`(+1)`) and progress inside the tool call, which needs Rust support for Lua tools.
+
+Left out for now (Kaleb, 2026-12-27): Ctrl+B to send an agent that the main one waits for to the background, and `@name` in the composer.
+
+No `/agents` and no `/ps` command, and no finished agents in the dock (Kaleb, 2026-12-27). A plugin or `init.lua` can still open a finished one with the `show` export.

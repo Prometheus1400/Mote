@@ -5,6 +5,7 @@
 local agents_in = require("./agents.lua")
 local child = require("./child.lua")
 local text = require("./text.lua")
+local widget = require("./widget.lua")
 local duration, short = text.duration, text.short
 
 local OWNER = "mote.subagents"
@@ -22,11 +23,25 @@ local DEFAULTS = {
 	store = ".mote/agent-sessions",
 	launch = nil,
 	notify = nil,
-	keep_finished = 30,
+	widget = {
+		max_rows = 4,
+		heading = "Agents",
+		frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
+		interval_ms = 100,
+		separator = " · ",
+		parts = { "name", "title", "tokens", "time", "activity" },
+		rail = { row = "│ ", last = "╰ " },
+		words = { starting = "starting", thinking = "thinking", open = "open", stopping = "stopping", more = "+%d more" },
+		tokens = {
+			heading = "accent", rail = "text.muted", mark = "accent", name = "text.secondary", title = "text.primary",
+			facts = "text.muted", activity = "text.secondary", open = "accent", stopping = "warning",
+		},
+		render = nil,
+	},
 	dock = {
 		singular = "agent",
 		plural = "agents",
-		tokens = { starting = "accent", running = "accent", stopping = "warning", finished = "success", failed = "error" },
+		tokens = { starting = "accent", running = "accent", stopping = "warning" },
 		row = nil,
 	},
 }
@@ -137,6 +152,11 @@ return {
 			return loaded[directory]
 		end
 
+		local function color(run)
+			local agent = agents().by_name[run.agent]
+			return agent and agent.color
+		end
+
 		local function visible_names()
 			local out, known = {}, agents()
 			for _, name in ipairs(known.names) do
@@ -173,7 +193,20 @@ return {
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
 
+		local redraw = opts.widget and widget(mote, opts.widget, function()
+			local out = {}
+			for _, run in ipairs(runs) do
+				if live(run) then
+					local row = describe(run)
+					row.color, row.open = color(run), run.session ~= nil and mote.session.shown() == run.session
+					out[#out + 1] = row
+				end
+			end
+			return out
+		end)
+
 		local function changed(run, what)
+			if redraw then redraw() end
 			mote.emit("subagents.changed", { what = what, run = describe(run) })
 			mote.emit("dock.changed", { owner = OWNER })
 		end
@@ -680,31 +713,6 @@ return {
 		-- For the user and other plugins
 		-- ---------------------------------------------------------------
 
-		mote.register_command("agents", function(ctx)
-			local action, id = ctx.arguments[1], ctx.arguments[2]
-			if action == "stop" and id then
-				stop(find(id), "user")
-			elseif action == "output" and id then
-				return report(find(id))
-			elseif action == "open" and id then
-				show(find(id))
-				return
-			elseif action == "defined" then
-				local lines, known = {}, agents()
-				for _, name in ipairs(known.names) do
-					lines[#lines + 1] = ("%s  %s\n    %s"):format(name, text.one_line(known.by_name[name].description), known.by_name[name].path)
-				end
-				for _, problem in ipairs(known.problems) do lines[#lines + 1] = "Not loaded: " .. problem end
-				return table.concat(lines, "\n")
-			elseif action then
-				error("use /agents, /agents open <id>, /agents output <id>, /agents stop <id> or /agents defined", 0)
-			end
-			return table_text()
-		end, {
-			description = "List agents; /agents open <id>, /agents output <id>, /agents stop <id>, /agents defined.",
-			completions = { "open", "output", "stop", "defined" },
-		})
-
 		mote.register_export("list", function()
 			local out = mote.json.array()
 			for index, run in ipairs(all()) do out[index] = describe(run) end
@@ -729,14 +737,14 @@ return {
 		mote.register_export("dock_rows", function()
 			local rows = {}
 			for _, run in ipairs(runs) do
-				if live(run) or is_shown(run) or run.ended and os.time() - run.ended < opts.keep_finished then
+				if live(run) then
 					local about = describe(run)
 					local row = {
 						id = run.id, singular = opts.dock.singular, plural = opts.dock.plural,
-						label = run.agent, status = numbers(run), token = opts.dock.tokens[run.status],
+						label = run.agent, label_token = color(run), status = numbers(run), token = opts.dock.tokens[run.status],
 						detail = about.activity and run.title .. " · " .. about.activity or run.title,
 						open = function() show(run) end, session = run.session,
-						stop = live(run) and function() stop(run, "user") end or nil,
+						stop = function() stop(run, "user") end,
 					}
 					if opts.dock.row then row = opts.dock.row(about, row) end
 					if row then rows[#rows + 1] = row end

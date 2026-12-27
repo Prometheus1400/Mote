@@ -51,6 +51,23 @@
 ---@field connection? string default the current one
 ---@field effort? string
 
+---A running agent in the widget.
+---@class MoteSubagentRow: MoteSubagentRun
+---@field color? MoteSemanticToken from its file
+---@field open boolean its conversation is on screen
+
+---@class MoteSubagentsWidget
+---@field max_rows? integer
+---@field heading? string `""` leaves the heading out
+---@field frames? string[] one frame stops the animation, none leaves it out
+---@field interval_ms? integer time between frames
+---@field separator? string
+---@field parts? ("id"|"name"|"model"|"title"|"calls"|"tokens"|"time"|"activity")[] in this order; a narrow row leaves some out
+---@field rail? { row?: string, last?: string } what comes before a row, and before the last one
+---@field words? { starting?: string, thinking?: string, open?: string, stopping?: string, more?: string } `more` has a `%d`
+---@field tokens? table<"heading"|"rail"|"mark"|"name"|"title"|"facts"|"activity"|"open"|"stopping", MoteSemanticToken>
+---@field render? fun(runs: MoteSubagentRow[], ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself
+
 ---@class MoteSubagentsDock
 ---@field singular? string
 ---@field plural? string
@@ -70,7 +87,7 @@
 ---@field store? string folder of the agents' sessions, from the session's folder
 ---@field launch? fun(run: MoteSubagentLaunch): MoteSubagentLaunch|nil, string? change a run, or refuse it with a reason
 ---@field notify? MoteSubagentNotify
----@field keep_finished? integer seconds an ended row stays
+---@field widget? MoteSubagentsWidget|false `false` draws nothing above the composer
 ---@field dock? MoteSubagentsDock
 
 ---@class MoteSubagentStart

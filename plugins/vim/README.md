@@ -24,8 +24,9 @@ Bind two typed characters to an action, by mode:
 | --- | --- | --- |
 | `keys` | none | Bindings by mode. Only `insert` can be bound, and its only action is `normal_mode`, which does what Escape does |
 | `key_timeout_ms` | `250` | How quickly the second character must follow. It can run up to about 120 ms longer, because Mote checks timers that often |
+| `labels` | `{ normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }` | What the composer shows in each mode. `false` shows nothing |
 
-A wrong mode, key pair or action is reported at startup, and the plugin does not load.
+A wrong mode, key pair, action or label is reported at startup, and the plugin does not load.
 
 ## Keys
 

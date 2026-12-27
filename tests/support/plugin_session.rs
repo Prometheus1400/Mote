@@ -69,13 +69,22 @@ impl Session {
         plugins: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
     ) -> Session {
+        Self::open_with("", plugins, finish).await
+    }
+
+    /// The same, with Lua that the user's `init.lua` runs first.
+    pub async fn open_with(
+        before: &str,
+        plugins: &str,
+        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+    ) -> Session {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
         for dir in ["work", "store", "home"] {
             std::fs::create_dir_all(path(dir)).unwrap();
         }
         let source = format!(
-            "return {{ {{ dir = {:?}, plugins = {{ {plugins} }} }} }}",
+            "{before}\nreturn {{ {{ dir = {:?}, plugins = {{ {plugins} }} }} }}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::write(path("user.lua"), source).unwrap();

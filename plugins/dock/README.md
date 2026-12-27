@@ -38,6 +38,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
     separator = " · ",
     marker = "› ",
     main = "main",
+    words = { to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open" },
     hints = true,
     keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
     tokens = {

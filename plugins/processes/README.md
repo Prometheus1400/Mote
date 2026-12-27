@@ -8,8 +8,6 @@ Commands that keep running beside the conversation: servers, watchers, long buil
 
 [`mote.dock`](../dock/README.md) is optional. It lists running processes and lets you read their output or stop them.
 
-You can also use `/ps`, `/ps output <id>`, `/ps stop <id>` and `/ps clear`.
-
 Mote stops every process on `/reload`, when you change session and when it exits. That includes a `--headless` run, which exits after its turn.
 
 ## Options
@@ -19,7 +17,7 @@ These are the defaults. Give only what you want to change.
 ```lua
 { "mote.processes", opts = {
     max_running = 8,
-    keep_finished = 10,       -- how many ended ones /ps still lists
+    keep_finished = 10,       -- how many ended ones the agent can still list and read
     grace_ms = 1000,          -- `start` waits this long for a command that fails at once
     tail_lines = 10,          -- last lines in a message about the end
     output_lines = 40,

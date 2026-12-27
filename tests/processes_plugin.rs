@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use mote::contracts::{Call, Fault, InvokeOutcome, Status};
+use mote::contracts::{Call, Fault, Status};
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::ui::UiBridge;
@@ -198,8 +198,6 @@ async fn the_dock_lists_opens_and_stops_a_process() {
     let turns = session.model.requests.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(session.model.requests.lock().unwrap().len(), turns);
-    let outcome = session.headless.invoke_command("ps", vec![]).await;
-    assert_eq!(outcome, Ok(InvokeOutcome::Handled));
     session.headless.turn("next".into()).await.unwrap();
     assert_eq!(
         session.messages(),

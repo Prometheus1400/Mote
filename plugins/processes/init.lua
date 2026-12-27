@@ -374,22 +374,6 @@ return {
 			end)
 		end
 
-		mote.register_command("ps", function(ctx)
-			local action, id = ctx.arguments[1], ctx.arguments[2]
-			if action == "stop" and id then
-				stop(find(id), "user")
-			elseif action == "output" and id then
-				return report(find(id), nil, opts.output_lines)
-			elseif action == "clear" then
-				for index = #items, 1, -1 do
-					if items[index].exit then table.remove(items, index) end
-				end
-			elseif action then
-				error("use /ps, /ps output <id>, /ps stop <id> or /ps clear", 0)
-			end
-			return table_text()
-		end, { description = "List background processes; /ps output <id>, /ps stop <id>, /ps clear." })
-
 		mote.register_export("list", list)
 		mote.register_export("get", function(id) return describe(find(id)) end)
 		mote.register_export("output", function(id, lines)

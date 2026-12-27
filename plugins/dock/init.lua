@@ -11,6 +11,7 @@ local DEFAULTS = {
 	separator = " · ",
 	marker = "› ",
 	main = "main",
+	words = { to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open" },
 	hints = true,
 	keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
 	tokens = {
@@ -34,7 +35,7 @@ end
 return {
 	setup = function(opts)
 		opts = with_defaults(DEFAULTS, opts)
-		local tokens, separator = opts.tokens, opts.separator
+		local tokens, words, separator = opts.tokens, opts.words, opts.separator
 		-- `selected` is the key of a row, `inspecting` whether it is open.
 		local selected, inspecting, failure = nil, false, nil
 
@@ -107,7 +108,7 @@ return {
 			if #parts == 0 then parts[1] = opts.main end
 			local spans = { { text = table.concat(parts, separator), token = tokens.summary } }
 			if opts.hints and opts.keys.open[1] then
-				spans[2] = { text = separator .. opts.keys.open[1] .. " to open", token = tokens.hint }
+				spans[2] = { text = separator .. opts.keys.open[1] .. " " .. words.to_open, token = tokens.hint }
 			end
 			return { spans = spans }
 		end
@@ -116,13 +117,13 @@ return {
 			local row = entry.row
 			local spans = {
 				{ text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)), token = tokens.selected },
-				{ text = ("  "):rep(entry.depth) .. row.label, token = chosen and tokens.selected or tokens.label },
+				{ text = ("  "):rep(entry.depth) .. row.label, token = row.label_token or chosen and tokens.selected or tokens.label },
 			}
 			if row.status then
 				spans[#spans + 1] = { text = separator .. row.status, token = row.token or tokens.status }
 			end
 			if row.session and row.session == mote.session.shown() then
-				spans[#spans + 1] = { text = separator .. "open", token = tokens.selected }
+				spans[#spans + 1] = { text = separator .. words.shown, token = tokens.selected }
 			end
 			if row.detail then spans[#spans + 1] = { text = separator .. row.detail, token = tokens.detail } end
 			return spans
@@ -147,12 +148,12 @@ return {
 			local parts = {}
 			if #rows > opts.max_rows then parts[1] = index .. "/" .. #rows end
 			if entry.row.open then
-				parts[#parts + 1] = opts.keys.inspect .. " open"
+				parts[#parts + 1] = opts.keys.inspect .. " " .. words.open
 			elseif entry.row.inspect then
-				parts[#parts + 1] = opts.keys.inspect .. " look"
+				parts[#parts + 1] = opts.keys.inspect .. " " .. words.look
 			end
-			if entry.row.stop then parts[#parts + 1] = opts.keys.stop .. " stop" end
-			parts[#parts + 1] = opts.keys.close .. " back"
+			if entry.row.stop then parts[#parts + 1] = opts.keys.stop .. " " .. words.stop end
+			parts[#parts + 1] = opts.keys.close .. " " .. words.back
 			lines[#lines + 1] = hint(parts, width)
 			return lines
 		end
@@ -164,8 +165,8 @@ return {
 			for _, text in ipairs(found.lines or {}) do
 				lines[#lines + 1] = fitted({ { text = "  " .. text, token = ok and tokens.output or tokens.error } }, width)
 			end
-			local parts = { opts.keys.close .. " back" }
-			if entry.row.stop then table.insert(parts, 1, opts.keys.stop .. " stop") end
+			local parts = { opts.keys.close .. " " .. words.back }
+			if entry.row.stop then table.insert(parts, 1, opts.keys.stop .. " " .. words.stop) end
 			lines[#lines + 1] = hint(parts, width)
 			return lines
 		end

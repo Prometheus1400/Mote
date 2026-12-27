@@ -8,11 +8,19 @@ The agent gives a task to another agent, carries on, and gets a message with the
 
 Each agent is a Mote of its own, with its own saved session. It loads your `init.lua`, so your tools, checks and memory apply to it. It runs on your current model, unless its file or a call names another. When it has answered, its process ends. A follow-up continues the session, also after `/reload` or a restart.
 
-[`mote.dock`](../dock/README.md) is optional. It lists agents that run, and lets you open or stop them. You can also use `/agents`, `/agents open <id>`, `/agents output <id>`, `/agents stop <id>` and `/agents defined`, which lists the agents you can use and the files that could not be read.
+Agents that run are listed above the composer, with the time, the size of their context and what they do now:
+
+```text
+Agents
+│ ⠹ reviewer · Check the session diff · 41k · 1m 12s · read src/store.rs
+╰ ⠹ Find every caller of send · 12k · 48s · $ rg "send\("
+```
+
+[`mote.dock`](../dock/README.md) is optional. With it, they are also in the dock, where you can open or stop them. A finished agent leaves both. The main agent can still read its answer and give it more to do.
 
 ## Open an agent
 
-Enter on its row, or `/agents open <id>`, puts its conversation in place of the main one. The main agent goes on meanwhile.
+Enter on its row in the dock puts its conversation in place of the main one. The main agent goes on meanwhile.
 
 - What you type goes to the agent: a correction while it works, a new message when it has finished. The main agent hears of what came of it, but does not start a turn for it.
 - Esc goes back and stops nothing. Ctrl+C stops the agent's turn.
@@ -41,7 +49,7 @@ Review only the diff you are given. For each bug, give the file, the line and an
 | `description` | When to use it. The agent reads this | Required |
 | `tools` | The only tools it gets. `mcp__github__*` means all that start so | All except `hide` |
 | `model`, `effort` | What it runs on: a model of the current connection, or a name from `models` | Same as the open session |
-| `color` | A theme token for its name. Not drawn yet | None |
+| `color` | The colour of its name above the composer and in the dock: `accent`, `success`, `warning`, `error`, `text.primary`, `text.secondary` or `text.muted` | None |
 | `hidden` | `true`: only plugins can start it | `false` |
 
 Files are read from `~/.agents/agents`, then from `.agents/agents` in each folder from the repository's root down to yours. The nearest one with a name wins. The plugin brings one, [`general`](general.md), and your own `general.md` replaces it. A file with a mistake is named in a notice, and the others still load. Use `/reload` after a change.
@@ -66,10 +74,24 @@ These are the defaults. Give only what you want to change.
     store = ".mote/agent-sessions",
     launch = nil,                -- function(run) changes a run, or refuses it: return nil, "why"
     notify = nil,                -- function(run, event) decides what the agent hears
-    keep_finished = 30,          -- seconds an ended row stays in the dock
+    widget = {                   -- the list above the composer; false for none
+        max_rows = 4,
+        heading = "Agents",
+        frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
+        interval_ms = 100,
+        separator = " · ",
+        parts = { "name", "title", "tokens", "time", "activity" },   -- also "id", "model" and "calls"
+        rail = { row = "│ ", last = "╰ " },
+        words = { starting = "starting", thinking = "thinking", open = "open", stopping = "stopping", more = "+%d more" },
+        tokens = {
+            heading = "accent", rail = "text.muted", mark = "accent", name = "text.secondary", title = "text.primary",
+            facts = "text.muted", activity = "text.secondary", open = "accent", stopping = "warning",
+        },
+        render = nil,            -- function(runs, ctx, default) draws it yourself
+    },
     dock = {
         singular = "agent", plural = "agents",
-        tokens = { starting = "accent", running = "accent", stopping = "warning", finished = "success", failed = "error" },
+        tokens = { starting = "accent", running = "accent", stopping = "warning" },
         row = nil,               -- function(run, default) changes a row, or drops it by returning nil
     },
 } }
