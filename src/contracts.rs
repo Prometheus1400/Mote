@@ -16,7 +16,7 @@ pub type TurnId = u64;
 /// unique in this process, so two batches that end the same turn number
 /// (a reopened session counts turns from 1 again) are told apart by
 /// frontends that restore each one once.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undelivered {
     pub id: u64,
     pub texts: Vec<String>,
@@ -42,7 +42,8 @@ pub const FEEDBACK_KIND: &str = "workflow.feedback";
 /// Entry kind recorded for a context-manager summary (owner is the manager).
 pub const SUMMARY_KIND: &str = "summary";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "code", content = "detail", rename_all = "snake_case")]
 pub enum Fault {
     Busy,
     StaleTurn,
@@ -64,7 +65,8 @@ impl Fault {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stop {
     Transient,
     Failed,
@@ -84,7 +86,7 @@ pub enum Stop {
 /// length, no control characters) so a provider payload can never smuggle
 /// secrets or terminal escapes into faults, DTOs, or logs. Equality is
 /// structural over every field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelError {
     pub stop: Stop,
     pub code: Option<String>,
@@ -542,7 +544,8 @@ pub struct Limits {
     pub framing: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Preview {
     Text(String),
     Tool(ToolPreview),
@@ -550,7 +553,7 @@ pub enum Preview {
 
 /// A call the model is still writing. `args` is the raw text so far, usually
 /// incomplete JSON that can end inside a value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolPreview {
     pub name: String,
     pub args: String,
@@ -770,6 +773,30 @@ impl From<RecordData> for Record {
             pos: data.pos,
             entry: entry_from_data(&data.entry),
         }
+    }
+}
+
+/// A record as another program sees it: the Lua shape.
+mod shown_record {
+    use super::{Record, RecordData, without_replay};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(record: &Record, to: S) -> Result<S::Ok, S::Error> {
+        let mut record = record.clone();
+        without_replay(&mut record);
+        RecordData::from(&record).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Record, D::Error> {
+        RecordData::deserialize(from).map(Record::from)
+    }
+}
+
+/// Drop what only the model's provider can read. It is often much larger than
+/// the reply, and no client shows it.
+pub fn without_replay(record: &mut Record) {
+    if let Entry::Assistant(reply) = &mut record.entry {
+        reply.replay = None;
     }
 }
 
@@ -1281,7 +1308,7 @@ pub struct EffortBoundary {
     pub resolved: ResolvedEffort,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EffortState {
     pub selected: EffortChoice,
     pub pending: Option<EffortChoice>,
@@ -1432,7 +1459,8 @@ pub const LIVE_CAPACITY: usize = 64;
 /// are clamped to this bound.
 pub const MAX_PAGE_ENTRIES: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     Idle,
     /// Context preparation and model streaming for a step.
@@ -1449,7 +1477,8 @@ pub enum Phase {
     Closing,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CallState {
     /// Reported provisionally before an accepted assistant entry (or a
     /// provisional preview) names this call.
@@ -1464,7 +1493,7 @@ pub enum CallState {
 /// One tool call in the active step, including nested calls. `parent`
 /// is the enclosing call ID for a child call, `None` for a top-level
 /// call from an accepted assistant entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallActivity {
     pub id: String,
     pub name: String,
@@ -1492,7 +1521,8 @@ pub enum CallReport {
 
 /// Where a queued message waits. Steering is delivered at the active
 /// turn's next step boundary; a follow-up waits for a later turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PendingKind {
     Steering,
     FollowUp,
@@ -1501,7 +1531,7 @@ pub enum PendingKind {
 /// One queued message as the frontend shows it. Follow-ups are numbered
 /// from 1 in queue order (`/remove-followup N`); steering is not numbered.
 /// `held` is true for follow-ups paused by an interrupted or failed turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingInput {
     pub kind: PendingKind,
     pub text: String,
@@ -1514,7 +1544,7 @@ pub struct PendingInput {
 /// 0 when idle. `partial_reply` and `provisional_tool` hold the latest
 /// preview of the current attempt (previews are cumulative per attempt:
 /// a retry discards the failed attempt's preview).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub session: Option<SessionId>,
     pub turn: Option<TurnId>,
@@ -1538,10 +1568,12 @@ pub struct Snapshot {
 /// variants are never dropped silently: on overflow the receiver gets
 /// exactly one [`LiveEvent::Overflow`] and then closes. Preview
 /// variants are disposable and coalesced to the latest value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveEvent {
     Accepted {
         turn: TurnId,
+        #[serde(with = "shown_record")]
         record: Record,
     },
     Confirmed {
@@ -1738,7 +1770,8 @@ pub enum InvokeOutcome {
 
 /// Reply to a turn-control request (shared vocabulary for the clients;
 /// the semantics are implemented with the turn controls in Phase 3B).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "turn", rename_all = "snake_case")]
 pub enum ControlReply {
     Started(TurnId),
     Queued(TurnId),

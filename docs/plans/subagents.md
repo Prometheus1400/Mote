@@ -1,6 +1,6 @@
 # mote.subagents
 
-**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Nothing here is built yet
+**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Step 1 is built
 
 The agent gives a task to another agent, carries on, and gets a message with the answer.
 
@@ -168,7 +168,7 @@ Each part is useful without this plugin, names no plugin, and gets its own tests
 
 | Part | What it is |
 | --- | --- |
-| `mote --headless --json` | A headless run that another program can drive. Today it prints plain text and reads the next prompt only after a turn. It gets one JSON object per line in both directions: attach, read history, prompt, steer, interrupt, and live events. Editors and scripts can use it too |
+| `mote --headless --json` | **Done.** [Another program can drive a headless run](../design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program): attach, read history, prompt, steer, interrupt, and live events. Editors and scripts can use it too |
 | `mote.session` for Lua | Starts such a run and returns a handle: `prompt`, `steer`, `interrupt`, `stop`, `wait`, `on_event`. It uses the running Mote program, and the current connection, account, model and effort unless told otherwise. Rust reads the JSON, so account details never reach Lua |
 | `handle:show()` | The terminal attaches to that session, and `mote.session.show_main()` goes back |
 | `mote.fs.list(folder)` | Lua can read a file and find skills, but cannot list a folder |
@@ -200,7 +200,7 @@ The child's side needs nothing new. The parent sets an environment variable. In 
 
 ## Steps
 
-1. `mote --headless --json`, with a scripted model.
+1. `mote --headless --json` (done).
 2. `mote.session`: start, steer, stop, a child that crashes or prints rubbish, reload.
 3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart.
 4. Taking over the screen, and going back while either side is working.

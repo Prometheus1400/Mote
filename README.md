@@ -89,6 +89,8 @@ For scripts, use headless mode:
 mote --headless --prompt "Fix the typo in README.md"
 ```
 
+Add `--json` to [follow and steer the session from another program](docs/design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program).
+
 Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` lists every option.
 
 ## Configure it

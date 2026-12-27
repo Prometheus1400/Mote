@@ -15,6 +15,8 @@ mod effort_routes;
 mod extensions_storage;
 #[path = "../fixtures.rs"]
 mod fixtures;
+#[path = "../json_session.rs"]
+mod json_session;
 #[path = "../lua_native.rs"]
 mod lua_native;
 #[path = "../mcp_startup.rs"]

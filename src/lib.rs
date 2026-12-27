@@ -9,6 +9,7 @@ pub mod paths;
 pub mod plugins;
 pub mod prepare;
 pub mod providers;
+pub mod remote;
 pub mod runtime;
 pub mod session;
 pub mod session_events;

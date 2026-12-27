@@ -37,6 +37,7 @@ use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::remote::{self, Work};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
@@ -44,7 +45,7 @@ use mote::tools::mcp::{
     CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
 };
 use mote::tools::{McpServerEntry, ToolOptions};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 mod launcher;
 #[cfg(test)]
@@ -57,6 +58,7 @@ mote — persistent session client
 Usage:
   mote [options]
   mote --headless [--prompt TEXT]
+  mote --headless --json [--prompt TEXT]
   mote --headless --invoke NAME [--arg ARG ...]
   mote --connection api-key --model ID [options]
   mote --connection chatgpt --model ID [--account ID] [options]
@@ -73,6 +75,9 @@ Options:
                        non-empty line; '/quit' exits. With --prompt,
                        run a single turn and exit.
   --prompt TEXT        Headless only: run TEXT as one turn, then exit.
+  --json               Headless only: read requests from stdin and write
+                       answers and live events to stdout, one JSON object
+                       per line. With --prompt, only write the events.
   --invoke NAME        Headless only: invoke command NAME through the
                        registry (separate from literal --prompt turns)
                        and exit. NAME may be given with or without
@@ -190,6 +195,7 @@ struct Cli {
     /// `Some("")` when `--resume` was given without a value.
     resume: Option<String>,
     headless: bool,
+    json: bool,
     connection: Option<ConnectionArg>,
     model: Option<String>,
     login: Option<String>,
@@ -257,6 +263,8 @@ struct CliArgs {
     interactive: bool,
     #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "interactive")]
     headless: bool,
+    #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with = "invoke")]
+    json: bool,
     #[arg(long, allow_hyphen_values = true)]
     store: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true)]
@@ -334,6 +342,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         continue_latest: parsed.continue_latest,
         resume: parsed.resume,
         headless: parsed.headless,
+        json: parsed.json,
         connection: parsed.connection.as_deref().map(ConnectionArg::parse),
         model: parsed.model,
         login: parsed.login,
@@ -362,6 +371,9 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
     }
     if cli.prompt.is_some() && !cli.headless {
         return Err(format!("--prompt is only valid with --headless\n\n{USAGE}"));
+    }
+    if cli.json && !cli.headless {
+        return Err(format!("--json is only valid with --headless\n\n{USAGE}"));
     }
     if cli.invoke.is_some() && !cli.headless {
         return Err(format!("--invoke is only valid with --headless\n\n{USAGE}"));
@@ -661,12 +673,89 @@ async fn run_headless(
     Ok(())
 }
 
-/// Signals that interrupt startup while MCP servers are discovered.
-const STARTUP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+/// Keep stdout for this program alone. Whatever else prints from now on,
+/// child processes included, goes to stderr.
+fn take_stdout() -> Result<std::fs::File, String> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: both calls only take descriptor numbers, and the new descriptor
+    // has no other owner.
+    unsafe {
+        let own = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if own < 0 || libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            return Err(format!("cannot use stdout: {}", io::Error::last_os_error()));
+        }
+        Ok(std::fs::File::from_raw_fd(own))
+    }
+}
 
-/// The current actions for [`STARTUP_SIGNALS`].
+/// Resolves once nothing can read `output` any more. A program that crashed
+/// leaves its pipe like this, and a long tool call writes nothing that would
+/// notice.
+async fn reader_gone(output: std::os::fd::RawFd) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut pipe = libc::pollfd {
+            fd: output,
+            // macOS reports a closed reader only when asked to.
+            events: libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: one valid entry, and a zero timeout returns at once.
+        let ready = unsafe { libc::poll(&mut pipe, 1, 0) };
+        if ready > 0 && pipe.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            return;
+        }
+    }
+}
+
+/// `--json`: another program drives the session. See [`mote::remote`].
+async fn run_json(
+    headless: Arc<PersistentHeadless>,
+    prompt: Option<String>,
+    output: std::fs::File,
+) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let watched = output.try_clone().map_err(|error| error.to_string())?;
+    let (mut interrupt, mut terminate, saved) = catch_signals()?;
+    let stop = async {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            () = reader_gone(watched.as_raw_fd()) => {}
+        }
+    };
+    let work = match prompt {
+        Some(text) => Work::Prompt(text),
+        None => {
+            let (send, requests) = tokio::sync::mpsc::channel(16);
+            // A thread, because a read of stdin cannot be cancelled and would
+            // keep the runtime from closing.
+            std::thread::spawn(move || {
+                for line in io::stdin().lock().lines() {
+                    let Ok(line) = line else { break };
+                    if send.blocking_send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Work::Requests(requests)
+        }
+    };
+    let outcome = remote::serve(headless, work, output, stop).await;
+    // A second Ctrl+C now ends the process at once.
+    restore_signal_actions(&saved);
+    outcome.map_err(|fault| match fault {
+        Fault::Cancelled => "stopped".to_string(),
+        fault => fault_line(&fault),
+    })
+}
+
+/// Signals that ask Mote to stop.
+const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+
+/// The current actions for [`STOP_SIGNALS`].
 fn signal_actions() -> Vec<libc::sigaction> {
-    STARTUP_SIGNALS
+    STOP_SIGNALS
         .iter()
         .map(|&signal| {
             // SAFETY: a null new action only reads the current disposition.
@@ -679,12 +768,27 @@ fn signal_actions() -> Vec<libc::sigaction> {
 
 /// Put back the actions read by [`signal_actions`]. tokio keeps its
 /// handlers installed for the life of the process once a signal
-/// stream exists, so startup must hand the defaults back afterwards.
+/// stream exists, so whoever caught them must hand the defaults back.
 fn restore_signal_actions(saved: &[libc::sigaction]) {
-    for (signal, action) in STARTUP_SIGNALS.iter().zip(saved) {
+    for (signal, action) in STOP_SIGNALS.iter().zip(saved) {
         // SAFETY: restores an action read earlier from this process.
         unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
     }
+}
+
+/// Catch [`STOP_SIGNALS`]. Returns the actions to put back afterwards.
+fn catch_signals() -> Result<(Signal, Signal, Vec<libc::sigaction>), String> {
+    static CAUGHT: std::sync::OnceLock<Vec<libc::sigaction>> = std::sync::OnceLock::new();
+    let saved = signal_actions();
+    let listen = |kind| signal(kind).map_err(|error| error.to_string());
+    let streams = (
+        listen(SignalKind::interrupt())?,
+        listen(SignalKind::terminate())?,
+    );
+    // tokio installs its handlers only the first time it is asked, so catching
+    // the signals again needs them put back.
+    restore_signal_actions(CAUGHT.get_or_init(signal_actions));
+    Ok((streams.0, streams.1, saved))
 }
 
 /// One readable line for a startup fault, without a debug dump.
@@ -720,9 +824,7 @@ async fn discover_mcp_servers(
         .iter()
         .map(|_| Arc::new(NativeMcpClient::new().with_timeout(timeout)))
         .collect();
-    let saved = signal_actions();
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| error.to_string())?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(|error| error.to_string())?;
+    let (mut interrupt, mut terminate, saved) = catch_signals()?;
     let discovery = futures_util::future::join_all(configs.iter().zip(&clients).map(
         |(config, client)| async move {
             match client.discover(config).await {
@@ -1015,7 +1117,10 @@ async fn run() -> Result<(), String> {
     std::fs::create_dir_all(&cli.store)
         .map_err(|error| format!("cannot create store {}: {error}", cli.store.display()))?;
     let directory = absolute_dir(&cli.dir)?;
-    let observe: Observe = if cli.headless {
+    // Before anything can print: plugins and the programs they start must not
+    // write between the JSON lines.
+    let json_output = cli.json.then(take_stdout).transpose()?;
+    let observe: Observe = if cli.headless && !cli.json {
         headless_observe()
     } else {
         Arc::new(|_, _| {})
@@ -1142,6 +1247,7 @@ async fn run() -> Result<(), String> {
         &provider_label,
         &mcp_skipped,
         terminal_settings_root,
+        json_output,
     )
     .await;
     runtime.shutdown();
@@ -1194,6 +1300,7 @@ async fn open_and_run(
     provider_label: &str,
     mcp_skipped: &[String],
     settings_root: PathBuf,
+    json_output: Option<std::fs::File>,
 ) -> Result<(), String> {
     let format = |fault: Fault| format!("{fault:?}");
     planned.open(headless, !cli.headless).await?;
@@ -1218,6 +1325,9 @@ async fn open_and_run(
     if cli.headless {
         for line in &startup_lines {
             eprintln!("{line}");
+        }
+        if let Some(output) = json_output {
+            return run_json(Arc::clone(headless), cli.prompt.clone(), output).await;
         }
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
         run_headless(headless, cli.prompt.clone(), invoke).await?;
@@ -1258,6 +1368,15 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Cli, String> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
         cli.ok_or_else(|| "help requested".to_string())
+    }
+
+    #[test]
+    fn json_needs_headless_and_excludes_invoke() {
+        assert!(parse(&["--headless", "--json"]).unwrap().json);
+        assert!(parse(&["--headless", "--json", "--prompt", "a"]).is_ok());
+        let error = parse(&["--json"]).unwrap_err();
+        assert!(error.contains("only valid with --headless"), "{error}");
+        assert!(parse(&["--headless", "--json", "--invoke", "fork"]).is_err());
     }
 
     /// A stdio server running the shared fake in `mode`, in `dir`.
