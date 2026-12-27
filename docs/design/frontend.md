@@ -51,7 +51,7 @@ Escape first closes whatever is open. Then it [stops a running turn and keeps th
 
 Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/0026-composer-editing-behavior.md) can replace what keys do. It learns whether a turn is running and which rows are on screen, and can draw a block cursor and a mode label ([0093](../decisions/0093-editor-contract.md)). The [Vim plugin](../../plugins/vim/README.md) uses only this.
 
-[Default keys](../decisions/0087-composer-editor-and-newline.md), which `/help` also lists:
+[Default keys](../decisions/0087-composer-editor-and-newline.md), which `/help` also lists. A selected editor or a global shortcut takes any of them first:
 
 | Keys | Action |
 | --- | --- |
@@ -59,12 +59,18 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | Shift+Enter, Ctrl+J, `\` then Enter | New line. Shift+Enter needs a terminal that reports it |
 | Ctrl+A or Home, Ctrl+E or End | Start or end of the line |
 | Alt/Ctrl+Left or Alt+B, Alt/Ctrl+Right or Alt+F | Back or forward one word |
-| Ctrl+W or Alt+Backspace, Alt+D or Alt+Delete | Delete a word back or forward |
+| Ctrl+B, Ctrl+F | Left or right one character |
+| Ctrl+Home, Ctrl+End | Start or end of the draft |
+| Ctrl+W | Delete back to the previous space, so a whole path |
+| Alt/Ctrl+Backspace, Alt+D or Alt/Ctrl+Delete | Delete a word back or forward, stopping at punctuation |
 | Ctrl+U, Ctrl+K | Delete to the start or end of the line |
 | Ctrl+Y | Put back the last deleted word or line |
 | Ctrl+D | Delete forward. With an empty draft and no turn running, quit |
 | Ctrl+- or Ctrl+_ | Undo |
+| Alt+- or Alt+_ | Redo |
 | Ctrl+G | Edit in `$VISUAL` or `$EDITOR`. Output is held until you return |
+
+Some keys depend on the terminal. On macOS the Alt keys need its "Option as Meta" setting. tmux uses Ctrl+B as its prefix, so press it twice there. Without a keyboard protocol, Ctrl+Backspace often arrives as Ctrl+H and deletes one character.
 
 Rebind the external editor by registering an action with its name. The same works for `interrupt` and `toggle-expanded`.
 

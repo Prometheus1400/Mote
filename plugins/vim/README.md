@@ -51,6 +51,7 @@ Counts work on motions, operators and inserts. `j` and `k` move by row as drawn 
 
 - Yanks and deletions stay in one register inside the composer. They do not reach the system clipboard.
 - There is no `:` line, `/` search, Replace mode, macros or named registers.
+- Insert mode uses Mote's editing keys, so `Ctrl+W` deletes back to the previous space, not one Vim word.
 - `~`, `u` and `U` change the case of ASCII letters only.
 - Undoing a Visual-mode change puts the cursor where it was when you made it.
 
