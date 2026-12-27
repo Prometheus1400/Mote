@@ -670,8 +670,18 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
                 "edit the draft in $VISUAL or $EDITOR, unless a global external-editor action is registered",
             ),
             HelpControl::new("tab", "complete or move through an open menu"),
-            HelpControl::new("up", "move up one line, or previous item in an open menu"),
-            HelpControl::new("down", "move down one line, or next item in an open menu"),
+            HelpControl::new(
+                "up",
+                "move up one line, or previous item in an open menu; on the first line, recall the previous prompt",
+            ),
+            HelpControl::new(
+                "down",
+                "move down one line, or next item in an open menu; on the last line, return toward your draft",
+            ),
+            HelpControl::new(
+                "ctrl+r",
+                "search earlier prompts, unless a global search-history action is registered",
+            ),
             HelpControl::new(
                 "escape",
                 "dismiss an open menu, otherwise interrupt an active turn and keep the draft, otherwise clear the draft",

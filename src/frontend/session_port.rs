@@ -19,6 +19,7 @@ use crate::contracts::{
     ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
+use crate::prompt_history::SavedPrompt;
 use crate::providers::catalog::management::ModelKey;
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
@@ -189,6 +190,11 @@ pub trait SessionPort: Send + Sync {
     /// of every directory in the store.
     fn session_rows(&self, _all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
         Box::pin(async { sessions_unavailable() })
+    }
+    /// Earlier prompts, newest first: those of the current directory, or of
+    /// every directory in the store. There are none without a store.
+    fn saved_prompts(&self, _all_directories: bool) -> Pending<'_, ResultOf<Vec<SavedPrompt>>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// Leave the open session for a saved one. The terminal attaches again
     /// afterwards. On failure the open session is still open, or open again.

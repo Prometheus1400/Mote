@@ -30,6 +30,7 @@ use crate::contracts::{
     CallActivity, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview, Record, ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
+use crate::prompt_history::SavedPrompt;
 use crate::terminal::frontend::clock::{
     Clock, TRANSCRIPT_REFLOW_DEBOUNCE, TranscriptGeometry, TranscriptReflowState,
 };
@@ -43,6 +44,7 @@ use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::picker::{
     PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
 };
+use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::MessagePrefixes;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
@@ -71,6 +73,9 @@ enum ProviderJobReply {
 }
 
 type ProviderJob = Pending<'static, ProviderJobReply>;
+
+/// A read of saved prompts, which must not hold up typing.
+type PromptJob = Pending<'static, (Load, ResultOf<Vec<SavedPrompt>>)>;
 
 type ReplayFuture = Pin<Box<dyn Future<Output = ResultOf<TranscriptReplay>> + Send + 'static>>;
 
@@ -642,6 +647,7 @@ where
     let mut pages = FuturesUnordered::new();
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
+    let mut prompt_jobs: FuturesUnordered<PromptJob> = FuturesUnordered::new();
     let mut pending_effects: Vec<Effect> = vec![Effect::Attach];
     let mut pending_closing_commits: Vec<Vec<StyledLine>> = Vec::new();
     // Inline transcript rebuild scheduling. Resize waits for 75 ms of
@@ -1191,6 +1197,12 @@ where
                         let reply = port.session_name(title).await;
                         pending_effects.extend(core.on_session_message(reply));
                     }
+                    Effect::LoadPrompts(load) => {
+                        let port = Arc::clone(&port);
+                        prompt_jobs.push(Box::pin(async move {
+                            (load, port.saved_prompts(load.all_directories).await)
+                        }));
+                    }
                     Effect::SessionInfo => {
                         let reply = port.session_info().await;
                         pending_effects.extend(core.on_session_message(reply));
@@ -1663,6 +1675,10 @@ where
             Some(reply) = overview_jobs.next(), if !overview_jobs.is_empty() => {
                 pending_effects.extend(core.on_provider_overview(reply, None));
             }
+            Some((load, reply)) = prompt_jobs.next(), if !prompt_jobs.is_empty() => {
+                bridge.mark_dirty();
+                pending_effects.extend(core.on_saved_prompts(load, reply));
+            }
             Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
                 match job {
                     ProviderJobReply::Login(reply) => {
@@ -1784,6 +1800,7 @@ where
                             }
                         };
                         pending_effects.extend(effects);
+                        pending_effects.extend(core.take_prompt_loads());
                     }
                     None => input_done = true,
                 }
@@ -1799,7 +1816,8 @@ where
             _ = &mut replay_timer, if replay_deadline.is_some() => {}
             _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done)
                 && replay_future.is_none()
-                && editor_job.is_none() =>
+                && editor_job.is_none()
+                && prompt_jobs.is_empty() =>
             {
                 // Nothing queued was ready in this pass: the drain
                 // is complete. Effects produced by the last drained

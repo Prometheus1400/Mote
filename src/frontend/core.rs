@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod recall;
 mod reflow;
 mod sessions;
 
@@ -28,12 +29,15 @@ use crate::contracts::{
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
 use crate::terminal::frontend::composer::{Composer, ComposerStyle, DefaultAction, KeyStroke};
-use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, InputEvent, TOGGLE_EXPANDED_KEYS};
+use crate::terminal::frontend::input::{
+    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS,
+};
 use crate::terminal::frontend::native;
 use crate::terminal::frontend::picker::{
     MaskedPrompt, ModelPicker, PickerPresentation, PickerStyle, ProviderActionReply,
     ProviderOverview, SecretInput, masked_prompt_frame, model_label,
 };
+use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
@@ -175,6 +179,8 @@ pub enum Effect {
         title: Option<String>,
     },
     SessionInfo,
+    /// Read the saved prompts in the background.
+    LoadPrompts(Load),
     Quit,
     /// Terminal failure (a `Fault::Save` from the session): the
     /// loop finishes the sink and returns this error instead of
@@ -609,6 +615,7 @@ pub struct TerminalCore {
     picker: Option<ModelPicker>,
     /// The `/resume` list; while open it owns keyboard input.
     session_picker: Option<sessions::SessionPicker>,
+    prompt_search: Option<recall::PromptSearch>,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -727,6 +734,7 @@ impl TerminalCore {
             picker: None,
             theme_picker: None,
             session_picker: None,
+            prompt_search: None,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -1050,6 +1058,7 @@ impl TerminalCore {
             || self.masked.is_some()
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
+            || self.prompt_search.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -1688,6 +1697,7 @@ impl TerminalCore {
         self.startup_empty =
             snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
         if switched {
+            self.composer.prompts_mut().forget_saved();
             self.partial.clear();
             self.provisional_tool = None;
             self.calls.clear();
@@ -2614,6 +2624,12 @@ impl TerminalCore {
                 input => self.on_session_picker_input(input),
             };
         }
+        if self.prompt_search.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_prompt_search_input(input),
+            };
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -2662,9 +2678,17 @@ impl TerminalCore {
                     .apply_default_key(&KeyStroke::named("end", None));
                 vec![self.live()]
             }
-            InputEvent::Up | InputEvent::Down | InputEvent::PageUp | InputEvent::PageDown => {
-                Vec::new()
+            InputEvent::Up => {
+                self.composer
+                    .apply_default_key(&KeyStroke::named("up", None));
+                vec![self.live()]
             }
+            InputEvent::Down => {
+                self.composer
+                    .apply_default_key(&KeyStroke::named("down", None));
+                vec![self.live()]
+            }
+            InputEvent::PageUp | InputEvent::PageDown => Vec::new(),
             InputEvent::Escape => {
                 // Escape closes a collecting prompt first, then stops an
                 // active turn and keeps the draft. When idle it clears the
@@ -2733,6 +2757,9 @@ impl TerminalCore {
             InputEvent::Key(stroke) => match self.composer.apply_default_key(&stroke) {
                 DefaultAction::Edited => vec![self.live()],
                 DefaultAction::Submit => self.submit_draft(false),
+                DefaultAction::Unhandled if stroke.key == PROMPT_SEARCH_KEY => {
+                    self.open_prompt_search()
+                }
                 DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
                     self.open_external_editor()
                 }
@@ -3307,6 +3334,7 @@ impl TerminalCore {
         // Literal prompt: never treated as a command.
         let text = self.take_draft();
         self.submitted_text = Some(text.clone());
+        self.record_prompt(&text);
         if followup {
             return vec![Effect::FollowUp(text), self.live()];
         }
@@ -3328,6 +3356,7 @@ impl TerminalCore {
         let mut parts = command.split_whitespace();
         let name = parts.next().unwrap_or_default().to_string();
         let args: Vec<String> = parts.map(str::to_string).collect();
+        self.record_command(&name, original);
         // `/theme` opens the native picker without touching the active
         // turn, focus, or session. A non-builtin registration with the same
         // name below still wins through the shared registry.
@@ -3989,13 +4018,13 @@ impl TerminalCore {
             let mut lines = legacy_prompt(prompt_lines);
             lines.extend(legacy_menu(menu_lines, true));
             lines
-        } else if let Some(picker) = &self.session_picker {
+        } else if let Some(list) = self.session_list().or_else(|| self.prompt_search()) {
             let default_look = PickerPresentation::default();
             let look = match &self.picker_style {
                 Some(PickerStyle::Structured(look)) => look,
                 _ => &default_look,
             };
-            picker.list.styled_frame(width, input_budget, look)
+            list.styled_frame(width, input_budget, look)
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker

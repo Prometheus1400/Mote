@@ -7,6 +7,7 @@ pub mod extensions;
 pub mod headless;
 pub mod paths;
 pub mod prepare;
+pub mod prompt_history;
 pub mod providers;
 pub mod runtime;
 pub mod session;
