@@ -39,6 +39,7 @@ struct Key<'a> {
     tier: u8,
     spread: usize,
     hidden: bool,
+    name: usize,
     depth: usize,
     file: bool,
     length: usize,
@@ -135,19 +136,22 @@ fn key<'a>(
     } else {
         tier(entry, query, needle, scratch)?
     };
+    // An empty query or one ending in `/` asks for a listing, which reads
+    // alphabetically. Otherwise, unless the query names directories, the
+    // shorter file name is the closer match.
+    let listing = query.is_empty() || query.ends_with('/');
     Some(Key {
         tier,
         spread,
         hidden: entry.hidden,
-        depth: entry.depth,
-        file: !entry.is_dir,
-        // An empty query or one ending in `/` asks for a listing, which reads
-        // alphabetically.
-        length: if query.is_empty() || query.ends_with('/') {
+        name: if listing || tier == 0 || query.contains('/') {
             0
         } else {
-            entry.path.len()
+            entry.lower.len() - entry.name
         },
+        depth: entry.depth,
+        file: !entry.is_dir,
+        length: if listing { 0 } else { entry.path.len() },
         path: &entry.path,
     })
 }
@@ -176,10 +180,11 @@ fn tier(entry: &Entry, query: &str, needle: &[char], scratch: &mut Scratch) -> O
     if !is_subsequence(query.as_bytes(), path.as_bytes()) {
         return None;
     }
-    if let Some(spread) = spread(name, needle, scratch) {
-        return Some((6, spread));
-    }
-    spread(path, needle, scratch).map(|spread| (7, spread))
+    // Letters spread over the whole path, such as initials of its directories,
+    // count nearly as much as letters spread over the name.
+    let in_path = spread(path, needle, scratch)? + 2;
+    let in_name = spread(name, needle, scratch);
+    Some((6, in_name.map_or(in_path, |in_name| in_name.min(in_path))))
 }
 
 fn is_subsequence(needle: &[u8], haystack: &[u8]) -> bool {
@@ -219,10 +224,14 @@ fn spread(text: &str, needle: &[char], scratch: &mut Scratch) -> Option<usize> {
                 .or_else(|| room.clone().find(|&at| haystack[at] == *wanted))?
         };
         if !follows {
-            spread += if starts_word(at) { 1 } else { 4 };
-            if index > 0 {
-                spread += (at - from).min(20);
-            }
+            // Skipping to the start of a word costs far less than to the
+            // middle of one.
+            let gap = if index > 0 { (at - from).min(20) } else { 0 };
+            spread += if starts_word(at) {
+                1 + gap / 4
+            } else {
+                4 + gap
+            };
         }
         from = at + 1;
     }
@@ -262,14 +271,14 @@ mod tests {
 
     #[test]
     fn ranking_prefers_file_name_then_depth() {
-        // Names that start with the query: shallower, then shorter, and
-        // hidden ones last.
+        // Names that start with the query: shorter names, then shallower and
+        // shorter paths, and hidden ones last.
         assert_eq!(
             ranked(TREE, "comp"),
             [
-                "tests/composer_appearance.rs",
                 "src/frontend/composer.rs",
                 "docs/research/composer.md",
+                "tests/composer_appearance.rs",
                 ".github/composer.yml",
             ]
         );

@@ -10,6 +10,7 @@ Prototypes and benchmarks, with what they showed. Measurements describe the vers
 | [05 Session loop](05-session-loop/README.md) | Can one task order steering, saving and closing a turn? | Yes, with scripted reports. Mote's session works this way |
 | [06 Session resume](06-session-resume/README.md) | How do SQLite and JSONL compare as sessions grow? | Led to SQLite as the default. Also [interactive resume](06-session-resume/interactive/README.md) and [memory](06-session-resume/memory.md) |
 | [07 Vim editor contract](07-vim-editor-contract/README.md) | Can a Lua editor support Vim motions? | Partly at first. The gaps led to [decision 0093](../docs/decisions/0093-editor-contract.md) |
+| [08 File mentions](08-file-mentions/README.md) | Does `@` stay quick in a large tree, without an MPL matcher? | A few milliseconds a key at 200,000 files, and close to `nucleo-matcher` on 20 queries |
 
 Tests and benchmarks use scripts from 03 and 06, so check `tests/` before moving them.
 

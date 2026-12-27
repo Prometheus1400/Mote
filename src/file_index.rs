@@ -162,8 +162,10 @@ impl FileIndex {
     /// walk this search should wait a moment for.
     fn start_if_due(&self) -> Option<u64> {
         let mut state = self.shared.state.lock().unwrap();
+        // Only the search that starts a walk waits for it, so typing while a
+        // large tree is walked is not slowed.
         if state.walking {
-            return (state.walks == 0).then_some(1);
+            return None;
         }
         // A slow tree is walked again less often.
         let trusted = self.shared.options.stale_after.max(state.took * 10);
