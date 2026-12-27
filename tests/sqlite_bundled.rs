@@ -53,6 +53,7 @@ async fn run_policy(backend_name: &str, indexed_latest: bool) -> Vec<Record> {
         .append(Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -452,6 +453,7 @@ async fn sqlite_lists_names_previews_and_last_use() {
 
     // A fork takes the name along, with times of its own.
     let answer = Entry::Assistant(Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

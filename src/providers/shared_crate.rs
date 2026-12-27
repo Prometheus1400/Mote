@@ -52,14 +52,14 @@
 //! [`ModelError`]; raw codes are preserved through the sanitizing
 //! constructor.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, CustomPart,
-    MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk,
-    ToolResponse,
+    MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk, ToolConfig,
+    ToolResponse, WebSearchConfig,
 };
 use genai::resolver::{AuthData, ProviderConfig};
 use genai::{Client, ModelIden};
@@ -68,7 +68,7 @@ use serde_json::{Value, json};
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
     ModelError, Outcome, Pending, Preview, ProviderMetadata, ProviderReplay, READ_TIMEOUT_CODE,
-    Reply, Request, ResultOf, Stop, ToolPreview, Usage,
+    Reply, Request, ResultOf, Source, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 use crate::images;
@@ -129,7 +129,11 @@ pub fn to_genai_chat_request(
             "resolved model id is empty",
         ));
     }
-    let tools = convert_tools(&req.tools)?;
+    let mut tools = convert_tools(&req.tools)?;
+    if req.web_search {
+        let config = WebSearchConfig::default().with_max_uses(MAX_WEB_SEARCHES);
+        tools.push(Tool::new_web_search().with_config(ToolConfig::WebSearch(config)));
+    }
     let (system, messages) = convert_messages(resolved, &req.input)?;
     let effort = anthropic_effort(&resolved.model_id, &req.effort)?;
 
@@ -168,6 +172,9 @@ const LEGACY_BUDGET_MODELS: [&str; 4] = [
     "claude-sonnet-4-5",
     "claude-sonnet-4-5-20250929",
 ];
+
+/// Searches one request may do.
+const MAX_WEB_SEARCHES: u32 = 10;
 
 /// Anthropic's minimum `budget_tokens` for extended thinking.
 const MIN_THINKING_BUDGET: u32 = 1024;
@@ -801,6 +808,8 @@ impl AnthropicStreamTranslator {
             Err(error) => return stopped(error),
         };
         SessionUpdate::Completed(Reply {
+            // Added by `attempt`, which sees the citations.
+            sources: Vec::new(),
             effort: None,
             replay,
             text: self.text.clone(),
@@ -1682,8 +1691,25 @@ impl Model for AnthropicGenaiModel {
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         Box::pin(async move {
-            let prepared = self.prepare_attempt(&req, cancel.clone()).await?;
+            let mut prepared = self.prepare_attempt(&req, cancel.clone()).await?;
             let resolved = &self.resolved;
+            // genai's own events leave out what a search cites.
+            let sources = Arc::new(Mutex::new(Vec::new()));
+            if req.web_search {
+                let sources = Arc::clone(&sources);
+                prepared.options = prepared.options.with_raw_frame_fn(move |_, frame| {
+                    if frame.event == Some("content_block_delta")
+                        && let Some(data) = frame.json()
+                        && let Some(citation) = data.pointer("/delta/citation")
+                    {
+                        Source::collect(&mut sources.lock().unwrap(), citation);
+                    }
+                });
+            }
+            let finished = |mut reply: Reply| {
+                reply.sources = std::mem::take(&mut *sources.lock().unwrap());
+                stamp_effort(reply, &req)
+            };
 
             // One genai client per attempt, bound to Anthropic only,
             // authenticated solely with the fetched secret. The
@@ -1734,12 +1760,12 @@ impl Model for AnthropicGenaiModel {
                     item = stream.next() => match item {
                         Some(Ok(event)) => match translator.push(event, &*emit) {
                             SessionUpdate::Pending => {}
-                            SessionUpdate::Completed(reply) => return Ok(stamp_effort(reply, &req)),
+                            SessionUpdate::Completed(reply) => return Ok(finished(reply)),
                             SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
                         },
                         Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
                         None => match translator.finish() {
-                            SessionUpdate::Completed(reply) => return Ok(stamp_effort(reply, &req)),
+                            SessionUpdate::Completed(reply) => return Ok(finished(reply)),
                             SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
                             SessionUpdate::Pending => {
                                 return Err(stamp(
@@ -1778,6 +1804,7 @@ impl DirectModel for AnthropicGenaiModel {
                 connection: self.resolved.connection_id.clone(),
                 input: req.input,
                 tools: req.tools,
+                web_search: req.web_search,
             };
             match self
                 .attempt(Arc::new(request), cancel, Arc::clone(&self.preview))
@@ -2898,6 +2925,7 @@ mod tests {
 
     fn turn_request(model: &str, effort: ResolvedEffort, input: Vec<Message>) -> Request {
         Request {
+            web_search: false,
             model: model.to_string(),
             connection: "anthropic-1".to_string(),
             effort,
@@ -3079,6 +3107,77 @@ mod tests {
         adapter
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
+    }
+
+    #[tokio::test]
+    async fn a_web_search_asks_for_the_tool_and_returns_the_cited_pages() {
+        let event = |data: Value| {
+            let name = data["type"].as_str().unwrap();
+            format!("event: {name}\ndata: {data}\n\n")
+        };
+        let start = |index: u32, block: Value| {
+            event(json!({ "type": "content_block_start", "index": index, "content_block": block }))
+        };
+        let delta = |index: u32, delta: Value| {
+            event(json!({ "type": "content_block_delta", "index": index, "delta": delta }))
+        };
+        let stop = |index: u32| event(json!({ "type": "content_block_stop", "index": index }));
+        let search = json!({
+            "type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {},
+        });
+        let found = json!({
+            "type": "web_search_tool_result", "tool_use_id": "srv_1", "content": [],
+        });
+        let citation = json!({
+            "type": "web_search_result_location", "url": "https://a", "title": "A page",
+            "cited_text": "yes", "encrypted_index": "e",
+        });
+        let response = [
+            event(json!({ "type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": SONNET,
+                "content": [], "stop_reason": null,
+                "usage": { "input_tokens": 1, "output_tokens": 1 },
+            } })),
+            start(0, search),
+            delta(
+                0,
+                json!({ "type": "input_json_delta", "partial_json": "{\"query\":\"x\"}" }),
+            ),
+            stop(0),
+            start(1, found),
+            stop(1),
+            start(2, json!({ "type": "text", "text": "" })),
+            delta(2, json!({ "type": "text_delta", "text": "Yes." })),
+            delta(
+                2,
+                json!({ "type": "citations_delta", "citation": citation }),
+            ),
+            stop(2),
+            event(
+                json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" },
+                "usage": { "output_tokens": 5 } }),
+            ),
+            event(json!({ "type": "message_stop" })),
+        ]
+        .concat();
+        let server = fixture_server(vec![response]);
+        let mut request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+        request.web_search = true;
+        let reply = run_attempt(&live(SONNET, &server.base_url), request)
+            .await
+            .expect("a reply");
+        assert_eq!(reply.text, "Yes.");
+        assert_eq!(reply.sources.len(), 1);
+        assert_eq!(reply.sources[0].url, "https://a");
+        let bodies = server.bodies.lock().unwrap();
+        let tools = bodies[0]["tools"].as_array().expect("tools");
+        let tool = tools.last().unwrap();
+        assert_eq!(tool["name"], "web_search");
+        assert!(
+            tool["type"].as_str().unwrap().starts_with("web_search_"),
+            "{tool}"
+        );
+        assert_eq!(tool["max_uses"], MAX_WEB_SEARCHES);
     }
 
     /// A fixture that answers one request with an HTTP error status.
@@ -3374,6 +3473,7 @@ mod tests {
     #[test]
     fn retained_reply_round_trips_through_serialization() {
         let reply = Reply {
+            sources: Vec::new(),
             effort: Some(effort_for(SONNET, EffortLevel::High)),
             replay: Some(ProviderReplay {
                 version: 1,
@@ -3398,6 +3498,7 @@ mod tests {
     #[test]
     fn replay_is_sent_only_to_its_matching_origin() {
         let reply = Reply {
+            sources: Vec::new(),
             effort: None,
             replay: Some(ProviderReplay {
                 version: 1,
@@ -3441,6 +3542,7 @@ mod tests {
     #[test]
     fn malformed_retained_thinking_fails_before_dispatch() {
         let reply = Reply {
+            sources: Vec::new(),
             effort: None,
             replay: Some(ProviderReplay {
                 version: 1,

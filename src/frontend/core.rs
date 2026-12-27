@@ -4565,6 +4565,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -4872,6 +4873,7 @@ mod tests {
             record: Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -6521,6 +6523,7 @@ mod tests {
         let record = Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -6833,6 +6836,7 @@ mod tests {
         let accepted = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 

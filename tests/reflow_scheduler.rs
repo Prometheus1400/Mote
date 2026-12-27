@@ -325,6 +325,7 @@ fn assistant(pos: Pos, text: &str) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: text.to_string(),

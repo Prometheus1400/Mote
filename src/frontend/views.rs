@@ -3324,6 +3324,7 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3394,6 +3395,7 @@ mod tests {
         assert!(tracker.feed_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3465,6 +3467,7 @@ mod tests {
         let assistant = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3565,6 +3568,7 @@ mod tests {
         assert!(bridge.feed_tool_record(&Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),
@@ -3635,6 +3639,7 @@ mod tests {
         Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),

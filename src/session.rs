@@ -2903,6 +2903,7 @@ mod tests {
 
     fn assistant_call(id: &str, name: &str) -> Entry {
         Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -3022,6 +3023,7 @@ mod tests {
         assert!(matches!(narrow.read(1, 4).await, Err(Fault::Read(_))));
 
         let entry6 = Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -3719,6 +3721,7 @@ mod tests {
             Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -4730,6 +4733,7 @@ mod tests {
 
     fn answer(text: &str) -> Entry {
         Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -5051,6 +5055,7 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "edit both").await;
         let two_edits = Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 

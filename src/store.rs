@@ -1191,6 +1191,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -2407,6 +2408,7 @@ mote.register_store({
         ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
             Box::pin(async {
                 Ok(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 

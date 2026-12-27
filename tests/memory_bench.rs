@@ -57,6 +57,7 @@ impl Model for ScriptedModel {
         };
         Box::pin(async move {
             Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: "offline scripted probe response".into(),

@@ -65,6 +65,7 @@ impl ChatCompletionsDecoder {
                 "configured endpoints use the server's own reasoning effort",
             ));
         }
+        no_web_search(req)?;
         let tools = encode_tools(&req.tools)?;
         let history = encode_messages(&req.input, resolved, false);
         let mut body = Map::new();
@@ -91,6 +92,18 @@ impl ChatCompletionsDecoder {
 
 /// Names servers use for streamed reasoning.
 const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
+
+/// Chat Completions has no common way to let a server search the web.
+pub(super) fn no_web_search(req: &Request) -> Result<(), ModelError> {
+    if !req.web_search {
+        return Ok(());
+    }
+    Err(ModelError::with_code(
+        Stop::Failed,
+        "web_search_unsupported",
+        "this connection cannot search the web",
+    ))
+}
 
 /// Encode tools as Chat Completions function tools, preserving schemas
 /// verbatim and failing before send on empty/duplicate names or invalid
@@ -970,6 +983,7 @@ impl ChatSession {
             })],
         });
         let reply = Reply {
+            sources: Vec::new(),
             effort: None,
             replay,
             text: std::mem::take(&mut self.text),
@@ -1486,6 +1500,7 @@ mod tests {
             ]);
             assert_eq!(first.text, "");
             let request = Request {
+                web_search: false,
                 effort: Default::default(),
                 model: "m".to_string(),
                 connection: "box".to_string(),

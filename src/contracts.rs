@@ -417,9 +417,36 @@ impl ProviderReplay {
     }
 }
 
+/// A web page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+impl Source {
+    /// Add the page of a citation, once.
+    pub fn collect(sources: &mut Vec<Source>, citation: &JsonValue) {
+        let field = |name: &str| citation.get(name).and_then(JsonValue::as_str);
+        let Some(url) = field("url").filter(|url| !url.is_empty()) else {
+            return;
+        };
+        if sources.iter().all(|source| source.url != url) {
+            sources.push(Source {
+                url: url.to_string(),
+                title: field("title").unwrap_or_default().to_string(),
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
+    /// The web pages the text cites, when the provider searched the web.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +646,9 @@ pub struct Request {
     pub effort: ResolvedEffort,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
+    /// Let the provider search the web while it answers. An adapter that
+    /// cannot offer this fails the request.
+    pub web_search: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -708,6 +738,8 @@ impl From<CallData> for Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplyData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -724,6 +756,7 @@ impl From<&Reply> for ReplyData {
     fn from(reply: &Reply) -> ReplyData {
         ReplyData {
             text: reply.text.clone(),
+            sources: reply.sources.clone(),
             effort: reply.effort.clone(),
             replay: reply.replay.clone(),
             calls: reply.calls.iter().map(CallData::from).collect(),
@@ -737,6 +770,7 @@ impl From<ReplyData> for Reply {
     fn from(data: ReplyData) -> Reply {
         Reply {
             text: data.text,
+            sources: data.sources,
             effort: data.effort,
             replay: data.replay,
             calls: data.calls.into_iter().map(Call::from).collect(),
@@ -2014,6 +2048,8 @@ pub struct DirectRequest {
     pub effort: Option<EffortChoice>,
     pub input: Vec<Message>,
     pub tools: Vec<Definition>,
+    /// See [`Request::web_search`].
+    pub web_search: bool,
 }
 
 pub trait DirectModel: Send + Sync {
@@ -2512,6 +2548,7 @@ mod tests {
         let record = Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
 
@@ -2553,6 +2590,7 @@ mod tests {
     #[test]
     fn reply_usage_and_metadata_round_trip_through_dto() {
         let reply = Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: "hi".into(),

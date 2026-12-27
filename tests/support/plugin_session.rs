@@ -20,6 +20,9 @@ mod jsonl;
 pub struct Script {
     pub replies: Mutex<VecDeque<Vec<Call>>>,
     pub requests: Mutex<Vec<Vec<Message>>>,
+    /// Replies to requests with a web search. One too few fails the test.
+    #[allow(dead_code)]
+    pub searches: Mutex<VecDeque<Result<Reply, ModelError>>>,
 }
 
 impl Model for Script {
@@ -30,9 +33,14 @@ impl Model for Script {
         _emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         self.requests.lock().unwrap().push(req.input.clone());
+        if req.web_search {
+            let reply = self.searches.lock().unwrap().pop_front();
+            return Box::pin(async move { reply.expect("no scripted search is left") });
+        }
         let calls = self.replies.lock().unwrap().pop_front().unwrap_or_default();
         Box::pin(async move {
             Ok(Reply {
+                sources: Vec::new(),
                 text: "ok".into(),
                 effort: None,
                 replay: None,

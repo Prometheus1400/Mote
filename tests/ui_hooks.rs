@@ -462,6 +462,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

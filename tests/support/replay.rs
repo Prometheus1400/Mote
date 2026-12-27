@@ -52,6 +52,7 @@ pub fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record 
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

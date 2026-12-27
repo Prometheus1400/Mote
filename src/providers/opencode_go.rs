@@ -193,6 +193,7 @@ fn encode_request(
             "OpenCode Go requires an API-key connection",
         ));
     }
+    super::chat_completions::no_web_search(req)?;
 
     validate_session_id(&decoder.session_id)?;
     validate_user_agent(&decoder.user_agent)?;
@@ -390,6 +391,7 @@ mod tests {
 
     fn request() -> Request {
         Request {
+            web_search: false,
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -399,6 +401,7 @@ mod tests {
                 Message::Instruction("sys two".to_string()),
                 Message::Conversation(Entry::User("hi".to_string())),
                 Message::Conversation(Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     text: "Checking.".to_string(),
@@ -421,6 +424,7 @@ mod tests {
                     payload: json!({"hidden": true}),
                 })),
                 Message::Conversation(Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     text: "done".to_string(),
@@ -477,6 +481,16 @@ mod tests {
 
     fn error_text(error: &ModelError) -> &str {
         error.message.as_deref().unwrap_or("")
+    }
+
+    #[test]
+    fn a_web_search_is_refused_before_sending() {
+        let mut searching = request();
+        searching.web_search = true;
+        let error = OpenCodeGoDecoder::new("ses_stable_123")
+            .encode(&resolved(ConnectionKind::ApiKey), &searching)
+            .expect_err("no search here");
+        assert_eq!(error.code.as_deref(), Some("web_search_unsupported"));
     }
 
     #[test]
@@ -553,6 +567,7 @@ mod tests {
     fn encode_without_tools_or_instructions_omits_optional_fields() {
         let decoder = OpenCodeGoDecoder::new("ses_plain").with_user_agent("mote-test/1.0");
         let req = Request {
+            web_search: false,
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -1239,6 +1254,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
+            web_search: false,
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -1313,6 +1329,7 @@ mod tests {
         let decoder = OpenCodeGoDecoder::new("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
+            web_search: false,
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -1388,6 +1405,7 @@ mod tests {
 
     fn assistant(text: &str, calls: Vec<Call>, replay: Option<ProviderReplay>) -> Message {
         Message::Conversation(Entry::Assistant(Reply {
+            sources: Vec::new(),
             text: text.to_string(),
             effort: None,
             replay,
@@ -1416,6 +1434,7 @@ mod tests {
     ) -> Result<Value, ModelError> {
         let decoder = OpenCodeGoDecoder::new("ses_effort");
         let req = Request {
+            web_search: false,
             effort,
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -1642,6 +1661,7 @@ mod tests {
 
         // Step 1: reasoning plus a tool call, at high effort.
         let first = Request {
+            web_search: false,
             effort: effort.clone(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
@@ -1685,6 +1705,7 @@ mod tests {
             ))),
         ];
         let second = Request {
+            web_search: false,
             effort,
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),

@@ -1716,6 +1716,7 @@ where
                                     let _ = bridge.feed_tool_record(&Record {
                                         pos: 0,
                                         entry: Entry::Assistant(crate::contracts::Reply {
+                                            sources: Vec::new(),
             effort: None,
             replay: None,
                                             text: String::new(),
@@ -2246,6 +2247,7 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -2482,6 +2484,7 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -2956,6 +2959,7 @@ mod tests {
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -3092,6 +3096,7 @@ mod tests {
             page_records: vec![Record {
                 pos: 1,
                 entry: Entry::Assistant(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -3124,6 +3129,7 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 
@@ -3156,6 +3162,7 @@ mod tests {
                     record: Record {
                         pos: 4,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
 

@@ -63,6 +63,7 @@ impl Model for Script {
                 }
             }
             Ok(Reply {
+                sources: Vec::new(),
                 text: "ok".into(),
                 effort: None,
                 replay: None,

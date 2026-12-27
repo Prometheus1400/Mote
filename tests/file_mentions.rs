@@ -359,6 +359,7 @@ impl Model for Capture {
         self.0.lock().unwrap().push((*req).clone());
         Box::pin(async {
             Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

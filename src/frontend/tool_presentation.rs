@@ -2148,6 +2148,7 @@ fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     Some(Record {
         pos: record.pos,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: reply.text.clone(),
@@ -2808,6 +2809,7 @@ mod tests {
         recorded_record(
             pos,
             Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: String::new(),

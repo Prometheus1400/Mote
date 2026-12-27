@@ -96,6 +96,7 @@ impl StepBuilder {
         })
         .await?;
         Ok(Request {
+            web_search: false,
             effort,
             model: self.model.clone(),
             connection: self.connection.clone(),
@@ -897,6 +898,7 @@ impl ContextAdapter {
         })
         .await?;
         Ok(Request {
+            web_search: false,
             effort,
             model: self.model.clone(),
             connection: self.connection.clone(),
@@ -1605,6 +1607,7 @@ return {
         .await
         .unwrap();
         let direct = ScriptedDirect::new(vec![Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
 
@@ -1666,6 +1669,7 @@ return {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -1768,6 +1772,7 @@ return {
             vec![
                 Message::Instruction("retrieved note".into()),
                 Message::Conversation(Entry::Assistant(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 

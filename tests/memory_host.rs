@@ -131,6 +131,7 @@ end }"#
 
     let script = Arc::new(Script {
         replies: Mutex::new(VecDeque::from([Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

@@ -2467,6 +2467,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -2482,6 +2483,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 4,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

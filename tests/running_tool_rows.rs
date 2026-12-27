@@ -39,6 +39,7 @@ struct QueueModel {
 impl QueueModel {
     fn push(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

@@ -60,6 +60,7 @@ impl ModelResolver for Resolver {
 
 fn reply(text: &str, calls: Vec<Call>, tokens: Option<(u64, u64, u64)>) -> Reply {
     Reply {
+        sources: Vec::new(),
         text: text.into(),
         effort: None,
         replay: None,

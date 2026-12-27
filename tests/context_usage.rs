@@ -48,6 +48,7 @@ impl Model for Metered {
         let usage = self.0.lock().unwrap().pop_front().expect("scripted reply");
         Box::pin(async move {
             Ok(Reply {
+                sources: Vec::new(),
                 text: "ok".to_string(),
                 effort: None,
                 replay: None,

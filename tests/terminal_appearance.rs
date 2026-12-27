@@ -296,6 +296,7 @@ fn sample_records() -> Vec<Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -599,6 +600,7 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
                 record: Record {
                     pos: 4,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -873,6 +875,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

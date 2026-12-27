@@ -66,6 +66,7 @@ mod tests {
 
     fn answer(calls: &[&str]) -> Entry {
         Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

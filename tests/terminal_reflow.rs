@@ -68,6 +68,7 @@ impl QueueModel {
     fn reply(&self, text: &str, calls: Vec<Call>) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -88,6 +89,7 @@ impl QueueModel {
     ) {
         self.queue.lock().unwrap().push_back(QueueItem {
             result: Ok(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,

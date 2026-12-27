@@ -111,8 +111,13 @@
 ---@field connection string
 ---@field response_id? string
 
+---@class MoteSource
+---@field url string
+---@field title string may be empty
+
 ---@class MoteReplyData
 ---@field text string
+---@field sources? MoteSource[] the web pages the text cites, after a search
 ---@field calls MoteCall[]
 ---@field usage? MoteUsage
 ---@field metadata? MoteProviderMetadata
@@ -257,6 +262,7 @@
 ---@field effort? string Explicit level (`default` or a level); an unsupported level raises an error. Omitted inherits the session choice for the active model and never changes it.
 ---@field input? MoteMessageData[]
 ---@field tools? MoteDefinition[]
+---@field web_search? boolean let the provider search the web while it answers. Raises an error with a connection that cannot (Chat Completions and OpenCode Go)
 
 -- ---------------------------------------------------------------------------
 -- Context, prompt, and store callbacks

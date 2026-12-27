@@ -385,6 +385,7 @@ impl DirectModel for RoutedDirectModel {
             {
                 cancel.check()?;
                 let request = Arc::new(Request {
+                    web_search: req.web_search,
                     effort: resolved.clone(),
                     model: key.model,
                     connection: key.connection,
@@ -3865,6 +3866,7 @@ mod tests {
             *self.seen.lock().unwrap() = Some(req.model.clone());
             Box::pin(async {
                 Ok(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
 
@@ -3879,6 +3881,7 @@ mod tests {
 
     fn direct_request() -> DirectRequest {
         DirectRequest {
+            web_search: false,
             effort: None,
             model: None,
             input: Vec::new(),
@@ -3935,6 +3938,7 @@ mod tests {
             self.seen.lock().unwrap().push(format!("{:?}", req.input));
             Box::pin(async move {
                 Ok(Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     usage: None,

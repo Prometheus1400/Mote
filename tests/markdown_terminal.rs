@@ -188,6 +188,7 @@ end)
                 record: Record {
                     pos: 1,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -299,6 +300,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
 
     let text = "# Viewer heading\n\nParagraph **bold**.".to_string();
     let accepted = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -333,6 +335,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
     let (port, _) = replay::ReplayPort::new(vec![Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,
@@ -380,6 +383,7 @@ fn accepted_corrected_tail_consumes_its_preview_by_identity_once() {
         record: Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -457,6 +461,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 usage: None,
@@ -523,6 +528,7 @@ end)
                 record: Record {
                     pos: 2,
                     entry: Entry::Assistant(Reply {
+                        sources: Vec::new(),
                         effort: None,
                         replay: None,
                         usage: None,
@@ -643,6 +649,7 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     let assistant = Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             usage: None,

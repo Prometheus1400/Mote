@@ -84,6 +84,7 @@ impl ModelResolver for Resolver {
 }
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

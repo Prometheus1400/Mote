@@ -110,6 +110,7 @@ fn expected_request(definitions: &[Definition], entries: &[Entry]) -> Request {
     let mut input = vec![Message::Instruction(INSTRUCTION.to_owned())];
     input.extend(entries.iter().cloned().map(Message::Conversation));
     Request {
+        web_search: false,
         effort: Default::default(),
         model: "scripted".to_owned(),
         connection: "scripted".to_owned(),
@@ -179,6 +180,7 @@ async fn successful_turn(drop_preview: bool) {
         serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
     );
     let read_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -187,6 +189,7 @@ async fn successful_turn(drop_preview: bool) {
         calls: vec![read_call],
     };
     let edit_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -195,6 +198,7 @@ async fn successful_turn(drop_preview: bool) {
         calls: vec![edit_call],
     };
     let explanation_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -463,6 +467,7 @@ async fn save_failure_while_response_held() {
     let (started, started_opener) = gate();
     let (held, _held_opener) = gate();
     let reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

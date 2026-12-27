@@ -64,6 +64,7 @@ async fn draw(
     tracker.feed_record(&Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: String::new(),

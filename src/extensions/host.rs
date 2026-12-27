@@ -5070,9 +5070,17 @@ end"#,
                             return Err(runtime_err("model.request effort must be a string"));
                         }
                     };
+                    let web_search = match object.get("web_search") {
+                        None | Some(JsonValue::Null) => false,
+                        Some(JsonValue::Bool(on)) => *on,
+                        Some(_) => {
+                            return Err(runtime_err("model.request web_search must be a boolean"));
+                        }
+                    };
                     let reply = direct
                         .request(
                             DirectRequest {
+                                web_search,
                                 model,
                                 effort,
                                 input: input
@@ -7430,6 +7438,7 @@ mote.register_export("api_probe", {
             );
             Box::pin(async move {
                 Ok(crate::contracts::Reply {
+                    sources: Vec::new(),
                     effort: None,
                     replay: None,
                     usage: None,

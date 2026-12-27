@@ -33,6 +33,7 @@ fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedMode
 
 fn request(input: Vec<Message>) -> Request {
     Request {
+        web_search: false,
         effort: Default::default(),
         model: "test-model".into(),
         connection: "test".into(),
@@ -175,6 +176,7 @@ impl ManagerFixture {
                             .collect::<mlua::Result<Vec<_>>>()
                             .unwrap();
                         Message::Conversation(Entry::Assistant(Reply {
+                            sources: Vec::new(),
                             effort: None,
                             replay: None,
                             text: r.get("text").unwrap_or_default(),
@@ -656,6 +658,7 @@ fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     let input = vec![
         Message::Conversation(Entry::User("first user entry".into())),
         Message::Conversation(Entry::Assistant(Reply {
+            sources: Vec::new(),
             effort: None,
             replay: None,
             text: summary.into(),

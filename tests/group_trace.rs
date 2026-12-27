@@ -218,6 +218,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let fx = Fixture::new();
     let gate = Gate::new();
     let calls_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,
@@ -233,6 +234,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         ],
     };
     let final_reply = Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         usage: None,

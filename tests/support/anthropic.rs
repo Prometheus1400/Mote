@@ -67,6 +67,7 @@ pub fn lookup_tool() -> Definition {
 /// assistant text + `lookup` call, tool outcome, user follow-up.
 pub fn neutral_request() -> Request {
     Request {
+        web_search: false,
         effort: Default::default(),
         model: "claude-fake".to_string(),
         connection: "anthropic-1".to_string(),
@@ -74,6 +75,7 @@ pub fn neutral_request() -> Request {
             Message::Instruction("Be terse.".to_string()),
             Message::Conversation(Entry::User("Weather in Paris?".to_string())),
             Message::Conversation(Entry::Assistant(Reply {
+                sources: Vec::new(),
                 effort: None,
                 replay: None,
                 text: "Let me look that up. One moment.".to_string(),
@@ -100,6 +102,7 @@ pub fn neutral_request() -> Request {
 #[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn expected_tool_reply() -> Reply {
     Reply {
+        sources: Vec::new(),
         effort: None,
         replay: None,
         text: "Let me look that up. One moment.".to_string(),

@@ -340,6 +340,7 @@ fn open_runtime(
 
 fn request(model: &str, connection: &str) -> Arc<Request> {
     Arc::new(Request {
+        web_search: false,
         effort: Default::default(),
         model: model.to_string(),
         connection: connection.to_string(),
