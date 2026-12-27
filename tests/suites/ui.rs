@@ -7,6 +7,8 @@
 mod action_conditions;
 #[path = "../activity_plugin.rs"]
 mod activity_plugin;
+#[path = "../ask_plugin.rs"]
+mod ask_plugin;
 #[path = "../composer_appearance.rs"]
 mod composer_appearance;
 #[path = "../composer_editing.rs"]

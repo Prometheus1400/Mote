@@ -5,6 +5,10 @@
       "path": "plugins/activity",
       "description": "A working row while a turn runs, then a summary of tokens and time"
     },
+    "mote.ask": {
+      "path": "plugins/ask",
+      "description": "The model asks you something while it works, and goes on with your answer"
+    },
     "mote.dock": {
       "path": "plugins/dock",
       "description": "Rows for running work from any plugin, with look and stop"

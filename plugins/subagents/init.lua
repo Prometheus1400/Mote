@@ -13,7 +13,7 @@ local OWNER = "mote.subagents"
 local DEFAULTS = {
 	dirs = { "~/.agents/agents", ".agents/agents" },
 	models = {},
-	hide = { "process" },
+	hide = { "process", "ask" },
 	background = true,
 	max_running = 4,
 	max_depth = 2,
@@ -414,7 +414,7 @@ return {
 				if first then
 					settle(first, 100)
 				else
-					mote.process.spawn({ command = { "sleep", "0.1" } }):wait()
+					mote.promise():wait(100)
 				end
 			end
 		end
