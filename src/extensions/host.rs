@@ -49,9 +49,11 @@
 //!   never by directory scan.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
@@ -6630,23 +6632,83 @@ async fn call_lua_services(
     func: &Function,
     args: Vec<Value>,
 ) -> Result<Value, String> {
-    let thread = lua
-        .create_thread(func.clone())
-        .map_err(|err| err.to_string())?;
-    let key = thread.to_pointer() as usize;
-    shared
-        .services
-        .lock()
-        .unwrap()
-        .insert(key, services.clone());
-    let _guard = ServicesGuard {
-        shared: shared.clone(),
-        key,
-        services,
-    };
-    match thread.into_async::<Value>(MultiValue::from_vec(args)) {
-        Ok(future) => future.await.map_err(|err| err.to_string()),
-        Err(err) => Err(err.to_string()),
+    let call = LuaCall::start(lua, func, args, |key| {
+        shared
+            .services
+            .lock()
+            .unwrap()
+            .insert(key, services.clone());
+        ServicesGuard {
+            shared: shared.clone(),
+            key,
+            services: services.clone(),
+        }
+    });
+    let (call, _guard) = call.map_err(|err| err.to_string())?;
+    call.await.map_err(|err| err.to_string())
+}
+
+/// A Lua call that ends when it is dropped. What it holds, such as its turn
+/// at a database, would otherwise stay held until Lua collects garbage.
+struct LuaCall {
+    lua: Lua,
+    /// The thread that `current_thread` gives inside the call.
+    _thread: mlua::Thread,
+    running: Option<mlua::function::AsyncCallFuture<Value>>,
+}
+
+impl LuaCall {
+    /// `enter` gets the key of the call's thread before `func` runs.
+    fn start<T>(
+        lua: &Lua,
+        func: &Function,
+        args: Vec<Value>,
+        enter: impl FnOnce(usize) -> T,
+    ) -> mlua::Result<(Self, T)> {
+        // mlua closes only the threads it makes itself, in `call_async`, and
+        // files each under the thread that asked for it. So ask from a thread
+        // of this call's own.
+        let started = Arc::new(Mutex::new(None));
+        let (func, slot) = (func.clone(), started.clone());
+        let thread = lua.create_thread(lua.create_function(move |_, args: MultiValue| {
+            *slot.lock().unwrap() = Some(func.call_async::<Value>(args));
+            Ok(())
+        })?)?;
+        thread.resume::<()>(MultiValue::from_vec(args))?;
+        let entered = enter(thread.to_pointer() as usize);
+        let running = started.lock().unwrap().take();
+        let call = Self {
+            lua: lua.clone(),
+            _thread: thread,
+            running,
+        };
+        Ok((call, entered))
+    }
+}
+
+impl Future for LuaCall {
+    type Output = mlua::Result<Value>;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        match &mut self.running {
+            Some(running) => std::pin::Pin::new(running).poll(cx),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for LuaCall {
+    fn drop(&mut self) {
+        // mlua closes the thread only if no other thread is in Lua just now.
+        // Inside a Lua function that is certain.
+        let mut running = self.running.take();
+        let end = self.lua.create_function_mut(move |_, ()| {
+            running.take();
+            Ok(())
+        });
+        if let Ok(end) = end {
+            let _ = end.call::<()>(());
+        }
     }
 }
 
@@ -11952,6 +12014,48 @@ return {
             "pending render across bump: {stale:?}"
         );
         assert!(loaded.drain_refresh_requests().is_empty());
+    }
+
+    /// A call that nobody waits for any more gives back its turn at the
+    /// database. Without that, the next save of a session could wait forever.
+    #[tokio::test]
+    async fn a_dropped_call_ends_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = r#"return { setup = function()
+            local db
+            local started, closed = 0, 0
+            mote.register_export("db", {
+                open = function() db = mote.sqlite.open("PATH") end,
+                query = function()
+                    started = started + 1
+                    local mark <close> = setmetatable({}, { __close = function() closed = closed + 1 end })
+                    return db:query_one("SELECT 1 AS one").one
+                end,
+                started = function() return started end,
+                closed = function() return closed end,
+            })
+        end }"#
+            .replace("PATH", folder.path().join("x.sqlite3").to_str().unwrap());
+        let loaded = load(None, bundled(&[("user", &source)])).await.unwrap();
+        let call = |name: &'static str| {
+            let export = format!("db.{name}");
+            let loaded = &loaded;
+            Box::pin(
+                async move { call_ok(loaded, "user", &export, CallbackKind::Export, vec![]).await },
+            )
+        };
+        call("open").await;
+        for dropped in 1..=20 {
+            // One has the database, the other waits for it.
+            let (mut first, mut second) = (call("query"), call("query"));
+            assert!(futures_util::poll!(&mut first).is_pending());
+            assert!(futures_util::poll!(&mut second).is_pending());
+            assert_eq!(call("started").await, json!(3 * dropped - 1));
+            drop((first, second));
+            let next = tokio::time::timeout(Duration::from_secs(5), call("query")).await;
+            assert_eq!(next.expect("the database is free"), json!(1));
+            assert_eq!(call("closed").await, json!(3 * dropped));
+        }
     }
 
     #[tokio::test]
