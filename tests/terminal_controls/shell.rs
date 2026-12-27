@@ -235,7 +235,9 @@ async fn a_hidden_run_survives_a_redraw_and_a_space_sends_the_text() {
     for event in prompt_events("!!printf %s-%s se cret") {
         input.push(event);
     }
-    wait_for(|| trace_contains(&trace, "se-cret")).await;
+    // Its output can show before it ends, and until then another is refused.
+    wait_for(|| trace_contains(&trace, "se-cret") && !latest_live_contains(&trace, "Esc to stop"))
+        .await;
     for event in prompt_events("!printf %s-%s pub lic") {
         input.push(event);
     }
