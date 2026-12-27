@@ -2329,19 +2329,38 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
     }
 }
 
-/// The notice-footer example: a notice is kept out of the transcript, shown in
+/// Keeps notices out of the transcript and shows the latest one in the footer
+/// for four seconds.
+const FOOTER_NOTIFIER: &str = r#"
+local shown
+return { setup = function()
+    mote.register_ui_notice(function(notice, ctx)
+        if ctx.replay then return false end
+        shown = { text = notice.text, since = ctx.now_ms }
+        mote.ui.request_refresh("<status>")
+        mote.ui.request_refresh("<status>", 4000)
+        return false
+    end)
+    mote.register_ui_status(function(ctx)
+        local fresh = shown and ctx.now_ms - shown.since < 4000
+        return { lines = { fresh and shown.text or "" } }
+    end)
+end }"#;
+
+/// A notifier for the footer: a notice is kept out of the transcript, shown in
 /// the footer while it is fresh (by the injected clock), and gone after its
 /// time. A saved notice shows in the footer and, like any notice, stays out of
 /// the transcript. A redraw and a resume run the notifier again with
 /// `ctx.replay`, and neither brings an old notice back to the footer.
 #[tokio::test]
-async fn notice_footer_example_shows_for_a_few_seconds_and_not_on_replay() {
+async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     use mote::terminal::ManualClock;
     let fx = Fixture::new();
     fx.write("plugins/notes.lua", NOTE_PLUGIN);
+    fx.write("plugins/footer.lua", FOOTER_NOTIFIER);
     let init = fx.write(
         "plugins/init.lua",
-        r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { "mote.examples.notice-footer" } }, "./notes.lua" }"#,
+        r#"return { "./footer.lua", "./notes.lua" }"#,
     );
     let model = QueueModel::new();
     model.reply("an answer to redraw", vec![]);

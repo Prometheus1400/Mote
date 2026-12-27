@@ -24,7 +24,6 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `web-search/` | `mote.web-search` | The model searches the web. See [its README](web-search/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |
-| `examples/notice-footer/` | `mote.examples.notice-footer` | Example: shows each notice in the footer for four seconds instead of the transcript. Copy it as a starting point |
 
 [`mote-plugins.json`](../mote-plugins.json) lists them for the plugin manager. A new folder needs an entry there. [More are planned](../docs/plans/plugins.md).
 
