@@ -112,6 +112,13 @@ Escape first closes whatever is open. Then it [stops a running turn and keeps th
 
 Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/0026-composer-editing-behavior.md) can replace what keys do. It learns whether a turn is running and which rows are on screen, and can draw a block cursor and a mode label ([0093](../decisions/0093-editor-contract.md)). The [Vim plugin](../../plugins/vim/README.md) uses only this.
 
+A paste of more than 10 lines or 1,000 characters is drawn as `[Pasted text #1, 312 lines]`. In the draft it is one character, from U+10F000 up, so the cursor steps over it, every deletion takes all of it, and undo, Ctrl+Y and an editor plugin's registers carry it without knowing what it is.
+
+- **Sending** puts the text back where it stands. A message that comes back to the composer, or an earlier prompt, has its paste collapsed again if it was made in this composer.
+- **Ctrl+G** opens the full text. A paste you leave unchanged there collapses again.
+- **Commands** are only what is on screen. A large paste that starts with `/` or `!` is a message, though it can follow a command you typed.
+- **Plugins:** an action gets the full text as its `draft`, and may return it. Editors and autocomplete contributors work with positions in the draft, so they see the one character and cannot read what it stands for.
+
 [Default keys](../decisions/0087-composer-editor-and-newline.md), which `/help` also lists. A selected editor or a global shortcut takes any of them first:
 
 | Keys | Action |

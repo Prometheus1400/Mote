@@ -1768,7 +1768,7 @@ impl UiBridge {
         event: &InputEvent,
     ) -> Option<Vec<Effect>> {
         let loaded = self.host.clone()?;
-        self.views.set_draft(core.composer().draft());
+        self.views.set_draft(&core.composer().expanded_draft());
         if let InputEvent::Pointer(pointer) = event {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }

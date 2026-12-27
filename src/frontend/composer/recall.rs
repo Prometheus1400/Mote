@@ -46,9 +46,10 @@ impl Composer {
     pub fn history_previous(&mut self) {
         self.recall.prompts.want(false);
         let (from, keep) = match &self.recall.browse {
-            Some(browse) => (browse.index + 1, browse.original.draft.as_str()),
-            None => (0, self.draft.as_str()),
+            Some(browse) => (browse.index + 1, &browse.original.draft),
+            None => (0, &self.draft),
         };
+        let keep = self.elements.expand(keep);
         let older = self
             .recall
             .prompts
@@ -87,6 +88,7 @@ impl Composer {
             0,
             self.layout_cursor_width.get().max(1),
             self.editor_presentation.block_cursor,
+            self.elements.labels(&self.draft),
         );
         self.cursor = layout.cursor_in_row(&self.draft, 0, usize::MAX);
     }
@@ -98,13 +100,14 @@ impl Composer {
         let Some(browse) = &self.recall.browse else {
             return;
         };
+        let original = self.elements.expand(&browse.original.draft);
         let newer = self
             .recall
             .prompts
             .offered(false)
             .enumerate()
             .take(browse.index)
-            .filter(|(_, offered)| offered.text != browse.original.draft)
+            .filter(|(_, offered)| offered.text != original)
             .last()
             .map(|(index, offered)| (index, offered.text.to_string()));
         if let Some((index, text)) = newer {
@@ -141,7 +144,7 @@ impl Composer {
     }
 
     fn show_prompt(&mut self, text: String) {
-        self.draft = text;
+        self.draft = self.elements.collapse(&text, |_| true);
         self.cursor = self.char_len();
         self.selection = None;
         self.typing_run = false;

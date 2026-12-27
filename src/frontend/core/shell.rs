@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{Effect, NoticeLevel, TerminalCore};
-use crate::commands::command_text;
 use crate::contracts::{Pos, Record, ResultOf, SessionId};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::render::fault_label;
@@ -114,11 +113,15 @@ impl TerminalCore {
         Arc::new(move |chunk| tail.lock().unwrap().push(&chunk))
     }
 
-    /// Enter on `draft` when it is a command, or when a running command
-    /// holds it back. `None` leaves the draft to the usual handling.
-    pub(super) fn submit_shell(&mut self, draft: &str) -> Option<Vec<Effect>> {
-        let Some(shell) = ShellCommand::parse(draft) else {
-            return self.held_by_shell(draft);
+    /// Enter on `draft`, with its large pastes in full, when it is a command,
+    /// or when a running command holds it back. `None` leaves the draft to the
+    /// usual handling. `slash` is the slash command it holds, if any.
+    pub(super) fn submit_shell(&mut self, draft: &str, slash: Option<&str>) -> Option<Vec<Effect>> {
+        // The marker has to be in the composer: one inside a large paste is
+        // not on screen, so it must not run anything.
+        let marked = ShellCommand::parse(self.composer.draft()).is_some();
+        let Some(shell) = ShellCommand::parse(draft).filter(|_| marked) else {
+            return self.held_by_shell(draft, slash);
         };
         if shell.command.is_empty() {
             return Some(vec![self.live()]);
@@ -153,11 +156,11 @@ impl TerminalCore {
 
     /// A message or a session command would reach the model, or leave the
     /// session, before the running command's output is saved.
-    fn held_by_shell(&mut self, draft: &str) -> Option<Vec<Effect>> {
+    fn held_by_shell(&mut self, draft: &str, slash: Option<&str>) -> Option<Vec<Effect>> {
         if !self.shell_running() || draft.trim().is_empty() || self.collecting.is_some() {
             return None;
         }
-        if let Some(command) = command_text(draft) {
+        if let Some(command) = slash {
             let name = command.split_whitespace().next().unwrap_or_default();
             if name == "interrupt" {
                 self.take_draft();

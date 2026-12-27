@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is images and large pastes. Interrupt and queue, and composer editing keys, are partly built.
+[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue is partly built, and Lua cannot name composer edits yet.
 
 ## Unverified against real services
 
@@ -35,6 +35,7 @@
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.
+- [Large pastes](design/frontend.md#composer): the transcript shows a sent paste in full, not its first lines. A prompt recalled from an earlier session is not collapsed. The thresholds cannot be set.
 - [Images](design/tool-system.md#images): Ctrl+V does not take an image from the clipboard, as it does in Pi, so the terminal has to turn it into a path. The terminal does not say when the current model is not sent images. Nothing deletes old image files.
 - A draft cleared with Esc or Ctrl+C is not among the [earlier prompts](design/frontend.md#earlier-prompts). Record it there if undoing the clear turns out not to be enough.
 

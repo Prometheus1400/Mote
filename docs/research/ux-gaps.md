@@ -21,7 +21,7 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | Rewind | Built: [changing session](../design/frontend.md#changing-session) |
 | File mentions | Built: [file mentions](../design/frontend.md#file-mentions) |
 | Prompt history | Built: [earlier prompts](../design/frontend.md#earlier-prompts) |
-| Large pastes | Open |
+| Large pastes, images | Built: [composer](../design/frontend.md#composer), [images](../design/tool-system.md#images) |
 
 ## Method and sources
 
@@ -67,7 +67,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
 | 7 | [File mentions](../design/frontend.md#file-mentions) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
 | 8 | Context usage (built) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
-| 9 | [Large pastes](../plans/large-pastes.md) and [images](../design/tool-system.md#images) (built) | 2 × 2 × 3 = 12 | Images cross the store and provider contracts |
+| 9 | [Large pastes](../design/frontend.md#composer) and [images](../design/tool-system.md#images) (built) | 2 × 2 × 3 = 12 | Images cross the store and provider contracts |
 | 10 | [Rewind](../design/frontend.md#changing-session) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
 
 ## Below the bar

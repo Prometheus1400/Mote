@@ -140,3 +140,19 @@ async fn its_key_words_and_item_can_be_changed() {
     terminal.press(KEY);
     terminal.shows(&["[4]"], &["four"]).await;
 }
+
+#[tokio::test]
+async fn a_large_paste_is_stashed_in_full_and_comes_back_collapsed() {
+    let session = open("{}").await;
+    let terminal = Terminal::open(&session);
+    let log: String = (1..=40).map(|line| format!("log {line}\n")).collect();
+    terminal.write("why ");
+    terminal.input.push(InputEvent::Paste(log));
+    let label = "why [Pasted text #1, 40 lines]";
+    terminal.shows(&[label], &["log 1"]).await;
+    // The plugin has the text itself, so it outlives this composer.
+    terminal.press(KEY);
+    terminal.shows(&["stash · why log 1"], &[label]).await;
+    terminal.press(KEY);
+    terminal.shows(&[label], &["stash"]).await;
+}

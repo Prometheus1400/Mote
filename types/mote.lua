@@ -655,7 +655,7 @@
 ---@field view string
 ---@field target_id string|nil
 ---@field selected string|nil
----@field draft string  the text in the composer
+---@field draft string  the text in the composer, large pastes in full
 
 ---`shown` holds while another session is on screen, and `main` while none is.
 ---`view_visible` holds while the `view` of the action has rows on screen.
@@ -705,7 +705,9 @@
 ---@field start number
 ---@field end number exclusive
 
----Offsets count Unicode scalar values from 0, as `utf8.len` does.
+---Offsets count Unicode scalar values from 0, as `utf8.len` does. A large
+---paste is one character from U+10F000 up, in `draft` and in `text`: keep it
+---to keep the paste. Autocomplete contributors see the same character.
 ---@class MoteEditorContext
 ---@field key string
 ---@field text string|nil what the key types or pastes
@@ -881,6 +883,7 @@
 ---@field cursor? MoteSemanticToken
 ---@field border? MoteSemanticToken
 ---@field continuation? MoteSemanticToken
+---@field element? MoteSemanticToken the label of a large paste
 ---@field selection_background? MoteSemanticToken
 ---@field menu_marker? MoteSemanticToken
 ---@field menu_label? MoteSemanticToken

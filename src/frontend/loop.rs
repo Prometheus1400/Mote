@@ -1414,7 +1414,10 @@ where
                         if editor_job.is_none() {
                             input.suspend();
                             match sink.suspend() {
-                                Ok(()) => editor_job = Some(editor.edit(core.draft())),
+                                Ok(()) => {
+                                    editor_job =
+                                        Some(editor.edit(&core.composer().expanded_draft()))
+                                }
                                 Err(error) => {
                                     editor_result = Some(Err(error.to_string()));
                                 }

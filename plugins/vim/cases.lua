@@ -396,4 +396,13 @@ add("paste at a line end in Normal", "abc|", { "escape", "paste:xy" }, "abcx|y",
 add("paste over a selection", "ab|cd", { "escape", "v", "l", "paste:x" }, "a|xd", NORMAL)
 add("a paste is one undo step", "ab|c", { "escape", "paste:xy", "u" }, "a|bc", NORMAL)
 
+-- Mote hands a large paste over as one character, so it is one to Vim too.
+local LARGE = "paste:" .. string.rep("log\n", 20)
+local P = utf8.char(0x10F000)
+add("x removes a large paste", "ab |", { LARGE, "escape", "x" }, "ab| ")
+add("dw removes a large paste", "ab |", { LARGE, "escape", "0", "w", "d", "w" }, "ab| ")
+add("u restores a large paste", "ab |", { LARGE, "escape", "x", "u" }, "ab |" .. P)
+add("p puts a large paste back", "|", { LARGE, "escape", "x", "p" }, "|" .. P)
+add("yanking a large paste copies it", "|", { LARGE, "escape", "y", "l", "p" }, P .. "|" .. P)
+
 return cases
