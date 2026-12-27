@@ -34,6 +34,7 @@ use crate::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, FailureClass,
     ModelDiscovery, PrivateApiKeyStore, SiwcBackend, classify_siwc,
 };
+use crate::providers::endpoints::Endpoints;
 
 use super::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENAI_PROVIDER, OPENCODE_GO_CONNECTION_ID,
@@ -214,6 +215,7 @@ struct Inner {
     accounts: Arc<dyn AccountSource>,
     discovery: Arc<dyn ModelDiscovery>,
     sign_out: Arc<dyn AccountSignOut>,
+    endpoints: Arc<Endpoints>,
     env: EnvLookup,
 }
 
@@ -240,6 +242,7 @@ impl ProviderSettings {
         let accounts: Arc<dyn AccountSource> = backend.clone();
         let discovery: Arc<dyn ModelDiscovery> = backend.clone();
         let sign_out: Arc<dyn AccountSignOut> = backend;
+        let endpoints = Endpoints::load(&config_root).map_err(SettingsError::InvalidInput)?;
         let env: EnvLookup = Arc::new(|name: &str| std::env::var(name).ok());
         Self::open_inner(
             config_root,
@@ -248,12 +251,14 @@ impl ProviderSettings {
             accounts,
             discovery,
             sign_out,
+            Arc::new(endpoints),
             env,
         )
     }
 
-    /// Open production roots with injected account, discovery, sign-out
-    /// and environment seams.
+    /// Open production roots with injected account, discovery, sign-out,
+    /// endpoint and environment seams.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_with_roots(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -261,6 +266,7 @@ impl ProviderSettings {
         accounts: Arc<dyn AccountSource>,
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
+        endpoints: Arc<Endpoints>,
         env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
     ) -> Result<ProviderSettings, SettingsError> {
         Self::open_inner(
@@ -270,6 +276,7 @@ impl ProviderSettings {
             accounts,
             discovery,
             sign_out,
+            endpoints,
             env,
         )
     }
@@ -291,10 +298,12 @@ impl ProviderSettings {
             accounts,
             discovery,
             sign_out,
+            Arc::default(),
             env,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_inner(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -302,6 +311,7 @@ impl ProviderSettings {
         accounts: Arc<dyn AccountSource>,
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
+        endpoints: Arc<Endpoints>,
         env: EnvLookup,
     ) -> Result<ProviderSettings, SettingsError> {
         siwc::store::PrivateFiles::open(&data_root).map_err(|error| {
@@ -331,6 +341,7 @@ impl ProviderSettings {
                 accounts,
                 discovery,
                 sign_out,
+                endpoints,
                 env,
             }),
         })
@@ -474,10 +485,31 @@ impl ProviderSettings {
         Ok(())
     }
 
+    /// Environment variable that can supply this connection's key.
+    pub fn key_env_var(&self, connection_id: &str) -> Option<&str> {
+        match connection_id {
+            API_KEY_CONNECTION_ID => Some(OPENAI_API_KEY_ENV),
+            ANTHROPIC_CONNECTION_ID => Some(ANTHROPIC_API_KEY_ENV),
+            OPENCODE_GO_CONNECTION_ID => Some(OPENCODE_GO_API_KEY_ENV),
+            _ => self.inner.endpoints.get(connection_id)?.key_env(),
+        }
+    }
+
+    /// Whether this connection signs in with an API key. A configured
+    /// endpoint can take a key without naming an environment variable.
+    fn takes_key(&self, connection_id: &str) -> bool {
+        self.key_env_var(connection_id).is_some()
+            || self
+                .inner
+                .endpoints
+                .get(connection_id)
+                .is_some_and(|endpoint| endpoint.needs_key())
+    }
+
     /// True when the connection's API-key environment variable is set
     /// to a non-blank value. The value itself is never returned here.
     pub fn has_env_key(&self, connection_id: &str) -> bool {
-        key_env_var(connection_id)
+        self.key_env_var(connection_id)
             .and_then(|name| (self.inner.env)(name))
             .is_some_and(|value| !value.trim().is_empty())
     }
@@ -485,10 +517,15 @@ impl ProviderSettings {
     /// Resolve the connection's API key: environment first, then the
     /// private credential store. No project-local lookup ever occurs.
     pub fn key(&self, connection_id: &str) -> Result<Option<String>, SettingsError> {
-        let env_name = key_env_var(connection_id).ok_or_else(|| {
-            SettingsError::InvalidInput("unsupported credential connection".to_string())
-        })?;
-        if let Some(value) = (self.inner.env)(env_name) {
+        if !self.takes_key(connection_id) {
+            return Err(SettingsError::InvalidInput(
+                "unsupported credential connection".to_string(),
+            ));
+        }
+        let from_env = self
+            .key_env_var(connection_id)
+            .and_then(|name| (self.inner.env)(name));
+        if let Some(value) = from_env {
             if !value.trim().is_empty() {
                 return Ok(Some(value));
             }
@@ -500,7 +537,7 @@ impl ProviderSettings {
     }
 
     pub fn save_key(&self, connection_id: &str, key: &str) -> Result<(), SettingsError> {
-        if key_env_var(connection_id).is_none() {
+        if !self.takes_key(connection_id) {
             return Err(SettingsError::InvalidInput(
                 "unsupported credential connection".to_string(),
             ));
@@ -518,7 +555,7 @@ impl ProviderSettings {
     }
 
     pub fn clear_key(&self, connection_id: &str) -> Result<(), SettingsError> {
-        if key_env_var(connection_id).is_none() {
+        if !self.takes_key(connection_id) {
             return Err(SettingsError::InvalidInput(
                 "unsupported credential connection".to_string(),
             ));
@@ -539,7 +576,7 @@ impl ProviderSettings {
         connection_id: &str,
         account: Option<&str>,
     ) -> Result<LogoutOutcome, SettingsError> {
-        if key_env_var(connection_id).is_some() {
+        if self.takes_key(connection_id) {
             if account.is_some() {
                 return Err(SettingsError::InvalidInput(
                     "API-key connections have no account".to_string(),
@@ -867,15 +904,6 @@ fn lock_state(inner: &Inner) -> MutexGuard<'_, SettingsState> {
 fn bump_generation(state: &mut SettingsState) {
     state.refresh.generation = state.refresh.generation.wrapping_add(1);
     state.refresh.in_flight = None;
-}
-
-fn key_env_var(connection_id: &str) -> Option<&'static str> {
-    match connection_id {
-        API_KEY_CONNECTION_ID => Some(OPENAI_API_KEY_ENV),
-        ANTHROPIC_CONNECTION_ID => Some(ANTHROPIC_API_KEY_ENV),
-        OPENCODE_GO_CONNECTION_ID => Some(OPENCODE_GO_API_KEY_ENV),
-        _ => None,
-    }
 }
 
 fn root_scope(store_root: &Path) -> String {
@@ -1232,6 +1260,7 @@ mod tests {
             accounts,
             discovery,
             sign_out,
+            Arc::default(),
             env,
         )
         .unwrap()

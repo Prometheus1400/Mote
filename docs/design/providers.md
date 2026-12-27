@@ -10,8 +10,9 @@ A **connection** is an account or key for one provider. A **route** is a connect
 | `chatgpt` | The [same adapter](../decisions/0066-openai-responses-adapter.md) | Browser sign-in. Never reads an API key |
 | `anthropic` | [`genai` crate](../../src/providers/shared_crate.rs) | |
 | `opencode-go` | [Chat Completions](../../src/providers/opencode_go.rs) | One model, `deepseek-v4.1-flash`. See [routing and billing](../research/opencode-go.md) |
+| Any name in `connections.json` | The one its `api` names | See [configured endpoints](#configured-endpoints) |
 
-**No adapter has been checked against a live service.** Tests use recorded formats and an in-memory transport.
+**No adapter has been checked against a live service.** Tests use recorded formats, an in-memory transport and scripted servers on loopback.
 
 ## What an adapter must do
 
@@ -20,6 +21,19 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - Discard every tool call from a reply that failed, was cut off or was cancelled.
 - Say whether a failure is temporary. Retrying belongs to the [loop](session-runtime-and-agent-loop.md#retrying).
 - Keep provider data that later requests need, such as reasoning, tagged with its origin. Send it back only to the same provider, connection and model.
+
+## Configured endpoints
+
+[`endpoints.rs`](../../src/providers/endpoints.rs) reads `connections.json` once at startup. The [README](../../README.md#your-own-endpoint) lists its fields. The user [owns the file](../decisions/0099-configured-endpoints.md) and Mote never writes it. An invalid file stops the launch with the connection's name and the problem.
+
+- **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. Built-in names are reserved.
+- **Destination.** The transport sends a connection's requests only to its own URL, and follows no redirect. Plain `http` is allowed, because local servers use it.
+- **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent.
+- **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the built-in defaults apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
+- **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
+- **Effort.** Mote does not know what these models support, so only the provider's default is available.
+
+Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Reasoning goes back to the server under the field name it arrived in. Thinking from an Anthropic-compatible server that did not sign it is dropped, because it cannot be sent back.
 
 ## Choosing a model
 

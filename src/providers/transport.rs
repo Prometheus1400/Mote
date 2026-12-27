@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
 
@@ -16,6 +17,7 @@ use crate::contracts::{CancelToken, ModelError, Pending, Stop};
 use crate::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
 };
+use crate::providers::endpoints::Endpoints;
 use crate::providers::opencode_go::CHAT_COMPLETIONS_ENDPOINT;
 
 /// Response body as a stream of byte chunks. Chunk boundaries carry no
@@ -410,10 +412,11 @@ impl Transport for FixtureTransport {
 // ---------------------------------------------------------------------------
 // Production transport (Phase 4E): reqwest + rustls, streaming.
 //
-// Deliberately narrow: exactly two POST destinations are permitted —
+// Deliberately narrow. The permitted POST destinations are
 // `/v1/responses` on the fixed OpenAI origin for the `api-key` and
-// `chatgpt` connections, and the exact Go Chat Completions endpoint for
-// the `opencode-go` connection. No redirects, no retries (the agent
+// `chatgpt` connections, the exact Go Chat Completions endpoint for the
+// `opencode-go` connection, and the one URL of each endpoint the user
+// configured, for that connection only. No redirects, no retries (the agent
 // loop owns the one transient retry against the immutable step
 // address), no other destinations, and no logging of headers, bodies,
 // or error chains — every failure is flattened to a stable code +
@@ -430,37 +433,64 @@ pub const PRODUCTION_ORIGIN: &str = "https://api.openai.com";
 /// `api-key` and `chatgpt` connections.
 pub const PRODUCTION_ROUTE: &str = "/v1/responses";
 
-/// Production [`Transport`] over a rustls reqwest client.
+/// Longest silence accepted from a hosted provider.
+pub const PROVIDER_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest silence accepted from a configured endpoint. A local model can
+/// spend minutes reading a long prompt before its first token.
+pub const ENDPOINT_READ_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// HTTP client policy shared by every provider route. Redirects are
+/// refused outright, connect attempts time out, and a stalled read times
+/// out per read so a silent peer cannot hold a turn forever.
+pub fn http_client(read_timeout: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        // Explicit, not the default: reqwest's default policy retries
+        // protocol errors, and a retried POST could double-submit a model
+        // request. The agent loop owns the single transient retry against
+        // the immutable address.
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout)
+        .build()
+}
+
+/// Production [`Transport`] over rustls reqwest clients.
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    endpoint_client: reqwest::Client,
+    endpoints: Arc<Endpoints>,
 }
 
 impl ReqwestTransport {
-    /// Explicit constructor: builds the client (no network I/O happens
-    /// here). Redirects are refused outright, connect attempts time
-    /// out, and a stalled read times out per read so a silent peer
-    /// cannot hold a turn forever (cancellation still wins instantly).
-    pub fn new() -> Result<ReqwestTransport, TransportError> {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            // Explicit, not the default: reqwest's default policy
-            // retries protocol errors, and a retried POST could
-            // double-submit a model request. The agent loop owns the
-            // single transient retry against the immutable address.
-            .retry(reqwest::retry::never())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map(|client| ReqwestTransport { client })
-            .map_err(|_| {
+    /// Explicit constructor: builds the clients under the shared
+    /// [`http_client`] policy. No network I/O happens here, and
+    /// cancellation still wins over every timeout.
+    pub fn new(endpoints: Arc<Endpoints>) -> Result<ReqwestTransport, TransportError> {
+        let build = |read_timeout| {
+            http_client(read_timeout).map_err(|_| {
                 TransportError::failed("http_client_failed", "failed to build the HTTP client")
             })
+        };
+        Ok(ReqwestTransport {
+            client: build(PROVIDER_READ_TIMEOUT)?,
+            endpoint_client: build(ENDPOINT_READ_TIMEOUT)?,
+            endpoints,
+        })
+    }
+
+    fn client_for(&self, connection_id: &str) -> &reqwest::Client {
+        match self.endpoints.get(connection_id) {
+            Some(_) => &self.endpoint_client,
+            None => &self.client,
+        }
     }
 
     /// Pure request construction: the only validation network-free
     /// tests exercise. Exactly these connection/route pairs are allowed:
-    /// `api-key` or `chatgpt` with [`PRODUCTION_ROUTE`], and
-    /// `opencode-go` with [`CHAT_COMPLETIONS_ENDPOINT`]. Every other
+    /// `api-key` or `chatgpt` with [`PRODUCTION_ROUTE`], `opencode-go`
+    /// with [`CHAT_COMPLETIONS_ENDPOINT`], and a configured endpoint with
+    /// its own URL. Every other
     /// connection, route, or combination is rejected without echoing
     /// supplied values (a route could carry caller data). Header
     /// names/values are validated into reqwest types; failures likewise
@@ -475,13 +505,19 @@ impl ReqwestTransport {
             && req.route == PRODUCTION_ROUTE
         {
             format!("{PRODUCTION_ORIGIN}{PRODUCTION_ROUTE}")
+        } else if let Some(endpoint) = self
+            .endpoints
+            .get(&req.connection_id)
+            .filter(|endpoint| endpoint.url() == req.route)
+        {
+            endpoint.url().to_string()
         } else {
             return Err(TransportError::failed(
                 "route_rejected",
                 "route is not permitted by the production transport",
             ));
         };
-        let mut builder = self.client.post(url);
+        let mut builder = self.client_for(&req.connection_id).post(url);
         for (name, value) in &req.headers {
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                 TransportError::failed("http_header_failed", "invalid request header")
@@ -583,7 +619,7 @@ impl Transport for ReqwestTransport {
             Err(error) => return Box::pin(async move { Err(error) }),
         };
         let cancel = req.cancel.clone();
-        let sending = self.client.execute(request);
+        let sending = self.client_for(&req.connection_id).execute(request);
         Box::pin(async move {
             let response = tokio::select! {
                 biased;
@@ -646,7 +682,7 @@ mod tests {
 
     #[test]
     fn builds_exact_allowed_connection_and_route_urls() {
-        let transport = ReqwestTransport::new().unwrap();
+        let transport = ReqwestTransport::new(Arc::default()).unwrap();
         for (connection_id, route, expected_url) in [
             (
                 API_KEY_CONNECTION_ID,
@@ -676,7 +712,7 @@ mod tests {
 
     #[test]
     fn rejects_wrong_connection_and_route_combinations() {
-        let transport = ReqwestTransport::new().unwrap();
+        let transport = ReqwestTransport::new(Arc::default()).unwrap();
         for (connection_id, route) in [
             (OPENCODE_GO_CONNECTION_ID, PRODUCTION_ROUTE),
             (API_KEY_CONNECTION_ID, CHAT_COMPLETIONS_ENDPOINT),
@@ -717,8 +753,42 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_endpoint_reaches_its_own_url_and_nothing_else() {
+        let endpoints = Endpoints::parse(
+            r#"{
+                "box": {"api": "openai-chat", "base_url": "http://box.local:8080/v1"},
+                "other": {"api": "openai-chat", "base_url": "https://other.example/v1"}
+            }"#,
+        )
+        .unwrap();
+        let transport = ReqwestTransport::new(Arc::new(endpoints)).unwrap();
+        let url = "http://box.local:8080/v1/chat/completions";
+        let built = transport.build_request(&request_for("box", url)).unwrap();
+        assert_eq!(built.url().as_str(), url);
+        for (connection_id, route) in [
+            ("other", url),
+            (API_KEY_CONNECTION_ID, url),
+            ("box", PRODUCTION_ROUTE),
+            ("box", CHAT_COMPLETIONS_ENDPOINT),
+            ("box", "http://box.local:8080/v1/models"),
+        ] {
+            let error = transport
+                .build_request(&request_for(connection_id, route))
+                .unwrap_err();
+            assert_eq!(
+                error,
+                TransportError::failed(
+                    "route_rejected",
+                    "route is not permitted by the production transport"
+                ),
+                "{connection_id} must not reach {route}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_every_non_production_route() {
-        let transport = ReqwestTransport::new().unwrap();
+        let transport = ReqwestTransport::new(Arc::default()).unwrap();
         for route in [
             "",
             "/v1/chat/completions",
@@ -743,7 +813,7 @@ mod tests {
 
     #[test]
     fn invalid_header_value_is_rejected_without_echoing_it() {
-        let transport = ReqwestTransport::new().unwrap();
+        let transport = ReqwestTransport::new(Arc::default()).unwrap();
         let mut req = request(PRODUCTION_ROUTE);
         req.headers = vec![(
             "authorization".to_string(),
@@ -762,7 +832,7 @@ mod tests {
         // Route/connection rejection happens before any client
         // execution, so even the async entry point fails without
         // touching the network.
-        let transport = ReqwestTransport::new().unwrap();
+        let transport = ReqwestTransport::new(Arc::default()).unwrap();
         for req in [
             request("https://evil.example/v1/responses"),
             request_for(OPENCODE_GO_CONNECTION_ID, PRODUCTION_ROUTE),
