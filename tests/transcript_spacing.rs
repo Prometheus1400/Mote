@@ -203,8 +203,11 @@ fn script_pair(first: Kind, second: Kind) -> Vec<Turn> {
 /// One scripted model attempt: the previews it streams, an optional gate the
 /// test opens, then how it ends.
 struct Attempt {
-    previews: Vec<String>,
+    previews: Vec<Preview>,
     gate: Option<Arc<Notify>>,
+    /// Wait at the gate after every preview, not once after the last. The
+    /// session keeps only the newest unread preview, so a burst drops some.
+    paced: bool,
     end: End,
 }
 
@@ -220,6 +223,7 @@ impl Attempt {
         Attempt {
             previews: Vec::new(),
             gate: None,
+            paced: false,
             end,
         }
     }
@@ -273,9 +277,14 @@ impl Model for QueueModel {
             .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
         Box::pin(async move {
             for preview in attempt.previews {
-                emit(Preview::Text(preview));
+                emit(preview);
+                if attempt.paced
+                    && let Some(gate) = &attempt.gate
+                {
+                    gate.notified().await;
+                }
             }
-            if let Some(gate) = attempt.gate {
+            if let Some(gate) = attempt.gate.filter(|_| !attempt.paced) {
                 gate.notified().await;
             }
             match attempt.end {
@@ -980,20 +989,23 @@ async fn play(
         }
         Scenario::FailedTurn => model.push(Attempt::new(End::Fail(Stop::Failed))),
         Scenario::FailedAfterText => model.push(Attempt {
-            previews: vec![PARTIAL.to_string()],
+            previews: vec![Preview::Text(PARTIAL.to_string())],
             gate: Some(Arc::clone(&gate)),
+            paced: false,
             end: End::Fail(Stop::Failed),
         }),
         Scenario::CancelledBeforeText => model.push(Attempt::new(End::Cancel)),
         Scenario::CancelledAfterText => model.push(Attempt {
-            previews: vec![PARTIAL.to_string()],
+            previews: vec![Preview::Text(PARTIAL.to_string())],
             gate: None,
+            paced: false,
             end: End::Cancel,
         }),
         Scenario::RetryDiscardsText => {
             model.push(Attempt {
-                previews: vec![PARTIAL.to_string()],
+                previews: vec![Preview::Text(PARTIAL.to_string())],
                 gate: Some(Arc::clone(&gate)),
+                paced: false,
                 end: End::Fail(Stop::Transient),
             });
             model.push(text("RETRIED"));
@@ -1133,6 +1145,199 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
             play(&hl, &model, &running, scenario).await;
             let entries = running.stop().await;
             failures.extend(upward_moves(&label, &entries, fresh));
+            // Turns that discard nothing leave no row to hold.
+            if matches!(scenario, Scenario::ProseAndTool | Scenario::QueuedFollowUp) {
+                failures.extend(double_blanks(&label, &entries));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Streamed reply texts for the live spacing test. The last reply commits in
+/// several stages: its earlier paragraphs reach scrollback while it streams.
+const INTRO: &str = "INTROMARK is one sentence.";
+const STAGES: [&str; 4] = [
+    "STAGEONE",
+    "STAGEONE is done.\n\n",
+    "STAGEONE is done.\n\nSTAGETWO",
+    "STAGEONE is done.\n\nSTAGETWO is done.\n\n- STAGETHREE",
+];
+
+/// Everything on screen above the composer after each live frame: the rows
+/// committed so far, then the live ones.
+fn documents(entries: &[TypedTraceEntry]) -> Vec<Vec<StyledLine>> {
+    let mut committed: Vec<StyledLine> = Vec::new();
+    let mut documents = Vec::new();
+    for entry in entries {
+        match entry.kind {
+            WriteKind::Committed => committed.extend(entry.lines.iter().cloned()),
+            WriteKind::Replaced => committed = entry.lines.clone(),
+            WriteKind::Live => {
+                let end = composer_row(&entry.lines).unwrap_or(entry.lines.len());
+                let mut rows = committed.clone();
+                rows.extend(entry.lines[..end].iter().cloned());
+                documents.push(rows);
+            }
+            WriteKind::Resize { .. } => {}
+        }
+    }
+    documents
+}
+
+/// Live frames with two blank rows in a row below the scripted prompt.
+fn double_blanks(label: &str, entries: &[TypedTraceEntry]) -> Vec<String> {
+    documents(entries)
+        .iter()
+        .filter_map(|rows| {
+            let prompt = rows
+                .iter()
+                .position(|row| row.plain_text().contains("SCENARIO"))?;
+            rows[prompt..]
+                .windows(2)
+                .any(|pair| pair.iter().all(is_unpainted_blank))
+                .then(|| {
+                    format!(
+                        "{label}: two blank rows in a row: {:#?}",
+                        texts(&rows[prompt..])
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Rows of a running turn keep the spacing they will have in scrollback, so
+/// committing them moves nothing: one blank row between blocks, the same
+/// column, and never two blank rows in a row, on every look.
+#[tokio::test]
+async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
+    let mut failures: Vec<String> = Vec::new();
+    for preset in PRESETS {
+        let fx = Fixture::new();
+        let init = fx.preset_init(preset);
+        let model = QueueModel::new();
+        let hl = fx.headless(Arc::clone(&model), init);
+        within(hl.create("s1")).await.unwrap();
+        let gates: [Arc<Notify>; 2] = Default::default();
+        let read = scripted_call("c1", "read", json!({"path": "README1.md"}));
+        model.push(Attempt {
+            previews: vec![
+                Preview::Text(INTRO.to_string()),
+                // Longer than one row: arguments stream as raw text.
+                Preview::Tool(format!("{{\"path\":\"{}ARGSMARK", "long/".repeat(30))),
+            ],
+            gate: Some(Arc::clone(&gates[0])),
+            paced: true,
+            end: End::Reply(reply(INTRO, vec![read])),
+        });
+        model.push(Attempt {
+            previews: STAGES.map(|text| Preview::Text(text.to_string())).to_vec(),
+            gate: Some(Arc::clone(&gates[1])),
+            paced: true,
+            end: End::Reply(reply(&format!("{} LASTMARK", STAGES[3]), vec![])),
+        });
+        let running = Running::start(&hl);
+        running.shows("Write a message").await;
+        running.settle().await;
+        let turn = {
+            let hl = Arc::clone(&hl);
+            tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
+        };
+        for (gate, mark) in [
+            (0, "INTROMARK"),
+            (0, "path"),
+            (1, "STAGEONE"),
+            (1, "STAGEONE is done"),
+            (1, "STAGETWO"),
+            (1, "STAGETHREE"),
+        ] {
+            running.shows(mark).await;
+            running.settle().await;
+            gates[gate].notify_one();
+        }
+        within(turn).await.expect("turn task panicked").unwrap();
+        running.shows("LASTMARK").await;
+        running.settle().await;
+        let entries = running.stop().await;
+
+        failures.extend(upward_moves(preset.name, &entries, true));
+        failures.extend(double_blanks(preset.name, &entries));
+        let mut columns: std::collections::BTreeMap<&str, usize> = Default::default();
+        for rows in documents(&entries) {
+            let text = texts(&rows);
+            let Some(prompt) = text.iter().position(|row| row.contains("SCENARIO")) else {
+                continue;
+            };
+            let mut problems = Vec::new();
+            for (above, below) in [
+                ("SCENARIO", "INTROMARK"),
+                ("INTROMARK", "README1"),
+                ("README1", "STAGEONE"),
+                ("STAGEONE", "STAGETWO"),
+            ] {
+                if let Some(count) = blanks_between(&rows, above, below)
+                    && count != 1
+                {
+                    problems.push(format!("{count} blank rows between {above} and {below}"));
+                }
+            }
+            for mark in ["INTROMARK", "STAGEONE", "STAGETWO", "STAGETHREE"] {
+                if let Some(column) = text.iter().find_map(|row| row.find(mark)) {
+                    let first = *columns.entry(mark).or_insert(column);
+                    if first != column {
+                        problems.push(format!("{mark} moved from column {first} to {column}"));
+                    }
+                }
+            }
+            for problem in problems {
+                failures.push(format!(
+                    "{}: {problem}: {:#?}",
+                    preset.name,
+                    &text[prompt..]
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A typed prompt leaves the composer in the same frame that prints it.
+#[tokio::test]
+async fn a_submitted_prompt_never_leaves_the_screen_on_any_look() {
+    let mut failures: Vec<String> = Vec::new();
+    for preset in PRESETS {
+        let fx = Fixture::new();
+        let init = fx.preset_init(preset);
+        let model = QueueModel::new();
+        model.push(Attempt::new(End::Reply(reply("ANSWERMARK", vec![]))));
+        let hl = fx.headless(Arc::clone(&model), init);
+        within(hl.create("s1")).await.unwrap();
+        let running = Running::start(&hl);
+        running.shows("Write a message").await;
+        for ch in "TYPEDMARK".chars() {
+            running.input.push(InputEvent::Char(ch));
+        }
+        running.shows("TYPEDMARK").await;
+        running.input.push(InputEvent::Enter);
+        running.shows("ANSWERMARK").await;
+        running.settle().await;
+        let entries = running.stop().await;
+        let mut committed = false;
+        let mut typed = false;
+        for entry in &entries {
+            let has = entry
+                .lines
+                .iter()
+                .any(|line| line.plain_text().contains("TYPEDMARK"));
+            match entry.kind {
+                WriteKind::Live if typed && !committed && !has => failures.push(format!(
+                    "{}: the prompt is in neither place: {:?}",
+                    preset.name,
+                    texts(&entry.lines)
+                )),
+                WriteKind::Live => typed |= has,
+                _ => committed |= has,
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

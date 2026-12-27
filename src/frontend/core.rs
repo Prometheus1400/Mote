@@ -43,6 +43,10 @@ use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, place_block
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
 
+/// Longest wait for a submitted prompt's record before a frame is drawn
+/// without it.
+const PROMPT_HANDOVER: Duration = Duration::from_millis(100);
+
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 
@@ -627,6 +631,8 @@ pub struct TerminalCore {
     last_composer_rows: std::cell::Cell<usize>,
     /// Gap rows of the last computed frame above the composer.
     last_gap_rows: std::cell::Cell<usize>,
+    /// When a submitted prompt left the draft, until its record arrives.
+    prompt_sent: Option<Instant>,
     pub(super) replay_streams: Vec<ReplayStream>,
     replay_notice_order: u64,
     replay_notice_bytes: usize,
@@ -713,6 +719,7 @@ impl TerminalCore {
             composer_hold_content: 0,
             composer_hold_gap: 0,
             last_gap_rows: std::cell::Cell::new(0),
+            prompt_sent: None,
             composer_hold_released: false,
             composer_hold_startup: false,
             last_composer_rows: std::cell::Cell::new(0),
@@ -794,6 +801,14 @@ impl TerminalCore {
         self.composer_hold = above + pad;
         self.composer_hold_content = content;
         self.composer_hold_gap = gap;
+    }
+
+    /// A submitted prompt has left the composer and is not in the transcript
+    /// yet, so a frame drawn now would show it in neither. The loop keeps the
+    /// last frame meanwhile, for at most [`PROMPT_HANDOVER`].
+    pub fn prompt_in_flight(&self) -> bool {
+        self.prompt_sent
+            .is_some_and(|sent| self.clock.now().duration_since(sent) < PROMPT_HANDOVER)
     }
 
     /// Let the next frame move the composer up: the transcript was redrawn,
@@ -2003,6 +2018,12 @@ impl TerminalCore {
     // -- live events ----------------------------------------------------------
 
     pub fn on_live(&mut self, event: LiveEvent) -> Vec<Effect> {
+        if !matches!(
+            event,
+            LiveEvent::PendingInput { .. } | LiveEvent::Effort(_) | LiveEvent::Confirmed { .. }
+        ) {
+            self.prompt_sent = None;
+        }
         match event {
             LiveEvent::Effort(state) => {
                 self.effort = state;
@@ -2176,6 +2197,16 @@ impl TerminalCore {
         }
         if record.pos <= self.printed_here() {
             return Vec::new();
+        }
+        // The record is the queued message, delivered. Drop its queue row in
+        // the frame that prints it; the session reports the new queue next.
+        if let Entry::User(text) = &record.entry
+            && let Some(index) = self
+                .pending_input
+                .iter()
+                .position(|item| &item.text == text)
+        {
+            self.pending_input.remove(index);
         }
         if record.pos == self.printed_here() + 1 {
             let mut effects = self.print_record(record, self.tracker_active, true);
@@ -3243,6 +3274,7 @@ impl TerminalCore {
                 vec![Effect::Steer(turn, text), self.live()]
             }
             None => {
+                self.prompt_sent = Some(self.clock.now());
                 vec![Effect::Prompt(text), self.live()]
             }
         }
@@ -3468,6 +3500,7 @@ impl TerminalCore {
                 vec![self.live()]
             }
             Err(fault) => {
+                self.prompt_sent = None;
                 if let Some(text) = self.submitted_text.take() {
                     self.restore_before_draft(&text);
                 }
@@ -3774,29 +3807,61 @@ impl TerminalCore {
         let width = self.width();
         let cursor_visible = self.cursor_blink_visible();
         self.last_cursor_blink_visible.set(Some(cursor_visible));
-        let mut upper: Vec<StyledLine> = Vec::new();
-        let streaming = self.markdown_live.clone();
-        if let Some(tool) = &self.provisional_tool {
-            let tool: String = tool.replace('\n', " ").chars().take(100).collect();
-            let line = StyledLine::new(vec![
-                Span::new(" · ", Token::new(tokens::TOOL_RUNNING)),
-                Span::new(tool, Token::new(tokens::TOOL_RUNNING)),
-            ]);
-            upper.extend(styled::wrap_styled_line(&line, width));
-        }
+        // Live blocks take the gap and gutter they will have in scrollback, so
+        // committing them moves nothing on screen.
+        let gap = self.transcript_style.gap;
+        let mut newest = self.last_block;
+        let streaming = place_block(
+            &mut newest,
+            BlockKind::Prose,
+            self.markdown_live.clone(),
+            self.transcript_style,
+            self.message_prefixes.assistant.is_empty(),
+            false,
+        );
+        let above_tools = self
+            .above_composer_tool_rows
+            .min(self.above_composer_styled.len());
+        let (host_tools, views) = self.above_composer_styled.split_at(above_tools);
+        let mut tools: Vec<StyledLine> = Vec::new();
         if !self.external_tools {
             for call in &self.calls {
                 for row in render_call_rows(call) {
-                    upper.extend(styled::wrap_styled_line(&row, width));
+                    tools.extend(styled::wrap_styled_line(&row, width));
                 }
             }
         }
+        // Arguments still streaming hold the row their call will take. Under
+        // an open group the call may join a row that is already there, so
+        // nothing is drawn for them.
+        if let Some(tool) = &self.provisional_tool
+            && tools.is_empty()
+            && host_tools.is_empty()
+        {
+            let text =
+                styled::truncate_text(&format!(" · {}", tool.replace('\n', " ")), width, true);
+            tools.push(StyledLine::new(vec![Span::new(
+                text,
+                Token::new(tokens::TOOL_RUNNING),
+            )]));
+        }
+        tools.extend(host_tools.iter().cloned());
+        let mut live_blocks = streaming;
+        live_blocks.extend(place_block(
+            &mut newest,
+            BlockKind::ToolGroup,
+            tools,
+            self.transcript_style,
+            true,
+            true,
+        ));
         if !self.external_widgets {
-            upper.extend(native::queue_lines(
-                &self.pending_input,
-                width,
-                self.transcript_style.gutter,
-            ));
+            let queue =
+                native::queue_lines(&self.pending_input, width, self.transcript_style.gutter);
+            if !queue.is_empty() && newest.is_some() {
+                live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
+            }
+            live_blocks.extend(queue);
         }
         let height = (self.height as usize)
             .saturating_sub(self.footer_height)
@@ -3842,8 +3907,7 @@ impl TerminalCore {
                 })
                 .collect()
         };
-        let mut leading_before_upper = 0usize;
-        let mut leading_before_above = 0usize;
+        let mut running_gap = 0usize;
         let mut composer_gap = 0usize;
         let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
             match &self.picker_style {
@@ -3919,59 +3983,38 @@ impl TerminalCore {
                         presentation.gap_above
                     }
                     .min(input_budget.saturating_sub(1));
-                    let has_upper_activity = !upper.is_empty();
-                    let has_above_activity = !self.above_composer_styled.is_empty();
-                    let committed_transcript = self.printed_here() > 0
-                        || self.printed_source > 0
-                        || self.retained_printed.is_some()
-                        || self.markdown.committed_offset() > 0;
+                    let is_blank = crate::terminal::frontend::spacing::is_unpainted_blank;
                     let mut gap = 0usize;
-                    let is_blank = |line: &StyledLine| {
-                        line.plain_text().is_empty()
-                            && line.background.is_none()
-                            && line.spans.iter().all(|span| span.background.is_none())
-                    };
-                    // A turn with live calls gets its gap above them.
-                    let upper_turn = self.active_turn.is_some() && has_upper_activity;
-                    if upper_turn && committed_transcript && configured_gap > 0 {
-                        let existing = upper.iter().take_while(|line| is_blank(line)).count();
-                        leading_before_upper = configured_gap.saturating_sub(existing);
-                    }
-                    // Activity rows above the composer. An idle activity widget
-                    // draws one blank row, and that row is the gap; a running one
-                    // draws its line, with the gap above it. The composer moves
-                    // only when the transcript grows or a turn starts or ends.
-                    let leading_blank_above = self
-                        .above_composer_styled
-                        .iter()
-                        .take_while(|line| is_blank(line))
-                        .count();
-                    // Once the reply is committed with no live content or open
-                    // tool group under it, the running line takes no gap of its
-                    // own: the turn then ends without removing a row.
-                    let reply_is_newest = self.last_block == Some(BlockKind::Prose)
-                        && upper.is_empty()
-                        && streaming.is_empty()
-                        && self.above_composer_tool_rows == 0;
-                    if has_above_activity {
-                        if self.active_turn.is_some() && !reply_is_newest {
-                            if committed_transcript || !streaming.is_empty() {
-                                leading_before_above =
-                                    configured_gap.saturating_sub(leading_blank_above);
-                            }
-                        } else if self.active_turn.is_none() && self.has_visible_transcript() {
-                            gap = configured_gap.saturating_sub(leading_blank_above);
-                        }
-                    } else if !upper_turn && self.has_visible_transcript() {
+                    if !self.has_visible_transcript() {
+                        // Nothing to separate the composer from.
+                    } else if views.is_empty() {
                         // Blank rows the live content already ends with (a
                         // prose stage's paragraph spacing) count toward the gap.
-                        let trailing = upper
+                        let trailing = live_blocks
                             .iter()
-                            .chain(streaming.iter())
                             .rev()
                             .take_while(|line| is_blank(line))
                             .count();
                         gap = configured_gap.saturating_sub(trailing);
+                    } else {
+                        // An idle activity widget draws one blank row, and that
+                        // row is the gap. A running one draws its line in the
+                        // same row, directly under the agent's newest output, so
+                        // a turn ends without moving the composer. Only a prompt
+                        // with no output yet keeps a gap above the line.
+                        let leading = views.iter().take_while(|line| is_blank(line)).count();
+                        let missing = configured_gap.saturating_sub(leading);
+                        if self.active_turn.is_none() {
+                            gap = missing;
+                        } else {
+                            let awaiting_output = match newest {
+                                Some(kind) => kind == BlockKind::User,
+                                None => self.printed_here() > 0,
+                            };
+                            if awaiting_output {
+                                running_gap = missing;
+                            }
+                        }
                     }
                     composer_gap = gap;
                     let mut lines = vec![StyledLine::default(); gap];
@@ -4002,19 +4045,14 @@ impl TerminalCore {
             }
         };
         let mut lower: Vec<StyledLine> = Vec::new();
-        for _ in 0..leading_before_upper {
-            lower.push(StyledLine::default());
-        }
-        lower.extend(upper);
-        lower.extend(streaming);
-        for _ in 0..leading_before_above {
-            lower.push(StyledLine::default());
-        }
-        let above_start = lower.len();
-        lower.extend(self.above_composer_styled.iter().cloned());
+        lower.extend(live_blocks);
+        lower.extend(std::iter::repeat_n(StyledLine::default(), running_gap));
+        // Pointer rows count open tool rows first, then the views.
+        let above_start = lower.len().saturating_sub(above_tools);
+        lower.extend(views.iter().cloned());
         self.last_composer_rows
             .set(input_styled.len().saturating_sub(composer_gap));
-        self.last_gap_rows.set(leading_before_above + composer_gap);
+        self.last_gap_rows.set(running_gap + composer_gap);
         lower.extend(input_styled);
         let mut dropped = 0;
         if lower.len() > height {

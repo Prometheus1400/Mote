@@ -1246,6 +1246,7 @@ where
                             pending_effects.extend(core.notice_native(diagnostic));
                         }
                     }
+                    Effect::Live(_) if commit_batches.is_empty() && core.prompt_in_flight() => {}
                     Effect::Live(_) => {
                         draw_live(
                             &mut bridge,

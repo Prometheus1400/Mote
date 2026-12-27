@@ -77,7 +77,9 @@ around them stack as if they were absent.
 
 The core owns the space between blocks. Blank rows that a hook returns at the
 start or end of its output are trimmed, and the gap is inserted in one place
-used by live output, replay and resume. A preset changes it with
+used by live output, replay and resume. Rows that are still live (a streaming
+reply, running calls) take the same gap and gutter, so nothing shifts when they
+are committed. A preset changes it with
 `mote.register_ui_transcript({ gap = 1, gutter = 1 })`; it cannot create a
 different gap in one path only.
 
@@ -112,6 +114,10 @@ A cut is always announced: `… 12 earlier lines (ctrl+o to expand)` before a
 tail or `… 12 more lines (ctrl+o to expand)` after a head. Child calls appear
 as one-row calls indented under their parent.
 
+**Streaming arguments.** While a call's arguments stream, their raw text holds
+the one row the call will take, cut to fit. Nothing is drawn for them under an
+open group of calls.
+
 **Running calls.** A call gets its row as soon as the model names it, before it
 runs: the same header with `·` and no body, one row, cut to fit like a finished
 header. Calls in one reply keep their order; a call that is still waiting behind
@@ -142,8 +148,9 @@ selection and search keep working.
 
 - **Composer stability.** Mote's own UI never moves the composer up. Idle
   activity rows keep one blank row, so the gap above the composer stays the
-  same when a turn starts or ends. Only rows above the blank move. Once the
-  reply is committed, the running line sits directly under it. Live content
+  same when a turn starts or ends. Only rows above the blank move. The running
+  line takes the place of that blank row, directly under the newest reply or
+  call. Only a prompt with no output yet keeps a gap above the line. Live content
   that is discarded leaves blank rows until new output fills them. The one
   exception is a reply with no text on quiet and codex, which gives back the
   gap row above the running line.
