@@ -224,7 +224,11 @@ async fn stopping_asks_first_and_then_kills_the_whole_tree() {
         .await;
     let out = session.out().await;
     assert_eq!(out["polite"], json!({ "code": 0, "stopped": true }));
-    assert_eq!(out["said"], "up\nbye\n");
+    // The shells of some systems add `Terminated` for the `sleep` that was
+    // stopped with them.
+    let said: Vec<&str> = out["said"].as_str().unwrap().lines().collect();
+    assert_eq!(said.first(), Some(&"up"), "{said:?}");
+    assert_eq!(said.last(), Some(&"bye"), "{said:?}");
     assert_eq!(out["deaf"], json!({ "signal": 9, "stopped": true }));
     assert!(!alive(&out["deaf_pid"]));
     for pid in out["pids"].as_array().unwrap() {
