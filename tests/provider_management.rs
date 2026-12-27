@@ -1,6 +1,7 @@
 //! Phase 7E integration coverage for provider management wired through the
 //! production runtime seam with offline injected fakes (ADR 0080).
 
+use mote::headless::PreparedRoute;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +23,7 @@ use mote::providers::opencode_go::SUPPORTED_MODEL_IDS;
 use mote::providers::transport::{
     ByteStream, Transport, TransportError, TransportRequest, TransportResponse,
 };
+use mote::terminal::frontend::picker::ProviderActionReply;
 use tempfile::TempDir;
 use tokio::sync::watch;
 
@@ -905,9 +907,17 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
         // No key yet: not offered, not usable, and the name is suggested.
         assert!(!listed().await);
         assert!(runtime.prepare_route(&key).await.is_err());
-        let usage = runtime.login(Vec::new()).await.unwrap();
-        assert!(format!("{usage:?}").contains("opencode-go|box"));
-        assert!(!format!("{usage:?}").contains("free"));
+        assert_eq!(
+            login_states(&runtime).await,
+            [
+                ("chatgpt".to_string(), None),
+                ("api-key".to_string(), None),
+                ("anthropic".to_string(), None),
+                ("opencode-go".to_string(), None),
+                ("box".to_string(), None),
+                ("free".to_string(), Some("no key needed".to_string())),
+            ]
+        );
 
         runtime.login(vec!["box".to_string()]).await.unwrap();
         runtime.submit_secret("sk-box".to_string()).await.unwrap();
@@ -1136,53 +1146,91 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
     });
 }
 
+/// What `/login` offers: each connection and how it is connected.
+async fn login_states(runtime: &Runtime) -> Vec<(String, Option<String>)> {
+    match runtime.login(Vec::new()).await.unwrap() {
+        ProviderActionReply::Choose(choices) => choices
+            .into_iter()
+            .map(|choice| (choice.connection, choice.connected))
+            .collect(),
+        other => panic!("expected the list of connections, got {other:?}"),
+    }
+}
+
 #[test]
-fn interactive_missing_key_returns_typed_recoverable_stub_route() {
+fn a_missing_credential_gives_no_route_and_says_how_to_connect() {
     block_on(async {
-        let auth = FakeAuth::new(Vec::new());
-        let transport = TestTransport::new();
-        let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+        for interactive in [false, true] {
+            let auth = FakeAuth::new(Vec::new());
+            let transport = TestTransport::new();
+            let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+            let root = TempDir::new().unwrap();
+            let sessions = root.path().join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let runtime = open_runtime(
+                root.path().join("store"),
+                &sessions,
+                "conv-missing",
+                interactive,
+                auth,
+                transport.clone(),
+                env,
+            );
+            for connection in [CHATGPT, API_KEY] {
+                let key = ModelKey::new(connection, None, "gpt-test");
+                assert!(!runtime.connected(&key).await.unwrap());
+            }
+            let failure = runtime
+                .prepare_route(&ModelKey::new(API_KEY, None, "gpt-test"))
+                .await
+                .err()
+                .expect("no route without a key");
+            assert!(
+                matches!(&failure, Fault::Model(error) if error.stop == Stop::AuthDenied
+                    && error.code.as_deref() == Some("credential_unavailable")
+                    && error
+                        .message
+                        .as_deref()
+                        .is_some_and(|message| message.contains("/login or /models"))),
+                "{failure:?}"
+            );
+            assert!(transport.captures().is_empty());
+            runtime.close().await;
+        }
+    });
+}
+
+#[test]
+fn login_lists_a_key_from_the_environment_by_name_only() {
+    block_on(async {
+        let env = Arc::new(Mutex::new(HashMap::from([(
+            "ANTHROPIC_API_KEY".to_string(),
+            "sk-from-environment".to_string(),
+        )])));
         let root = TempDir::new().unwrap();
         let sessions = root.path().join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        let runtime = Runtime::open(
+        let runtime = open_runtime(
             root.path().join("store"),
-            sessions,
-            "conv-stub".to_string(),
-            false,
-            RuntimeDeps {
-                accounts: auth.clone(),
-                discovery: auth.clone(),
-                sign_out: auth.clone(),
-                refresher: auth.clone(),
-                env: Arc::new(move |name| env.lock().unwrap().get(name).cloned()),
-                client: launcher::ClientDeps {
-                    transport: transport.clone(),
-                    decoder: Arc::new(OpenAiDecoder::new()),
-                },
-                endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
-                browser: auth.clone(),
-            },
-        )
-        .unwrap();
-        let route = runtime
-            .prepare_route(&ModelKey::new(API_KEY, None, "gpt-test"))
-            .await
-            .unwrap();
-        let error = attempt_ok(&route.model, "gpt-test", API_KEY)
-            .await
-            .unwrap_err();
-        assert_eq!(error.stop, Stop::AuthDenied, "{error:?}");
-        assert_eq!(error.code.as_deref(), Some("credential_unavailable"));
-        assert!(
-            error
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("/login or /models")),
-            "{error:?}"
+            &sessions,
+            "conv-env",
+            true,
+            FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]),
+            TestTransport::new(),
+            env,
         );
-        assert!(transport.captures().is_empty());
+        let states = login_states(&runtime).await;
+        assert_eq!(states[0], ("chatgpt".to_string(), Some("signed in".into())));
+        assert_eq!(states[1], ("api-key".to_string(), None));
+        assert_eq!(
+            states[2],
+            (
+                "anthropic".to_string(),
+                Some("ANTHROPIC_API_KEY set".into())
+            )
+        );
+        let listed = format!("{:?}", runtime.login(Vec::new()).await.unwrap());
+        assert!(!listed.contains("sk-from-environment"), "{listed}");
         runtime.close().await;
     });
 }
@@ -1309,10 +1357,12 @@ mod terminal_management {
             home: Some(root.path().join("home")),
             store_root: store_root.clone(),
             directory: work,
-            model: Arc::new(UnusedModel),
-            resolver: Arc::new(InitialResolver),
+            route: Some(PreparedRoute {
+                model: Arc::new(UnusedModel),
+                resolver: Arc::new(InitialResolver),
+                limits: launcher::PRODUCTION_LIMITS,
+            }),
             model_alias: None,
-            limits: launcher::PRODUCTION_LIMITS,
             observe: Arc::new(|_, _| {}),
         };
         let headless = Arc::new(
@@ -1413,6 +1463,214 @@ mod terminal_management {
             ))
         );
         restarted.close().await;
+    }
+
+    /// A client with nothing connected: no launch route, a signed-out store of
+    /// accounts and an empty environment.
+    struct Unprovided {
+        root: TempDir,
+        transport: Arc<TestTransport>,
+        runtime: Arc<Runtime>,
+        headless: Arc<PersistentHeadless>,
+    }
+
+    impl Unprovided {
+        fn open(root: TempDir, transport: Arc<TestTransport>) -> Unprovided {
+            let store_root = root.path().join("store");
+            let sessions = root.path().join("sessions");
+            let work = root.path().join("work");
+            std::fs::create_dir_all(&sessions).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            let runtime = open_runtime(
+                store_root.clone(),
+                &sessions,
+                "conv-first-run",
+                true,
+                FakeAuth::new(Vec::new()),
+                transport.clone(),
+                Arc::default(),
+            );
+            let headless = Arc::new(
+                PersistentHeadless::new(PersistentConfig {
+                    init: None,
+                    home: Some(root.path().join("home")),
+                    store_root,
+                    directory: work,
+                    route: None,
+                    model_alias: None,
+                    observe: Arc::new(|_, _| {}),
+                })
+                .with_provider_actions(runtime.clone() as Arc<dyn ProviderActions>),
+            );
+            Unprovided {
+                root,
+                transport,
+                runtime,
+                headless,
+            }
+        }
+
+        async fn close(self) -> (TempDir, Arc<TestTransport>) {
+            within(self.headless.shutdown()).await.unwrap();
+            self.runtime.close().await;
+            (self.root, self.transport)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_is_kept_while_the_user_connects_and_picks_a_model() {
+        let client = Unprovided::open(TempDir::new().unwrap(), TestTransport::new());
+        let (headless, transport) = (client.headless.clone(), client.transport.clone());
+        transport.push(openai_sse("first answer"));
+        within(headless.start()).await.unwrap().unwrap();
+
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+        let sink = CaptureSink::new(clock.clone());
+        let trace = sink.trace_handle();
+        let input = SharedQueueInput::new();
+        let handle = tokio::spawn(run_terminal(
+            headless.clone(),
+            input.clone(),
+            sink,
+            clock,
+            LoopConfig {
+                width: 100,
+                height: 24,
+                tick_interval: Duration::from_millis(1),
+            },
+        ));
+
+        push_line(&input, "!!printf %s-%s needs none");
+        wait_until("a command without a model", || {
+            any_contains(&trace, "needs-none")
+        })
+        .await;
+        assert!(!any_contains(&trace, "Connect a provider"));
+
+        push_line(&input, "explain this");
+        wait_until("login list", || live_contains(&trace, "Connect a provider")).await;
+        assert!(any_contains(
+            &trace,
+            "no model is connected · your draft is kept"
+        ));
+        assert!(headless.session_fresh(), "nothing was saved");
+
+        // ChatGPT is listed first, the OpenAI key second.
+        input.push(InputEvent::Down);
+        input.push(InputEvent::Enter);
+        wait_until("key prompt", || {
+            live_contains(&trace, "API key for api-key")
+        })
+        .await;
+        for ch in "sk-first-run".chars() {
+            input.push(InputEvent::Char(ch));
+        }
+        input.push(InputEvent::Enter);
+        // A key lists no models, so the picker asks for an ID.
+        wait_until("model picker", || {
+            live_contains(&trace, "type the model ID after api-key:")
+        })
+        .await;
+        for ch in "gpt-test".chars() {
+            input.push(InputEvent::Char(ch));
+        }
+        input.push(InputEvent::Enter);
+        wait_until("ready to send", || {
+            any_contains(&trace, "press Enter to send")
+        })
+        .await;
+        wait_until("kept draft", || live_contains(&trace, "explain this")).await;
+        assert!(transport.captures().is_empty(), "never sent by itself");
+        assert!(!any_contains(&trace, "sk-first-run"));
+
+        input.push(InputEvent::Enter);
+        wait_until("answer", || any_contains(&trace, "first answer")).await;
+        wait_until("idle", || !headless.is_busy()).await;
+        assert_eq!(transport.captures().len(), 1);
+        assert_eq!(transport.captures()[0].connection, API_KEY);
+        let session = headless.session_id().expect("a session");
+
+        // Signing out drops the route, so the next prompt is held too.
+        push_line(&input, "/logout api-key");
+        wait_until("signed out", || headless.model_missing().is_some()).await;
+        push_line(&input, "once more");
+        wait_until("held again", || {
+            live_contains(&trace, "Connect a provider")
+                && any_contains(&trace, "api-key is not connected · your draft is kept")
+        })
+        .await;
+        assert_eq!(transport.captures().len(), 1);
+
+        finish(input, handle).await;
+        drop(headless);
+        let (root, transport) = client.close().await;
+
+        // The session still opens to be read, and keeps its model.
+        let client = Unprovided::open(root, transport);
+        within(client.headless.resume(&session))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client.headless.model_missing().as_deref(),
+            Some("api-key is not connected")
+        );
+        client.close().await;
+    }
+
+    #[tokio::test]
+    async fn signing_in_connects_the_default_model_and_an_id_can_be_typed() {
+        let client = Unprovided::open(TempDir::new().unwrap(), TestTransport::new());
+        let headless = client.headless.clone();
+        client
+            .runtime
+            .save_default(Some(&ModelKey::new(API_KEY, None, "gpt-test")))
+            .unwrap();
+        within(headless.start()).await.unwrap().unwrap();
+
+        let refused = within(headless.turn("too early".to_string()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&refused, Err(Fault::NoModel(reason)) if reason == "api-key is not connected"),
+            "{refused:?}"
+        );
+        let retried = within(headless.retry()).await.unwrap();
+        assert!(matches!(retried, Err(Fault::NoModel(_))), "{retried:?}");
+        assert!(headless.session_fresh(), "nothing was saved");
+
+        within(headless.provider_login(vec![API_KEY.to_string()]))
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = within(headless.provider_secret("sk-default".to_string()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&reply, ProviderActionReply::Connected { model: Some(model), .. }
+                if model == "api-key:gpt-test"),
+            "{reply:?}"
+        );
+        assert_eq!(headless.model_missing(), None);
+        let database =
+            rusqlite::Connection::open(client.root.path().join("store/sessions.sqlite3")).unwrap();
+        let saved: i64 = database
+            .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, 0, "signing in alone saves no session");
+
+        within(headless.provider_model(vec!["api-key:Custom-Model".to_string()]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            headless.active_model_key(),
+            Some(ModelKey::new(API_KEY, None, "Custom-Model"))
+        );
+        assert!(client.transport.captures().is_empty());
+        drop(headless);
+        client.close().await;
     }
 }
 

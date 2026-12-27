@@ -145,7 +145,7 @@ function M.setup(mote, opts, blocks, runtime)
 						cost = mote.tokens.estimate_message({ kind = "instruction", text = row })
 					else
 						local pos = span.first + local_start
-						local records = mote.history.read(pos, pos) or {}
+						local records = presentation.conversation(mote.history.read(pos, pos))
 						local record = records[1]
 						if record and record.entry and record.entry.kind ~= "extension" then
 							row = presentation.record(mote, record, false)

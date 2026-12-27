@@ -4,8 +4,8 @@
 Launch a supplied Mote binary in an isolated, detached tmux server under a
 short /tmp runtime tree.  The environment is whitelist-scrubbed (PATH,
 LANG/LC_ALL plus temp HOME/XDG/TMPDIR/TERM); Mote runs without --connection
-and with an empty temp plugin/init directory, so it stays on the offline
-scripted route and never reads credentials or starts a model or tool call.
+and with an empty temp plugin/init directory, so no provider is connected and it
+never reads credentials or starts a model or tool call.
 No client attaches to the tmux server and no user terminal or tmux server is
 touched.
 
@@ -1740,7 +1740,7 @@ def main(argv=None):
         "stages": [],
         "failures": [],
         "limits": [
-            "Runs the offline scripted route without --connection; no "
+            "Runs with no provider connected, without --connection; no "
             "credentials, real account, model or tool execution.",
             "/theme preview/cancel is skipped and reported pending "
             "until /theme is advertised by /commands; confirm/restart and "

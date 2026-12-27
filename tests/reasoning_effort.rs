@@ -440,7 +440,7 @@ mod loop_boundary {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn held_save_keeps_request_a_and_its_retry_then_the_tool_step_uses_the_new_level() {
         let dir = tempfile::tempdir().unwrap();
         let (store, gate) = MemStore::gated();
@@ -686,6 +686,8 @@ mod headless {
         default: Mutex<Option<ModelKey>>,
         global: Mutex<Option<EffortChoice>>,
         per_model: Mutex<HashMap<ModelKey, EffortChoice>>,
+        /// How many of the next route preparations fail.
+        refuse: Mutex<u32>,
     }
 
     impl Actions {
@@ -705,6 +707,7 @@ mod headless {
                 default: Mutex::new(Some(default.clone())),
                 global: Mutex::new(None),
                 per_model: Mutex::new(HashMap::new()),
+                refuse: Mutex::new(0),
             })
         }
     }
@@ -729,7 +732,9 @@ mod headless {
         }
 
         fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
-            let model = self.routes.get(key).cloned();
+            let mut refuse = self.refuse.lock().unwrap();
+            let model = self.routes.get(key).cloned().filter(|_| *refuse == 0);
+            *refuse = refuse.saturating_sub(1);
             let key = key.clone();
             Box::pin(async move {
                 let model = model.ok_or_else(|| Fault::Invalid(format!("no route {key:?}")))?;
@@ -835,13 +840,15 @@ mod headless {
             home: None,
             store_root: env.store.clone(),
             directory: env.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(Address(ModelAddress {
-                model: default.model.clone(),
-                connection: default.connection.clone(),
-            })),
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(Address(ModelAddress {
+                    model: default.model.clone(),
+                    connection: default.connection.clone(),
+                })),
+                limits: limits(),
+            }),
             model_alias: None,
-            limits: limits(),
             observe,
         })
         .with_provider_actions(actions.clone() as Arc<dyn ProviderActions>)
@@ -1026,6 +1033,69 @@ mod headless {
         again.shutdown().await;
 
         assert_eq!(script.efforts(), vec![low(), high(), medium()]);
+    }
+
+    /// Going back in history keeps the model and effort in use, not those the
+    /// history had there, and records them before the first prompt.
+    async fn rewind_keeps_the_model_and_effort_in_use(jsonl: bool) {
+        let env = env(jsonl, None);
+        let a = key(API, "gpt-5.2");
+        let b = key(GO, "deepseek-v4.1-flash");
+        let before = Script::new(vec![text("one"), text("two")]);
+        let after = Script::new(vec![text("again"), text("resumed")]);
+        let actions = Actions::new(
+            vec![(a.clone(), before.clone()), (b.clone(), after.clone())],
+            &a,
+        );
+        let high = level(EffortLevel::High);
+
+        let hl = open(&env, &actions, &a, before.clone());
+        hl.create("s1").await.unwrap();
+        hl.set_effort(low()).await.unwrap();
+        hl.turn("first".into()).await.unwrap();
+        hl.turn("second".into()).await.unwrap();
+        hl.provider_select(b.clone(), false).await.unwrap();
+        hl.set_effort(high).await.unwrap();
+        let confirmed = hl.confirmed_through();
+        let second = hl.rewind_targets().await.unwrap()[1].prompt;
+
+        // A route that cannot be prepared leaves the session as it was.
+        *actions.refuse.lock().unwrap() = 1;
+        hl.rewind(second).await.unwrap_err();
+        assert_eq!(hl.session_id().as_deref(), Some("s1"));
+        assert_eq!(hl.confirmed_through(), confirmed);
+        assert_eq!(hl.active_model_key(), Some(b.clone()));
+
+        assert_eq!(hl.rewind(second).await.unwrap().draft, "second");
+        let fork = hl.session_id().unwrap();
+        assert_eq!(hl.active_model_key(), Some(b.clone()));
+        assert_eq!(settle(&hl).await.selected, high);
+        hl.reload().await.unwrap();
+        assert_eq!(hl.active_model_key(), Some(b.clone()));
+        assert_eq!(settle(&hl).await.selected, high);
+
+        hl.turn("second, again".into()).await.unwrap();
+        assert_eq!(after.efforts(), vec![high]);
+        hl.shutdown().await;
+
+        let resumed = open(&env, &actions, &a, before.clone());
+        resumed.resume(&fork).await.unwrap();
+        assert_eq!(resumed.active_model_key(), Some(b.clone()));
+        assert_eq!(settle(&resumed).await.selected, high);
+        resumed.resume("s1").await.unwrap();
+        assert_eq!(resumed.confirmed_through(), confirmed);
+        resumed.shutdown().await;
+        assert_eq!(before.efforts(), vec![low(), low()]);
+    }
+
+    #[tokio::test]
+    async fn rewind_keeps_the_choices_on_sqlite() {
+        rewind_keeps_the_model_and_effort_in_use(false).await;
+    }
+
+    #[tokio::test]
+    async fn rewind_keeps_the_choices_on_jsonl() {
+        rewind_keeps_the_model_and_effort_in_use(true).await;
     }
 
     #[tokio::test]

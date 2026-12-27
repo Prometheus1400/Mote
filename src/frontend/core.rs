@@ -17,8 +17,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod connect;
+mod context;
 mod reflow;
+mod retry;
+mod rewind;
 mod sessions;
+mod shell;
 
 use crate::commands::{CommandDefinition, CommandTarget};
 use crate::contracts::{
@@ -35,6 +40,7 @@ use crate::terminal::frontend::picker::{
     ProviderOverview, SecretInput, masked_prompt_frame, model_label,
 };
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
+use crate::terminal::frontend::render::report::fault_report;
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
     render_assistant_markdown, render_call_rows, render_record_styled_with_style, wrap_line,
@@ -81,6 +87,8 @@ pub enum Effect {
     Steer(TurnId, String),
     FollowUp(String),
     Interrupt(TurnId),
+    /// Ask the model again for the unanswered end of history (`/retry`).
+    RetryTurn,
     ResumeFollowUps,
     /// Remove the follow-up at this 0-based index; `text` is the text the
     /// user saw there (the session refuses if it has changed).
@@ -160,6 +168,11 @@ pub enum Effect {
         width: u16,
         height: u16,
     },
+    /// Run a `!` command. Output goes to [`TerminalCore::shell_sink`] and the
+    /// reply to [`TerminalCore::on_shell_done`].
+    RunShell(crate::user_shell::ShellCommand),
+    /// Stop the running command.
+    StopShell,
     /// Read the saved sessions for `/resume`. With a `query`, open the one
     /// session it names if there is exactly one.
     SessionList {
@@ -177,6 +190,12 @@ pub enum Effect {
         title: Option<String>,
     },
     SessionInfo,
+    /// Read the open session's prompts for `/rewind`.
+    RewindList,
+    /// Leave for a fork from before the prompt at this position.
+    Rewind {
+        prompt: Pos,
+    },
     Quit,
     /// Terminal failure (a `Fault::Save` from the session): the
     /// loop finishes the sink and returns this error instead of
@@ -347,6 +366,9 @@ pub struct ReplayStats {
 
 /// Block kind of one accepted record for separation.
 fn record_block_kind(record: &Record) -> BlockKind {
+    if shell::is_shell_record(record) {
+        return BlockKind::Shell;
+    }
     match &record.entry {
         Entry::User(_) | Entry::Message(_) => BlockKind::User,
         Entry::Assistant(reply) if !reply.text.trim().is_empty() => BlockKind::Prose,
@@ -606,11 +628,22 @@ pub struct TerminalCore {
     /// The invoke awaiting its reply, so `MissingArgs` can resume
     /// collection with the arguments already given.
     invoking: Option<(String, Vec<String>)>,
+    /// The running `!` command and the runs history does not hold.
+    shell: shell::ShellState,
     /// Native model picker; while open it owns keyboard input and
     /// leaves the composer draft untouched.
     picker: Option<ModelPicker>,
     /// The `/resume` list; while open it owns keyboard input.
     session_picker: Option<sessions::SessionPicker>,
+    /// The `/login` list; while open it owns keyboard input.
+    login_picker: Option<connect::LoginPicker>,
+    /// Why a prompt cannot be sent for lack of a model.
+    model_missing: Option<String>,
+    /// A prompt was held back until a model is connected.
+    awaiting_model: bool,
+    /// The double Escape and the notice of a rewind in progress.
+    rewind: rewind::RewindState,
+    context_notice: context::ContextNotice,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -666,6 +699,7 @@ pub struct TerminalCore {
     last_gap_rows: std::cell::Cell<usize>,
     /// When a submitted prompt left the draft, until its record arrives.
     prompt_sent: Option<Instant>,
+    countdown: Option<retry::Countdown>,
     pub(super) replay_streams: Vec<ReplayStream>,
     replay_notice_order: u64,
     replay_notice_bytes: usize,
@@ -733,9 +767,16 @@ impl TerminalCore {
             submitted_text: None,
             collecting: None,
             invoking: None,
+            shell: Default::default(),
             picker: None,
             theme_picker: None,
             session_picker: None,
+            login_picker: None,
+            model_missing: None,
+            awaiting_model: false,
+            rewind: rewind::RewindState::default(),
+            countdown: None,
+            context_notice: Default::default(),
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -887,7 +928,7 @@ impl TerminalCore {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.active_turn.is_some() || self.cursor_blink_active()
+        self.active_turn.is_some() || self.shell_running() || self.cursor_blink_active()
     }
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
@@ -1062,6 +1103,7 @@ impl TerminalCore {
             || self.masked.is_some()
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
+            || self.login_picker.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -1483,6 +1525,7 @@ impl TerminalCore {
             Some(turn) => {
                 vec![Effect::Interrupt(turn), self.live()]
             }
+            None if self.shell_running() => self.stop_shell(),
             None => vec![self.live()],
         }
     }
@@ -1743,6 +1786,7 @@ impl TerminalCore {
 
     fn attach_with(&mut self, snapshot: Snapshot, request_catchup: bool) -> Vec<Effect> {
         self.bump_transcript_revision();
+        self.countdown = None;
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
         let turning = std::mem::take(&mut self.turning);
@@ -1794,6 +1838,7 @@ impl TerminalCore {
                 format!("── session {id} ──"),
                 NoticeLevel::Info,
             )));
+            effects.extend(self.rewind_notice(snapshot.through));
         }
         self.bound = snapshot.through;
         self.paging_done = false;
@@ -1991,6 +2036,7 @@ impl TerminalCore {
                 Vec::new()
             },
             streams: self.replay_streams.clone(),
+            runs: self.shell.local.clone(),
             view: self.replay_view,
         };
         reflow::prepare_replay(port, host, snapshot)
@@ -2144,7 +2190,11 @@ impl TerminalCore {
                 turn,
                 step,
                 attempt,
-            } => self.on_retrying(turn, step, attempt),
+                wait,
+            } => {
+                self.start_countdown(turn, wait);
+                self.on_retrying(turn, step, attempt)
+            }
             LiveEvent::Call {
                 turn: _,
                 step: _,
@@ -2183,7 +2233,9 @@ impl TerminalCore {
                     // the turn ended, keep the unsent steering in the
                     // transcript (the composer is about to go away),
                     // then exit with the error.
-                    let mut effects = self.on_turn_ended(&fault_label(&fault), true);
+                    let label = fault_label(&fault);
+                    let mut effects =
+                        self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error));
                     if let Some(batch) = &undelivered {
                         effects.push(self.unsent_block(&batch.texts));
                     }
@@ -2191,7 +2243,16 @@ impl TerminalCore {
                     effects
                 } else {
                     self.restore_batch(&undelivered);
-                    self.on_turn_ended(&fault_label(&fault), true)
+                    match fault_report(&fault) {
+                        Some(report) => self.on_turn_ended(
+                            "incomplete reply",
+                            Notice::mote(report.block(), NoticeLevel::Error),
+                        ),
+                        None => {
+                            let label = fault_label(&fault);
+                            self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error))
+                        }
+                    }
                 }
             }
             LiveEvent::Overflow => {
@@ -2232,7 +2293,10 @@ impl TerminalCore {
     ) -> Vec<Effect> {
         self.bound = self.bound.max(through);
         self.restore_batch(&undelivered);
-        self.on_turn_ended("interrupted", true)
+        self.on_turn_ended(
+            "interrupted",
+            Notice::mote("interrupted", NoticeLevel::Info),
+        )
     }
 
     /// Put steering the turn never delivered back in front of the
@@ -2429,6 +2493,9 @@ impl TerminalCore {
                 }
                 _ => false,
             };
+        if let Some(rows) = self.print_shell_record(&record, live_accepted) {
+            return vec![self.emit_block(BlockKind::Shell, rows)];
+        }
         let width = self.width();
         let style = self.markdown_style.clone();
         let prefixes = self.message_prefixes.clone();
@@ -2639,24 +2706,25 @@ impl TerminalCore {
         effects
     }
 
-    fn on_turn_ended(&mut self, label: &str, discard_preview: bool) -> Vec<Effect> {
+    /// A turn failed or was interrupted: drop the unprinted preview, mark
+    /// printed text with `marker` and post `outcome`.
+    fn on_turn_ended(&mut self, marker: &str, outcome: Notice) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if discard_preview {
-            if self.printed_source > 0 {
-                self.store_replay_stream();
-                effects.extend(self.notice(Notice::mote(format!("[{label}]"), NoticeLevel::Info)));
-            }
-            self.partial.clear();
-            self.provisional_tool = None;
-            self.printed_source = 0;
-            self.reset_markdown_attempt();
-            self.retained_printed = None;
-            self.preview_key = None;
+        if self.printed_source > 0 {
+            self.store_replay_stream();
+            effects.extend(self.notice(Notice::mote(format!("[{marker}]"), NoticeLevel::Info)));
         }
+        self.partial.clear();
+        self.provisional_tool = None;
+        self.printed_source = 0;
+        self.reset_markdown_attempt();
+        self.retained_printed = None;
+        self.preview_key = None;
+        self.countdown = None;
         self.calls.clear();
         self.active_turn = None;
         self.phase_label = "idle".to_string();
-        effects.extend(self.notice(Notice::mote(label, NoticeLevel::Info)));
+        effects.extend(self.notice(outcome));
         effects.push(self.live());
         effects
     }
@@ -2664,12 +2732,20 @@ impl TerminalCore {
     // -- input ---------------------------------------------------------------
 
     pub fn on_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if !matches!(&input, InputEvent::Tick | InputEvent::Resize { .. }) {
+            self.note_input(&input);
+        }
         if !matches!(
             &input,
             InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_)
         ) {
             self.reset_cursor_blink();
         }
+        // Two Escapes only count with no other input between them.
+        let escaped = match &input {
+            InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_) => None,
+            _ => self.rewind.escape.take(),
+        };
         if self.masked.is_some() {
             return self.on_masked_input(input);
         }
@@ -2683,6 +2759,12 @@ impl TerminalCore {
             return match input {
                 InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
                 input => self.on_session_picker_input(input),
+            };
+        }
+        if self.login_picker.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_login_list_input(input),
             };
         }
         // Any edit other than Tab itself abandons the current
@@ -2739,8 +2821,9 @@ impl TerminalCore {
             InputEvent::Escape => {
                 // Escape closes a collecting prompt first, then stops an
                 // active turn and keeps the draft. When idle it clears the
-                // draft. It never quits. In a session shown in place of the
-                // open one it goes back, and stops nothing.
+                // draft, and twice on an empty one opens /rewind. It never
+                // quits. In a session shown in place of the open one it goes
+                // back, and stops nothing.
                 if self.collecting.take().is_some() {
                     self.clear_draft();
                     vec![self.live()]
@@ -2748,16 +2831,20 @@ impl TerminalCore {
                     vec![Effect::ShowMain]
                 } else if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
+                } else if self.shell_running() {
+                    self.stop_shell()
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
                 } else {
-                    Vec::new()
+                    self.on_idle_escape(escaped)
                 }
             }
             InputEvent::InterruptKey => {
                 if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
+                } else if self.shell_running() {
+                    self.stop_shell()
                 } else if !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
@@ -2789,7 +2876,7 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.active_turn.is_some() {
+                if self.active_turn.is_some() || self.shell_running() {
                     self.spinner_frame = (self.spinner_frame + 1) % SPINNER.len().max(1);
                     vec![self.live()]
                 } else if self.cursor_blink_active()
@@ -2814,7 +2901,9 @@ impl TerminalCore {
                 }
                 // The composer leaves Ctrl+D alone only when it is empty.
                 DefaultAction::Unhandled
-                    if stroke.key == "ctrl+d" && self.active_turn.is_none() =>
+                    if stroke.key == "ctrl+d"
+                        && self.active_turn.is_none()
+                        && !self.shell_running() =>
                 {
                     if self.shown.is_some() {
                         return vec![Effect::ShowMain];
@@ -3193,6 +3282,7 @@ impl TerminalCore {
         match reply {
             Ok(message) => {
                 self.submitted_text = None;
+                let message = self.model_ready(message);
                 self.post_notice(message, NoticeLevel::Info);
             }
             Err(fault) => {
@@ -3275,6 +3365,19 @@ impl TerminalCore {
                     "enter credentials (input is hidden)".to_string(),
                     NoticeLevel::Info,
                 );
+            }
+            Ok(ProviderActionReply::Choose(choices)) => {
+                self.submitted_text = None;
+                self.open_login_list(choices);
+            }
+            Ok(ProviderActionReply::Connected {
+                connection,
+                message,
+                model,
+            }) => {
+                self.submitted_text = None;
+                self.masked = None;
+                return self.on_connected(&connection, message, model);
             }
             Err(fault) => {
                 if restore_submitted {
@@ -3379,6 +3482,17 @@ impl TerminalCore {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        // A command needs no model, so this comes first.
+        if let Some(effects) = self.submit_shell(&text) {
+            return effects;
+        }
+        // A prompt no model can take stays in the composer.
+        if !text.starts_with('/')
+            && self.active_turn.is_none()
+            && let Some(effects) = self.hold_for_model()
+        {
+            return effects;
+        }
         self.dismiss_startup();
         if let Some(command) = text.strip_prefix('/') {
             return self.submit_command(command.trim(), &text);
@@ -3441,6 +3555,9 @@ impl TerminalCore {
             if definition.builtin && is_provider_command(&name) {
                 return self.submit_provider_command(&name, args, original);
             }
+            if definition.builtin && name == "retry" {
+                return self.submit_retry();
+            }
             if definition.builtin && sessions::is_session_command(&name) {
                 return self.submit_session_command(&name, original);
             }
@@ -3463,6 +3580,7 @@ impl TerminalCore {
             "models" | "model" | "login" | "logout" | "effort" => {
                 return self.submit_provider_command(&name, args, original);
             }
+            "retry" => self.submit_retry(),
             "history" => {
                 self.take_draft();
                 self.submit_history(&args)
@@ -3504,6 +3622,11 @@ impl TerminalCore {
                 if rest.is_empty() {
                     self.post_notice("/followup needs text".to_string(), NoticeLevel::Warning);
                     return vec![self.live()];
+                }
+                if self.active_turn.is_none()
+                    && let Some(effects) = self.hold_for_model()
+                {
+                    return effects;
                 }
                 self.take_draft();
                 self.submitted_text = Some(rest.clone());
@@ -3636,6 +3759,9 @@ impl TerminalCore {
                 self.prompt_sent = None;
                 if let Some(text) = self.submitted_text.take() {
                     self.restore_before_draft(&text);
+                }
+                if let Fault::NoModel(reason) = &fault {
+                    return self.held_for_model(reason);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
@@ -3988,9 +4114,21 @@ impl TerminalCore {
             true,
             true,
         ));
+        live_blocks.extend(place_block(
+            &mut newest,
+            BlockKind::Shell,
+            self.shell_live_rows(),
+            self.transcript_style,
+            true,
+            true,
+        ));
         if !self.external_widgets {
-            let queue =
-                native::queue_lines(&self.pending_input, width, self.transcript_style.gutter);
+            let mut queue = self.countdown_rows(width);
+            queue.extend(native::queue_lines(
+                &self.pending_input,
+                width,
+                self.transcript_style.gutter,
+            ));
             if !queue.is_empty() && newest.is_some() {
                 live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
             }
@@ -4042,7 +4180,7 @@ impl TerminalCore {
         };
         let mut running_gap = 0usize;
         let mut composer_gap = 0usize;
-        let input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
+        let mut input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
             match &self.picker_style {
                 Some(PickerStyle::Structured(_)) => {
                     masked_prompt_frame(masked, width, input_budget).lines
@@ -4075,13 +4213,15 @@ impl TerminalCore {
             let mut lines = legacy_prompt(prompt_lines);
             lines.extend(legacy_menu(menu_lines, true));
             lines
-        } else if let Some(picker) = &self.session_picker {
+        } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
+            .or(self.login_picker.as_ref().map(|picker| &picker.list))
+        {
             let default_look = PickerPresentation::default();
             let look = match &self.picker_style {
                 Some(PickerStyle::Structured(look)) => look,
                 _ => &default_look,
             };
-            picker.list.styled_frame(width, input_budget, look)
+            list.styled_frame(width, input_budget, look)
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker
@@ -4186,6 +4326,13 @@ impl TerminalCore {
                 },
             }
         };
+        if self.masked.is_none()
+            && self.theme_picker.is_none()
+            && self.session_picker.is_none()
+            && self.picker.is_none()
+        {
+            input_styled.extend(self.shell_hint_rows());
+        }
         let mut lower: Vec<StyledLine> = Vec::new();
         lower.extend(live_blocks);
         lower.extend(std::iter::repeat_n(StyledLine::default(), running_gap));
@@ -4692,6 +4839,7 @@ mod tests {
             turn: 3,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         assert!(commits(&effects).is_empty());
         assert!(
@@ -4710,6 +4858,7 @@ mod tests {
             turn: 3,
             step: 1,
             attempt: 3,
+            wait: None,
         });
         // Gap row, then the notice.
         assert_eq!(commits(&effects).len(), 2);
@@ -6013,6 +6162,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Preview {
@@ -6288,6 +6438,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         let _ = core.on_live(LiveEvent::Overflow);
         let effects = core.on_attached(idle_snapshot(0));
@@ -6429,6 +6580,7 @@ mod tests {
     #[test]
     fn picker_escape_consumes_submitted_provider_command_and_preserves_unrelated_draft() {
         let overview = || ProviderOverview {
+            typed: Vec::new(),
             entries: Vec::new(),
             default_model: None,
             preferred: Vec::new(),
@@ -6570,6 +6722,45 @@ mod tests {
         assert!(printed.through >= 1);
         let _ = core.on_attached(idle_snapshot(1));
         assert!(core.transcript_boundary().source_revision > printed.source_revision);
+    }
+
+    #[test]
+    fn a_retry_wait_is_one_row_that_counts_down_and_goes() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(80, 12);
+        core.set_clock(clock.clone());
+        core.on_attached(idle_snapshot(0));
+        core.on_control_reply(Ok(ControlReply::Started(1)));
+        let error = crate::contracts::ModelError {
+            http_status: Some(529),
+            ..crate::contracts::ModelError::new(crate::contracts::Stop::Transient)
+                .with_provider("openai")
+        };
+        core.on_live(LiveEvent::Retrying {
+            turn: 1,
+            step: 1,
+            attempt: 2,
+            wait: Some(crate::contracts::RetryWait {
+                attempt: 2,
+                max_attempts: 5,
+                delay: Duration::from_secs(8),
+                error,
+            }),
+        });
+        let row = |core: &TerminalCore| {
+            core.live_frame()
+                .into_iter()
+                .filter(|line| line.contains("retrying in"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            row(&core),
+            [" openai overloaded · retrying in 8s · attempt 2 of 5 · Esc to stop"]
+        );
+        clock.advance(Duration::from_millis(6500));
+        assert!(row(&core)[0].contains("retrying in 2s"), "{:?}", row(&core));
+        clock.advance(Duration::from_millis(1500));
+        assert!(row(&core).is_empty());
     }
 
     #[test]

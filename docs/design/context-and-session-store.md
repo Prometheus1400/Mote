@@ -8,6 +8,8 @@ The **store** keeps everything that happened. The **context manager** decides wh
 
 A session is one [append-only list](../decisions/0003-linear-history-and-forks.md) of records: your messages, replies, tool outcomes and [extension entries](../decisions/0004-extension-history-entries.md). Each has a position. Extension entries carry their owner's name, are never sent to the model unless the context manager includes them, and are how plugins keep state across restarts.
 
+A command you run in [shell mode](frontend.md#shell-mode) with `!` is such an entry, owned by `mote.shell` with kind `command` and payload `{command, status, output}`. It is the one extension entry a request carries: both bundled context managers treat it as conversation, and it reaches a model as a user message holding the command and its output in `<user_shell_command>` tags. Rust makes that message wherever the record is sent, so a replacement manager gets it by referring to the record or passing its entry on. It is never a tool call, so it opens no call group. Plugins can read it through `mote.history` but cannot write one. A `!!` command is not saved, so no request, summary, memory search, resume or fork can contain it.
+
 A reader is fixed to one session and one last position. It combines saved and pending records, so a step sees results that are still being saved and never sees later ones.
 
 ## Building a request
@@ -41,7 +43,7 @@ A summary is saved as an [extension entry](../decisions/0043-bundled-context-sum
 
 A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It confirms the highest position up to which everything is saved. An optional `latest` finds an extension's newest entry quickly. Without it, Rust reads backwards 64 records at a time.
 
-`list` may also return a name, the start of the first prompt, and when a session was created and last used. The SQLite store returns all four. JSONL returns none, so Rust reads the name and first prompt from the history of each listed session. `mote --continue` needs the times.
+`list` may also return a name, the start of the first prompt (or `!` and the first command when there is none), and when a session was created and last used. The SQLite store returns all four. JSONL returns none, so Rust reads the name and first prompt from the history of each listed session. `mote --continue` needs the times.
 
 | Backend | Select it with | Notes |
 | --- | --- | --- |
@@ -52,12 +54,16 @@ A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It con
 
 ## Resume and fork
 
-**A new session** is created in the store with its first record, so opening Mote and closing it again saves nothing. That record is usually a prompt, but a name, a model or effort choice, or a plugin's entry counts too. Launch still lists the store, so one that cannot be used fails at once. That took about 6 ms more with 1,000 SQLite sessions and 80 ms more with 1,000 JSONL ones (release build, macOS, 2026-12-26). `--new ID` creates the session at launch, so a taken ID also fails at once.
+**A new session** is created in the store with its first record, so opening Mote and closing it again saves nothing. That record is usually a prompt, but a `!` command, a name, a model or effort choice, or a plugin's entry counts too. A `!!` command saves nothing. Launch still lists the store, so one that cannot be used fails at once. That took about 6 ms more with 1,000 SQLite sessions and 80 ms more with 1,000 JSONL ones (release build, macOS, 2026-12-26). `--new ID` creates the session at launch, so a taken ID also fails at once.
 
-**Finding a session** goes by ID first, then by exact name. A name is an extension entry owned by `mote.session`, so a fork keeps it and the model never sees it. Lists put the last used session first. They leave out sessions with neither a prompt nor a name.
+**Finding a session** goes by ID first, then by exact name. A name is an extension entry owned by `mote.session`, so a fork keeps it and the model never sees it. Lists put the last used session first. They leave out sessions with no prompt, `!` command or name. A session without a prompt is listed by its first command.
+
+**Rewind** forks just before a prompt you choose, or starts a new session if that is the first one. Either [is saved with its first record](../decisions/0103-rewind-saves-on-first-record.md): until then Mote reads the parent, and the store has nothing new. The store then forks under the ID Mote gave the session, so a store's `fork` must honour `request.id`. If the newest prompts before the chosen one never got an answer, the fork ends before them too. The model and effort in use carry over.
+
+Forks of one conversation share its name and first prompt, so the session list also shows the first prompt each one added.
 
 **Resume** continues the same session in its original directory. A tool call that was saved without a result is recorded as [unresolved](session-runtime-and-agent-loop.md#what-complete-promises).
 
 **Switching** in the terminal checks that the session and its directory exist before it closes the open one. If opening still fails, Mote opens the previous session again and shows the error. A switch waits for you to finish the turn and empty the queue.
 
-**Fork** creates a new session that inherits everything up to a position, including summaries saved by then and nothing later. It is allowed only where no tool call is open and no prompt is unanswered. Forking does not touch your files, so a change made after the fork point is still on disk.
+**Fork** creates a new session that inherits everything up to a position, including summaries saved by then and nothing later. It is allowed only where no tool call is open and no prompt is unanswered, so a `!` command alone does not make a place to fork. Forking does not touch your files, so a change made after the fork point is still on disk.

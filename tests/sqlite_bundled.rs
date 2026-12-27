@@ -96,6 +96,7 @@ async fn run_policy(backend_name: &str, indexed_latest: bool) -> Vec<Record> {
 
     let child = backend
         .fork(ForkRequest {
+            id: None,
             parent: "s1".into(),
             through: 3,
             directory_override: None,
@@ -469,6 +470,7 @@ async fn sqlite_lists_names_previews_and_last_use() {
     let child = mote
         .backend
         .fork(ForkRequest {
+            id: None,
             parent: "a".into(),
             through: 7,
             directory_override: None,

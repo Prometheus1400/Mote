@@ -17,7 +17,7 @@ local DEFAULTS = {
 		provider = { token = "text.muted" },
 		model = { token = "text.secondary" },
 		effort = { token = "accent" },
-		context = { token = "text.muted" },
+		context = {},
 		queued = { token = "warning" },
 		phase = { token = "text.secondary" },
 		elapsed = { token = "accent" },
@@ -50,6 +50,9 @@ local function compact(count)
 	return ("%d"):format(count)
 end
 
+-- How full the context is when its colour changes, and what to do is said.
+local FILLING, NEARLY_FULL = 80, 90
+
 local since
 local BUILT_IN = {
 	cwd = function(ctx) return text(ctx.cwd) end,
@@ -61,9 +64,20 @@ local BUILT_IN = {
 	queued = function(ctx) return (ctx.queued_count or 0) > 0 and ("%d queued"):format(ctx.queued_count) end,
 	context = function(ctx)
 		local window, used = math.tointeger(ctx.context_window) or 0, math.tointeger(ctx.context_used)
-		if window > 0 and used then return ("%d%% context"):format(used * 100 // window) end
-		if window > 0 then return compact(window) .. " window" end
-		return used and compact(used) .. " used"
+		local shown, token
+		if window > 0 and used then
+			local percent = used * 100 // window
+			shown = ("%d%% context"):format(percent)
+			if percent >= FILLING then token = "warning" end
+			if percent >= NEARLY_FULL then shown, token = shown .. " · /compact", "error" end
+		elseif text(ctx.context_unknown) then
+			shown = ctx.context_unknown == "compacted" and "context compacted" or "context unknown"
+		elseif used then
+			shown = compact(used) .. " used"
+		elseif window > 0 then
+			shown = compact(window) .. " window"
+		end
+		return shown and { text = shown, token = token or "text.muted" }
 	end,
 	elapsed = function(ctx)
 		if not ctx.active then return nil end
@@ -190,6 +204,8 @@ return {
 				if settings.render and spans[1] then
 					local ok, own = pcall(settings.render, { spans = spans }, ctx)
 					if not ok then failed(name, own) end
+					-- A plain text keeps the colour the item has.
+					if type(own) == "string" then own = { text = own, token = spans[1].token } end
 					spans = ok and spans_of(own, settings.token) or {}
 				end
 				return spans

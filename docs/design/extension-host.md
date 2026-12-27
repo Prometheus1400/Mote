@@ -53,7 +53,7 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 | Policy | Examples |
 | --- | --- |
 | Required: a session cannot open without one | Context manager, prompt builder, session store |
-| Default: on unless disabled | Themes, Shift+Tab for effort |
+| Default: on unless disabled | Themes, Shift+Tab for effort, `@` file mentions |
 
 `opts` reaches `setup` as the Lua value you wrote, so it can hold functions. When several entries name the same plugin, their options merge: tables key by key, lists replaced whole. `opts = function(opts) ... end` gets the options so far, to change them or return new ones. So an imported look can set a plugin up, and your own entry after it can adjust it.
 
@@ -91,7 +91,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
 | `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
 | `tool_result_accepted` | A tool's result is in history | The call and its outcome |
-| `step_retrying` | A request is tried again | The attempt number |
+| `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 
 The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.

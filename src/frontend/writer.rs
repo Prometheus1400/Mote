@@ -2106,7 +2106,7 @@ mod tests {
         // land in scrollback above the live prompt.
         let (backend, written) = tracked_backend();
         let startup = [
-            "mote: offline scripted model".to_string(),
+            "mote: no model is connected".to_string(),
             "mote: session s1 (resume with --session s1)".to_string(),
         ];
         let mut sink = RatatuiSink::with_backend(backend, 2, &startup, false).unwrap();
@@ -2122,7 +2122,7 @@ mod tests {
             "scrollback must never be purged (no ESC[3J)"
         );
         assert!(
-            text.contains("offline scripted model"),
+            text.contains("no model is connected"),
             "provider line survives startup: {text:?}"
         );
         assert!(
@@ -2169,7 +2169,7 @@ mod tests {
             height: 24,
         });
         let startup = [
-            "mote: offline scripted model - no provider is configured; connect one with /login"
+            "mote: no model is connected - type /login to connect one, or pass --connection"
                 .to_string(),
             "mote: diagnostic: bundled.context: context store failed".to_string(),
         ];
@@ -2205,7 +2205,7 @@ mod tests {
         assert!(
             wrapped
                 .iter()
-                .any(|line| line.plain_text().contains("offline"))
+                .any(|line| line.plain_text().contains("connect"))
         );
         assert!(
             wrapped
@@ -2231,7 +2231,7 @@ mod tests {
             height: 24,
         });
         let startup = [
-            "mote: offline scripted model - no provider is configured; connect one with /login"
+            "mote: no model is connected - type /login to connect one, or pass --connection"
                 .to_string(),
             "mote: session 0123456789abcdef0123456789abcdef0123 (resume with --session 0123456789abcdef0123456789abcdef0123)".to_string(),
         ];

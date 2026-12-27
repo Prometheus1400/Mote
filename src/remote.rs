@@ -577,6 +577,16 @@ mod tests {
                 turn: 1,
                 step: 1,
                 attempt: 2,
+                wait: Some(crate::contracts::RetryWait {
+                    attempt: 2,
+                    max_attempts: 5,
+                    delay: Duration::from_millis(1500),
+                    error: crate::contracts::ModelError::with_code(
+                        crate::contracts::Stop::Transient,
+                        "overloaded",
+                        "busy",
+                    ),
+                }),
             },
             LiveEvent::Call {
                 turn: 1,

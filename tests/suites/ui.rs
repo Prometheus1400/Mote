@@ -19,6 +19,8 @@ mod editor_plugins;
 mod escape_injection;
 #[path = "../external_editor.rs"]
 mod external_editor;
+#[path = "../file_mentions.rs"]
+mod file_mentions;
 #[path = "../group_trace.rs"]
 mod group_trace;
 #[path = "../keyboard_appearance.rs"]

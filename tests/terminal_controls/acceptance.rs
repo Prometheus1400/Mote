@@ -14,6 +14,7 @@
 //! polls on observable state (`yield_now`, never sleeps) under the
 //! parent fixture's deadlock guard.
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -813,14 +814,16 @@ fn gated_headless(fx: &Fixture, model: Arc<GatedModel>) -> Arc<PersistentHeadles
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
-        model: model as Arc<dyn Model>,
-        resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+        route: Some(PreparedRoute {
+            model: model as Arc<dyn Model>,
+            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe,
     }))
 }

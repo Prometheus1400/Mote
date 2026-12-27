@@ -510,6 +510,7 @@ async fn benchmark_session_resume_sizes() {
             let fork_start = Instant::now();
             let child = backend
                 .fork(ForkRequest {
+                    id: None,
                     parent: "bench".into(),
                     through: confirmed,
                     directory_override: None,

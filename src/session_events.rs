@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::contracts::{Entry, LiveEvent, TurnId, Usage};
 use crate::extensions::host::Loaded;
 use crate::session::LiveHook;
+use crate::terminal::frontend::render::report::retry_reason;
 
 pub const TURN_STARTED: &str = "turn_started";
 pub const REPLY_ACCEPTED: &str = "reply_accepted";
@@ -104,10 +105,16 @@ fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static 
             turn,
             step,
             attempt,
-        } => Some((
-            STEP_RETRYING,
-            json!({ "turn": turn, "step": step, "attempt": attempt }),
-        )),
+            wait,
+        } => {
+            let mut payload = json!({ "turn": turn, "step": step, "attempt": attempt });
+            if let Some(wait) = wait {
+                payload["reason"] = json!(retry_reason(wait));
+                payload["max_attempts"] = json!(wait.max_attempts);
+                payload["delay_ms"] = json!(wait.delay.as_millis() as u64);
+            }
+            Some((STEP_RETRYING, payload))
+        }
         LiveEvent::Completed { turn, .. } => end(current, *turn, "completed", None),
         LiveEvent::Interrupted { turn, .. } => end(current, *turn, "interrupted", None),
         LiveEvent::Failed { turn, fault, .. } => {

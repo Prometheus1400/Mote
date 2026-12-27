@@ -5,6 +5,8 @@
 
 #[path = "../background_work.rs"]
 mod background_work;
+#[path = "../context_usage.rs"]
+mod context_usage;
 #[path = "../custom_endpoints.rs"]
 mod custom_endpoints;
 #[path = "../effort_contract.rs"]

@@ -9,6 +9,7 @@
 #[path = "support/jsonl.rs"]
 mod jsonl;
 
+use mote::headless::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -24,6 +25,7 @@ use mote::contracts::{
     Reply, Request, ResultOf, Stop, ToolPreview,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::spacing::DEFAULT_GAP;
 use mote::terminal::frontend::styled::StyledLine;
@@ -366,21 +368,28 @@ impl Fixture {
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        let headless = PersistentHeadless::new(PersistentConfig {
             init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe,
-        }))
+        });
+        headless.set_retry_policy(RetryPolicy {
+            base: Duration::ZERO,
+            ..RetryPolicy::DEFAULT
+        });
+        Arc::new(headless)
     }
 }
 
@@ -1519,4 +1528,36 @@ async fn transcript_hook_trims_extra_blank_rows_and_keeps_tinted_rows() {
         2,
         "interior rows stay: {text:?}"
     );
+}
+
+/// A failed turn leaves a report naming the next step, and `/retry` answers
+/// the same question without adding a message.
+#[tokio::test]
+async fn a_failed_turn_leaves_its_report_and_retry_answers_it() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    model.push(Attempt::new(End::Fail(Stop::Failed)));
+    model.push(Attempt::new(End::Reply(reply("RECOVERED", vec![]))));
+    let hl = fx.headless(Arc::clone(&model), None);
+    within(hl.create("s1")).await.unwrap();
+    let running = Running::start(&hl);
+
+    let send = |text: &str| {
+        for character in text.chars() {
+            running.input.push(InputEvent::Char(character));
+        }
+        running.input.push(InputEvent::Enter);
+    };
+    send("QUESTION");
+    running.shows("/model to switch").await;
+    running.settle().await;
+    send("/retry");
+    running.shows("RECOVERED").await;
+    running.settle().await;
+
+    let rows = texts(&committed_rows(&running.stop().await));
+    let transcript = rows.join("\n");
+    assert!(transcript.contains("✗ The request to "), "{transcript}");
+    assert_eq!(transcript.matches("QUESTION").count(), 1, "{transcript}");
+    assert!(!transcript.contains("/retry\n\n"), "{transcript}");
 }

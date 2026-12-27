@@ -7,6 +7,7 @@
 #[allow(dead_code, unused_imports)]
 mod support;
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -15,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+use mote::retry::RetryPolicy;
 use mote::{
     contracts::{
         Appender, Call, CancelToken, DirectModel, Entry, Event, Fault, Limits, Message, Model,
@@ -250,11 +252,17 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::clone(&resolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::clone(&resolver) as Arc<dyn ModelResolver>,
+                limits,
+            }),
             model_alias: None,
-            limits,
             observe,
+        });
+        headless.set_retry_policy(RetryPolicy {
+            base: Duration::ZERO,
+            ..RetryPolicy::DEFAULT
         });
         (Arc::new(headless), resolver)
     }
@@ -912,9 +920,9 @@ local function fork_session(req)
         if id ~= nil then taken[id] = true end
     end
     local base = req.parent .. "-f" .. through
-    local child_id = base
+    local child_id = req.id or base
     local n = 2
-    while taken[child_id] do child_id = base .. "-" .. n n = n + 1 end
+    while req.id == nil and taken[child_id] do child_id = base .. "-" .. n n = n + 1 end
     local directory = req.directory_override or parent.directory
     local handle = mote.store.io.create_exclusive(fname(child_id))
     local body = mote.json.encode({ mote_header = 1, id = child_id, directory = directory, parent = req.parent, forked_through = through }) .. "\n"
@@ -1697,7 +1705,7 @@ end }"#,
             .lock()
             .unwrap()
             .iter()
-            .any(|(_, event)| matches!(event, Event::Retrying))
+            .any(|(_, event)| matches!(event, Event::Retrying(_)))
     );
     model.check_exhausted();
     within(hl.shutdown()).await;

@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::context_usage::{ContextUse, UsageTotals};
 use crate::contracts::FEEDBACK_KIND;
 use crate::contracts::{
     ActiveTurn, AgentMessage, Attachment, CallActivity, CallReport, CallState, CancelToken,
     ChildCallRecord, CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault,
     HistoryView, InvokeOutcome, JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver,
     MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
-    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf, SessionBackend,
-    SessionId, Snapshot, Status, StepEnd, Store, ToolPreview, TurnId, Undelivered,
+    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, Record, ResultOf, RetryWait,
+    SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, ToolPreview, TurnId, Undelivered,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -26,6 +27,10 @@ type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
 enum Command {
     Submit {
         text: String,
+        reply: oneshot::Sender<ResultOf<Submitted>>,
+        turn_tx: mpsc::UnboundedSender<Command>,
+    },
+    Retry {
         reply: oneshot::Sender<ResultOf<Submitted>>,
         turn_tx: mpsc::UnboundedSender<Command>,
     },
@@ -49,6 +54,7 @@ enum Command {
     },
     Retrying {
         turn: TurnId,
+        wait: Option<RetryWait>,
     },
     CallReport {
         turn: TurnId,
@@ -177,6 +183,9 @@ pub struct Session {
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
     active: Arc<AtomicBool>,
+    context_use: Arc<Mutex<ContextUse>>,
+    /// Last position copied from the session this one was forked from, or 0.
+    inherited: Pos,
     command_handler: Arc<Mutex<Option<Arc<dyn CommandHandler>>>>,
 }
 
@@ -213,8 +222,9 @@ pub fn start_backend(
 ) -> Session {
     let session_id: SessionId = id.into();
     let confirmed = opened.descriptor.confirmed;
+    let inherited = opened.descriptor.lineage.forked_through.unwrap_or(0);
     let store: Arc<dyn Store> = Arc::new(BackendWriter::new(Arc::clone(&backend)));
-    start_inner(
+    let mut session = start_inner(
         store,
         observe,
         live,
@@ -223,7 +233,9 @@ pub fn start_backend(
         true,
         Some(backend),
         Some(session_id),
-    )
+    );
+    session.inherited = inherited;
+    session
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -246,6 +258,7 @@ fn start_inner(
 
     let confirmed = Arc::new(AtomicU64::new(start_confirmed));
     let active = Arc::new(AtomicBool::new(false));
+    let context_use = Arc::default();
     let state = InboxState::new(
         Arc::clone(&history),
         Arc::clone(&confirmed),
@@ -256,6 +269,7 @@ fn start_inner(
         backend.clone(),
         session_id.clone(),
         Arc::clone(&active),
+        Arc::clone(&context_use),
         confirmed_tx,
     );
     let inbox = tokio::spawn(inbox_task(
@@ -281,6 +295,8 @@ fn start_inner(
         backend,
         session_id,
         active,
+        context_use,
+        inherited: 0,
         command_handler: Arc::new(Mutex::new(None)),
     }
 }
@@ -296,6 +312,42 @@ impl Session {
             })
             .map_err(|_| self.closed_fault())?;
         reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Start a turn on the history as it stands, adding no entry. It needs
+    /// history that ends without an answer: a failed or interrupted turn,
+    /// this run or an earlier one.
+    pub async fn retry_turn(&self) -> ResultOf<Submitted> {
+        if !self.is_busy() && !self.ends_unanswered().await? {
+            return Err(Fault::Invalid("nothing to retry".to_string()));
+        }
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Retry {
+                reply: reply_tx,
+                turn_tx: self.cmd_tx.clone(),
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
+    /// Whether the newest conversation entry is one the model has not
+    /// answered: a message from the user or a plugin, or a tool outcome.
+    async fn ends_unanswered(&self) -> ResultOf<bool> {
+        let mut end = self.confirmed_through();
+        let view = self.view(end);
+        while end > 0 {
+            let start = end.saturating_sub(63).max(1);
+            for record in view.read(start, end).await?.iter().rev() {
+                match record.entry {
+                    Entry::User(_) | Entry::Message(_) | Entry::Tool(_) => return Ok(true),
+                    Entry::Assistant(_) => return Ok(false),
+                    Entry::Extension(_) => {}
+                }
+            }
+            end = start - 1;
+        }
+        Ok(false)
     }
 
     /// Queue corrective input for the active turn's next step
@@ -548,6 +600,29 @@ impl Session {
             self.session_id.clone(),
             Pos::MAX,
         )
+    }
+
+    /// How full the context is, as of the newest accepted entry.
+    pub fn context_use(&self) -> ContextUse {
+        self.context_use
+            .lock()
+            .expect("context use lock poisoned")
+            .clone()
+    }
+
+    /// Read [`Self::context_use`] from saved history. Call this on opening,
+    /// before anything can start a turn.
+    pub async fn restore_context_use(&self) -> ResultOf<()> {
+        let found = ContextUse::read(&self.live_view()).await?;
+        *self.context_use.lock().expect("context use lock poisoned") = found;
+        Ok(())
+    }
+
+    /// Token totals of this session's replies, and whether it is a fork, in
+    /// which case they start at the fork: the parent counts the rest.
+    pub async fn usage_totals(&self) -> ResultOf<(UsageTotals, bool)> {
+        let totals = UsageTotals::read(&self.live_view(), self.inherited).await?;
+        Ok((totals, self.inherited > 0))
     }
 
     /// Recovery on (re)open: append and confirm one unresolved outcome
@@ -833,8 +908,11 @@ impl ActiveTurn for TurnHandle {
         });
     }
 
-    fn retrying(&self) {
-        let _ = self.tx.send(Command::Retrying { turn: self.turn });
+    fn retrying(&self, wait: Option<RetryWait>) {
+        let _ = self.tx.send(Command::Retrying {
+            turn: self.turn,
+            wait,
+        });
     }
 
     fn report_call(&self, report: CallReport) {
@@ -1134,6 +1212,7 @@ struct InboxState {
     confirmed_through: Pos,
     save_fault: Option<Fault>,
     active_flag: Arc<AtomicBool>,
+    context_use: Arc<Mutex<ContextUse>>,
     confirmed_tx: watch::Sender<Pos>,
     step: u64,
     attempt: u64,
@@ -1195,6 +1274,7 @@ impl InboxState {
         backend: Option<Arc<dyn SessionBackend>>,
         session_id: Option<SessionId>,
         active_flag: Arc<AtomicBool>,
+        context_use: Arc<Mutex<ContextUse>>,
         confirmed_tx: watch::Sender<Pos>,
     ) -> InboxState {
         InboxState {
@@ -1213,6 +1293,7 @@ impl InboxState {
             confirmed_through: start_confirmed,
             save_fault: None,
             active_flag,
+            context_use,
             confirmed_tx,
             step: 0,
             attempt: 0,
@@ -1740,6 +1821,9 @@ impl InboxState {
             return Err(fault);
         }
         self.next_pos += 1;
+        if let Some(context_use) = ContextUse::after(&accepted_record.entry) {
+            *self.context_use.lock().expect("context use lock poisoned") = context_use;
+        }
         (self.observe)(turn, Event::Accepted(pos));
         self.broadcast_reliable(LiveEvent::Accepted {
             turn: live_turn,
@@ -1940,6 +2024,24 @@ async fn inbox_task(
                                 let _ = reply.send(Err(fault));
                             }
                         }
+                    }
+                    Command::Retry { reply, turn_tx } => {
+                        if let Some(fault) = state.save_fault.clone() {
+                            let _ = reply.send(Err(fault));
+                            continue;
+                        }
+                        if state.active.is_some() {
+                            let _ = reply.send(Err(Fault::Busy));
+                            continue;
+                        }
+                        let id = state.next_turn_id;
+                        state.next_turn_id += 1;
+                        state.last_turn_id = id;
+                        state.active = Some(id);
+                        state.sync_active_flag();
+                        state.begin_turn();
+                        let handle = state.make_handle(id, turn_tx);
+                        let _ = reply.send(Ok((id, state.accepted_max(), handle)));
                     }
                     Command::Record { turn, entry, reply } => {
                         let mut entry = entry;
@@ -2185,7 +2287,7 @@ async fn inbox_task(
                         });
                         (state.observe)(turn, Event::Preview(preview));
                     }
-                    Command::Retrying { turn } => {
+                    Command::Retrying { turn, wait } => {
                         if state.save_fault.is_some()
                             || state.held.is_some()
                             || !state.is_active(turn)
@@ -2200,8 +2302,9 @@ async fn inbox_task(
                             turn,
                             step: state.step,
                             attempt: state.attempt,
+                            wait: wait.clone(),
                         });
-                        (state.observe)(turn, Event::Retrying);
+                        (state.observe)(turn, Event::Retrying(wait));
                     }
                     Command::CallReport { turn, report } => {
                         if state.save_fault.is_some()
@@ -2877,7 +2980,7 @@ mod tests {
         );
         assert_eq!(turn.end_step(StepEnd::Tools).await, Err(Fault::StaleTurn));
         turn.progress(Preview::Text("late preview".into()));
-        turn.retrying();
+        turn.retrying(None);
         assert_eq!(turn.check_active().await, Err(Fault::StaleTurn));
         assert!(matches!(
             event_rx.try_recv(),
@@ -2936,9 +3039,9 @@ mod tests {
             next_event(&mut event_rx).await,
             (1, Event::Preview(Preview::Text("live".into())))
         );
-        turn.retrying();
+        turn.retrying(None);
         assert_eq!(turn.check_active().await, Ok(()));
-        assert_eq!(next_event(&mut event_rx).await, (1, Event::Retrying));
+        assert_eq!(next_event(&mut event_rx).await, (1, Event::Retrying(None)));
 
         assert_eq!(turn.end_step(StepEnd::Answer).await, Ok(Next::Closed));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Completed(2)));
@@ -2950,7 +3053,7 @@ mod tests {
         );
         assert_eq!(turn.end_step(StepEnd::Tools).await, Err(Fault::StaleTurn));
         turn.progress(Preview::Text("late".into()));
-        turn.retrying();
+        turn.retrying(None);
         assert_eq!(turn.check_active().await, Err(Fault::StaleTurn));
         assert!(matches!(
             event_rx.try_recv(),
@@ -3113,7 +3216,7 @@ mod tests {
             Err(Fault::Save("disk full".into()))
         );
         turn.progress(Preview::Text("late".into()));
-        turn.retrying();
+        turn.retrying(None);
         assert_eq!(
             turn.check_active().await,
             Err(Fault::Save("disk full".into()))
@@ -3236,7 +3339,7 @@ mod tests {
         for index in 0..70 {
             turn.progress(Preview::Text(format!("preview {index}")));
         }
-        turn.retrying();
+        turn.retrying(None);
         assert_eq!(turn.check_active().await, Ok(()));
 
         for index in 0..70 {
@@ -3248,7 +3351,10 @@ mod tests {
                 )
             );
         }
-        assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Retrying(None))
+        );
 
         let request = next_append(&mut store_rx).await;
         request.reply.send(Ok(1)).unwrap();
@@ -3680,14 +3786,18 @@ mod tests {
 
         // A retry discards the failed attempt's preview and advances
         // the attempt within the same step.
-        turn.retrying();
-        assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
+        turn.retrying(None);
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Retrying(None))
+        );
         assert_eq!(
             next_live(&mut attached.receiver).await,
             LiveEvent::Retrying {
                 turn: turn_id,
                 step: 1,
                 attempt: 2,
+                wait: None,
             }
         );
         let snapshot = session.attach().await.unwrap().snapshot;
@@ -5216,7 +5326,7 @@ mod tests {
             session.follow_up("old".into()).await,
             Ok(ControlReply::QueuedForLater)
         );
-        turn.retrying();
+        turn.retrying(None);
         let fault = Fault::Invalid("provider failed".to_string());
         assert_eq!(
             turn.end_step(StepEnd::Failed(fault.clone())).await,
@@ -5240,7 +5350,10 @@ mod tests {
             undelivered.map(|batch| batch.texts),
             Some(vec!["kept after retry".to_string()])
         );
-        assert_eq!(next_event(&mut event_rx).await, (turn_id, Event::Retrying));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Retrying(None))
+        );
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Failed(fault.clone()))

@@ -30,7 +30,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
         provider = { token = "text.muted" },
         model = { token = "text.secondary" },
         effort = { token = "accent" },
-        context = { token = "text.muted" },
+        context = {},           -- muted, then warning from 80% and error from 90%
         queued = { token = "warning" },
         phase = { token = "text.secondary" },
         elapsed = { token = "accent" },

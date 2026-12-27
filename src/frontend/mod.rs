@@ -17,6 +17,7 @@ pub mod native;
 pub mod picker;
 pub mod render;
 pub mod session_port;
+pub mod shell_view;
 pub mod shown;
 pub mod spacing;
 pub mod styled;

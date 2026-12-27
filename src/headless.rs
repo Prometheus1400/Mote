@@ -25,6 +25,10 @@
 //!   unresolved outcome per unmatched saved top-level call — exactly
 //!   once, never replaying the call.
 
+mod connect;
+mod rewind;
+
+use connect::Unconnected;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -37,6 +41,7 @@ use crate::commands::{
     LifecycleFn,
 };
 use crate::context::{fn_appender, turn_appender};
+use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
@@ -54,6 +59,8 @@ use crate::prepare::ContextAdapter;
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::remote::client::Program;
+use crate::retry::RetryPolicy;
+use crate::rewind::{RewindTarget, Rewound};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InjectedDirectModel, InvokeRequest};
 use crate::session::{self, Session};
 use crate::session_list::{
@@ -63,10 +70,15 @@ use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::terminal::frontend::render::fault_label;
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
+use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink, ShellRecord};
+
+mod retry;
 
 /// Where sessions are kept, relative to the launch directory, unless
 /// `--store` says otherwise.
 pub const DEFAULT_STORE_ROOT: &str = ".mote/store";
+
+mod shell;
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
     let session = session::start(services.store.clone(), observe);
@@ -189,6 +201,7 @@ impl crate::contracts::EffortControl for ScopedEffort {
 /// Route prepared by injected provider actions for an idle model
 /// switch. The model, resolver and context limits are installed
 /// together so identity and limits never come from different choices.
+#[derive(Clone)]
 pub struct PreparedRoute {
     pub model: Arc<dyn Model>,
     pub resolver: Arc<dyn ModelResolver>,
@@ -207,7 +220,20 @@ pub trait ProviderActions: Send + Sync {
     fn preferred(&self) -> ResultOf<Vec<ModelKey>>;
     fn save_default(&self, key: Option<&ModelKey>) -> ResultOf<()>;
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>>;
+    /// Whether `key`'s connection has the key or sign-in it needs now.
+    fn connected<'a>(&'a self, _key: &'a ModelKey) -> Pending<'a, ResultOf<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// Connected connections whose models are chosen by typing an ID, because
+    /// Mote cannot list everything they offer.
+    fn typed_model_connections(&self) -> ResultOf<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn selection_committed(&self, _session_id: &str, _key: &ModelKey) {}
+    /// Where the window of `key`'s limits comes from, for what is shown.
+    fn window_source(&self, _key: &ModelKey) -> WindowSource {
+        WindowSource::Stated
+    }
     /// Choice persisted for a session, restored on resume. Default
     /// implementations keep in-process tests and unwired hosts working.
     fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
@@ -237,6 +263,24 @@ pub trait ProviderActions: Send + Sync {
     fn submit_secret(&self, secret: String) -> Pending<'_, ResultOf<ProviderActionReply>>;
     fn cancel_secret(&self) -> Pending<'_, ResultOf<()>>;
     fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>>;
+}
+
+impl ActiveRoute {
+    /// The route of a chosen catalog key.
+    fn keyed(prepared: PreparedRoute, key: ModelKey) -> ActiveRoute {
+        ActiveRoute {
+            address: ModelAddress {
+                model: key.model.clone(),
+                connection: key.connection.clone(),
+            },
+            model: prepared.model,
+            resolver: prepared.resolver,
+            alias: Some(key.model.clone()),
+            limits: prepared.limits,
+            effort: EffortRoute::for_connection(&key.connection),
+            key: Some(key),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -277,7 +321,7 @@ impl DirectModel for RoutedDirectModel {
                 let route = state
                     .route
                     .clone()
-                    .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))?;
+                    .ok_or_else(|| Fault::NoModel(connect::NO_MODEL.to_string()))?;
                 (
                     route.model,
                     route.resolver,
@@ -382,10 +426,10 @@ pub struct PersistentConfig {
     pub store_root: PathBuf,
     /// Directory recorded for newly created sessions.
     pub directory: PathBuf,
-    pub model: Arc<dyn Model>,
-    pub resolver: Arc<dyn ModelResolver>,
+    /// The route to start with. Without one, no prompt is accepted until a
+    /// session's choice, the saved default or a selection connects a model.
+    pub route: Option<PreparedRoute>,
     pub model_alias: Option<String>,
-    pub limits: Limits,
     pub observe: Observe,
 }
 
@@ -405,6 +449,8 @@ struct State {
     /// The one active model route: identity, model, resolver and
     /// context limits swapped together only on an idle switch.
     route: Option<ActiveRoute>,
+    /// The chosen model when it could not be connected, and why.
+    unconnected: Option<Unconnected>,
     diagnostics: Vec<Diagnostic>,
     /// Where extensions' `mote.settings` are stored.
     settings_root: Option<PathBuf>,
@@ -434,6 +480,11 @@ struct State {
     launch_effort: Option<EffortChoice>,
     /// Selection carried across a reload of the same session.
     effort_carry: Option<EffortChoice>,
+    /// Model carried into the next session entered, over what its history says.
+    model_carry: Option<ModelKey>,
+    /// A session started by `/rewind` whose history does not yet record the
+    /// model and effort carried into it.
+    unrecorded_choices: Option<String>,
 }
 
 /// Persistent headless host. Public operations take `&self` and are
@@ -479,6 +530,7 @@ impl PersistentHeadless {
                 session_epoch: 0,
                 directory,
                 route: None,
+                unconnected: None,
                 diagnostics: Vec::new(),
                 settings_root: None,
                 plugin_paths: None,
@@ -490,14 +542,18 @@ impl PersistentHeadless {
                 shutting_down: false,
                 launch_effort: None,
                 effort_carry: None,
+                model_carry: None,
+                unrecorded_choices: None,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            shell_running: Default::default(),
             session_cell: Arc::new(Mutex::new(None)),
             check_diagnostics: Arc::new(Mutex::new(Vec::new())),
             weak_self: Mutex::new(None),
             provider_actions: Mutex::new(None),
             launch_model: Mutex::new(None),
             branch_cache: Mutex::new(None),
+            retry: Mutex::new(RetryPolicy::DEFAULT),
         });
         *core.weak_self.lock().unwrap() = Some(Arc::downgrade(&core));
         PersistentHeadless { core }
@@ -590,6 +646,8 @@ pub struct HeadlessCore {
     provider_actions: Mutex<Option<Arc<dyn ProviderActions>>>,
     launch_model: Mutex<Option<ModelKey>>,
     op_lock: Arc<tokio::sync::Mutex<()>>,
+    /// A `!` command is running (see `headless::shell`).
+    shell_running: std::sync::atomic::AtomicBool,
     session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
     check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// Weak handle to this core, set once by [`PersistentHeadless::new`]
@@ -601,6 +659,7 @@ pub struct HeadlessCore {
     /// `(directory, branch)` cached once per directory for the terminal
     /// appearance footer. Filesystem metadata is never read per frame.
     branch_cache: Mutex<Option<(PathBuf, Option<String>)>>,
+    retry: Mutex<RetryPolicy>,
 }
 
 impl HeadlessCore {
@@ -615,6 +674,11 @@ impl HeadlessCore {
     /// provider commands report a clear fault until wired.
     pub fn set_provider_actions(&self, actions: Arc<dyn ProviderActions>) {
         *self.provider_actions.lock().unwrap() = Some(actions);
+    }
+
+    /// Replace how failed model requests are retried, from the next turn.
+    pub fn set_retry_policy(&self, policy: RetryPolicy) {
+        *self.retry.lock().unwrap() = policy;
     }
 
     /// Pin the exact explicit CLI model key, including its account.
@@ -930,20 +994,19 @@ impl HeadlessCore {
     /// services). Any previous VM must already be retired.
     async fn open_vm(&self) -> ResultOf<()> {
         let launch = self.launch_model.lock().unwrap().clone();
-        let (address, alias, key) = match launch {
-            Some(key) => (
-                ModelAddress {
-                    model: key.model.clone(),
-                    connection: key.connection.clone(),
-                },
-                Some(key.model.clone()),
-                Some(key),
-            ),
-            None => (
-                self.cfg.resolver.resolve(self.cfg.model_alias.as_deref())?,
-                self.cfg.model_alias.clone(),
-                None,
-            ),
+        let initial = match (&self.cfg.route, launch) {
+            (Some(prepared), Some(key)) => Some(ActiveRoute::keyed(prepared.clone(), key)),
+            (Some(prepared), None) => Some(ActiveRoute {
+                address: prepared.resolver.resolve(self.cfg.model_alias.as_deref())?,
+                model: Arc::clone(&prepared.model),
+                resolver: Arc::clone(&prepared.resolver),
+                alias: self.cfg.model_alias.clone(),
+                limits: prepared.limits.clone(),
+                key: None,
+                effort: EffortRoute::unknown(),
+            }),
+            // Connected once the session is open, if a model is chosen.
+            (None, _) => None,
         };
         // One unified loader for every bundled ID (6A): embedded in
         // release, disk on reload in debug; user plugins still load
@@ -1014,18 +1077,8 @@ impl HeadlessCore {
         state.direct_model = Some(direct_model);
         state.backend = Some(backend);
         state.tools = Some(tools);
-        state.route = Some(ActiveRoute {
-            address,
-            model: Arc::clone(&self.cfg.model),
-            resolver: Arc::clone(&self.cfg.resolver),
-            alias,
-            limits: self.cfg.limits.clone(),
-            effort: key
-                .as_ref()
-                .map(|key| EffortRoute::for_connection(&key.connection))
-                .unwrap_or_else(EffortRoute::unknown),
-            key,
-        });
+        state.route = initial;
+        state.unconnected = None;
         state.loaded = Some(Arc::new(loaded));
         Ok(())
     }
@@ -1084,6 +1137,7 @@ impl HeadlessCore {
         state.tools = None;
         state.direct_model = None;
         state.route = None;
+        state.unconnected = None;
     }
 
     async fn ensure_vm(&self) -> ResultOf<()> {
@@ -1196,6 +1250,7 @@ impl HeadlessCore {
                 return Err(fault);
             }
         };
+        loaded.set_session_directory(descriptor.directory.clone());
         let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
         tools.set_history(Some(session.live_view()));
         let epoch = {
@@ -1226,6 +1281,11 @@ impl HeadlessCore {
             return Err(fault);
         }
         if let Err(fault) = self.restore_session_effort(&session, read_history).await {
+            self.begin_retirement();
+            self.finish_retirement().await;
+            return Err(fault);
+        }
+        if read_history && let Err(fault) = session.restore_context_use().await {
             self.begin_retirement();
             self.finish_retirement().await;
             return Err(fault);
@@ -1275,21 +1335,20 @@ impl HeadlessCore {
     /// closing Mote without a prompt leaves nothing behind.
     pub async fn start(&self) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        self.enter_unsaved(&generated_session_id(), &self.cfg.directory)
+        self.enter_unsaved(unsaved(generated_session_id(), self.cfg.directory.clone()))
             .await
     }
 
-    /// Internal start: as [`Self::enter_new`], without creating it yet.
-    async fn enter_unsaved(
-        &self,
-        id: &str,
-        directory: &std::path::Path,
-    ) -> ResultOf<SessionDescriptor> {
+    /// Internal start: as [`Self::enter_new`], without saving it yet. A
+    /// session with a parent in its lineage is a fork the store has not copied.
+    async fn enter_unsaved(&self, session: SessionDescriptor) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
-        self.backend().open_unsaved(id, directory).await?;
-        self.open_session(id, true, false).await
+        let id = session.id.clone();
+        let new = session.lineage.parent.is_none();
+        self.backend().open_unsaved(session).await?;
+        self.open_session(&id, new, !new).await
     }
 
     /// The open session, to enter again after its VM is retired.
@@ -1297,8 +1356,8 @@ impl HeadlessCore {
         let state = self.state.lock().unwrap();
         Some(OpenNow {
             id: state.session_id.clone()?,
-            directory: state.directory.clone(),
             fresh: state.session_fresh,
+            choices: None,
             unsaved: state
                 .backend
                 .as_ref()
@@ -1310,12 +1369,14 @@ impl HeadlessCore {
     async fn enter_again(&self, open: &OpenNow) -> ResultOf<SessionDescriptor> {
         // Closing first saves what is still on its way to the store.
         self.shutdown_session().await;
-        let unsaved = open.unsaved.lock().unwrap().is_some();
-        if unsaved {
-            self.enter_unsaved(&open.id, &open.directory).await
-        } else {
-            self.enter(&open.id, open.fresh).await
-        }
+        self.carry(open.choices.as_ref());
+        let unsaved = open.unsaved.lock().unwrap().clone();
+        let entered = match unsaved {
+            Some(session) => self.enter_unsaved(session).await,
+            None => self.enter(&open.id, open.fresh).await,
+        };
+        self.carry(None);
+        entered
     }
 
     /// The store of the open VM.
@@ -1337,7 +1398,7 @@ impl HeadlessCore {
 
     /// Saved sessions to offer the user, newest use first: those of the
     /// current directory, or of every directory in the store. A session that
-    /// has neither a prompt nor a name is left out: it was only opened, with
+    /// has no prompt, `!` command or name is left out: it was only opened, with
     /// `--new ID` or while a plugin or setting saved something.
     pub async fn session_rows(&self, all_directories: bool) -> ResultOf<Vec<SessionRow>> {
         let _op = self.try_op()?;
@@ -1362,7 +1423,9 @@ impl HeadlessCore {
             if descriptor.title.is_none() && descriptor.preview.is_none() && !unreadable {
                 continue;
             }
+            let branch = first_own_prompt(backend.as_ref(), &descriptor).await;
             rows.push(SessionRow {
+                branch,
                 current: current.as_deref() == Some(descriptor.id.as_str()),
                 missing_directory: !descriptor.directory.is_dir(),
                 descriptor,
@@ -1402,7 +1465,7 @@ impl HeadlessCore {
                 target.directory.display()
             )));
         }
-        let previous = self.open_now();
+        let previous = self.open_to_return_to().await;
         match self.enter(id, false).await {
             Ok(descriptor) => Ok(descriptor),
             Err(fault) => Err(self.reopen(previous, fault).await),
@@ -1412,10 +1475,9 @@ impl HeadlessCore {
     /// Start a fresh session in the current session's directory.
     pub async fn new_session(&self, title: Option<String>) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        let previous = self.open_now();
-        let directory = self.directory();
-        let id = generated_session_id();
-        let descriptor = match self.enter_unsaved(&id, &directory).await {
+        let previous = self.open_to_return_to().await;
+        let session = unsaved(generated_session_id(), self.directory());
+        let descriptor = match self.enter_unsaved(session).await {
             Ok(descriptor) => descriptor,
             Err(fault) => return Err(self.reopen(previous, fault).await),
         };
@@ -1468,14 +1530,15 @@ impl HeadlessCore {
         Ok(record.as_ref().and_then(title_of))
     }
 
-    /// The command that opens this session again from the same directory.
-    /// `None` while the session is not saved.
+    /// The command that opens this session again from the same directory, or
+    /// the original of a rewound session nothing is saved in. `None` when
+    /// there is nothing saved to come back to.
     pub fn resume_command(&self) -> Option<String> {
         let open = self.open_now()?;
-        if open.unsaved.lock().unwrap().is_some() {
-            return None;
-        }
-        let id = open.id;
+        let id = match open.unsaved.lock().unwrap().as_ref() {
+            Some(unsaved) => unsaved.lineage.parent.clone()?,
+            None => open.id,
+        };
         let mut command = format!("mote --session {}", shell_word(&id));
         if self.cfg.store_root != std::path::Path::new(DEFAULT_STORE_ROOT) {
             command.push_str(" --store ");
@@ -1488,10 +1551,21 @@ impl HeadlessCore {
     pub async fn session_info(&self) -> ResultOf<String> {
         let title = self.session_title().await?;
         let id = self.session_id().unwrap_or_default();
+        let session = self.open_session_arc()?;
+        let appearance = self.session_appearance();
+        let context = session.context_use().describe(
+            appearance.context_window,
+            self.window_source(),
+            appearance.model.as_deref(),
+        );
+        let (totals, forked) = session.usage_totals().await?;
+        let since = if forked { " · since the fork" } else { "" };
         Ok([
             format!("name       {}", title.as_deref().unwrap_or("none")),
             format!("session    {id}"),
             format!("directory  {}", self.directory().display()),
+            format!("context    {context}"),
+            format!("tokens     {}{since}", totals.describe()),
             format!(
                 "store      {}",
                 std::path::absolute(&self.cfg.store_root)
@@ -1501,24 +1575,30 @@ impl HeadlessCore {
             format!(
                 "resume     {}",
                 self.resume_command()
+                    .filter(|_| !self.is_unsaved())
                     .unwrap_or_else(|| "nothing saved yet".to_string())
             ),
         ]
         .join("\n"))
     }
 
-    /// Whether the open session holds a prompt, so is worth coming back to.
+    fn is_unsaved(&self) -> bool {
+        self.open_now()
+            .is_some_and(|open| open.unsaved.lock().unwrap().is_some())
+    }
+
+    /// Whether the open session holds a prompt or a `!` command, so is worth
+    /// coming back to.
     pub async fn has_prompt(&self) -> ResultOf<bool> {
         let session = self.open_session_arc()?;
         let through = session.confirmed_through();
         let mut cursor = 1;
         while cursor <= through {
             let page = session.page(self.session_id(), through, cursor, 64).await?;
-            if page
-                .records
-                .iter()
-                .any(|record| matches!(record.entry, Entry::User(_)))
-            {
+            if page.records.iter().any(|record| {
+                matches!(record.entry, Entry::User(_))
+                    || ShellRecord::from_entry(&record.entry).is_some()
+            }) {
                 return Ok(true);
             }
             match page.next {
@@ -1565,6 +1645,7 @@ impl HeadlessCore {
                 parent: parent.clone(),
                 through,
                 directory_override,
+                id: None,
             })
             .await?;
         self.enter(&child.id, false).await
@@ -1576,7 +1657,8 @@ impl HeadlessCore {
     pub async fn reload(&self) -> ResultOf<()> {
         let _op = self.try_op()?;
         let open = self
-            .open_now()
+            .open_to_return_to()
+            .await
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
         // Reload preserves the in-memory selection, including launch-only
         // values that have no history record.
@@ -1658,23 +1740,13 @@ impl HeadlessCore {
             .unwrap()
             .route
             .clone()
-            .ok_or_else(|| Fault::Invalid("no model route is installed".to_string()))
+            .ok_or_else(|| Fault::NoModel(connect::NO_MODEL.to_string()))
     }
 
     fn install_route(&self, prepared: PreparedRoute, key: ModelKey) {
         let mut state = self.state.lock().unwrap();
-        state.route = Some(ActiveRoute {
-            address: ModelAddress {
-                model: key.model.clone(),
-                connection: key.connection.clone(),
-            },
-            model: prepared.model,
-            resolver: prepared.resolver,
-            alias: Some(key.model.clone()),
-            limits: prepared.limits,
-            effort: EffortRoute::for_connection(&key.connection),
-            key: Some(key),
-        });
+        state.route = Some(ActiveRoute::keyed(prepared, key));
+        state.unconnected = None;
     }
 
     fn build_adapter(
@@ -1805,6 +1877,9 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             session
         };
+        // Refused before the prompt is accepted, so nothing is saved for it.
+        self.require_model().await?;
+        self.record_choices(&session).await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -1957,6 +2032,7 @@ impl HeadlessCore {
                 loaded.reply_filters(),
                 Arc::clone(&self.check_diagnostics),
             ),
+            retry: *self.retry.lock().unwrap(),
         };
         // Box-pinned (not `tokio::pin!`) so the save-fault path can
         // actually drop the in-flight future — and with it the live
@@ -2111,6 +2187,7 @@ impl HeadlessCore {
     /// the accepted user entry) and spawn the driver. A busy
     /// session reports `Fault::Busy` without queueing anything.
     async fn submit_and_drive(&self, text: String) -> ResultOf<ControlReply> {
+        self.refuse_during_shell()?;
         let op = match self.try_op() {
             Ok(guard) => guard,
             Err(Fault::Busy) => {
@@ -2127,6 +2204,8 @@ impl HeadlessCore {
             Err(fault) => return Err(fault),
         };
         let session = self.open_session_arc()?;
+        self.require_model().await?;
+        self.record_choices(&session).await?;
         let (turn_id, through, handle) = session.submit(text).await?;
         let pending = PendingTurn {
             turn: turn_id,
@@ -2148,7 +2227,12 @@ impl HeadlessCore {
     /// idle nothing else would drive the queued turn, so kick the
     /// driver for the first accepted follow-up.
     async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
+        self.refuse_during_shell()?;
         let session = self.open_session_arc()?;
+        if !session.is_busy() {
+            self.require_model().await?;
+            self.record_choices(&session).await?;
+        }
         let reply = session.follow_up(text).await?;
         if !session.is_busy()
             && let Ok(Some(pending)) = session.take_next_turn().await
@@ -2259,7 +2343,11 @@ impl HeadlessCore {
     /// Port `resume_followups`: unpause in the session; if that
     /// accepted a turn immediately, drive it.
     async fn port_resume_follow_ups(&self) -> ResultOf<()> {
+        self.refuse_during_shell()?;
         let session = self.open_session_arc()?;
+        if !session.is_busy() {
+            self.require_model().await?;
+        }
         if let Some(pending) = session.resume_follow_ups().await? {
             self.kick_driver(Arc::clone(&session), pending);
         }
@@ -2288,6 +2376,7 @@ impl HeadlessCore {
                 .ok_or_else(|| Fault::Invalid("no tools are installed".into()))?;
             (loaded, session, tools)
         };
+        self.require_model().await?;
         let route = self.current_route()?;
         let adapter = self.build_adapter(
             &loaded,
@@ -2525,7 +2614,7 @@ impl HeadlessCore {
     /// A restored choice is prepared without consulting the local
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
-    /// providers, spending credit or returning scripted answers.
+    /// providers or spending credit.
     async fn restore_session_route(
         &self,
         session: &Session,
@@ -2533,7 +2622,20 @@ impl HeadlessCore {
         legacy_jsonl: bool,
         read_history: bool,
     ) -> ResultOf<()> {
-        if self.launch_model.lock().unwrap().is_some() {
+        let launch = self.launch_model.lock().unwrap().clone();
+        if let Some(key) = launch {
+            // An explicit route wins. Connect it if the caller did not.
+            let installed = self.state.lock().unwrap().route.is_some();
+            if !installed && let Some(actions) = self.provider_actions() {
+                // A failure is remembered and reported with the next prompt.
+                let _ = self.connect(&actions, key).await;
+            }
+            return Ok(());
+        }
+        let carried = self.state.lock().unwrap().model_carry.take();
+        if let (Some(key), Some(actions)) = (carried, self.provider_actions()) {
+            let prepared = actions.prepare_route(&key).await?;
+            self.install_route(prepared, key);
             return Ok(());
         }
         let record = if !read_history {
@@ -2593,8 +2695,9 @@ impl HeadlessCore {
         let actions = self
             .provider_actions()
             .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))?;
-        let prepared = actions.prepare_route(&key).await?;
-        self.install_route(prepared, key);
+        // The session opens even when its model cannot be connected: it can be
+        // read, and a prompt says what is wrong.
+        let _ = self.connect(&actions, key).await;
         Ok(())
     }
 
@@ -2608,9 +2711,14 @@ impl HeadlessCore {
             (state.launch_effort.take(), state.effort_carry.take())
         };
         if let Some(choice) = launch {
-            let support = self.current_effort_support();
-            crate::effort::resolve_explicit(choice, &support)
-                .map_err(|error| Fault::Invalid(format!("launch effort rejected: {error:?}")))?;
+            // Without a route there is nothing to check the level against; it
+            // is mapped to a supported one when a model is connected.
+            if self.state.lock().unwrap().route.is_some() {
+                let support = self.current_effort_support();
+                crate::effort::resolve_explicit(choice, &support).map_err(|error| {
+                    Fault::Invalid(format!("launch effort rejected: {error:?}"))
+                })?;
+            }
             return session.restore_effort(choice).await;
         }
         if let Some(choice) = carried {
@@ -2731,20 +2839,23 @@ impl HeadlessCore {
     ) -> ResultOf<String> {
         self.ensure_switch_idle()?;
         let entries = actions.list_models(false).await?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.key == key)
-            .ok_or_else(|| {
-                Fault::Invalid(format!(
+        match entries.iter().find(|entry| entry.key == key) {
+            Some(entry) if !entry.available => {
+                return Err(Fault::Invalid(format!(
+                    "{} is unavailable — use /login or /models",
+                    model_label(&key)
+                )));
+            }
+            Some(_) => {}
+            // A typed ID on a connection that does not list it.
+            None if key.account.is_none()
+                && actions.typed_model_connections()?.contains(&key.connection) => {}
+            None => {
+                return Err(Fault::Invalid(format!(
                     "{} is no longer configured — use /models",
                     model_label(&key)
-                ))
-            })?;
-        if !entry.available {
-            return Err(Fault::Invalid(format!(
-                "{} is unavailable — use /login or /models",
-                model_label(&key)
-            )));
+                )));
+            }
         }
         let prepared = actions.prepare_route(&key).await?;
         let previous_default = if save_default {
@@ -2959,6 +3070,7 @@ impl HeadlessCore {
             default_model,
             preferred,
             current_model,
+            typed: actions.typed_model_connections()?,
         })
     }
 
@@ -3031,6 +3143,17 @@ impl HeadlessCore {
             exact
         };
         if matching.is_empty() {
+            // `connection:model-id`, with the ID as typed.
+            if let Some((connection, model)) = arguments.join(" ").trim().split_once(':')
+                && !model.is_empty()
+                && actions
+                    .typed_model_connections()?
+                    .iter()
+                    .any(|typed| typed == connection)
+            {
+                let key = ModelKey::new(connection, None, model);
+                return self.apply_route_under_guard(&actions, key, true).await;
+            }
             return Err(Fault::Invalid(format!(
                 "no model matches '{query}' — use /models"
             )));
@@ -3058,12 +3181,14 @@ impl HeadlessCore {
 
     pub async fn provider_login(&self, arguments: Vec<String>) -> ResultOf<ProviderActionReply> {
         let actions = self.require_provider_actions()?;
-        actions.login(arguments).await
+        let reply = actions.login(arguments).await?;
+        Ok(self.after_login(reply).await)
     }
 
     pub async fn provider_secret(&self, secret: String) -> ResultOf<ProviderActionReply> {
         let actions = self.require_provider_actions()?;
-        actions.submit_secret(secret).await
+        let reply = actions.submit_secret(secret).await?;
+        Ok(self.after_login(reply).await)
     }
 
     pub async fn provider_cancel_secret(&self) -> ResultOf<()> {
@@ -3073,7 +3198,9 @@ impl HeadlessCore {
 
     pub async fn provider_logout(&self, arguments: Vec<String>) -> ResultOf<String> {
         let actions = self.require_provider_actions()?;
-        actions.logout(arguments).await
+        let message = actions.logout(arguments).await?;
+        self.drop_disconnected_route().await;
+        Ok(message)
     }
 
     /// `/effort` arguments: show, select for this session, or save a
@@ -3137,11 +3264,26 @@ impl HeadlessCore {
         }
     }
 
-    /// Cached read-only appearance metadata for the live terminal footer.
-    /// Only the current directory, git branch (cached per directory), route
-    /// identity and configured context window are known; token usage is not
-    /// tracked by this core and is reported as `None` rather than invented.
+    fn window_source(&self) -> WindowSource {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .and_then(|route| route.key.clone());
+        match (self.provider_actions(), key) {
+            (Some(actions), Some(key)) => actions.window_source(&key),
+            _ => WindowSource::Stated,
+        }
+    }
+
+    /// Cached read-only appearance metadata for the live terminal footer:
+    /// the current directory, git branch (cached per directory), route
+    /// identity, configured context window and how much of it the last
+    /// request used, as far as its provider said.
     pub fn session_appearance(&self) -> crate::terminal::frontend::session_port::SessionAppearance {
+        let window_source = self.window_source();
         let (directory, provider, model, context_window) = {
             let state = self.state.lock().unwrap();
             let directory = state.directory.clone();
@@ -3162,7 +3304,7 @@ impl HeadlessCore {
             });
             let context_window = route
                 .map(|route| route.limits.window as u64)
-                .filter(|window| *window > 0);
+                .filter(|window| *window > 0 && window_source != WindowSource::Unknown);
             (directory, provider, model, context_window)
         };
         let branch = {
@@ -3175,13 +3317,18 @@ impl HeadlessCore {
             }
             cache.as_ref().and_then(|(_, branch)| branch.clone())
         };
+        let context = self
+            .session()
+            .map(|session| session.context_use())
+            .unwrap_or_default();
         crate::terminal::frontend::session_port::SessionAppearance {
             cwd: Some(directory.to_string_lossy().into_owned()),
             branch,
             provider,
             model,
             context_window,
-            context_used: None,
+            context_used: context.tokens(),
+            context_unknown: context.unknown(),
             effort: Default::default(),
         }
     }
@@ -3190,9 +3337,19 @@ impl HeadlessCore {
 /// The open session, as needed to enter it again.
 struct OpenNow {
     id: String,
-    directory: PathBuf,
     fresh: bool,
     unsaved: UnsavedSession,
+    /// Model and effort its history does not record yet.
+    choices: Option<rewind::Choices>,
+}
+
+/// An empty session, not saved yet.
+fn unsaved(id: String, directory: PathBuf) -> SessionDescriptor {
+    SessionDescriptor {
+        id,
+        directory,
+        ..SessionDescriptor::default()
+    }
 }
 
 /// Fill in the name and preview of a session whose store does not list them.
@@ -3212,14 +3369,42 @@ async fn read_labels(
     let page = backend
         .read(&descriptor.id, 1, descriptor.confirmed.min(8))
         .await?;
-    descriptor.preview = page
-        .records
+    // The first prompt, or else the first command the user ran.
+    let prompt = page.records.iter().find_map(|record| match &record.entry {
+        Entry::User(text) => Some(text.clone()),
+        _ => None,
+    });
+    descriptor.preview = prompt.or_else(|| {
+        page.records
+            .iter()
+            .find_map(|record| ShellRecord::from_entry(&record.entry))
+            .map(|run| format!("!{}", run.command))
+    });
+    Ok(())
+}
+
+/// The first prompt a fork added after its fork point. Forks of one
+/// conversation share its name and first prompt, so this tells them apart.
+async fn first_own_prompt(
+    backend: &LuaSessionBackend,
+    descriptor: &SessionDescriptor,
+) -> Option<String> {
+    let lineage = &descriptor.lineage;
+    let first = lineage
+        .forked_through
+        .filter(|_| lineage.parent.is_some())?
+        + 1;
+    if first > descriptor.confirmed {
+        return None;
+    }
+    let last = descriptor.confirmed.min(first + 7);
+    let page = backend.read(&descriptor.id, first, last).await.ok()?;
+    page.records
         .into_iter()
         .find_map(|record| match record.entry {
-            Entry::User(text) => Some(text),
+            Entry::User(text) => first_line(&text),
             _ => None,
-        });
-    Ok(())
+        })
 }
 
 fn title_of(record: &crate::contracts::Record) -> Option<String> {
@@ -3385,6 +3570,11 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         Box::pin(async move { core.port_follow_up(text).await })
     }
 
+    fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.retry_and_drive().await })
+    }
+
     fn interrupt(&self, turn: crate::contracts::TurnId) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move {
@@ -3396,6 +3586,16 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.port_resume_follow_ups().await })
+    }
+
+    fn run_shell(
+        &self,
+        shell: ShellCommand,
+        cancel: CancelToken,
+        sink: ShellOutputSink,
+    ) -> Pending<'_, ResultOf<ShellDone>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.run_shell(shell, cancel, sink).await })
     }
 
     fn save_notice(
@@ -3488,6 +3688,10 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         HeadlessCore::session_appearance(&self.core)
     }
 
+    fn model_missing(&self) -> Option<String> {
+        HeadlessCore::model_missing(&self.core)
+    }
+
     fn session_fresh(&self) -> bool {
         HeadlessCore::session_fresh(&self.core)
     }
@@ -3526,6 +3730,16 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn session_info(&self) -> Pending<'_, ResultOf<String>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.session_info().await })
+    }
+
+    fn rewind_targets(&self) -> Pending<'_, ResultOf<Vec<RewindTarget>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.rewind_targets().await })
+    }
+
+    fn session_rewind(&self, prompt: Pos) -> Pending<'_, ResultOf<Rewound>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.rewind(prompt).await })
     }
 
     fn take_session_picker(&self) -> Option<String> {
@@ -3654,17 +3868,19 @@ mod tests {
             home: None,
             store_root: store_root.clone(),
             directory: work.clone(),
-            model: model.clone() as Arc<dyn Model>,
-            resolver: Arc::new(FixedResolver::new(ModelAddress {
-                model: "scripted".to_string(),
-                connection: "scripted".to_string(),
-            })),
+            route: Some(PreparedRoute {
+                model: model.clone() as Arc<dyn Model>,
+                resolver: Arc::new(FixedResolver::new(ModelAddress {
+                    model: "scripted".to_string(),
+                    connection: "scripted".to_string(),
+                })),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         });
         assert!(hl.ui_host().is_none(), "no VM before first session");

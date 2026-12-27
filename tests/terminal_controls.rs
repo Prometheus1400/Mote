@@ -9,6 +9,7 @@
 #[path = "support/jsonl.rs"]
 mod jsonl;
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -22,6 +23,7 @@ use mote::{
     contracts::{
         Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
         ModelAddress, ModelError, ModelResolver, Pending, Reply, Request, ResultOf, Stop, TurnId,
+        Usage,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -30,10 +32,16 @@ use tempfile::TempDir;
 
 #[path = "terminal_controls/acceptance.rs"]
 mod acceptance;
+#[path = "terminal_controls/context.rs"]
+mod context;
 #[path = "terminal_controls/picker.rs"]
 mod picker;
+#[path = "terminal_controls/rewind.rs"]
+mod rewind;
 #[path = "terminal_controls/sessions.rs"]
 mod sessions;
+#[path = "terminal_controls/shell.rs"]
+mod shell;
 
 const DEADLOCK: Duration = Duration::from_secs(15);
 
@@ -77,6 +85,19 @@ impl QueueModel {
             }),
             gate: None,
         });
+    }
+
+    /// A reply whose provider counted `input` tokens in and 100 out.
+    fn reply_using(&self, text: &str, input: u64) {
+        self.reply(text, Vec::new());
+        let mut queue = self.queue.lock().unwrap();
+        if let Some(Ok(reply)) = queue.back_mut().map(|item| item.result.as_mut()) {
+            reply.usage = Some(Usage {
+                input_tokens: Some(input),
+                output_tokens: Some(100),
+                ..Usage::default()
+            });
+        }
     }
 
     /// An attempt that fails permanently (no retry) once the gate opens.
@@ -193,14 +214,16 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe,
         });
         Arc::new(headless)
@@ -1213,4 +1236,46 @@ end }"#,
     assert_eq!(kinds, vec!["ga-done", "gb-done"]);
     model.check_exhausted();
     within(hl.shutdown()).await;
+}
+
+/// `retry` asks again for an unanswered turn, in a later process too. It adds
+/// no user message and runs no finished tool again.
+#[tokio::test]
+async fn retry_reuses_the_saved_turn_and_refuses_an_answered_one() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let (_open, gate) = tokio::sync::watch::channel(true);
+    let write = Call {
+        id: "c1".to_string(),
+        name: "write".to_string(),
+        args: json!({ "path": "out.txt", "content": "one" }).to_string(),
+    };
+    model.reply("", vec![write]);
+    model.fail_gated(Stop::Failed, gate);
+
+    let first = fx.headless(model.clone(), None);
+    within(first.create("s1")).await.unwrap();
+    assert!(within(first.turn("write it".to_string())).await.is_err());
+    within(first.shutdown()).await;
+    let written = fx.work.join("out.txt");
+    std::fs::write(&written, "changed since").unwrap();
+
+    model.reply("done", vec![]);
+    let second = fx.headless(model.clone(), None);
+    within(second.resume("s1")).await.unwrap();
+    within(second.retry()).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "changed since");
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let kinds: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r["entry"]["kind"].as_str())
+        .filter(|kind| *kind != "extension")
+        .collect();
+    assert_eq!(kinds, ["user", "assistant", "tool", "assistant"]);
+    assert_eq!(
+        within(second.retry()).await,
+        Err(Fault::Invalid("nothing to retry".to_string()))
+    );
+    model.check_exhausted();
 }

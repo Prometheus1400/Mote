@@ -4,7 +4,7 @@
 
 **Question:** which missing behaviours most often block people, lose their work or leave them guessing in Mote, and which of those belong in this repository?
 
-**Recommendation:** ten gaps clear the bar. Start with the three that lose work or strand the user: [interrupt and queue](../plans/interrupt-and-queue.md), sessions, and [errors and retry](../plans/errors-and-retry.md).
+**Recommendation:** ten gaps clear the bar. Start with the three that lose work or strand the user: [interrupt and queue](../plans/interrupt-and-queue.md), sessions, and errors and retry.
 
 ## Status on 2026-12-26
 
@@ -14,10 +14,13 @@ Checked by reading `main` at `96ed416`. The evidence table below is the older sn
 | --- | --- |
 | Interrupt and queue | Partly built: Esc stops the turn and keeps the draft, and unsent steering comes back ([0097](../decisions/0097-undelivered-input.md)) |
 | Editing keys | Partly built: [what remains](../plans/composer-editing-keys.md#remaining-work) |
-| Errors and retry | Open. A failed turn now always leaves a transcript line, but it names only the category |
-| First run | Open. The startup screen is now part of an opt-in look, so by default nothing explains the scripted replies |
+| Errors and retry | [Built](../design/session-runtime-and-agent-loop.md#retrying) |
+| First run | Built: [choosing a model](../design/providers.md#choosing-a-model) |
 | Sessions | Built: [changing session](../design/frontend.md#changing-session) |
-| Prompt history, file mentions, context usage, attachments, rewind | Open |
+| Context usage | Built: [context use](../design/frontend.md#context-use) |
+| Rewind | Built: [changing session](../design/frontend.md#changing-session) |
+| File mentions | Built: [file mentions](../design/frontend.md#file-mentions) |
+| Prompt history, attachments | Open |
 
 ## Method and sources
 
@@ -57,14 +60,14 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | --- | --- | --- | --- |
 | 1 | [Interrupt and queue](../plans/interrupt-and-queue.md) | 3 × 3 × 2 = 18 | Rust owns the queue and drops text from it |
 | 2 | Sessions (built) | 3 × 3 × 2 = 18 | Rust owns switching; the bundled store lacks times and titles |
-| 3 | [Errors and retry](../plans/errors-and-retry.md) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
-| 4 | [First run](../plans/first-run.md) | 2 × 3 × 2 = 12 | It is every new user's first minute |
+| 3 | Errors and retry (built) | 2 × 3 × 3 = 18 | Retry timing lives in the agent loop |
+| 4 | First run (built) | 2 × 3 × 2 = 12 | It is every new user's first minute |
 | 5 | [Prompt history](../plans/prompt-history.md) | 3 × 2 × 2 = 12 | Rust owns the draft; no plugin API can replace it on a key |
 | 6 | [Editing keys](../plans/composer-editing-keys.md) | 3 × 2 × 2 = 12 | Rust owns default editing |
-| 7 | [File mentions](../plans/file-mentions.md) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
-| 8 | [Context usage](../plans/context-usage.md) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
+| 7 | [File mentions](../design/frontend.md#file-mentions) | 3 × 2 × 2 = 12 | Needs a non-blocking file index; the menu already exists |
+| 8 | Context usage (built) | 2 × 2 × 3 = 12 | The data is already saved and simply not shown |
 | 9 | [Attachments](../plans/attachments.md) | 2 × 2 × 3 = 12 | Images cross the session, store and provider contracts |
-| 10 | [Rewind](../plans/rewind.md) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
+| 10 | [Rewind](../design/frontend.md#changing-session) | 2 × 2 × 3 = 12 | Fork exists but nobody can aim it |
 
 ## Below the bar
 
@@ -75,7 +78,7 @@ Each gap scores 1–3 for how often people meet it, how badly it blocks or loses
 | File checkpoints and undo | 1 × 3 × 2 = 6 | Git covers most cases, and an extension can snapshot around tool calls. Rewind says clearly that files are unchanged. |
 | MCP configuration and status | 1 × 3 × 2 = 6 | Affects MCP users only. The abort-on-failure defect below should be fixed separately. |
 | Screen reader support | 1 × 3 × 2 = 6 | Hypothesis only. It needs a test with a real screen reader before anyone plans it. |
-| `!` shell escape | 2 × 2 × 1 = 4 | Another pane works. A command plugin can offer it later. |
+| `!` shell escape | 2 × 2 × 1 = 4 | Built anyway, at Kaleb's request: [shell mode](../design/frontend.md#shell-mode). |
 | Web search | 2 × 2 × 1 = 4 | An MCP server or Lua tool can supply it. |
 | Plans, todos, subagents | 2 × 1 × 2 = 4 | Extensions under the brief. Pi ships examples rather than core features. |
 | Key remapping file | 1 × 2 × 2 = 4 | Global Lua actions already bind keys. The shared [action conditions](../plans/README.md#f1-action-conditions-and-results) close most of the rest. |

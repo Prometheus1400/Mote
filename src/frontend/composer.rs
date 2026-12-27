@@ -37,6 +37,8 @@
 //! [`RouteOutcome`]; until then the core's own draft handling is
 //! untouched.
 
+mod menu;
+
 use std::cell::Cell;
 
 use serde_json::{Value, json};
@@ -327,6 +329,11 @@ pub struct Composer {
     layout_cursor_width: Cell<usize>,
     preferred_column: Option<usize>,
     known_commands: Vec<String>,
+    /// Where the menu was last dismissed: the start of the word and the text
+    /// up to its first letter.
+    dismissed: Option<(usize, String)>,
+    /// The last accepted suggestion asked for the menu to stay open.
+    reopen: bool,
     /// Text removed by the last word or line deletion, for Ctrl+Y.
     killed: String,
     /// Changes when the draft stops being the one the editor was editing:
@@ -384,6 +391,7 @@ impl Composer {
     }
     fn new_draft_epoch(&mut self) {
         self.draft_epoch = self.draft_epoch.wrapping_add(1);
+        self.dismissed = None;
         self.editor_presentation = EditorPresentation::default();
     }
     fn editor_group_open(&self) -> bool {
@@ -1113,7 +1121,7 @@ impl Composer {
 
     fn apply_menu_action(&mut self, action: Option<MenuAction>) {
         match action {
-            Some(MenuAction::Dismiss) => self.menu.dismiss(),
+            Some(MenuAction::Dismiss) => self.dismiss_menu(),
             Some(MenuAction::Accept) => {
                 let _ = self.menu_accept();
             }
@@ -1158,7 +1166,7 @@ impl Composer {
                 }
             }
             "escape" => {
-                self.menu.dismiss();
+                self.dismiss_menu();
                 Some(RouteOutcome::MenuHandled(MenuAction::Dismiss))
             }
             _ => None,
@@ -1186,6 +1194,10 @@ impl Composer {
         });
         self.menu.close();
         self.replace_range(start, end, &suggestion.insert_text);
+        if let Some(cursor) = suggestion.cursor {
+            self.cursor = self.clamp(start + cursor);
+        }
+        self.reopen = suggestion.keep_open;
         Some(suggestion)
     }
 
@@ -1230,7 +1242,13 @@ impl Composer {
             "token": {"start": token_start, "end": token_end, "prefix": prefix},
             "menu_open": self.menu.open,
         });
+        let line = menu::line_before_cursor(&self.draft, self.cursor);
         for contributor in loaded.autocomplete_contributors() {
+            if let Some(trigger) = &contributor.trigger
+                && !line.contains(trigger.as_str())
+            {
+                continue;
+            }
             let mut context = base_context.clone();
             if let Some(object) = context.as_object_mut() {
                 object.insert("source".to_string(), json!(contributor.source));
@@ -1304,7 +1322,7 @@ impl Composer {
                 )),
             }
         }
-        let ranked = if loaded.selected_ranker().is_some() {
+        let mut ranked = if loaded.selected_ranker().is_some() {
             let table = json!({
                 "draft": self.draft, "cursor": self.cursor, "prefix": prefix,
                 "suggestions": suggestions.iter().map(Suggestion::to_json).collect::<Vec<_>>(),
@@ -1324,7 +1342,9 @@ impl Composer {
             default_rank(&suggestions, &prefix)
         };
         self.warnings.extend(warnings.clone());
+        self.drop_dismissed(&mut ranked);
         self.set_suggestions(ranked, true);
+        self.menu.anchor = Some((self.draft.clone(), self.cursor));
         AutocompleteOutcome { warnings }
     }
 }
@@ -1812,6 +1832,11 @@ pub struct Suggestion {
     pub detail: Option<String>,
     pub source: String,
     pub replace_range: Option<(usize, usize)>,
+    /// Where accepting leaves the cursor, counted from the start of
+    /// `insert_text`. Without it, after the inserted text.
+    pub cursor: Option<usize>,
+    /// Ask for suggestions again after accepting, as a directory does.
+    pub keep_open: bool,
 }
 impl Suggestion {
     pub fn new(label: impl Into<String>, source: impl Into<String>) -> Suggestion {
@@ -1822,6 +1847,8 @@ impl Suggestion {
             detail: None,
             source: source.into(),
             replace_range: None,
+            cursor: None,
+            keep_open: false,
         }
     }
     pub fn with_insert(mut self, insert: impl Into<String>) -> Suggestion {
@@ -1843,6 +1870,8 @@ impl Suggestion {
             "detail": self.detail, "annotation": self.detail,
             "source": self.source,
             "replace_range": self.replace_range.map(|(s, e)| json!([s, e])),
+            "cursor": self.cursor,
+            "keep_open": self.keep_open,
         })
     }
 }
@@ -1852,6 +1881,9 @@ pub struct MenuState {
     pub open: bool,
     pub suggestions: Vec<Suggestion>,
     pub selected: Option<usize>,
+    /// The draft and cursor the suggestions were asked for. A late answer
+    /// applies only while both still stand.
+    anchor: Option<(String, usize)>,
 }
 impl MenuState {
     pub fn is_open(&self) -> bool {
@@ -1875,6 +1907,7 @@ impl MenuState {
     pub fn close(&mut self) {
         self.open = false;
         self.selected = None;
+        self.anchor = None;
     }
     pub fn dismiss(&mut self) {
         self.close();
@@ -3209,6 +3242,11 @@ pub fn parse_suggestions(
                     detail,
                     source,
                     replace_range,
+                    cursor: fields
+                        .get("cursor")
+                        .and_then(Value::as_u64)
+                        .map(|cursor| cursor as usize),
+                    keep_open: fields.get("keep_open") == Some(&Value::Bool(true)),
                 })
             }
             _ => None,

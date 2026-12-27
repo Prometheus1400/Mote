@@ -15,20 +15,21 @@ use std::sync::Arc;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending, Pos,
-    ResultOf, SessionId, Snapshot, TurnId,
+    CancelToken, ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending,
+    Pos, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
+use crate::rewind::{RewindTarget, Rewound};
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
 };
+use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// Cached display metadata for the terminal status footer. The session port
 /// supplies it from session configuration/state; `branch` is read from git
-/// metadata once per directory, never per frame, and usage is `None` when the
-/// session has no authoritative token accounting.
+/// metadata once per directory, never per frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionAppearance {
     pub cwd: Option<String>,
@@ -36,7 +37,12 @@ pub struct SessionAppearance {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub context_window: Option<u64>,
+    /// Tokens of the newest request and its reply, as the provider counted
+    /// them. `None` when there is no current count.
     pub context_used: Option<u64>,
+    /// Why a conversation with replies has no count: `compacted` or
+    /// `uncounted`.
+    pub context_unknown: Option<&'static str>,
     /// Reasoning-effort facts for the footer, derived by the frontend
     /// core from the confirmed session effort state.
     pub effort: EffortDisplay,
@@ -89,6 +95,14 @@ fn sessions_unavailable<T>() -> ResultOf<T> {
 }
 
 pub trait SessionPort: Send + Sync {
+    /// Start a turn on the saved history without adding a message.
+    fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "retrying is not available here".to_string(),
+            ))
+        })
+    }
     /// Atomically capture the attach snapshot and register the live
     /// receiver (see Decision 0046).
     fn attach(&self) -> Pending<'_, ResultOf<Attached>>;
@@ -144,6 +158,21 @@ pub trait SessionPort: Send + Sync {
             ))
         })
     }
+    /// Run a command the user typed with `!`, giving `sink` its output as it
+    /// arrives. Replies when the command has ended, by itself or because
+    /// `cancel` fired. The run is saved with the session unless it is hidden.
+    fn run_shell(
+        &self,
+        _shell: ShellCommand,
+        _cancel: CancelToken,
+        _sink: ShellOutputSink,
+    ) -> Pending<'_, ResultOf<ShellDone>> {
+        Box::pin(async {
+            Err(crate::contracts::Fault::Invalid(
+                "shell commands are not available here".to_string(),
+            ))
+        })
+    }
     /// Ask the active turn to stop before final saving.
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>>;
     /// Resume queued follow-ups after a pause.
@@ -178,6 +207,12 @@ pub trait SessionPort: Send + Sync {
         SessionAppearance::default()
     }
 
+    /// Why a prompt would be refused for lack of a model. Cheap, as it is
+    /// asked before each input.
+    fn model_missing(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the open session was newly created in this process and its
     /// transcript is still known to be empty. Resumed/forked sessions remain
     /// false so an empty resumed transcript never looks like fresh startup.
@@ -205,6 +240,15 @@ pub trait SessionPort: Send + Sync {
     }
     /// What `/session` shows.
     fn session_info(&self) -> Pending<'_, ResultOf<String>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// The open session's prompts, oldest first, for `/rewind`.
+    fn rewind_targets(&self) -> Pending<'_, ResultOf<Vec<RewindTarget>>> {
+        Box::pin(async { sessions_unavailable() })
+    }
+    /// Leave the open session for a fork of it from before the prompt at
+    /// `prompt`. Fails like [`Self::session_switch`].
+    fn session_rewind(&self, _prompt: Pos) -> Pending<'_, ResultOf<Rewound>> {
         Box::pin(async { sessions_unavailable() })
     }
     /// The filter of a session list asked for at launch. Returned once.

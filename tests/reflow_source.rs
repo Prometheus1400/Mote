@@ -616,6 +616,7 @@ async fn retry_stream_and_notice_are_retained_once_after_replay() {
         turn: 7,
         step: 1,
         attempt: 2,
+        wait: None,
     });
     let _ = core.take_styled_commit();
     let replay = core
@@ -705,6 +706,7 @@ async fn repeated_retries_bound_notices_and_stream_bytes() {
             turn: 9,
             step: 1,
             attempt: attempt + 1,
+            wait: None,
         });
     }
     let replay = core

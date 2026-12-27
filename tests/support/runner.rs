@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use mote::contracts::{InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, ResultOf};
 use mote::extensions::host::Loaded;
-use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::{Value, json};
 
 #[path = "jsonl.rs"]
@@ -64,14 +64,16 @@ impl Runner {
             home: Some(path("home")),
             store_root: path("store"),
             directory: path("work"),
-            model,
-            resolver: Arc::new(Resolver),
+            route: Some(PreparedRoute {
+                model,
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         });
         let headless = Arc::new(finish(root.path(), headless));

@@ -35,7 +35,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 ```
 
 - `working = false` or `summary = false` leaves that row blank. `view = false` draws nothing and keeps the exports and the event.
-- The parts are `status` (only when stopped or failed), `step`, `attempt` (only on a retry), `tools`, `input`, `output`, `cache`, `elapsed` and `age` (after a minute). A part with nothing to say is left out, and the summary drops parts from the left when it does not fit.
+- The parts are `status` (only when stopped or failed), `step`, `attempt` (only on a retry), `retry` (why and how long Mote waits before it sends a failed request again; every look shows this itself, so it is off by default), `tools`, `input`, `output`, `cache`, `elapsed` and `age` (after a minute). A part with nothing to say is left out, and the summary drops parts from the left when it does not fit.
 - While [another session](../../docs/design/extension-host.md#sessions-of-a-plugin) is on screen, the row says only whether that one works. `ctx.shown` is set then.
 - `render(turn, ctx, default)` draws a row yourself, for `working` or `summary`:
 

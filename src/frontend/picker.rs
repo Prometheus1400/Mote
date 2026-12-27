@@ -20,13 +20,38 @@ pub struct ProviderOverview {
     pub default_model: Option<ModelKey>,
     pub preferred: Vec<ModelKey>,
     pub current_model: Option<ModelKey>,
+    /// Connected connections that also take a typed `connection:model-id`.
+    pub typed: Vec<String>,
+}
+
+/// One row of the `/login` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginChoice {
+    /// The argument `/login` takes for it.
+    pub connection: String,
+    pub title: String,
+    /// How it signs in and bills.
+    pub detail: String,
+    /// How it is connected already. Names a variable, never a value.
+    pub connected: Option<String>,
 }
 
 /// Reply from a Rust-owned provider action (`/login`, secret entry).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderActionReply {
     Message(String),
-    Secret { prompt: String },
+    Secret {
+        prompt: String,
+    },
+    /// `/login` without a provider: what there is to connect.
+    Choose(Vec<LoginChoice>),
+    /// A sign-in succeeded.
+    Connected {
+        connection: String,
+        message: String,
+        /// The model in use afterwards, when there is one.
+        model: Option<String>,
+    },
 }
 
 /// Short human-readable identity of one model, including the account
@@ -50,6 +75,9 @@ pub struct ModelPicker {
     default_model: Option<ModelKey>,
     preferred: Vec<ModelKey>,
     current_model: Option<ModelKey>,
+    typed: Vec<String>,
+    /// The last entry is the typed ID, not part of the catalog.
+    has_typed_entry: bool,
 }
 
 impl ModelPicker {
@@ -62,6 +90,8 @@ impl ModelPicker {
             default_model: overview.default_model,
             preferred: overview.preferred,
             current_model: overview.current_model,
+            typed: overview.typed,
+            has_typed_entry: false,
         };
         picker.rebuild();
         picker
@@ -73,6 +103,8 @@ impl ModelPicker {
         let highlighted = self.selected_key();
         let previous_index = self.selected;
         self.entries = overview.entries;
+        self.has_typed_entry = false;
+        self.typed = overview.typed;
         self.default_model = overview.default_model;
         self.preferred = overview.preferred;
         self.current_model = overview.current_model;
@@ -143,7 +175,50 @@ impl ModelPicker {
         self.rebuild_keep(self.selected_key(), 0);
     }
 
+    /// The entry for a `connection:model-id` that no catalog lists.
+    fn typed_entry(&self) -> Option<ModelEntry> {
+        let (connection, model) = self.query.trim().split_once(':')?;
+        let listed = self
+            .entries
+            .iter()
+            .any(|entry| entry.key.connection == connection && entry.key.model == model);
+        let usable = !model.is_empty()
+            && !model.contains(char::is_whitespace)
+            && self.typed.iter().any(|typed| typed == connection);
+        (usable && !listed).then(|| ModelEntry {
+            key: ModelKey::new(connection, None, model),
+            provider: connection.to_string(),
+            account_label: None,
+            available: true,
+        })
+    }
+
+    /// What to say instead of an empty list when an ID can be typed.
+    fn typing_hint(&self) -> Option<String> {
+        if !self.visible.is_empty() {
+            return None;
+        }
+        let query = self.query.trim();
+        match query.strip_suffix(':') {
+            Some(connection) if self.typed.iter().any(|typed| typed == connection) => {
+                Some(format!("type the model ID after {query} and press Enter"))
+            }
+            _ => {
+                let connection = self.typed.first().filter(|_| self.entries.is_empty())?;
+                Some(format!("type {connection}:MODEL-ID and press Enter"))
+            }
+        }
+    }
+
     fn rebuild_keep(&mut self, highlighted: Option<ModelKey>, fallback_index: usize) {
+        if self.has_typed_entry {
+            self.entries.pop();
+            self.has_typed_entry = false;
+        }
+        if let Some(entry) = self.typed_entry() {
+            self.entries.push(entry);
+            self.has_typed_entry = true;
+        }
         let query = self.query.to_lowercase();
         let terms: Vec<&str> = query.split_whitespace().collect();
         self.visible = self
@@ -172,6 +247,9 @@ impl ModelPicker {
     pub fn lines(&self, width: usize, budget: usize) -> Vec<String> {
         if budget == 0 {
             return Vec::new();
+        }
+        if let Some(hint) = self.typing_hint() {
+            return wrap_line(&hint, width);
         }
         if self.entries.is_empty() {
             return vec!["no models configured — use /login to connect a provider".to_string()];
@@ -241,7 +319,8 @@ fn entry_matches(entry: &ModelEntry, terms: &[&str]) -> bool {
     if terms.is_empty() {
         return true;
     }
-    let mut haystack = String::new();
+    let mut haystack = model_label(&entry.key);
+    haystack.push(' ');
     haystack.push_str(&entry.provider);
     haystack.push(' ');
     haystack.push_str(&entry.key.connection);
@@ -714,10 +793,11 @@ impl ModelPicker {
             };
         }
         if self.entries.is_empty() || self.visible.is_empty() {
-            let message = if self.entries.is_empty() {
-                &presentation.empty_configured
-            } else {
-                &presentation.empty_filtered
+            let typing = self.typing_hint();
+            let message = match &typing {
+                Some(hint) => hint,
+                None if self.entries.is_empty() => &presentation.empty_configured,
+                None => &presentation.empty_filtered,
             };
             let row = clip_styled_line(
                 &picker_line(vec![Span::new(
@@ -1011,6 +1091,7 @@ mod tests {
             default_model,
             preferred: Vec::new(),
             current_model,
+            typed: Vec::new(),
         }
     }
 

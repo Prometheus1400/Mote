@@ -19,6 +19,7 @@ mod jsonl;
 #[path = "support/transport.rs"]
 mod transport_support;
 
+use mote::headless::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -26,6 +27,7 @@ use std::{
     time::Duration,
 };
 
+use mote::retry::RetryPolicy;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -176,17 +178,24 @@ impl Harness {
                 accepted.notify_one();
             }
         });
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        let headless = PersistentHeadless::new(PersistentConfig {
             init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: Arc::new(client) as Arc<dyn Model>,
-            resolver: Arc::clone(&self.catalog) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: Arc::new(client) as Arc<dyn Model>,
+                resolver: Arc::clone(&self.catalog) as Arc<dyn ModelResolver>,
+                limits: limits(),
+            }),
             model_alias: Some(alias.to_string()),
-            limits: limits(),
             observe,
-        }))
+        });
+        headless.set_retry_policy(RetryPolicy {
+            base: Duration::ZERO,
+            ..RetryPolicy::DEFAULT
+        });
+        Arc::new(headless)
     }
 
     fn write_file(&self, rel: &str, contents: &str) -> PathBuf {
@@ -243,7 +252,7 @@ impl Harness {
                 Event::Accepted(_) => "accepted",
                 Event::Confirmed(_) => "confirmed",
                 Event::Preview(_) => "preview",
-                Event::Retrying => "retrying",
+                Event::Retrying(_) => "retrying",
                 Event::Completed(_) => "completed",
                 Event::Failed(_) => "failed",
                 Event::Interrupted(_) => "interrupted",

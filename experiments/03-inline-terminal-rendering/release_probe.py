@@ -14,7 +14,7 @@ Input discipline: the probe NEVER submits a prompt or a slash command.
 After the composer prompt appears it types one plain sentinel key
 (no Enter), then Ctrl-C (clears the draft) and Ctrl-C again (quits).
 Nothing requires network: the child runs without `--connection`
-(offline scripted model, no ambient credentials read) under a
+(no provider connected, no ambient credentials read) under a
 whitelist-scrubbed environment (PATH, LANG/LC_ALL, TERM, and HOME /
 XDG_* / TMPDIR pointed at the isolated temp tree).
 

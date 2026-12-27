@@ -40,6 +40,7 @@ Search scans; there is no index. It stops at 2,000 records or 1,000,000 bytes an
 - **Folds.** A fold is a checkpoint entry in history. It must cover complete call groups and leave recent and active work alone. A summary replaces the range in place, as a user message marked as history. Folds can be folded again, up to three tiers.
 - **Reminders.** [`policy.lua`](../../plugins/memory/policy.lua) decides when to suggest a fold, from growth and from how full the window is. It backs off when suggestions are ignored or folds fail. A reminder is added to the end of one request and is never saved. It counts when a request is prepared, not when the provider receives it.
 - **Pressure.** At 95% of the window, when a request does not fit, or when the [provider says it is too long](../decisions/0092-overflow-retry.md), the manager shortens the largest old messages. It keeps 2,000 bytes at each end, calls no model, and makes the same cuts in later requests.
+- **Context number.** The [shown figure](frontend.md#context-use) is what the last request carried, so folds and cuts already in it are reflected. One made since shows at the next reply.
 - **Notices.** You see a [notice](../decisions/0089-minimal-native-look-and-notices.md) when a reminder is sent, reminders pause or messages are shortened.
 
 Resume rebuilds everything from history. A fork gets the folds made before its fork point and none made after. To stop using memory, remove the plugin: the default manager reads the same history.

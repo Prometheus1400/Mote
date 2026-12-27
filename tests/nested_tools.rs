@@ -15,6 +15,7 @@
 #[path = "support/mcp.rs"]
 mod fake;
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -185,10 +186,12 @@ impl Fixture {
                 home: Some(self.home.clone()),
                 store_root: self.store_root.clone(),
                 directory: self.work.clone(),
-                model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                route: Some(PreparedRoute {
+                    model: model as Arc<dyn Model>,
+                    resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                    limits: big_limits(),
+                }),
                 model_alias: None,
-                limits: big_limits(),
                 observe: Arc::new(|_, _| {}) as mote::contracts::Observe,
             },
             options,

@@ -1,7 +1,7 @@
 """Start time and memory of the processes that `mote.subagents` runs.
 
     cargo build --release --locked
-    python3 -I experiments/08-agent-processes/measure.py
+    python3 -I experiments/09-agent-processes/measure.py
 
 Each run is `mote --headless --json`, as `mote.session.start` launches it. Its
 model is a server in this script. No real model is called.

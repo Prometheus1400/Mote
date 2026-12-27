@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
 
+use mote::context_usage::WindowSource;
 use mote::contracts::{
     CancelToken, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
     ResultOf, Stop,
@@ -20,7 +21,8 @@ use mote::contracts::{
 use mote::effort::EffortChoice;
 use mote::headless::{PreparedRoute, ProviderActions};
 use mote::providers::auth::{
-    AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
+    AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, ModelDiscovery,
+    TokenRefresher,
 };
 use mote::providers::catalog::management::{ModelEntry, ModelKey, ProviderSettings, SettingsError};
 use mote::providers::catalog::{
@@ -37,7 +39,7 @@ use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AuthError, ConnectionKind, Credential, CredentialSource,
     DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, Transport,
 };
-use mote::terminal::frontend::picker::ProviderActionReply;
+use mote::terminal::frontend::picker::{LoginChoice, ProviderActionReply};
 
 use super::{ClientDeps, PRODUCTION_LIMITS, auth_message, finish};
 
@@ -568,32 +570,6 @@ impl RuntimeState {
             }),
         }
     }
-
-    fn stub_route(&self, key: &ModelKey, snapshot: u64) -> PreparedRoute {
-        let error = self.revocation_error(key, snapshot).unwrap_or_else(|| {
-            self.key_error(
-                key,
-                Stop::AuthDenied,
-                "credential_unavailable",
-                format!(
-                    "{} is not configured; use /login or /models",
-                    key.connection
-                ),
-            )
-        });
-        self.stub_route_with(key, error)
-    }
-
-    fn stub_route_with(&self, _key: &ModelKey, error: ModelError) -> PreparedRoute {
-        let error = Self::apply_recovery_hint(error);
-        PreparedRoute {
-            model: Arc::new(UnavailableModel {
-                error: error.clone(),
-            }),
-            resolver: Arc::new(UnavailableResolver { error }),
-            limits: PRODUCTION_LIMITS,
-        }
-    }
 }
 
 /// Per-attempt model guard: rejects revoked routes before and after
@@ -778,37 +754,6 @@ impl ProviderDecoder for CompositeDecoder {
         } else {
             self.openai.session(resolved)
         }
-    }
-}
-
-struct UnavailableModel {
-    error: ModelError,
-}
-
-impl Model for UnavailableModel {
-    fn attempt(
-        &self,
-        _req: Arc<Request>,
-        cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let error = self.error.clone();
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(ModelError::new(Stop::Cancelled));
-            }
-            Err(error)
-        })
-    }
-}
-
-struct UnavailableResolver {
-    error: ModelError,
-}
-
-impl ModelResolver for UnavailableResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Err(Fault::Model(self.error.clone()))
     }
 }
 
@@ -1023,18 +968,15 @@ impl Runtime {
                 .key_error(key, Stop::Failed, "settings_error", error.to_string())
         })?;
         if !present {
-            if self.state.headless {
-                return Err(self.state.key_error(
-                    key,
-                    Stop::AuthDenied,
-                    "credential_unavailable",
-                    format!(
-                        "no credential is stored for {}; use /login or /models",
-                        key.connection
-                    ),
-                ));
-            }
-            return Ok(self.state.stub_route(key, snapshot));
+            return Err(self.state.key_error(
+                key,
+                Stop::AuthDenied,
+                "credential_unavailable",
+                format!(
+                    "no credential is stored for {}; use /login or /models",
+                    key.connection
+                ),
+            ));
         }
         let deps = self.state.composite_deps();
         let credentials: Arc<dyn CredentialSource> = Arc::new(DynamicKeySource {
@@ -1319,12 +1261,91 @@ impl Runtime {
         }
     }
 
+    fn has_key(&self, connection: &str) -> ResultOf<bool> {
+        self.settings
+            .key(connection)
+            .map(|key| key.is_some_and(|key| !key.trim().is_empty()))
+            .map_err(RuntimeState::setting_fault)
+    }
+
+    /// Whether this ChatGPT account, or any, is signed in. When the accounts
+    /// cannot be read, the request is left to say why.
+    async fn signed_in(&self, account: Option<&str>) -> bool {
+        match self
+            .state
+            .accounts
+            .accounts(self.state.shutdown.clone())
+            .await
+        {
+            Ok(records) => records.iter().any(|record| {
+                record.state == AccountState::SignedIn
+                    && account.is_none_or(|account| record.account_id == account)
+            }),
+            Err(_) => true,
+        }
+    }
+
+    /// Everything `/login` can connect, and what is connected already.
+    async fn login_choices(&self) -> Result<Vec<LoginChoice>, Fault> {
+        let choice = |connection: &str, title: &str, detail: &str, connected| LoginChoice {
+            connection: connection.to_string(),
+            title: title.to_string(),
+            detail: detail.to_string(),
+            connected,
+        };
+        // How a key connection is connected: the variable's name, never its value.
+        let keyed = |connection: &str| -> ResultOf<Option<String>> {
+            Ok(match self.settings.key_env_var(connection) {
+                Some(name) if self.settings.has_env_key(connection) => Some(format!("{name} set")),
+                _ => self.has_key(connection)?.then(|| "connected".to_string()),
+            })
+        };
+        let chatgpt = self.signed_in(None).await.then(|| "signed in".to_string());
+        let mut choices = vec![
+            choice(
+                CHATGPT_CONNECTION_ID,
+                "ChatGPT",
+                "browser sign-in, uses your plan",
+                chatgpt,
+            ),
+            choice(
+                API_KEY_CONNECTION_ID,
+                "OpenAI API key",
+                "billed per use",
+                keyed(API_KEY_CONNECTION_ID)?,
+            ),
+            choice(
+                ANTHROPIC_CONNECTION_ID,
+                "Anthropic API key",
+                "billed per use",
+                keyed(ANTHROPIC_CONNECTION_ID)?,
+            ),
+            choice(
+                OPENCODE_GO_CONNECTION_ID,
+                "OpenCode Go",
+                "API key",
+                keyed(OPENCODE_GO_CONNECTION_ID)?,
+            ),
+        ];
+        for endpoint in self.state.endpoints.iter() {
+            let connected = if endpoint.needs_key() {
+                keyed(endpoint.name())?
+            } else {
+                Some("no key needed".to_string())
+            };
+            choices.push(choice(
+                endpoint.name(),
+                endpoint.name(),
+                &format!("your endpoint, {}", endpoint.api().name()),
+                connected,
+            ));
+        }
+        Ok(choices)
+    }
+
     async fn login_inner(&self, arguments: Vec<String>) -> Result<ProviderActionReply, Fault> {
         let Some(provider_arg) = arguments.first() else {
-            return Ok(ProviderActionReply::Message(format!(
-                "usage: /login {}",
-                self.state.sign_in_names()
-            )));
+            return Ok(ProviderActionReply::Choose(self.login_choices().await?));
         };
         let provider = self
             .state
@@ -1388,9 +1409,11 @@ impl Runtime {
                     )));
                 }
             }
-            return Ok(ProviderActionReply::Message(format!(
-                "signed in to ChatGPT account {account_id}"
-            )));
+            return Ok(ProviderActionReply::Connected {
+                connection: CHATGPT_CONNECTION_ID.to_string(),
+                message: format!("signed in to ChatGPT account {account_id}"),
+                model: None,
+            });
         }
         if self.state.login_inflight.load(Ordering::SeqCst) {
             return Err(Fault::Model(ModelError::with_code(
@@ -1584,19 +1607,64 @@ impl ProviderActions for Runtime {
             if key.connection == CHATGPT_CONNECTION_ID {
                 self.prepare_chatgpt_route(&key, snapshot).await
             } else {
-                match self.prepare_key_route(&key, snapshot).await {
-                    Ok(route) => Ok(route),
-                    Err(error) if !self.state.headless => {
-                        Ok(self.state.stub_route_with(&key, error))
-                    }
-                    Err(error) => Err(RuntimeState::model_fault(error)),
-                }
+                self.prepare_key_route(&key, snapshot)
+                    .await
+                    .map_err(|error| {
+                        RuntimeState::model_fault(RuntimeState::apply_recovery_hint(error))
+                    })
             }
         })
     }
 
+    fn connected<'a>(&'a self, key: &'a ModelKey) -> Pending<'a, ResultOf<bool>> {
+        Box::pin(async move {
+            if key.connection == CHATGPT_CONNECTION_ID {
+                return Ok(self.signed_in(key.account.as_deref()).await);
+            }
+            if let Some(endpoint) = self.state.endpoints.get(&key.connection) {
+                return self
+                    .state
+                    .has_access(endpoint)
+                    .map_err(RuntimeState::setting_fault);
+            }
+            if !is_builtin(&key.connection) {
+                // Preparing the route says that it is not configured.
+                return Ok(true);
+            }
+            self.has_key(&key.connection)
+        })
+    }
+
+    fn typed_model_connections(&self) -> ResultOf<Vec<String>> {
+        let mut typed = Vec::new();
+        // OpenCode Go serves only the models Mote lists.
+        for connection in [API_KEY_CONNECTION_ID, ANTHROPIC_CONNECTION_ID] {
+            if self.has_key(connection)? {
+                typed.push(connection.to_string());
+            }
+        }
+        for endpoint in self.state.endpoints.iter() {
+            if self
+                .state
+                .has_access(endpoint)
+                .map_err(RuntimeState::setting_fault)?
+            {
+                typed.push(endpoint.name().to_string());
+            }
+        }
+        Ok(typed)
+    }
+
     fn selection_committed(&self, _session_id: &str, key: &ModelKey) {
         self.state.remember(key);
+    }
+
+    fn window_source(&self, key: &ModelKey) -> WindowSource {
+        match self.state.endpoints.get(&key.connection) {
+            Some(endpoint) if endpoint.context_window(&key.model).is_some() => WindowSource::Stated,
+            Some(_) => WindowSource::Unknown,
+            None => WindowSource::Budget,
+        }
     }
 
     fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {
@@ -1652,9 +1720,11 @@ impl ProviderActions for Runtime {
                 .save_key(&connection, &secret)
                 .map_err(RuntimeState::setting_fault)?;
             *self.state.pending_secret.lock().unwrap() = None;
-            Ok(ProviderActionReply::Message(format!(
-                "stored API key for {connection}"
-            )))
+            Ok(ProviderActionReply::Connected {
+                message: format!("stored API key for {connection}"),
+                connection,
+                model: None,
+            })
         })
     }
 

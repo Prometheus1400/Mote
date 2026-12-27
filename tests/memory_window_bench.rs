@@ -2,6 +2,7 @@
 //! unfolded context. MOTE_WINDOW_TOKENS sets its size; MOTE_MANAGER is
 //! `memory` or `default`. See experiments/06-session-resume/memory.md.
 
+use mote::headless::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
@@ -195,14 +196,16 @@ async fn window_latency() {
         home: Some(home),
         store_root: store,
         directory: work,
-        model: model.clone(),
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: model.clone(),
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: tokens * 3,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: tokens * 3,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe: Arc::new(|_, _| {}),
     });
     client.resume("bench").await.expect("resume");

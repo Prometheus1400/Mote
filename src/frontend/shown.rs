@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    ControlReply, EffortStatus, Fault, InvokeOutcome, Page, Pending, Pos, ResultOf, SessionId,
-    TurnId,
+    CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, Page, Pending, Pos, ResultOf,
+    SessionId, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::providers::catalog::management::ModelKey;
+use crate::rewind::{RewindTarget, Rewound};
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{Attached, SessionAppearance, SessionPort};
+use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// How long a session may take to say where it stands. The terminal waits.
 const ATTACH_LIMIT: Duration = Duration::from_secs(5);
@@ -129,6 +131,25 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         Box::pin(async move { current.interrupt(turn).await })
     }
 
+    fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {
+        let current = self.current();
+        Box::pin(async move { current.retry_turn().await })
+    }
+
+    fn run_shell(
+        &self,
+        shell: ShellCommand,
+        cancel: CancelToken,
+        sink: ShellOutputSink,
+    ) -> Pending<'_, ResultOf<ShellDone>> {
+        let current = self.current();
+        Box::pin(async move { current.run_shell(shell, cancel, sink).await })
+    }
+
+    fn model_missing(&self) -> Option<String> {
+        self.current().model_missing()
+    }
+
     fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
         let current = self.current();
         Box::pin(async move { current.resume_followups().await })
@@ -225,6 +246,14 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         self.only_open(|open| open.session_info())
     }
 
+    fn rewind_targets(&self) -> Pending<'_, ResultOf<Vec<RewindTarget>>> {
+        self.only_open(|open| open.rewind_targets())
+    }
+
+    fn session_rewind(&self, prompt: Pos) -> Pending<'_, ResultOf<Rewound>> {
+        self.only_open(|open| open.session_rewind(prompt))
+    }
+
     fn provider_overview(&self, refresh: bool) -> Pending<'_, ResultOf<ProviderOverview>> {
         self.only_open(|open| open.provider_overview(refresh))
     }
@@ -255,5 +284,30 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
 
     fn effort_command(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
         self.only_open(|open| open.effort_command(arguments))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The names of the methods that follow `start` in `source`.
+    fn methods<'a>(source: &'a str, start: &str) -> Vec<&'a str> {
+        let (_, body) = source.split_once(start).unwrap();
+        let body = body.split_once("\n}\n").unwrap().0;
+        body.lines()
+            .filter_map(|line| line.strip_prefix("    fn "))
+            .map(|line| line.split(['(', '<']).next().unwrap())
+            .collect()
+    }
+
+    /// The default bodies in the trait refuse, so a method that is not passed
+    /// on would compile and never work.
+    #[test]
+    fn every_method_of_a_session_is_passed_on() {
+        let wanted = methods(include_str!("session_port.rs"), "pub trait SessionPort");
+        let passed_on = methods(include_str!("shown.rs"), "> SessionPort for Stage<P> {");
+        assert!(wanted.len() > 30, "{wanted:?}");
+        for name in wanted {
+            assert!(passed_on.contains(&name), "{name}");
+        }
     }
 }

@@ -329,12 +329,12 @@ return function(mote, opts)
                 local width = kit.width(arg.width)
                 local label = kit.clean(data.label)
                 if label == "" then label = "Working" end
-                if (tonumber(data.attempt) or 0) > 1 then
+                if not data.retry and (tonumber(data.attempt) or 0) > 1 then
                     label = label .. " · attempt " .. tostring(math.floor(tonumber(data.attempt)))
                 end
                 local spans = { kit.span("• ", "text.muted"), kit.span(label, "text.primary", { bold = true }), kit.span(" (", "text.muted") }
                 local secs = kit.elapsed(data.elapsed_ms)
-                if secs ~= nil then spans[#spans + 1] = kit.span(secs .. " • ", "text.muted") end
+                if secs ~= nil and not data.retry then spans[#spans + 1] = kit.span(secs .. " • ", "text.muted") end
                 spans[#spans + 1] = kit.span((arg.shown and "ctrl+c" or "esc") .. " to interrupt)", "text.muted")
                 return { lines = { kit.line(kit.fit(spans, width)) } }
             end,

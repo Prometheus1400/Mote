@@ -4,13 +4,15 @@
 
 ## Next: terminal features
 
-[Nine plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is errors and retry, file mentions, context usage, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is images and large pastes. Interrupt and queue, and composer editing keys, are partly built. Prompt history has not started.
 
 ## Unverified against real services
 
 - No live request has been made through any provider adapter: OpenAI, ChatGPT, Anthropic or OpenCode Go. Tests use recorded formats.
 - [Configured endpoints](design/providers.md#configured-endpoints) have not been tried with a real server such as Ollama, vLLM or LiteLLM. The accepted format differences come from knowledge of those servers, not from recordings.
 - OpenCode Go: whether the gateway accepts `thinking` and `reasoning_content`, and `deepseek-v4.1-flash` over a long session. See [routing and billing](research/opencode-go.md).
+
+- Token counts: compare `/session` with the provider's own usage for one session on each connection. Only recorded shapes are tested.
 
 ## Known defects
 
@@ -21,8 +23,21 @@
 
 ## Gaps
 
+- **Use each model's real context size.** Models on the four known connections (ChatGPT, OpenAI API key, Anthropic API key and OpenCode Go) are all budgeted at 100,000 tokens (`PRODUCTION_LIMITS` in `src/launcher.rs`). Mote therefore compacts near 85,000 even when a model holds far more, and the [context percentage](design/providers.md#context-windows) is of that budget. Agreed with Kaleb on 2026-12-27, to start once the finished UX branches are merged:
+  1. Ship a list of real sizes for those connections, taken from [models.dev](https://models.dev) and corrected by hand where needed.
+  2. Let a user override the size of one model, as `context_window` does for a configured endpoint.
+  3. Cap the default at 272,000 tokens, which an override can raise. Larger requests cost more, and OpenAI charges a higher rate above that size.
+  4. Keep 100,000 for a model that is not listed.
+
+  [Pi](https://github.com/earendil-works/pi) works this way (1.10.0, and source at `295ba95`), but caps only some OpenAI models. It lists ChatGPT sizes by hand, because models.dev does not have them. Still to settle: where the override is written, and how the list is kept up to date.
 - Plugins are not told when the effort level changes.
+- ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
+- API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
+- [File mentions](design/frontend.md#file-mentions): a bare `@` does not put files changed in Git first, Tab does not complete a path typed without `@`, and a linked directory cannot be browsed.
+- A slow autocomplete contributor delays typing. Nothing limits it.
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
+- Going back to the first prompt with `/rewind` leaves out `!` commands run before it, because a session cannot be forked before its first answer. The original session keeps them.
+- `/fork` still needs a history position that nothing shows. `/rewind` covers going back to a prompt, but no command copies the whole conversation.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
 - MCP over HTTP, and showing MCP images. Only local servers and text work today.
@@ -50,13 +65,12 @@
 
 Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 
-- May the native look show a live row while waiting to retry, and one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
-- Are five attempts over about 15 seconds right for model errors? This replaces [0037](decisions/0037-bounded-model-retries.md).
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
-- Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
 
 Others:
 
+- Compaction and requests made by Lua do not retry transient failures.
+- A TLS certificate failure looks like any other transport failure, so it is retried.
 - Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
 

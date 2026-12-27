@@ -1,5 +1,6 @@
 //! A1 host-capability probes for memory policy integration; scripted model only.
 
+use mote::headless::PreparedRoute;
 use mote::{
     contracts::{
         CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
@@ -144,14 +145,16 @@ end }"#
         home: Some(fx.home.clone()),
         store_root: fx.store.clone(),
         directory: fx.work.clone(),
-        model: script.clone() as Arc<dyn Model>,
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: script.clone() as Arc<dyn Model>,
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 100_000,
+                reserve: 8_000,
+                framing: 300,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 8_000,
-            framing: 300,
-        },
         observe: Arc::new(|_, _| {}),
     });
     headless.create("s1").await.unwrap();

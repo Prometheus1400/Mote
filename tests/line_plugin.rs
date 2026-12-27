@@ -113,6 +113,24 @@ async fn it_shows_facts_and_the_items_of_every_plugin() {
 }
 
 #[tokio::test]
+async fn the_context_warns_as_it_fills_and_says_why_it_is_not_known() {
+    let line = with("{ lines = { { left = { 'context' } } } }").await;
+    let full = |used: u64| json!({ "context_used": used });
+    let unknown = |why: &str| json!({ "context_used": null, "context_unknown": why });
+    for (fields, text, token) in [
+        (full(158_000), "79% context", "text.muted"),
+        (full(160_000), "80% context", "warning"),
+        (full(180_000), "90% context · /compact", "error"),
+        (unknown("compacted"), "context compacted", "text.muted"),
+        (unknown("uncounted"), "context unknown", "text.muted"),
+    ] {
+        let rows = draw(&line, 60, fields).await;
+        assert_eq!(rows[0].plain_text().trim(), text);
+        assert_eq!(rows[0].spans.last().unwrap().token, Token::new(token));
+    }
+}
+
+#[tokio::test]
 async fn rows_items_and_their_settings_can_be_chosen() {
     let rows_of_my_own = "{
         padding = 0,

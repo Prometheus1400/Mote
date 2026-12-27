@@ -6,13 +6,14 @@
 ---@field status "running"|"completed"|"failed"|"interrupted"
 ---@field step integer model replies so far
 ---@field attempt integer above 1 while a request is being retried
+---@field retry? { reason: string, delay_ms: integer, max_attempts: integer } why the request is sent again, and how long Mote waits first
 ---@field running string[] names of the tools running now
 ---@field elapsed_ms integer
 ---@field usage MoteUsage the turn so far; a counter the provider does not report is missing
 ---@field error? string
 ---@field text table<MoteActivityPart, string> ready-made text; a part with nothing to say is missing
 
----@alias MoteActivityPart "status"|"step"|"attempt"|"tools"|"input"|"output"|"cache"|"elapsed"|"age"
+---@alias MoteActivityPart "status"|"step"|"attempt"|"retry"|"tools"|"input"|"output"|"cache"|"elapsed"|"age"
 
 ---Draw a row yourself. `default` is what the plugin would have drawn.
 ---@alias MoteActivityRender fun(turn: MoteActivityTurn, ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn

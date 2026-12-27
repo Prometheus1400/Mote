@@ -59,7 +59,7 @@ return {
 	setup = function(opts)
 		opts = with_defaults(DEFAULTS, opts)
 		-- The turn as other plugins see it, and this row's own clock readings.
-		local turn, calls, began, ended = nil, {}, nil, nil
+		local turn, calls, began, ended, due = nil, {}, nil, nil, nil
 
 		local function describe(now)
 			local usage, text = turn.usage, {}
@@ -67,6 +67,14 @@ return {
 			if turn.status == "failed" then text.status = "failed" end
 			if turn.step > 0 then text.step = "step " .. turn.step end
 			if turn.attempt > 1 then text.attempt = "attempt " .. turn.attempt end
+			local retry = turn.retry
+			if retry and now then
+				due = due or now + retry.delay_ms
+				if now < due then
+					text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
+						retry.reason, math.max(1, (due - now + 500) // 1000), turn.attempt, retry.max_attempts)
+				end
+			end
 			if #turn.running > 0 then text.tools = table.concat(turn.running, ", ") end
 			if usage.input_tokens then text.input = count(usage.input_tokens) .. " in" end
 			if usage.output_tokens then text.output = count(usage.output_tokens) .. " out" end
@@ -109,6 +117,7 @@ return {
 		mote.on("reply_accepted", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
 			turn.step, turn.attempt, turn.usage = event.step, 1, event.turn_usage or turn.usage
+			turn.retry = nil
 			calls = {}
 			for index, call in ipairs(event.calls) do calls[index] = call end
 			changed()
@@ -116,7 +125,10 @@ return {
 
 		mote.on("step_retrying", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
-			turn.attempt = event.attempt
+			turn.attempt, turn.retry, due = event.attempt, nil, nil
+			if event.reason then
+				turn.retry = { reason = event.reason, delay_ms = event.delay_ms, max_attempts = event.max_attempts }
+			end
 			changed()
 		end)
 
@@ -131,7 +143,7 @@ return {
 
 		mote.on("turn_ended", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
-			turn.status, turn.step, turn.error = event.status, event.steps, event.error
+			turn.status, turn.step, turn.error, turn.retry = event.status, event.steps, event.error, nil
 			turn.elapsed_ms, turn.usage = event.elapsed_ms, event.usage or turn.usage
 			calls = {}
 			changed()

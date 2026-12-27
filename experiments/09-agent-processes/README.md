@@ -6,7 +6,7 @@ Every agent of [`mote.subagents`](../../plugins/subagents/README.md) is a Mote p
 
 ```sh
 cargo build --release --locked
-python3 -I experiments/08-agent-processes/measure.py
+python3 -I experiments/09-agent-processes/measure.py
 ```
 
 [The script](measure.py) starts `mote --headless --json` with the options the plugin uses, and serves the model itself. No real model is called. It takes about 4 seconds.

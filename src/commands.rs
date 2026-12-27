@@ -210,11 +210,13 @@ pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
 pub const COMMAND_PLUGINS: &str = "plugins";
 pub const COMMAND_RESUME: &str = "resume";
+pub const COMMAND_REWIND: &str = "rewind";
 pub const COMMAND_NEW: &str = "new";
 pub const COMMAND_NAME: &str = "name";
 pub const COMMAND_SESSION: &str = "session";
 pub const COMMAND_QUIT: &str = "quit";
 pub const COMMAND_EXIT: &str = "exit";
+pub const COMMAND_RETRY: &str = "retry";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -367,6 +369,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
             1,
         ),
         builtin(
+            COMMAND_REWIND,
+            "Go back to an earlier prompt; files on disk are not changed",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
             COMMAND_HELP,
             "Show commands, shortcuts and keyboard controls for the focused surface",
             CommandTarget::Frontend,
@@ -447,6 +455,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
         builtin(
             COMMAND_SESSION,
             "Show this session's name, ID, directory and resume command",
+            CommandTarget::Frontend,
+            0,
+        ),
+        builtin(
+            COMMAND_RETRY,
+            "Try a failed or interrupted turn again",
             CommandTarget::Frontend,
             0,
         ),
@@ -675,6 +689,14 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             ),
             HelpControl::new("alt+enter", "submit as a follow-up"),
             HelpControl::new(
+                "!command",
+                "run a shell command; the model sees it with your next message",
+            ),
+            HelpControl::new(
+                "!!command",
+                "run a shell command the model never sees; a leading space sends ! as text",
+            ),
+            HelpControl::new(
                 EXTERNAL_EDITOR_KEY,
                 "edit the draft in $VISUAL or $EDITOR, unless a global external-editor action is registered",
             ),
@@ -683,11 +705,11 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("down", "move down one line, or next item in an open menu"),
             HelpControl::new(
                 "escape",
-                "dismiss an open menu, otherwise interrupt an active turn and keep the draft, otherwise clear the draft",
+                "dismiss an open menu, otherwise interrupt an active turn or stop a ! command and keep the draft, otherwise clear the draft; twice on an empty draft opens /rewind",
             ),
             HelpControl::new(
                 "ctrl+c",
-                "interrupt an active turn, otherwise clear the draft, otherwise quit",
+                "interrupt an active turn or stop a ! command, otherwise clear the draft, otherwise quit",
             ),
             HelpControl::new(
                 "ctrl+o",
@@ -1444,7 +1466,8 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "plugins", "quit", "reload", "resume", "session", "theme"
+                "models", "name", "new", "plugins", "quit", "reload", "resume", "retry", "rewind",
+                "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

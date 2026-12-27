@@ -103,6 +103,8 @@ pub const ASSET_THEME_ROSE_PINE: BundledAsset = asset!(
 );
 pub const ASSET_EFFORT_KEYS: BundledAsset =
     asset!("bundled.effort", "bundled/effort/init.lua", Default);
+pub const ASSET_MENTIONS: BundledAsset =
+    asset!("bundled.mentions", "bundled/mentions/init.lua", Default);
 
 /// Modules reachable through `require` from any extension. They are never
 /// extension owners and never run a `setup` of their own.
@@ -127,6 +129,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_THEME_TOKYO_NIGHT,
     ASSET_THEME_ROSE_PINE,
     ASSET_EFFORT_KEYS,
+    ASSET_MENTIONS,
 ];
 
 /// Every embedded module.

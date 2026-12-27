@@ -301,14 +301,16 @@ fn headless_with_actions_init(
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
-        model: launch as Arc<dyn Model>,
-        resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+        route: Some(PreparedRoute {
+            model: launch as Arc<dyn Model>,
+            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe,
     })
     .with_provider_actions(actions);

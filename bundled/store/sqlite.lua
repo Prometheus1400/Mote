@@ -74,11 +74,15 @@ SELECT s.*,
 		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos
 		WHERE k.session_id=s.id AND k.owner='mote.session' AND k.key='title'
 		ORDER BY k.pos DESC LIMIT 1) AS title,
-	(SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
+	COALESCE((SELECT substr(json_extract(r.encoded, '$.entry.text'), 1, 2000)
 		FROM records r
 		WHERE r.session_id=s.id AND json_extract(r.metadata, '$.kind')='user'
 			AND json_extract(r.encoded, '$.entry.from') IS NULL
-		ORDER BY r.pos LIMIT 1) AS preview
+		ORDER BY r.pos LIMIT 1),
+	(SELECT '!' || substr(json_extract(r.encoded, '$.entry.payload.command'), 1, 2000)
+		FROM extension_keys k JOIN records r ON r.session_id=k.session_id AND r.pos=k.pos
+		WHERE k.session_id=s.id AND k.owner='mote.shell' AND k.key='command'
+		ORDER BY k.pos LIMIT 1)) AS preview
 FROM sessions s ORDER BY s.updated_at DESC, s.id]]
 
 local function list_sessions()
@@ -160,10 +164,15 @@ local function fork(req, boundary_checked)
 	if not source then error('unknown session: ' .. parent) end
 	if boundary_checked ~= true then mote.store.fork_check(metadata(parent, through), through) end
 	if through > source.confirmed then error('fork through ' .. through .. ' unconfirmed position ' .. through) end
-	local base = parent .. '-f' .. through
-	local id, suffix = base, 2
-	while d:query_one('SELECT id FROM sessions WHERE id=?', {id}) do
-		id, suffix = base .. '-' .. suffix, suffix + 1
+	local id = req.id
+	if id ~= nil then
+		check_id(id)
+	else
+		local base, suffix = parent .. '-f' .. through, 2
+		id = base
+		while d:query_one('SELECT id FROM sessions WHERE id=?', {id}) do
+			id, suffix = base .. '-' .. suffix, suffix + 1
+		end
 	end
 	local directory = req.directory_override or source.directory
 	d:transaction({

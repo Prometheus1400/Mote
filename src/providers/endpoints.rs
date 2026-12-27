@@ -217,6 +217,11 @@ impl Endpoint {
         self.model(model)?.max_output_tokens
     }
 
+    /// The `context_window` the file gives `model`, if it gives one.
+    pub fn context_window(&self, model: &str) -> Option<usize> {
+        self.model(model)?.context_window
+    }
+
     /// Budget for `model`. A model that is not listed, or gives no numbers,
     /// keeps `default`.
     pub fn limits(&self, model: &str, default: Limits) -> Limits {

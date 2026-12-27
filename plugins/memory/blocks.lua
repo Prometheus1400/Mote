@@ -1,6 +1,7 @@
 -- Reversible memory checkpoints. The factory captures the public host API;
 -- it never relies on globals installed by the module loader.
 return function(mote, opts)
+	local presentation = require("./presentation.lua")
 	opts = opts or {}
 	local function option(name, default)
 		local value = opts[name]
@@ -139,14 +140,14 @@ return function(mote, opts)
 		local out, from = {}, first or 1
 		for _, covered in ipairs(ranges) do
 			if from < covered.first then
-				local records = mote.history.read(from, math.min(through, covered.first - 1)) or {}
+				local records = presentation.conversation(mote.history.read(from, math.min(through, covered.first - 1)))
 				for _, record in ipairs(records) do out[#out + 1] = record end
 			end
 			from = math.max(from, covered.last + 1)
 			if from > through then break end
 		end
 		if from <= through then
-			for _, record in ipairs(mote.history.read(from, through) or {}) do out[#out + 1] = record end
+			for _, record in ipairs(presentation.conversation(mote.history.read(from, through))) do out[#out + 1] = record end
 		end
 		return out
 	end
@@ -250,7 +251,7 @@ return function(mote, opts)
 		recent_tokens = recent_tokens or preserve_recent_tokens
 		local active, protected, tokens = nil, {}, 0
 		for _, record in ipairs(records) do
-			if record.entry and record.entry.kind == "user" then active = record.pos end
+			if record.entry and record.entry.kind == "user" and not record.shell then active = record.pos end
 		end
 		local count = 0
 		for i = #records, 1, -1 do

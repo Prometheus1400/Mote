@@ -1336,6 +1336,51 @@ mod tests {
         json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
     }
 
+    /// `prompt_tokens` is the whole prompt, cache hits included, whether
+    /// the server says how many were cached in the usual field, its own, or
+    /// not at all.
+    #[test]
+    fn input_tokens_include_cached() {
+        let cases = [
+            (
+                json!({"prompt_tokens_details": {"cached_tokens": 11_000}}),
+                Some(11_000),
+            ),
+            (
+                json!({"prompt_cache_hit_tokens": 11_000, "prompt_cache_miss_tokens": 1_000}),
+                None,
+            ),
+            (json!({}), None),
+        ];
+        for (extra, cached) in cases {
+            let mut usage =
+                json!({"prompt_tokens": 12_000, "completion_tokens": 300, "total_tokens": 12_300});
+            usage
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            for dialect in [Dialect::Strict, Dialect::Compatible] {
+                let chunks = [
+                    json!({"id": "c", "choices": [{"index": 0, "delta": {"content": "hi"}}]}),
+                    json!({"id": "c", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+                    json!({"id": "c", "choices": [], "usage": usage}),
+                ];
+                let mut session = ChatSession::new(&resolved(), dialect);
+                for chunk in &chunks {
+                    session.push(format!("data: {chunk}\n\n").as_bytes(), &|_| {});
+                }
+                let SessionUpdate::Completed(reply) = session.push(b"data: [DONE]\n\n", &|_| {})
+                else {
+                    panic!("{dialect:?}: no reply");
+                };
+                let usage = reply.usage.expect("usage");
+                assert_eq!(usage.input_tokens, Some(12_000), "{dialect:?}");
+                assert_eq!(usage.cached_tokens, cached, "{dialect:?}");
+                assert_eq!(usage.context_tokens(), Some(12_300), "{dialect:?}");
+            }
+        }
+    }
+
     #[test]
     fn whole_calls_without_an_index_stay_separate() {
         let reply = reply(&[

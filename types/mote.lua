@@ -95,6 +95,9 @@
 ---@field name string
 ---@field args string
 
+---Token counts of one reply, as its provider sent them. `input_tokens` is the
+---whole prompt, cached tokens included; `output_tokens` the whole reply,
+---reasoning included. `cached_tokens` and `reasoning_tokens` are parts of those.
 ---@class MoteUsage
 ---@field input_tokens? number
 ---@field output_tokens? number
@@ -139,6 +142,10 @@
 ---@field outcome MoteOutcomeData
 ---@field children? MoteChildCallRecord[]
 
+--- An entry owned by "mote.shell" with entry_kind "command" is a command the
+--- user ran with `!`. Its payload is {command: string, status:
+--- MoteOutcomeStatus, output: string}. Unlike other extension entries it
+--- reaches the model, as a user message.
 ---@class MoteExtensionEntry
 ---@field kind "extension"
 ---@field owner string
@@ -204,6 +211,7 @@
 ---@field parent string
 ---@field through number
 ---@field directory_override? string
+---@field id? string Use this id for the fork. `/rewind` chooses it before the fork is saved.
 
 ---@class MoteStoreFile
 ---@field name string
@@ -287,7 +295,7 @@
 ---@field create? fun(id: string, directory: string): MoteSessionDescriptor Usually called just before the first `append`, followed by `open`.
 ---@field open? fun(id: string): MoteOpenedSession
 ---@field read? fun(id: string, first: number, last: number): MotePageData
----@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor
+---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor After `/rewind`, called just before the first `append` to the fork, followed by `open`.
 ---@field latest? fun(id: string, through: number, owner: string, key: string): MoteRecordData|nil Newest extension with this top-level payload key through the given position.
 ---@field fork_metadata? fun(parent: string, through: number): MoteForkMetadata[]
 ---@field append? fun(record: MoteRecordData): number
@@ -575,6 +583,13 @@
 ---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
 ---@alias MoteUiReturn MoteUiValue|nil
 
+---A failed model request waiting to be sent again. It is `data.retry` of the
+---`spinner` view, whose `data.label` meanwhile says why and for how long.
+---@class MoteRetryWait
+---@field seconds number  whole seconds left
+---@field attempt number  the request about to be sent, counting the first as 1
+---@field max_attempts number
+
 ---@class MoteViewContext
 ---@field width number
 ---@field height number  the rows it may use, or 0 for no limit; what goes beyond is cut off
@@ -767,6 +782,8 @@
 ---@field annotation string|nil
 ---@field source string
 ---@field replace_range [number, number]|nil
+---@field cursor integer|nil
+---@field keep_open boolean
 
 ---@class MoteSuggestionSpec
 ---@field label? string
@@ -780,9 +797,11 @@
 ---@field detail? string
 ---@field annotation? string
 ---@field description? string
----@field source? string
+---@field source? string shown beside the row; the contributor's name by default, "" for none
 ---@field replace_range? [number, number]
 ---@field range? [number, number]
+---@field cursor? integer where accepting leaves the cursor, in characters from the start of the inserted text
+---@field keep_open? boolean ask for suggestions again after accepting
 
 ---@class MoteSuggestionWrapper
 ---@field suggestions? (MoteSuggestionSpec|string)[]
@@ -942,8 +961,9 @@
 ---@field branch? string
 ---@field provider? string
 ---@field model? string
----@field context_window? number
----@field context_used? number
+---@field context_window? number Tokens the request budget allows. Absent when nothing says how large the model's context is
+---@field context_used? number Tokens of the newest request and its reply, as the provider counted them. Absent when unknown
+---@field context_unknown? "compacted"|"uncounted" Why a conversation with replies has no `context_used`
 
 ---@alias MoteStartupHandler fun(ctx: MoteStartupContext): MoteUiReturn
 ---@alias MoteStartupRegistration MoteStartupHandler|MoteUiValue
@@ -980,8 +1000,9 @@
 ---@field branch? string
 ---@field provider? string
 ---@field model? string
----@field context_window? number
----@field context_used? number
+---@field context_window? number Tokens the request budget allows. Absent when nothing says how large the model's context is
+---@field context_used? number Tokens of the newest request and its reply, as the provider counted them. Absent when unknown
+---@field context_unknown? "compacted"|"uncounted" Why a conversation with replies has no `context_used`
 ---@field queued_count number
 ---@field effort? string Effort badge, e.g. `medium` or `medium · next high`
 ---@field effort_requested? string Confirmed choice (`default` or a level)
@@ -1140,6 +1161,25 @@ function mote.env.cwd() end
 
 ---@class MoteFsApi
 mote.fs = {}
+
+---@class MoteFileMatch
+---@field path string relative to the session directory, with "/" separators
+---@field kind "file"|"directory"
+
+---@class MoteFileSearchResult
+---@field matches MoteFileMatch[] best first
+---@field indexing boolean the first walk is still running, so searching again may find more
+---@field truncated boolean the directory holds more entries than Mote indexes
+
+---Search the paths under the session directory by fuzzy query. `.git` and what
+---Git ignores are left out, hidden files are kept and links are not walked
+---into. An empty query, or one ending in "/", lists the nearest entries. The
+---first call starts the walk and does not wait for a large tree. In the home
+---directory or a filesystem root only the directory the query names is listed.
+---@param query string
+---@param opts? { limit?: integer } 20 results by default, at most 1000
+---@return MoteFileSearchResult
+function mote.fs.search(query, opts) end
 
 ---@param path string
 ---@return string|nil
@@ -1664,7 +1704,10 @@ function mote.ui.split_span_lines(spans) end
 ---@class MoteStepRetrying
 ---@field turn integer
 ---@field step integer
----@field attempt integer
+---@field attempt integer  the request about to be sent, counting the first as 1
+---@field reason? string  why, such as `openai overloaded`; missing with the two below when Mote does not wait
+---@field max_attempts? integer
+---@field delay_ms? integer  how long Mote waits before sending it
 
 ---@class MoteTurnEnded
 ---@field turn integer
@@ -1810,10 +1853,14 @@ function mote.register_action(name, handler) end
 ---@return nil
 function mote.register_editor(editor) end
 
+---@class MoteAutocompleteContributorOptions
+---@field trigger? string call only while the cursor's line holds this text before the cursor
+
 ---@param source string
 ---@param callback MoteAutocompleteContributor
+---@param options? MoteAutocompleteContributorOptions
 ---@return nil
-function mote.register_autocomplete_contributor(source, callback) end
+function mote.register_autocomplete_contributor(source, callback, options) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil

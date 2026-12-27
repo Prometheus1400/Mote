@@ -13,15 +13,18 @@ use mote::contracts::{
     CancelToken, Fault, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
     ProviderReplay, Reply, Request, ResultOf, Stop,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use mote::remote::{Line, Work, serve};
 use mote::terminal::SessionPort;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+#[path = "support/fixture_provider.rs"]
+mod fixture_provider;
 #[path = "support/jsonl.rs"]
 mod jsonl;
+use fixture_provider::FixtureProvider;
 
 /// One scripted answer: held until its gate opens, or an error.
 enum Answer {
@@ -130,14 +133,16 @@ impl Driven {
             home: Some(path("home")),
             store_root: path("store"),
             directory: path("work"),
-            model: Arc::new(Script(Mutex::new(answers.into()))),
-            resolver: Arc::new(Resolver),
+            route: Some(PreparedRoute {
+                model: Arc::new(Script(Mutex::new(answers.into()))),
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         }));
         headless.create("s1").await.unwrap();
@@ -433,7 +438,7 @@ async fn a_single_prompt_needs_no_requests_and_fails_like_its_turn() {
     assert!(matches!(outcome, Err(Fault::Model(_))), "{outcome:?}");
 }
 
-// --- the real program, with the offline model -----------------------------
+// --- the real program, with a loopback model ------------------------------
 
 /// Holds every turn while a file named `hold` exists in the directory, and
 /// prints where it must not.
@@ -461,6 +466,7 @@ impl Program {
         if hold {
             std::fs::write(path("work/hold"), "").unwrap();
         }
+        FixtureProvider::echoing().connect_default(&path("config"));
         let child = Command::new(env!("CARGO_BIN_EXE_mote"))
             .args(["--headless", "--json"])
             .args(args)
@@ -473,6 +479,7 @@ impl Program {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", path("home"))
+            .env("XDG_CONFIG_HOME", path("config"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -514,7 +521,7 @@ fn stdout_carries_only_json_whatever_plugins_print() {
     assert!(output.status.success(), "{stderr}");
     let lines: Vec<Value> = output.stdout.lines().map(parsed).collect();
     assert!(lines[0]["ready"]["session"].is_string(), "{lines:?}");
-    assert_eq!(accepted(&lines), ["hello", "(scripted) hello"]);
+    assert_eq!(accepted(&lines), ["hello", "echo: hello"]);
     assert_eq!(last_end(&lines)["type"], "completed");
     assert!(stderr.contains("noise from setup"), "{stderr}");
     assert!(stderr.contains("noise from a turn"), "{stderr}");

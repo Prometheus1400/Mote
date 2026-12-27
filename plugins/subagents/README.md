@@ -132,7 +132,7 @@ end
 
 ## Why it works this way
 
-- **An agent is another Mote**, because [one process runs one session](../../docs/decisions/0072-session-extension-lifetime.md). It takes [about 16 ms to start and 7 MiB](../../experiments/08-agent-processes/README.md), without MCP servers.
+- **An agent is another Mote**, because [one process runs one session](../../docs/decisions/0072-session-extension-lifetime.md). It takes [about 16 ms to start and 7 MiB](../../experiments/09-agent-processes/README.md), without MCP servers.
 - **A question is an answer.** An agent that needs a decision ends its turn with the question, and the reply continues it. Nothing waits, so nothing can deadlock.
 - **`launch` instead of many settings.** Blocked models, approval or a worktree for each agent are a few lines of Lua.
 

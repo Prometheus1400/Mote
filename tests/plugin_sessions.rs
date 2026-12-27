@@ -1,5 +1,5 @@
 //! `mote.session`: a plugin runs sessions in other Mote processes. The
-//! children are the real program with its offline model, and small scripts
+//! children are the real program with a loopback model, and small scripts
 //! where a child has to misbehave.
 
 use std::path::Path;
@@ -11,6 +11,9 @@ use mote::providers::catalog::management::ModelKey;
 use mote::remote::client::Program;
 use serde_json::{Value, json};
 
+#[path = "support/fixture_provider.rs"]
+mod fixture_provider;
+use fixture_provider::FixtureProvider;
 #[path = "support/runner.rs"]
 mod runner;
 use runner::{Runner, alive};
@@ -53,6 +56,7 @@ const HEAR: &str = r#"
 /// Children run with nothing but these variables, so no test can find the
 /// credentials or settings of whoever runs it.
 fn mote(root: &Path) -> Program {
+    FixtureProvider::echoing().connect_default(&root.join("child-config"));
     std::fs::write(root.join("holds.lua"), HOLDS).unwrap();
     std::fs::write(root.join("child.lua"), "return { './holds.lua' }").unwrap();
     Program {
@@ -60,6 +64,7 @@ fn mote(root: &Path) -> Program {
         args: vec![
             "-i".into(),
             format!("HOME={}", root.join("child-home").display()),
+            format!("XDG_CONFIG_HOME={}", root.join("child-config").display()),
             format!("PATH={}", std::env::var("PATH").unwrap()),
             env!("CARGO_BIN_EXE_mote").into(),
             "--init".into(),
@@ -151,14 +156,14 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
     assert!(text(&out["folder"]).ends_with("/work"), "{out}");
     assert_eq!(out["turn"], 1);
     let ended = |turn, text| json!({ "turn": turn, "state": "completed", "text": text });
-    assert_eq!(out["first"], ended(1, "(scripted) one"));
-    assert_eq!(out["second"], ended(2, "(scripted) two"));
+    assert_eq!(out["first"], ended(1, "echo: one"));
+    assert_eq!(out["second"], ended(2, "echo: two"));
     assert_eq!(out["after"], out["second"]);
     assert_eq!(
         texts(&out["records"]),
-        ["one", "(scripted) one", "two", "(scripted) two"]
+        ["one", "echo: one", "two", "echo: two"]
     );
-    assert_eq!(texts(&out["one"]), ["(scripted) one"]);
+    assert_eq!(texts(&out["one"]), ["echo: one"]);
     assert!(
         text(&out["late"]).contains("takes no more requests"),
         "{out}"
@@ -191,11 +196,8 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
         "#;
     run(&runner, &again.replace("ID", text(&out["id"]))).await;
     let out = runner.out().await;
-    assert_eq!(out["third"]["text"], "(scripted) three");
-    assert_eq!(
-        texts(&out["records"])[..3],
-        ["one", "(scripted) one", "two"]
-    );
+    assert_eq!(out["third"]["text"], "echo: three");
+    assert_eq!(texts(&out["records"])[..3], ["one", "echo: one", "two"]);
     assert_eq!(out["stopped"]["stopped"], true);
     assert_eq!(out["stopped"]["error"], Value::Null);
 }
@@ -234,7 +236,7 @@ async fn a_shown_session_stays_until_something_else_is_shown() {
     let out = runner.out().await;
     assert_eq!(out["overtaken"], "main", "{out}");
     assert_eq!(out["shown"], true, "{out}");
-    assert_eq!(out["answer"], "(scripted) two");
+    assert_eq!(out["answer"], "echo: two");
     assert_eq!(out["kept"], true, "{out}");
     assert_eq!(out["after"], "main");
     assert_eq!(out["exit"], json!({ "code": 0, "stopped": false }));
@@ -583,6 +585,7 @@ async fn sessions_start_sessions_and_take_them_along_when_they_stop() {
     let path = |name: &str| root.path().join(name);
     let read = |name: &str| std::fs::read_to_string(path("work").join(name)).unwrap_or_default();
     std::fs::create_dir_all(path("work")).unwrap();
+    FixtureProvider::echoing().connect_default(&path("config"));
     std::fs::write(path("nested.lua"), NESTED).unwrap();
     std::fs::write(path("init.lua"), "return { './nested.lua' }").unwrap();
     let start = || {
@@ -593,6 +596,7 @@ async fn sessions_start_sessions_and_take_them_along_when_they_stop() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", path("home"))
+            .env("XDG_CONFIG_HOME", path("config"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -605,8 +609,8 @@ async fn sessions_start_sessions_and_take_them_along_when_they_stop() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(read("text1"), "(scripted) from 1");
-    assert_eq!(read("text0"), "(scripted) from 0");
+    assert_eq!(read("text1"), "echo: from 1");
+    assert_eq!(read("text0"), "echo: from 0");
     assert_eq!(read("done0"), "yes");
 
     for signal in [libc::SIGTERM, libc::SIGKILL] {

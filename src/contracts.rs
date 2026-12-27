@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -49,11 +50,17 @@ pub enum Fault {
     StaleTurn,
     Cancelled,
     Invalid(String),
-    Extension { owner: String, message: String },
+    Extension {
+        owner: String,
+        message: String,
+    },
     Read(String),
     Save(String),
     Model(ModelError),
     Budget,
+    /// No model is connected, so a request has nowhere to go. The text says
+    /// why. A prompt is refused with this before anything is saved.
+    NoModel(String),
 }
 
 impl Fault {
@@ -80,6 +87,10 @@ pub enum Stop {
     AuthDenied,
 }
 
+/// [`ModelError::code`] of a request that ended because the server sent nothing
+/// until the read timeout. Connecting that times out is not one.
+pub const READ_TIMEOUT_CODE: &str = "read_timeout";
+
 /// Typed model failure: a [`Stop`] classification plus the provider's
 /// raw error code and diagnostic detail when one was supplied.
 /// Codes/messages are sanitized at construction (safe charset, bounded
@@ -94,6 +105,10 @@ pub struct ModelError {
     pub http_status: Option<u16>,
     pub provider: Option<String>,
     pub connection: Option<String>,
+    /// How long the provider asked to wait before the next request.
+    pub retry_after: Option<Duration>,
+    /// Requests sent before the failure was reported.
+    pub attempts: u64,
 }
 
 impl ModelError {
@@ -105,6 +120,8 @@ impl ModelError {
             http_status: None,
             provider: None,
             connection: None,
+            retry_after: None,
+            attempts: 1,
         }
     }
 
@@ -146,8 +163,8 @@ impl ModelError {
         self
     }
 
-    /// Only [`Stop::Transient`] is retried by the agent loop, exactly once,
-    /// with the same immutable request.
+    /// Only [`Stop::Transient`] is retried by the agent loop, with the same
+    /// immutable request, as [`crate::retry::RetryPolicy`] allows.
     pub fn is_transient(&self) -> bool {
         self.stop == Stop::Transient
     }
@@ -161,6 +178,16 @@ impl From<Stop> for ModelError {
     fn from(stop: Stop) -> ModelError {
         ModelError::new(stop)
     }
+}
+
+/// A request is about to be sent again after `error`, once `delay` passes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetryWait {
+    /// The request about to be sent, counting the first as 1.
+    pub attempt: u64,
+    pub max_attempts: u64,
+    pub delay: Duration,
+    pub error: ModelError,
 }
 
 /// Preserve a provider code only when it is short and made of safe
@@ -277,6 +304,11 @@ pub struct Call {
 
 /// Token accounting reported by the serving provider. Every field is
 /// optional: not every provider (or completion) reports every counter.
+///
+/// Adapters give every counter the same meaning: `input_tokens` is the whole
+/// prompt, including what was read from or written to a cache, and
+/// `output_tokens` is the whole reply, including reasoning. `cached_tokens`
+/// (read from a cache) and `reasoning_tokens` are parts of those two.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +321,16 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Tokens the request and its reply took up together. `None` when either
+    /// is missing. No prompt is empty, so an input of 0 means it was not
+    /// reported.
+    pub fn context_tokens(&self) -> Option<u64> {
+        let input = self.input_tokens.filter(|tokens| *tokens > 0)?;
+        input.checked_add(self.output_tokens?)
+    }
 }
 
 /// Provider-tagged provenance of a reply: which provider, model and
@@ -515,14 +557,18 @@ pub enum Message {
 }
 
 impl Message {
-    /// Model-facing copy with compact child-call records removed.
-    /// Child records are history/frontend detail (ADR 0038); the
-    /// parent outcome's id, content and status are unchanged.
-    /// History DTOs (`RecordData`) keep children — only messages
-    /// bound for a model are stripped.
-    pub fn without_children(mut self) -> Message {
-        if let Message::Conversation(Entry::Tool(outcome)) = &mut self {
-            outcome.children.clear();
+    /// The copy a model is sent. Compact child-call records are removed:
+    /// they are history and frontend detail (ADR 0038), and the parent
+    /// outcome's id, content and status are unchanged. A saved shell command
+    /// becomes the user message that reports it. History DTOs
+    /// (`RecordData`) keep both as recorded.
+    pub fn for_model(mut self) -> Message {
+        if let Message::Conversation(entry) = &mut self {
+            if let Entry::Tool(outcome) = entry {
+                outcome.children.clear();
+            } else if let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
+                *entry = Entry::User(run.model_text());
+            }
         }
         self
     }
@@ -887,7 +933,7 @@ pub enum MessageData {
 
 impl From<&Message> for MessageData {
     fn from(message: &Message) -> MessageData {
-        match message.clone().without_children() {
+        match message.clone().for_model() {
             Message::Instruction(text) => MessageData::Instruction { text },
             Message::Conversation(entry) => MessageData::Conversation {
                 entry: entry_data(&entry),
@@ -906,7 +952,7 @@ impl From<MessageData> for Message {
             MessageData::Instruction { text } => Message::Instruction(text),
             MessageData::Conversation { entry } => Message::Conversation(entry_from_data(&entry)),
         };
-        message.without_children()
+        message.for_model()
     }
 }
 
@@ -1336,7 +1382,9 @@ pub trait ActiveTurn: Send + Sync {
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>>;
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>>;
     fn progress(&self, preview: Preview);
-    fn retrying(&self);
+    /// The current attempt is being abandoned for another in the same step.
+    /// `wait` says why and when; `None` means at once, with a smaller request.
+    fn retrying(&self, wait: Option<RetryWait>);
     fn check_active(&self) -> Pending<'_, ResultOf<()>>;
 
     /// Token cancelled when this turn is cancelled. Implementations
@@ -1430,7 +1478,7 @@ pub enum Event {
     Accepted(Pos),
     Confirmed(Pos),
     Preview(Preview),
-    Retrying,
+    Retrying(Option<RetryWait>),
     Completed(Pos),
     Failed(Fault),
     /// Cancellation was confirmed through this position; published
@@ -1588,11 +1636,13 @@ pub enum LiveEvent {
     },
     /// A fresh attempt follows within the same step; the failed
     /// attempt's preview has been discarded. `attempt` is the new
-    /// attempt number.
+    /// attempt number. With a `wait`, the request is not sent before its
+    /// delay passes.
     Retrying {
         turn: TurnId,
         step: u64,
         attempt: u64,
+        wait: Option<RetryWait>,
     },
     Call {
         turn: TurnId,
@@ -2020,6 +2070,13 @@ pub const SESSION_TITLE_KIND: &str = "title";
 /// Payload key holding the name.
 pub const SESSION_TITLE_KEY: &str = "title";
 
+/// Owner of the records of commands the user ran with `!`. Kind
+/// [`SHELL_KIND`], payload `{command, status, output}`. A request carries one
+/// as a user message; a `!!` command is never recorded.
+pub const SHELL_OWNER: &str = "mote.shell";
+/// Kind of a saved shell command.
+pub const SHELL_KIND: &str = "command";
+
 /// True for host control records that must never reach a model as text.
 /// Effort selections, saved notices and session names are display or
 /// session state.
@@ -2065,6 +2122,9 @@ pub struct ForkRequest {
     /// Must be a confirmed turn / complete call-group boundary.
     pub through: Pos,
     pub directory_override: Option<PathBuf>,
+    /// The child's id, when the host chose it before saving the fork. A store
+    /// picks one itself when this is `None`.
+    pub id: Option<SessionId>,
 }
 
 pub trait SessionBackend: Send + Sync {
@@ -2314,6 +2374,8 @@ pub struct AutocompleteContributorRef {
     pub owner: String,
     pub source: String,
     pub export: String,
+    /// Called only while the cursor's line holds this text before the cursor.
+    pub trigger: Option<String>,
 }
 
 /// One independent autocomplete filter/annotation step applied to

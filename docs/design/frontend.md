@@ -28,11 +28,40 @@ Connecting returns [a snapshot and a live subscription together](../decisions/00
 
 ## Changing session
 
-`/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume` and `/new` refuse while a turn runs or messages are queued, and leave the command in the composer.
+`/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume`, `/new` and `/rewind` refuse while a turn runs or messages are queued, and leave the command in the composer.
+
+`/rewind`, or Escape twice within half a second on an empty composer while idle, lists the session's prompts, newest first. Choosing one [switches to a fork from before it](context-and-session-store.md#resume-and-fork) and puts the prompt back in the composer. Nothing is sent, the original stays in `/resume`, and files on disk are not changed, which both the list and the notice say. An Escape that closes something, stops a turn or clears a draft does not count towards the two, and neither does one before any other key.
 
 A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked.
 
-The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit.
+The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
+
+## Context use
+
+Mote says how full the context is from the token counts providers send with their replies, which history keeps. It never estimates them. The number is what the newest request carried plus its reply, so it is about what the next request starts from, before your next message and any tool results. Reasoning counts although it may not be sent again, so it can run slightly high. [`context_usage.rs`](../../src/context_usage.rs) holds the rules, the session keeps the current value, and resume and fork read it back from history.
+
+| Situation | What Mote knows |
+| --- | --- |
+| No reply yet | Only the window |
+| The newest reply has no count | Unknown |
+| A [summary](context-and-session-store.md) was recorded after the newest reply | Unknown until the next reply |
+| The model was switched | The same count against the new window. `/session` names the model that counted |
+
+The window is the one the [request budget](session-runtime-and-agent-loop.md#a-step) uses, and the automatic compaction of the default context manager follows it. What it stands for depends on the [route](providers.md#context-windows):
+
+| Route | Shown |
+| --- | --- |
+| Built-in connection | A share of Mote's fixed 100,000-token budget, which `/session` says is not the model's own window |
+| Configured endpoint with a `context_window` | A share of that |
+| Configured endpoint without one | The count alone |
+
+It appears in three places:
+
+- `/session`, with the totals of the replies in the session: input, how much of it was cached, and output. A fork counts from the fork. Summaries, failed attempts and requests that plugins make are not in history, so not in the totals.
+- The `context` status field of a footer: `42% context`, in the warning color from 80%, and with `· /compact` in the error color from 90%. A color the look chose for the field stays. Hooks get `context_used`, `context_window` and `context_unknown`.
+- Without a footer, [one notice](../decisions/0107-context-notice.md) when the context passes 80%, after the turn ends. It is not repeated until the number has been under 80% again. Resuming a session that is past it says it once.
+
+Mote shows no prices.
 
 ## Another session on screen
 
@@ -66,7 +95,7 @@ An action that returns `focus` hands the keys to one of its own focusable views,
 
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
-Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft. While another session is on screen it goes back instead.
+Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`. While another session is on screen it goes back instead.
 
 ## Composer
 
@@ -93,7 +122,60 @@ Rebind the external editor by registering an action with its name. The same work
 mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
 ```
 
-Suggestions come from contributors, pass through filters and are ordered by one ranker. Mote itself suggests only slash commands and their arguments. [File mentions are planned](../plans/file-mentions.md).
+## Suggestions
+
+Suggestions come from contributors, pass through filters and are ordered by one ranker. Mote itself suggests slash commands and their arguments, and a plugin suggests [files](#file-mentions). A contributor that only answers to a marker names it as its `trigger`, so other typing never enters Lua.
+
+- Escape closes the menu, and it stays closed for that word. Tab asks again.
+- A suggestion can say where accepting leaves the cursor, and ask for the menu to stay open.
+- When an answer changes later, because a file walk has found more, the menu is asked again. That happens only while the draft and cursor are unchanged and the menu was not dismissed. A row you moved to stays highlighted.
+
+## File mentions
+
+Typing `@` at the start of a word suggests paths under the session directory. The `bundled.mentions` plugin does this through the public API, so `{ name = "bundled.mentions", enabled = false }` removes it and another plugin can take its place ([0106](../decisions/0106-file-mentions.md)).
+
+| Action | Result |
+| --- | --- |
+| Enter or Tab on a file | `@src/main.rs ` replaces the word |
+| Enter or Tab on a directory | `@src/` with the menu still open on what is inside |
+| A name with spaces | `@"my notes/a.md"`. Typing `@"` lets the query hold spaces |
+| `me@example.com`, `@~/`, `@../`, `@/` | Nothing is suggested, and the text is sent as typed |
+
+The model receives the mention as text. No file is attached: the model reads it with its `read` tool when it needs to, and one line of prompt guidance tells it to leave out the `@`.
+
+[`mote.fs.search`](../../src/file_index.rs) does the finding, in Rust:
+
+- `.git` and what Git ignores are left out, and hidden files are kept. Outside a repository, only `.gitignore` files inside the directory apply.
+- Symbolic links are listed but never walked into, so a search cannot leave the directory or loop. Names with control characters are left out.
+- Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sfc.rs` for `src/frontend/core.rs`. An empty query lists the top level.
+- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers.
+- At most 200,000 entries are indexed. In your home directory or a filesystem root nothing is walked: only the directory the query names is listed.
+
+[Measurements](../../experiments/08-file-mentions/README.md) show the cost in a large tree.
+
+## Shell mode
+
+A draft that starts with `!` is a command for your shell, not a message ([0109](../decisions/0109-shell-mode.md)). Enter runs it with `sh -c` in the session directory, and a line under the composer says so first. Only the terminal reads `!` this way: headless and line mode send the text as it is.
+
+| Draft | Enter |
+| --- | --- |
+| `!command` | Runs it. The model sees the command and its output with your next prompt, and no turn starts |
+| `!!command` | Runs it. The model never sees either, and neither is saved |
+| `!` or `!!` alone | Does nothing |
+| A space, then `!` | Sends the text as a message, as with `/` |
+| Several lines | Run as one script |
+
+A command shows its newest output lines while it runs, then a block like a `shell` call that Ctrl+O expands. Esc, Ctrl+C, `/interrupt` and the `interrupt` action stop it and everything it started, and what it had printed is kept.
+
+- While a turn runs, `!` is refused and the draft stays, so you and the agent do not change files at once.
+- While a command runs, another command, a prompt, and `/compact`, `/fork`, `/new`, `/reload`, `/resume`, `/retry`, `/rewind`, `/followup` and `/resume-followups` are refused and stay in the composer. `/exit` still leaves Mote, which stops the command.
+- A command needs no connected model, and `@` suggests no files in one.
+- A `!` that did not get to the start of the draft by typing it, such as a paste or an editor's undo, needs a second Enter.
+- There is no terminal and no input. Standard input is closed, so `cat` ends at once, and a program that asks `/dev/tty` for a password fails. Full-screen programs such as `vim` cannot be used: `vim` draws nothing you can work with and waits until you press Esc.
+- There is no time limit. Output is bounded as for the [shell tool](tool-system.md), and the live view keeps only the last few lines.
+- Tool checks, filters and replaced `shell` tools do not apply: you are running the command, not the model.
+
+`!!` blocks, and a `!` run that could not be saved, are redrawn on resize and `/reload` but end with the Mote process. The newest 20 are kept, up to 512 KiB of output. A resumed or forked session does not have them.
 
 ## Views from plugins
 

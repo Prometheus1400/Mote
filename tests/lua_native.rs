@@ -75,8 +75,6 @@ fn production_binary_loads_lua54_native_module_through_package_cpath() {
     let output = Command::new(env!("CARGO_BIN_EXE_mote"))
         .args([
             "--headless",
-            "--prompt",
-            "hello",
             "--store",
             sessions.to_str().unwrap(),
             "--dir",

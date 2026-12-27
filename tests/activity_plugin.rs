@@ -11,7 +11,9 @@ use mote::contracts::{
     Reply, Request, ResultOf, Stop, Usage,
 };
 use mote::extensions::host::Loaded;
-use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
+use mote::retry::RetryPolicy;
+use mote::terminal::SessionPort;
 use mote::terminal::frontend::views::parse_ui_lines;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -111,14 +113,16 @@ impl Session {
             home: Some(path("home")),
             store_root: path("store"),
             directory: path("work"),
-            model: Arc::new(Script(Mutex::new(script.into()))),
-            resolver: Arc::new(Resolver),
+            route: Some(PreparedRoute {
+                model: Arc::new(Script(Mutex::new(script.into()))),
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         }));
         headless.create("s1").await.unwrap();
@@ -268,4 +272,39 @@ async fn failures_and_the_users_own_drawing() {
     assert!(probe["turn"]["usage"]["input_tokens"].is_null());
     let row = session.row(0, 80).await;
     assert!(row.starts_with("[failed] failed | "), "{row}");
+}
+
+#[tokio::test]
+async fn a_wait_before_another_request_says_why_and_counts_down() {
+    let busy = ModelError::new(Stop::Transient)
+        .with_http_status(429)
+        .with_provider("openai");
+    let opts = "{ working = { parts = { 'retry', 'elapsed' } } }";
+    let session = Session::open(opts, vec![(None, Err(busy))]).await;
+    session.headless.set_retry_policy(RetryPolicy {
+        base: Duration::from_secs(20),
+        jitter: 0.0,
+        ..RetryPolicy::DEFAULT
+    });
+    let headless = Arc::clone(&session.headless);
+    let turn = tokio::spawn(async move { headless.turn("go".into()).await });
+    let probe = session
+        .until(|probe| !probe["turn"]["retry"].is_null())
+        .await;
+    assert_eq!(
+        *events(&probe, "step_retrying")[0],
+        json!({ "turn": 1, "step": 1, "attempt": 2, "reason": "openai rate limited",
+            "max_attempts": 5, "delay_ms": 20_000 })
+    );
+    let row = |left: u64, elapsed: u64| {
+        format!(
+            "⠋ working · openai rate limited · retrying in {left}s · attempt 2 of 5 · {elapsed}s"
+        )
+    };
+    assert_eq!(session.row(1_000, 90).await, row(20, 0));
+    assert_eq!(session.row(16_000, 90).await, row(5, 15));
+    // Once the request is due, there is nothing left to say.
+    assert_eq!(session.row(21_000, 90).await, "⠋ working · 20s");
+    session.headless.interrupt(1).await.unwrap();
+    let _ = turn.await.unwrap();
 }

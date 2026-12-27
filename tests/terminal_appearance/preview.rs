@@ -93,6 +93,7 @@ fn overview() -> mote::terminal::frontend::picker::ProviderOverview {
     let local = ModelKey::new("local", None, "test-model");
     let other = ModelKey::new("remote", Some("work".to_string()), "other-model");
     mote::terminal::frontend::picker::ProviderOverview {
+        typed: Vec::new(),
         entries: vec![
             ModelEntry {
                 key: local.clone(),
@@ -134,8 +135,8 @@ fn all_scenarios() -> Vec<Scenario> {
         expected: &[
             "Mote ",
             "cwd unknown",
-            "model not configured · connection unknown",
-            "/model choose model   /help commands",
+            "no model connected",
+            "/login connect a model   /help commands",
             "▏ Write a message…",
         ],
         absent: &["> ", "────"],

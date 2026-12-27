@@ -9,7 +9,7 @@ use mote::contracts::{
     Call, CancelToken, Entry, Limits, Message, Model, ModelAddress, ModelError, ModelResolver,
     Pending, Preview, Reply, Request, ResultOf, Status,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::Value;
 
 #[path = "jsonl.rs"]
@@ -94,14 +94,16 @@ impl Session {
             home: Some(path("home")),
             store_root: path("store"),
             directory: path("work"),
-            model: Arc::clone(&model) as Arc<dyn Model>,
-            resolver: Arc::new(Resolver),
+            route: Some(PreparedRoute {
+                model: Arc::clone(&model) as Arc<dyn Model>,
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         });
         let headless = Arc::new(finish(root.path(), headless));

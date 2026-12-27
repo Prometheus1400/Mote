@@ -31,8 +31,10 @@ flowchart LR
 | `read` | UTF-8 files up to 10 MiB |
 | `edit` | Replaces one exact match. No match, or several, is an error. Fails if the file changed since it was read |
 | `write` | Creates or replaces a file |
-| `shell` | Runs in the session directory and streams output. Keeps the start and end of long output, 32 KiB in all. No time limit unless the call sets `timeout_seconds` |
+| `shell` | Runs in the session directory and streams output. Keeps the start and end of long output, 32 KiB of each of stdout and stderr. No time limit unless the call sets `timeout_seconds` |
 | `codemode` | Runs a script that can call other tools |
+
+A command runs in a session of its own with no controlling terminal, so it cannot draw over Mote or wait for a password. [Shell mode](frontend.md#shell-mode) uses the same runner for commands you type.
 
 File tools refuse anything that is not a regular file. `edit` and `write` [replace the file through a temporary file](../decisions/0094-native-tool-limits.md) where they can, so a failure leaves the original. Stopping a command also stops its descendants. A process that fully detaches cannot be found and keeps running.
 

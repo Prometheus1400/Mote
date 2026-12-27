@@ -22,16 +22,16 @@ Then run `mote` in a project directory.
 
 ## Connect a model
 
-Without a provider, Mote answers with a scripted echo and makes no network requests. To connect one, start `mote` and use `/login`, or set the key in your environment:
+Mote needs a model before it can answer. Start `mote`, type a prompt and press Enter: the prompt stays where it is and `/login` opens. You can also run `/login` first, or set the key in your environment:
 
 | Provider | Sign in | Or set | First launch |
 | --- | --- | --- | --- |
 | ChatGPT plan | `/login chatgpt` | | `mote`, then `/models` |
 | OpenCode Go | `/login opencode-go` | `OPENCODE_GO_API_KEY` | `mote`, then `/models` |
-| OpenAI API | `/login api-key` | `OPENAI_API_KEY` | `mote --connection api-key --model MODEL_ID` |
-| Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote --connection anthropic --model MODEL_ID` |
+| OpenAI API | `/login api-key` | `OPENAI_API_KEY` | `mote`, then `/model api-key:MODEL_ID` |
+| Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote`, then `/model anthropic:MODEL_ID` |
 
-Pick a model in `/models` to use it now and make it the default for new sessions. Mote never switches to another provider or to paid API billing by itself.
+Pick a model in `/models` to use it now and make it the default for new sessions. `--connection NAME --model MODEL_ID` selects one for a single launch. Mote never switches to another provider or to paid API billing by itself.
 
 ### Your own endpoint
 
@@ -63,15 +63,18 @@ Restart Mote, then pick a model in `/models`, or run `mote --connection ollama -
 | `auth` | `"bearer"`, `"none"`, or `{ "header": "api-key" }` for a key in another header. The default is `"bearer"`, or the `x-api-key` header for Anthropic |
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
 | `headers` | Extra headers to send with each request |
-| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens. `max_output_tokens` caps each reply |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply |
 
 ## Use it
 
 Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the current turn and Alt+Enter queues a message for the next one.
 
+Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-mode) yourself. The model sees it with your next prompt. With `!!` it never does.
+
 | Key | Action |
 | --- | --- |
 | Esc | Close a menu, or stop the current turn and keep your draft |
+| Esc Esc | With an empty composer, go back to an earlier prompt |
 | Ctrl+C | Stop the turn, then clear the draft, then quit |
 | Ctrl+D | Quit, when the composer is empty and nothing runs |
 | Ctrl+J or Shift+Enter | New line |
@@ -79,9 +82,11 @@ Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the curr
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/resume`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/rewind`, `/retry`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
 
-Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one.
+Without a footer, Mote tells you once when the context passes 80% full. `/session` shows the number and the session's token counts at any time.
+
+Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one. `/rewind` returns to an earlier prompt in a copy of the conversation, so you can change it and try again. Files on disk stay as they are.
 
 For scripts, use headless mode:
 

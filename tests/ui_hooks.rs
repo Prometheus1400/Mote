@@ -15,6 +15,7 @@ use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use mote::terminal::frontend::render::MessagePrefixes;
+use mote::terminal::frontend::session_port::SessionAppearance;
 use mote::terminal::frontend::ui::UiBridge;
 use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
@@ -1058,4 +1059,34 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
         surface_value(&loaded, "composer", json!({})).await,
         json!({ "prompt": "custom-prompt" })
     );
+}
+
+/// A status hook gets the count, or why there is none.
+#[tokio::test]
+async fn status_hook_sees_why_the_context_is_unknown() {
+    let loaded = load_ui(&[(
+        "context.lua",
+        r#"return { setup = function()
+            mote.register_ui_status(function(ctx)
+                return { lines = { tostring(ctx.context_used) .. " " .. tostring(ctx.context_unknown) } }
+            end)
+        end }"#,
+    )])
+    .await;
+    let mut core = active_core();
+    let mut bridge = UiBridge::new();
+    bridge.sync_host(Some(loaded.clone()), &mut core);
+    for (used, unknown, shown) in [
+        (Some(42), None, "42 nil"),
+        (None, Some("compacted"), "nil compacted"),
+    ] {
+        bridge.set_appearance(SessionAppearance {
+            context_used: used,
+            context_unknown: unknown,
+            ..SessionAppearance::default()
+        });
+        bridge.refresh(&mut core).await;
+        let composed = composed_frame_text(&bridge, &core);
+        assert!(composed.contains(shown), "{composed}");
+    }
 }
