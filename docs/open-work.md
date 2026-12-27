@@ -1,6 +1,6 @@
 # Open work
 
-**Updated 2026-12-26.** What is left to do or check. Remove an item when it is done.
+**Updated 2026-12-27.** What is left to do or check. Remove an item when it is done.
 
 ## Next: terminal features
 
@@ -52,6 +52,8 @@
 - Not measured: Ctrl+O with tool groups and Lua hooks, startup on Linux.
 
 ## Tests and platforms
+
+[Testing and GitHub CI](plans/testing.md) tracks the audit findings, including the replay checks below, plugin isolation, build costs and terminal tests with a PTY and Rex.
 
 - Windows has never been tried.
 - The Vim plugin has not been checked in every common terminal, or with typing during a busy Lua tool.
