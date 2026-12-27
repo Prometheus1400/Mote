@@ -168,7 +168,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 2. **Events and `mote.activity`** (done). Working row, then a summary of time, tokens and cache use when the turn ends.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
-5. **`mote.subagents`** (works; opening an agent is left). Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
+5. **`mote.subagents`** (works; rows that stay visible, colours and Ctrl+B are left). Agents defined in Markdown, foreground and background runs, follow-ups, and opening an agent to talk to it. It has [its own plan](subagents.md).
 6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
 7. **`mote.todo`, `mote.ask`, `mote.web-search`.**
 8. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.

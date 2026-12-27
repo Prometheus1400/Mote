@@ -309,7 +309,7 @@ return function(mote, opts)
                 local spans = { kit.span(glyph .. " ", "accent"), kit.span(label, "text.primary"), kit.span(" (", "text.muted") }
                 local secs = kit.elapsed(data.elapsed_ms)
                 if secs ~= nil then spans[#spans + 1] = kit.span(secs .. " · ", "text.muted") end
-                spans[#spans + 1] = kit.span("esc to interrupt)", "text.muted")
+                spans[#spans + 1] = kit.span((arg.shown and "ctrl+c" or "esc") .. " to interrupt)", "text.muted")
                 if (tonumber(data.attempt) or 0) > 1 then
                     spans[#spans + 1] = kit.span(" · attempt " .. tostring(math.floor(tonumber(data.attempt))), "text.muted")
                 end

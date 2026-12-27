@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use mote::contracts::{Call, Fault, InvokeOutcome, Status};
 use mote::remote::client::Program;
-use mote::terminal::SessionPort;
+use mote::terminal::{
+    CaptureSink, InputEvent, LoopConfig, SessionPort, SharedQueueInput, SystemClock, TraceEntry,
+    WriteKind, run_terminal,
+};
 use serde_json::{Value, json};
 
 #[path = "support/plugin_session.rs"]
@@ -156,7 +159,7 @@ fn mote(root: &Path, endpoint: &Endpoint) -> Program {
 async fn open(endpoint: &Endpoint, opts: &str, files: &[(&str, &str)]) -> Session {
     let plugins = format!(
         "{{ 'mote.subagents', opts = {{ {opts} models = {{ {{ name = 'm', connection = 'box', model = 'm' }}, \
-         {{ name = 'fast', connection = 'box', model = 'small' }} }} }} }}, 'mote.processes'"
+         {{ name = 'fast', connection = 'box', model = 'small' }} }} }} }}, 'mote.processes', 'mote.dock', 'mote.activity'"
     );
     Session::open(&plugins, |root, headless| {
         for (name, text) in files {
@@ -523,7 +526,7 @@ const FRIEND: &str = r#"{ name = "friend", setup = function()
     mote.register_view({ id = "seen", area = "above-composer", render = function()
         local rows = agents("dock_rows")()
         local row = rows[1]
-        local lines = row and row.inspect(5).lines
+        local lines = row and { agents("get")("a1").answer }
         return { text = mote.json.encode({ seen = seen, status = row and row.status, detail = row and row.detail,
             lines = lines, can_stop = row and row.stop ~= nil, problems = #mote.extensions.owners() }) }
     end })
@@ -635,4 +638,237 @@ async fn the_readme_gives_each_run_its_own_worktree() {
         )
         .await;
     assert!(text.ends_with("answer to more"), "{text}");
+}
+
+/// The terminal of a session, without a real one.
+struct Terminal {
+    input: SharedQueueInput,
+    trace: Arc<Mutex<Vec<TraceEntry>>>,
+    running: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
+}
+
+impl Terminal {
+    fn open(session: &Session) -> Terminal {
+        let clock = Arc::new(SystemClock);
+        let sink = CaptureSink::new(clock.clone());
+        let (input, trace) = (SharedQueueInput::new(), sink.trace_handle());
+        let config = LoopConfig {
+            width: 90,
+            height: 40,
+            tick_interval: Duration::from_millis(10),
+        };
+        let port = Arc::clone(&session.headless);
+        let running = tokio::spawn(run_terminal(port, input.clone(), sink, clock, config));
+        Terminal {
+            input,
+            trace,
+            running,
+        }
+    }
+
+    /// The transcript since it was last replaced, and the live rows below it.
+    fn screen(&self) -> (String, String) {
+        let trace = self.trace.lock().unwrap();
+        let (mut transcript, mut live) = (Vec::new(), Vec::new());
+        for entry in trace.iter() {
+            match entry.kind {
+                WriteKind::Replaced => transcript = entry.lines.clone(),
+                WriteKind::Committed => transcript.extend(entry.lines.clone()),
+                WriteKind::Live => live = entry.lines.clone(),
+                WriteKind::Resize { .. } => {}
+            }
+        }
+        (transcript.join("\n"), live.join("\n"))
+    }
+
+    async fn until(&self, what: &str, ready: impl Fn(&str, &str) -> bool) -> (String, String) {
+        for _ in 0..1000 {
+            let (transcript, live) = self.screen();
+            if ready(&transcript, &live) {
+                return (transcript, live);
+            }
+            assert!(!self.running.is_finished(), "the terminal ended: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (transcript, live) = self.screen();
+        panic!("never {what}:\n{transcript}\n--- live ---\n{live}");
+    }
+
+    fn write(&self, text: &str) {
+        for key in text.chars() {
+            self.input.push(InputEvent::Char(key));
+        }
+    }
+
+    fn send(&self, text: &str) {
+        self.write(text);
+        self.input.push(InputEvent::Enter);
+    }
+}
+
+const BACK: &str = "esc to go back";
+
+#[tokio::test]
+async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed() {
+    let endpoint = Endpoint::start();
+    let session = open(&endpoint, "", &[]).await;
+    let (status, text) = session.call("agent", start("count to HOLD three")).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    endpoint.until_asked("count to HOLD three").await;
+
+    let terminal = Terminal::open(&session);
+    let main = |transcript: &str, live: &str| transcript.contains("go") && !live.contains(BACK);
+    terminal.until("showed the main conversation", main).await;
+    terminal.write("for main");
+    terminal
+        .until("took the draft", |_, live| live.contains("for main"))
+        .await;
+    session
+        .headless
+        .invoke("agents", vec!["open".into(), "a1".into()])
+        .await
+        .unwrap();
+    let (transcript, live) = terminal
+        .until("showed the agent", |transcript, live| {
+            transcript.contains("count to HOLD three") && live.contains(BACK)
+        })
+        .await;
+    assert!(live.contains("general · Look around"), "{live}");
+    assert!(live.contains("working"), "{live}");
+    assert!(!transcript.contains("started general"), "{transcript}");
+    assert!(!live.contains("for main"), "{live}");
+
+    // A correction from the user, while the main agent works on something else.
+    terminal.send("also four");
+    let (status, _) = session.call("agent", json!({ "action": "list" })).await;
+    assert_eq!(status, Status::Succeeded);
+    endpoint.release();
+    let (transcript, _) = terminal
+        .until("showed the answer", |transcript, _| {
+            transcript.contains("answer to also four")
+        })
+        .await;
+    assert!(!transcript.contains("general  running"), "{transcript}");
+    let message = session.message("Agent general (a1) finished").await;
+    assert!(message.ends_with("answer to also four"), "{message}");
+
+    // What belongs to the main conversation is refused, and the text stays.
+    terminal.send("/compact");
+    terminal
+        .until("refused /compact", |transcript, live| {
+            transcript.contains("/compact belongs to the main conversation")
+                && live.contains("/compact")
+        })
+        .await;
+
+    // The finished agent goes on. The main agent hears of it, but does not
+    // start working for it.
+    for _ in 0.."/compact".len() {
+        terminal.input.push(InputEvent::Backspace);
+    }
+    let asked = session.model.requests.lock().unwrap().len();
+    terminal.send("and five");
+    terminal
+        .until("went on", |transcript, _| {
+            transcript.contains("answer to and five")
+        })
+        .await;
+    terminal.write("for the agent");
+    terminal
+        .until("took the draft", |_, live| live.contains("for the agent"))
+        .await;
+    assert_eq!(session.model.requests.lock().unwrap().len(), asked);
+
+    terminal.input.push(InputEvent::Escape);
+    let (transcript, live) = terminal
+        .until("went back", |transcript, live| {
+            transcript.contains("started general") && !live.contains(BACK)
+        })
+        .await;
+    assert!(
+        live.contains("for main") && !live.contains("for the agent"),
+        "{live}"
+    );
+    // It hears of it a moment later, and reads it whenever it works next.
+    let mut told = None;
+    for _ in 0..20 {
+        session.call("agent", json!({ "action": "list" })).await;
+        let messages = session.messages();
+        told = messages
+            .into_iter()
+            .find(|m| m.contains("The user wrote to this agent"));
+        if told.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let told = told.expect("the main agent hears of it");
+    assert!(told.ends_with("answer to and five"), "{told}");
+
+    // Its process is gone, and it opens again with all it said and the draft.
+    session
+        .headless
+        .invoke("agents", vec!["open".into(), "a1".into()])
+        .await
+        .unwrap();
+    terminal
+        .until("opened again", |transcript, live| {
+            transcript.contains("answer to and five") && live.contains("for the agent")
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
+    let endpoint = Endpoint::start();
+    let session = open(&endpoint, "", &[]).await;
+    session.call("agent", start("count to HOLD three")).await;
+    endpoint.until_asked("count to HOLD three").await;
+    let terminal = Terminal::open(&session);
+    terminal
+        .until("showed the agents", |_, live| live.contains("1 agent"))
+        .await;
+    terminal.input.push(InputEvent::Down);
+    terminal
+        .until("listed them", |_, live| live.contains("enter open"))
+        .await;
+    terminal.input.push(InputEvent::Enter);
+    terminal
+        .until("showed the agent", |_, live| live.contains(BACK))
+        .await;
+
+    terminal.input.push(InputEvent::Down);
+    let (_, live) = terminal
+        .until("listed them", |_, live| live.contains("enter open"))
+        .await;
+    assert!(live.contains("main") && live.contains("· open"), "{live}");
+    terminal.input.push(InputEvent::Up);
+    terminal
+        .until("chose main", |_, live| live.contains("› main"))
+        .await;
+    terminal.input.push(InputEvent::Enter);
+    terminal
+        .until("went back", |_, live| !live.contains(BACK))
+        .await;
+
+    // An agent that is stopped while it is on screen leaves the main one there.
+    session
+        .headless
+        .invoke("agents", vec!["open".into(), "a1".into()])
+        .await
+        .unwrap();
+    terminal
+        .until("showed the agent", |_, live| live.contains(BACK))
+        .await;
+    session
+        .headless
+        .invoke("agents", vec!["stop".into(), "a1".into()])
+        .await
+        .unwrap();
+    terminal
+        .until("went back", |transcript, live| {
+            transcript.contains("general · Look around has ended") && !live.contains(BACK)
+        })
+        .await;
+    assert!(!terminal.running.is_finished());
 }

@@ -143,7 +143,7 @@ return {
 			return table.concat(out, opts.separator)
 		end
 
-		local function working(ctx)
+		local function working(ctx, turn)
 			local style = opts.working
 			local frames, interval = style.frames, style.interval_ms
 			if #frames < 2 then interval = 1000 end
@@ -157,6 +157,15 @@ return {
 				spans[#spans + 1] = { text = opts.separator .. rest, token = style.tokens.parts }
 			end
 			return { spans = spans }
+		end
+
+		-- A turn of another session, which Mote shows in place of this one. Its
+		-- events do not come here.
+		local function elsewhere(shown)
+			return {
+				turn = 0, status = "running", step = shown.step, attempt = 1, running = {},
+				elapsed_ms = 0, usage = {}, text = {},
+			}
 		end
 
 		local function summary(ctx)
@@ -177,18 +186,28 @@ return {
 				render = function(ctx)
 					-- A blank row, so the composer stays where it is.
 					local blank = { lines = { "" } }
-					if turn == nil then return blank end
-					local style, draw = opts.summary, summary
-					if turn.status == "running" then
-						style, draw = opts.working, working
+					local running = turn and turn.status == "running"
+					if running then
 						began = began or ctx.now_ms
 						turn.elapsed_ms = ctx.now_ms - began
+					end
+					if ctx.shown then
+						local style, there = opts.working, elsewhere(ctx.shown)
+						if not (ctx.shown.active and style) then return blank end
+						local row = working(ctx, there)
+						if style.render then row = style.render(there, ctx, row) end
+						return { lines = { row or "" } }
+					end
+					if turn == nil then return blank end
+					local style, draw = opts.summary, summary
+					if running then
+						style, draw = opts.working, working
 					else
 						ended = ended or ctx.now_ms
 					end
 					if not style then return blank end
 					describe(ctx.now_ms)
-					local row = draw(ctx)
+					local row = draw(ctx, turn)
 					if style.render then row = style.render(copy(), ctx, row) end
 					return { lines = { row or "" } }
 				end,

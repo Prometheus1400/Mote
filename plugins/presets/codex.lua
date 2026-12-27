@@ -335,7 +335,7 @@ return function(mote, opts)
                 local spans = { kit.span("• ", "text.muted"), kit.span(label, "text.primary", { bold = true }), kit.span(" (", "text.muted") }
                 local secs = kit.elapsed(data.elapsed_ms)
                 if secs ~= nil then spans[#spans + 1] = kit.span(secs .. " • ", "text.muted") end
-                spans[#spans + 1] = kit.span("esc to interrupt)", "text.muted")
+                spans[#spans + 1] = kit.span((arg.shown and "ctrl+c" or "esc") .. " to interrupt)", "text.muted")
                 return { lines = { kit.line(kit.fit(spans, width)) } }
             end,
         })

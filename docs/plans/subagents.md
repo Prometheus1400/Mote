@@ -1,10 +1,10 @@
 # mote.subagents
 
-**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 to 3 are built
+**Proposed · 2026-12-26** · Stage 5 of the [plugin plan](plugins.md) · Steps 1 to 4 are built
 
 The agent gives a task to another agent, carries on, and gets a message with the answer.
 
-Kaleb decided on 2026-12-26: opening an agent takes over the screen, agents run in the background by default, and agents may start agents up to a configurable limit while their default prompt advises against it. Agents are defined in Markdown files, and the plugin brings only one, `general`.
+Kaleb decided on 2026-12-26: opening an agent puts its conversation in place of the main one, agents run in the background by default, and agents may start agents up to a configurable limit while their default prompt advises against it. Agents are defined in Markdown files, and the plugin brings only one, `general`.
 
 ## The idea
 
@@ -108,7 +108,7 @@ Kaleb wants the feel of Claude Code's subagents, without copying them exactly (2
    enter open · x stop · escape back
 ```
 
-**Enter opens one, and it takes over the screen.** You see its whole conversation in your own look, live, and what you type goes to it. The rows stay, with one for the main agent, so you can move between them. Escape goes back to the main agent.
+**Enter opens one, and its conversation replaces the transcript.** You see its whole conversation in your own look, live, and what you type goes to it. The rows stay, with one for the main agent, so you can move between them. Escape goes back to the main agent.
 
 ```text
  • read src/session.rs
@@ -128,7 +128,7 @@ Kaleb wants the feel of Claude Code's subagents, without copying them exactly (2
 - Your unsent text stays with the conversation you wrote it in.
 - The main agent keeps working while you look at another one.
 - A finished agent opens too, and a message continues it.
-- Slash commands belong to the main conversation, so they are refused here with a note, except those that only change the screen.
+- Builtin commands that act on the main conversation are refused here with a note. Those that only change the screen work, and so do commands of plugins, such as `/agents`.
 - Switching clears the terminal's scrollback and prints the other conversation, as a resize or `/reload` does today ([0081](../decisions/0081-rebuildable-terminal-output.md)). Very long conversations show their newest part.
 
 **When the agent waits for an answer**, the call shows what is happening. Ctrl+B sends it to the background and the turn goes on.
@@ -171,11 +171,11 @@ Each part is useful without this plugin, names no plugin, and gets its own tests
 | --- | --- |
 | `mote --headless --json` | **Done.** [Another program can drive a headless run](../design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program): attach, read history, prompt, steer, interrupt, and live events. Editors and scripts can use it too |
 | `mote.session` for Lua | **Done.** [A plugin starts such a run](../design/extension-host.md#sessions-of-a-plugin), steers it, waits for its answer and hears its events. It uses the current model and account unless told otherwise |
-| `handle:show()` | The terminal attaches to that session, and `mote.session.show_main()` goes back |
+| `handle:show()` | **Done.** [The terminal shows that session](../design/frontend.md#another-session-on-screen) in place of the open one, and `mote.session.show_main()` goes back |
 | `mote.fs.list(folder)` | **Done.** Agents are found with it. A module also learns its own path, which is how the plugin finds its `general.md` |
 | Live progress from a Lua tool | Native tools can already stream a preview; Lua tools cannot |
 
-**Why taking over the screen fits.** The terminal knows a session only through [`SessionPort`](../../src/frontend/session_port.rs): attach, read a page, prompt, steer, interrupt. When the session behind it changes, it already clears the screen and prints the new one. The JSON run offers the same operations, so an opened agent is drawn by the same code, with the same look, as the main conversation. Plugins, keys and rows stay those of the main Mote.
+**Why this fits.** The terminal knows a session only through [`SessionPort`](../../src/frontend/session_port.rs): attach, read a page, prompt, steer, interrupt. When the session behind it changes, it already clears the screen and prints the new one. The JSON run offers the same operations, so an opened agent is drawn by the same code, with the same look, as the main conversation. Plugins, keys and rows stay those of the main Mote.
 
 The child's side needs nothing new. The parent sets an environment variable. In a child, the plugin reads it, adds the agent's prompt and filters its tools.
 
@@ -204,6 +204,6 @@ The child's side needs nothing new. The parent sets an environment variable. In 
 1. `mote --headless --json` (done).
 2. `mote.session` (done).
 3. The plugin: agents from Markdown files, limits, `launch`, nesting, follow-ups after a restart, `describe` for every look, dock rows, README (done).
-4. Taking over the screen, and going back while either side is working.
-5. Rows that stay visible, agent colours, tool progress, Ctrl+B, `@name`, opening an agent from `/agents`.
+4. An agent's conversation in place of the main one, and going back while either side is working (done).
+5. Rows that stay visible, agent colours, tool progress, Ctrl+B, `@name`, choosing an agent from the `/agents` list.
 6. Measure how long a child takes to start, and its memory.

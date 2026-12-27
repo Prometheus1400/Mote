@@ -20,9 +20,11 @@ enter look · x stop · escape back
 | --- | --- |
 | Down, with an empty composer | Opens the list |
 | Up, Down | Selects a row. Up on the first one goes back to the composer |
-| Enter | Shows its details, such as the newest output |
+| Enter | Opens it, such as the conversation of an [agent](../subagents/README.md), or shows its details, such as the newest output |
 | x | Stops it |
 | Esc | Back |
+
+While the conversation of a row is on screen, the row says `open`, and a first row, `main`, goes back.
 
 ## Options
 
@@ -35,6 +37,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
     refresh_ms = 1000,
     separator = " · ",
     marker = "› ",
+    main = "main",
     hints = true,
     keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
     tokens = {
@@ -60,5 +63,7 @@ mote.register_export("dock_rows", function()
 end)
 mote.emit("dock.changed", {})   -- after your rows change
 ```
+
+A row with `open = function() handle:show() end` opens [a session](../../docs/design/extension-host.md#sessions-of-a-plugin) instead; give its id as `session`.
 
 [`types.lua`](types.lua) lists every field.

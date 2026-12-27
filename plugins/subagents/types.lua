@@ -91,6 +91,7 @@
 ---@field start fun(spec: MoteSubagentStart): MoteSubagentRun the agent hears of the answer as usual
 ---@field message fun(id: string, text: string): MoteSubagentRun corrects it, or continues it once it has ended
 ---@field stop fun(id: string) returns when it has stopped
+---@field show fun(id: string) puts its conversation on screen
 ---@field dock_rows fun(): MoteDockRow[]
 
 ---Event `subagents.changed`: `{ what: "started"|"running"|"progress"|"stopping"|"ended", run: MoteSubagentRun }`

@@ -10,6 +10,7 @@ local DEFAULTS = {
 	refresh_ms = 1000,
 	separator = " · ",
 	marker = "› ",
+	main = "main",
 	hints = true,
 	keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
 	tokens = {
@@ -39,9 +40,13 @@ return {
 
 		local function refresh() mote.ui.request_refresh(VIEW) end
 
-		-- Every plugin's rows, parents before their children.
+		-- Every plugin's rows, parents before their children. While another
+		-- session is on screen, the way back comes first.
 		local function collect()
 			local rows, owners = {}, {}
+			if mote.session.shown() then
+				rows[1] = { key = "main", depth = 0, row = { id = "main", label = opts.main, open = mote.session.show_main } }
+			end
 			for owner, exports in pairs(mote.extensions.exports()) do
 				if type(exports.dock_rows) == "function" then owners[#owners + 1] = owner end
 			end
@@ -86,17 +91,20 @@ return {
 			local counts, order = {}, {}
 			for _, entry in ipairs(rows) do
 				local one = entry.row.singular or "task"
-				if not counts[one] then
-					counts[one] = { 0, entry.row.plural or one .. "s" }
-					order[#order + 1] = one
+				if entry.key ~= "main" then
+					if not counts[one] then
+						counts[one] = { 0, entry.row.plural or one .. "s" }
+						order[#order + 1] = one
+					end
+					counts[one][1] = counts[one][1] + 1
 				end
-				counts[one][1] = counts[one][1] + 1
 			end
 			local parts = {}
 			for _, one in ipairs(order) do
 				local count = counts[one]
 				parts[#parts + 1] = count[1] .. " " .. (count[1] == 1 and one or count[2])
 			end
+			if #parts == 0 then parts[1] = opts.main end
 			local spans = { { text = table.concat(parts, separator), token = tokens.summary } }
 			if opts.hints and opts.keys.open[1] then
 				spans[2] = { text = separator .. opts.keys.open[1] .. " to open", token = tokens.hint }
@@ -112,6 +120,9 @@ return {
 			}
 			if row.status then
 				spans[#spans + 1] = { text = separator .. row.status, token = row.token or tokens.status }
+			end
+			if row.session and row.session == mote.session.shown() then
+				spans[#spans + 1] = { text = separator .. "open", token = tokens.selected }
 			end
 			if row.detail then spans[#spans + 1] = { text = separator .. row.detail, token = tokens.detail } end
 			return spans
@@ -135,7 +146,11 @@ return {
 			end
 			local parts = {}
 			if #rows > opts.max_rows then parts[1] = index .. "/" .. #rows end
-			if entry.row.inspect then parts[#parts + 1] = opts.keys.inspect .. " look" end
+			if entry.row.open then
+				parts[#parts + 1] = opts.keys.inspect .. " open"
+			elseif entry.row.inspect then
+				parts[#parts + 1] = opts.keys.inspect .. " look"
+			end
 			if entry.row.stop then parts[#parts + 1] = opts.keys.stop .. " stop" end
 			parts[#parts + 1] = opts.keys.close .. " back"
 			lines[#lines + 1] = hint(parts, width)
@@ -220,6 +235,12 @@ return {
 		bind("down", opts.keys.down, move(1))
 		bind("inspect", opts.keys.inspect, function(ctx)
 			local entry = target(ctx)
+			if entry and entry.row.open then
+				local ok, err = pcall(entry.row.open)
+				if ok then return { focus = "composer" } end
+				mote.ui.notify(tostring(err):match("^[^\n]*"), { level = "error" })
+				return refresh()
+			end
 			inspecting = entry ~= nil and entry.row.inspect ~= nil
 			refresh()
 			return { focus = VIEW }

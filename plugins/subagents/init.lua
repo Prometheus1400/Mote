@@ -180,7 +180,7 @@ return {
 
 		-- Tell the parent agent, unless `opts.notify` says otherwise.
 		local function tell(run, kind, message)
-			local wake = kind ~= "stopped"
+			local wake = kind ~= "stopped" and not run.by_user
 			if opts.notify then
 				local answer = opts.notify(describe(run), { kind = kind, text = message })
 				if answer == false then return end
@@ -196,6 +196,7 @@ return {
 		-- How a run ended, for the agent that started it.
 		local function outcome(run)
 			local first = ("Agent %s %s after %s: %s"):format(label(run), run.status, duration(seconds(run)), run.title)
+			if run.by_user then first = "The user wrote to this agent. " .. first end
 			if run.status == "stopped" then return first .. "\n\n" .. (run.stopped_by == "user" and "The user stopped it." or "It was stopped.") end
 			local rest = run.error or run.answer
 			if not rest or rest == "" then rest = "It gave no answer." end
@@ -277,6 +278,7 @@ return {
 		local function conclude(run, rest)
 			if not live(run) then return end
 			run.ended, run.answer, run.error = os.time(), rest.text, rest.error
+			run.turn = rest.turn or run.turn
 			if run.stopped_by then
 				run.status, run.error = "stopped", nil
 			else
@@ -319,6 +321,13 @@ return {
 				watch_silence(run, opts.quiet_after)
 			end
 			local kind = event.type
+			-- Events come a little late, so one of a turn that is over says nothing.
+			if kind == "accepted" and event.turn > run.turn and not live(run) then
+				-- The user opened its conversation and wrote there.
+				run.status, run.stopped_by, run.answer, run.error, run.ended = "running", nil, nil, nil, nil
+				run.began, run.by_user = os.time(), true
+				changed(run, "running")
+			end
 			if kind == "accepted" and event.record.entry.kind == "assistant" then
 				local reply = event.record.entry.reply
 				local usage = reply.usage
@@ -330,6 +339,8 @@ return {
 				end
 				if #(reply.calls or {}) == 0 and reply.text ~= "" then log(run, short(reply.text, 200)) end
 				changed(run, "progress")
+			elseif kind == "exit" and event.error and not live(run) then
+				mote.ui.notify(("Agent %s: %s"):format(label(run), event.error), { level = "error" })
 			elseif kind == "completed" or kind == "failed" or kind == "interrupted" or kind == "exit" then
 				settle(run)
 			end
@@ -373,22 +384,54 @@ return {
 			}
 		end
 
+		local function store_folder()
+			if opts.store:match("^~/") then return (mote.env.home() or "~") .. opts.store:sub(2) end
+			return opts.store
+		end
+
+		-- Start the process of a run, which continues its session if it has one.
+		local function open_session(run, previous)
+			-- A session is open in one process at a time.
+			if previous then previous:stop() end
+			local spec, handle = session_spec(run), nil
+			spec.on_event = function(event)
+				if run.handle == handle then on_event(run, event) end
+			end
+			handle = mote.session.start(spec)
+			-- Each process counts turns from 1.
+			run.handle, run.turn = handle, 0
+			return handle
+		end
+
+		local function is_shown(run) return run.session ~= nil and mote.session.shown() == run.session end
+
+		-- Put its conversation on screen, in place of the main one.
+		local function show(run)
+			if is_shown(run) then return end
+			if live(run) then
+				if not run.handle then error(("agent %s is starting; try again in a moment"):format(label(run)), 0) end
+			else
+				run.store = store_folder()
+				open_session(run, run.handle)
+			end
+			run.handle:show({ title = ("%s · %s"):format(run.agent, run.title) })
+			-- It ends when it is no longer on screen.
+			if not live(run) then run.handle:finish() end
+			mote.emit("dock.changed", { owner = OWNER })
+		end
+
 		-- Give `message` to a run that is not running. Its place must be free.
 		local function launch(run, message)
-			local previous = run.handle
+			local previous, open = run.handle, is_shown(run)
+			if not open then run.handle = nil end
+			run.by_user = false
 			run.status, run.stopped_by, run.answer, run.error, run.ended = "starting", nil, nil, nil, nil
 			run.began, run.heard, run.quiet = os.time(), os.time(), false
-			run.handle = nil
 			changed(run, "started")
 			local ok, err = pcall(function()
-				-- A session is open in one process at a time.
-				if previous then previous:stop() end
-				local spec, handle = session_spec(run), nil
-				spec.on_event = function(event)
-					if run.handle == handle then on_event(run, event) end
-				end
-				handle = mote.session.start(spec)
-				run.handle = handle
+				-- The process of an open conversation still takes messages.
+				if open and pcall(previous.prompt, previous, message) then return end
+				local handle = open_session(run, previous)
 				if run.stopped_by then error("it was stopped", 0) end
 				handle:prompt(message)
 			end)
@@ -473,11 +516,6 @@ return {
 			return run
 		end
 
-		local function store_folder()
-			if opts.store:match("^~/") then return (mote.env.home() or "~") .. opts.store:sub(2) end
-			return opts.store
-		end
-
 		local function start(spec, wait)
 			local run = create(spec)
 			restore_count()
@@ -516,9 +554,10 @@ return {
 		-- The answer in a saved session, for a run from before a restart.
 		local function reread(run)
 			run.store = store_folder()
-			local handle = mote.session.start(session_spec(run))
+			local open = is_shown(run)
+			local handle = open and run.handle or mote.session.start(session_spec(run))
 			local ok, records = pcall(handle.read, handle, 1, ALL_RECORDS)
-			handle:stop()
+			if not open then handle:stop() end
 			if not ok then error(("cannot open the session of agent %s: %s"):format(label(run), reason(records)), 0) end
 			for index = #records, 1, -1 do
 				local entry = records[index].entry
@@ -647,6 +686,9 @@ return {
 				stop(find(id), "user")
 			elseif action == "output" and id then
 				return report(find(id))
+			elseif action == "open" and id then
+				show(find(id))
+				return
 			elseif action == "defined" then
 				local lines, known = {}, agents()
 				for _, name in ipairs(known.names) do
@@ -655,12 +697,12 @@ return {
 				for _, problem in ipairs(known.problems) do lines[#lines + 1] = "Not loaded: " .. problem end
 				return table.concat(lines, "\n")
 			elseif action then
-				error("use /agents, /agents output <id>, /agents stop <id> or /agents defined", 0)
+				error("use /agents, /agents open <id>, /agents output <id>, /agents stop <id> or /agents defined", 0)
 			end
 			return table_text()
 		end, {
-			description = "List agents; /agents output <id>, /agents stop <id>, /agents defined.",
-			completions = { "output", "stop", "defined" },
+			description = "List agents; /agents open <id>, /agents output <id>, /agents stop <id>, /agents defined.",
+			completions = { "open", "output", "stop", "defined" },
 		})
 
 		mote.register_export("list", function()
@@ -681,28 +723,19 @@ return {
 		end)
 		mote.register_export("output", function(id) return report(find(id)) end)
 		mote.register_export("stop", function(id) stop(find(id), "user") end)
+		mote.register_export("show", function(id) show(find(id)) end)
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
 		mote.register_export("dock_rows", function()
 			local rows = {}
 			for _, run in ipairs(runs) do
-				if live(run) or run.ended and os.time() - run.ended < opts.keep_finished then
+				if live(run) or is_shown(run) or run.ended and os.time() - run.ended < opts.keep_finished then
 					local about = describe(run)
 					local row = {
 						id = run.id, singular = opts.dock.singular, plural = opts.dock.plural,
 						label = run.agent, status = numbers(run), token = opts.dock.tokens[run.status],
 						detail = about.activity and run.title .. " · " .. about.activity or run.title,
-						inspect = function(wanted)
-							local lines = {}
-							if live(run) then
-								for index = math.max(1, #run.log - wanted + 1), #run.log do lines[#lines + 1] = run.log[index] end
-							else
-								for line in ((run.error or run.answer or "") .. "\n"):gmatch("(.-)\n") do
-									if #lines < wanted then lines[#lines + 1] = line end
-								end
-							end
-							return { title = ("%s · %s"):format(run.agent, run.title), lines = lines }
-						end,
+						open = function() show(run) end, session = run.session,
 						stop = live(run) and function() stop(run, "user") end or nil,
 					}
 					if opts.dock.row then row = opts.dock.row(about, row) end

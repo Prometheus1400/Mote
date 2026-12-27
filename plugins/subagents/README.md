@@ -8,7 +8,16 @@ The agent gives a task to another agent, carries on, and gets a message with the
 
 Each agent is a Mote of its own, with its own saved session. It loads your `init.lua`, so your tools, checks and memory apply to it. It runs on your current model, unless its file or a call names another. When it has answered, its process ends. A follow-up continues the session, also after `/reload` or a restart.
 
-[`mote.dock`](../dock/README.md) is optional. It lists agents that run, and lets you see what they do or stop them. You can also use `/agents`, `/agents output <id>`, `/agents stop <id>` and `/agents defined`, which lists the agents you can use and the files that could not be read.
+[`mote.dock`](../dock/README.md) is optional. It lists agents that run, and lets you open or stop them. You can also use `/agents`, `/agents open <id>`, `/agents output <id>`, `/agents stop <id>` and `/agents defined`, which lists the agents you can use and the files that could not be read.
+
+## Open an agent
+
+Enter on its row, or `/agents open <id>`, puts its conversation in place of the main one. The main agent goes on meanwhile.
+
+- What you type goes to the agent: a correction while it works, a new message when it has finished. The main agent hears of what came of it, but does not start a turn for it.
+- Esc goes back and stops nothing. Ctrl+C stops the agent's turn.
+- Text you have not sent stays with the conversation you wrote it in.
+- Commands that act on the main conversation, such as `/compact`, are refused until you go back.
 
 ## Define an agent
 
@@ -94,6 +103,7 @@ end
 | `… "message")(id, text)` | Corrects one that runs, or continues one that has ended |
 | `… "list")()`, `… "get")(id)`, `… "output")(id)` | All runs, one run, its answer |
 | `… "stop")(id)` | Stops it |
+| `… "show")(id)` | Puts its conversation on screen |
 | `mote.on("subagents.changed", fn)` | `{ what, run }` when one starts, makes progress or ends |
 
 [`types.lua`](types.lua) lists every field. To run a session of your own without the agent hearing of it, use [`mote.session.start`](../../docs/design/extension-host.md#sessions-of-a-plugin) directly.

@@ -12,6 +12,8 @@
 ---@field singular? string what the summary counts, such as `process`
 ---@field plural? string default `singular` with an s
 ---@field inspect? fun(lines: integer): { title?: string, lines: string[] } called on every redraw while open
+---@field open? fun() what Enter does instead of `inspect`; the composer has the keys afterwards
+---@field session? string the id of the session it opens, to mark the row while that is on screen
 ---@field stop? fun()
 
 ---@class MoteDockEntry
@@ -44,6 +46,7 @@
 ---@field refresh_ms? integer how often it asks for rows again while any are shown
 ---@field separator? string
 ---@field marker? string
+---@field main? string label of the row that goes back to the main conversation
 ---@field hints? boolean
 ---@field keys? MoteDockKeys
 ---@field tokens? MoteDockTokens
