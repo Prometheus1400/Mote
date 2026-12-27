@@ -13,6 +13,7 @@ use crate::terminal::frontend::styled::{
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
 
 pub mod markdown;
+pub mod report;
 
 /// Width in terminal columns of `text`.
 pub fn display_width(text: &str) -> usize {

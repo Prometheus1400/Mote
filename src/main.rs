@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use mote::commands::COMMAND_RETRY;
 use mote::contracts::{
     CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
 };
@@ -36,6 +37,7 @@ use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
+use mote::terminal::frontend::render::report::{countdown_seconds, fault_report, retry_line};
 use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::tools::mcp::{
     CONNECT_TIMEOUT, McpClient, McpServerConfig, McpTransport, NativeMcpClient,
@@ -513,8 +515,12 @@ fn headless_observe() -> Observe {
             Event::Interrupted(_) => {
                 let _ = writeln!(stdout, " [interrupted]");
             }
-            Event::Failed(fault) => {
-                let _ = writeln!(stdout, " [failed: {fault:?}]");
+            // The error itself goes to stderr when the run ends.
+            Event::Failed(_) => {
+                let _ = writeln!(stdout);
+            }
+            Event::Retrying(Some(wait)) => {
+                eprintln!("mote: {}", retry_line(wait, countdown_seconds(wait.delay)));
             }
             _ => {}
         }
@@ -546,7 +552,10 @@ fn headless_fault(fault: Fault) -> String {
             "{reason}. Run `mote` and use /login to connect one, \
              or pass --connection NAME --model ID"
         ),
-        other => format!("{other:?}"),
+        other => match fault_report(&other) {
+            Some(report) => report.without_next(),
+            None => format!("{other:?}"),
+        },
     }
 }
 
@@ -555,8 +564,16 @@ async fn run_headless(
     prompt: Option<String>,
     invoke: Option<(String, Vec<String>)>,
 ) -> Result<(), String> {
+    // A refusal to retry is a sentence, not a fault to dump.
+    let retry_failure = |fault: Fault| match fault {
+        Fault::Invalid(reason) => reason,
+        fault => headless_fault(fault),
+    };
     if let Some((name, arguments)) = invoke {
         let display = name.trim_start_matches('/');
+        if display == COMMAND_RETRY && arguments.is_empty() {
+            return headless.retry().await.map_err(retry_failure);
+        }
         // Commands route through the registry, never as literal
         // prompt text, so scripts can drive /fork, /compact,
         // /reload and plugin commands without a model turn.
@@ -590,6 +607,10 @@ async fn run_headless(
         }
         if line == "/quit" {
             break;
+        }
+        if line == "/retry" {
+            headless.retry().await.map_err(retry_failure)?;
+            continue;
         }
         // A fault (in particular a failed save) exits the headless
         // client, matching the interactive client's fatal path.
@@ -2070,7 +2091,8 @@ mod tests {
                 "failure keeps the sanitized message: {error:?}"
             );
             wait_trace(&running.trace, |trace| {
-                has_notice(trace, "model: credential denied (discovery_denied)")
+                has_notice(trace, "No usable credential for chatgpt (discovery_denied)")
+                    && has_notice(trace, "/login chatgpt, then /retry")
             })
             .await;
             assert_eq!(

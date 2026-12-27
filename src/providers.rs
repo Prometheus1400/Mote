@@ -5,8 +5,8 @@
 //! The client is the one place where a step's immutable address is
 //! honoured: a turn step resolves its connection once at preparation
 //! time (the alias registry behind [`AliasResolver::by_address`]),
-//! and every attempt of that step — including the loop's single
-//! transient retry — reuses the same model + connection. Credentials
+//! and every attempt of that step, the loop's retries included,
+//! reuses the same model + connection. Credentials
 //! are fetched for that connection only; failure never falls back to
 //! another connection. Direct requests resolve their alias once inside
 //! the client and bypass turn history, tools dispatch and completion
@@ -541,6 +541,22 @@ pub fn default_http_error(status: u16, body: &[u8]) -> ModelError {
 /// memory without limit.
 const MAX_ERROR_BODY: usize = 64 * 1024;
 
+/// The delay a failed response asked for. Read here, after the decoder has
+/// classified the body, so it covers every API the client speaks.
+fn requested_delay(headers: &[(String, String)]) -> Option<std::time::Duration> {
+    let header = |wanted: &str| {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.as_str())
+    };
+    crate::retry::server_delay(
+        header("retry-after-ms"),
+        header("retry-after"),
+        std::time::SystemTime::now(),
+    )
+}
+
 fn stamp(mut error: ModelError, resolved: &ResolvedModel) -> ModelError {
     if error.provider.is_none() {
         error.provider = Some(resolved.provider.clone());
@@ -695,7 +711,9 @@ impl ProviderClient {
                     },
                 }
             }
-            return Err(stamp(session.http_error(status, &body), resolved));
+            let mut error = session.http_error(status, &body);
+            error.retry_after = requested_delay(&response.headers);
+            return Err(stamp(error, resolved));
         }
 
         loop {
@@ -816,6 +834,7 @@ impl DirectModel for ProviderClient {
 mod tests {
     use super::*;
     use crate::contracts::{Message, Model, Usage};
+    use std::time::Duration;
 
     /// Newline-framed fake codec: one frame per line, buffered across
     /// arbitrary chunk splits. `ERR:<code>` frames stop with a failed
@@ -1051,7 +1070,7 @@ mod tests {
         });
         // Wait until the request is actually in flight, then prove the
         // attempt alone does not finish it.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while transport.seen().is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -1126,6 +1145,35 @@ mod tests {
             "raw HTTP body text must never reach the error: {error:?}"
         );
         transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn the_requested_delay_reaches_the_error() {
+        for (name, value, expected) in [
+            ("retry-after", "12", Some(Duration::from_secs(12))),
+            ("retry-after-ms", "250", Some(Duration::from_millis(250))),
+            ("retry-after", "later", None),
+        ] {
+            let transport = Arc::new(FixtureTransport::new());
+            transport.expect(ExpectedRequest {
+                connection_id: "conn-1".to_string(),
+                route: "/v1/responses".to_string(),
+                body: b"fake-request".to_vec(),
+                response: FixtureResponse::Refused {
+                    status: 429,
+                    headers: vec![(name.to_string(), value.to_string())],
+                },
+            });
+            let (client, _) = make_client(transport.clone(), key_credentials());
+            let (_, emit) = collect();
+            let error = client
+                .attempt(Arc::new(step_request()), CancelToken::new(), emit)
+                .await
+                .expect_err("a 429 fails the attempt");
+            assert_eq!(error.stop, Stop::Transient);
+            assert_eq!(error.retry_after, expected, "{name}: {value}");
+            transport.check().expect("fixture satisfied");
+        }
     }
 
     #[tokio::test]

@@ -96,7 +96,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0086. Keep required components in bundled and move first-party plugins to plugins](0086-required-components-and-plugins.md) | Accepted; partly supersedes [0025](0025-working-and-queue-widgets.md), [0056](0056-bundled-defaults.md) and [0057](0057-embedded-luau-defaults.md) |
 | [0087. Add newline keys, line editing and an external editor](0087-composer-editor-and-newline.md) | Accepted |
 | [0088. Expand tool output in place instead of in an alternate-screen viewer](0088-in-place-expansion.md) | Accepted; viewer removed; supersedes the viewer route in [0019](0019-immutable-scrollback-and-transcript-viewer.md) and [0081](0081-rebuildable-terminal-output.md) |
-| [0089. Draw a minimal native look and route notices through one path](0089-minimal-native-look-and-notices.md) | Accepted; the native look draws no activity row or footer; the status row is replaced by notices |
+| [0089. Draw a minimal native look and route notices through one path](0089-minimal-native-look-and-notices.md) | Accepted; the native look draws no activity row or footer; the status row is replaced by notices; [0101](0101-retry-with-backoff.md) adds one live row while waiting to retry |
 | [0090. Swap a plugin's look at runtime and give plugins a small settings store](0090-runtime-looks-and-plugin-settings.md) | Accepted; adds `mote.ui.set_look` and `mote.settings` |
 | [0091. Let extensions label model input and filter reply text](0091-reply-filters-and-prefixes.md) | Accepted |
 | [0092. Retry a provider overflow once with a smaller request](0092-overflow-retry.md) | Accepted |
@@ -107,6 +107,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Accepted |
 | [0099. Configure compatible endpoints in a file the user owns](0099-configured-endpoints.md) | Accepted |
 | [0100. Require a connected model](0100-require-a-connected-model.md) | Accepted |
+| [0101. Retry model failures with backoff, and show the wait](0101-retry-with-backoff.md) | Accepted |
 | [0103. Save a rewound session with its first record](0103-rewind-saves-on-first-record.md) | Accepted |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.

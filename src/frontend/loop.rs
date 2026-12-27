@@ -1010,6 +1010,10 @@ where
                         let reply = port.followup(text).await;
                         pending_effects.extend(core.on_control_reply(reply));
                     }
+                    Effect::RetryTurn => {
+                        let reply = port.retry_turn().await;
+                        pending_effects.extend(core.on_retry_reply(reply));
+                    }
                     Effect::Interrupt(turn) => {
                         let reply = port.interrupt(turn).await;
                         pending_effects.extend(core.on_control_reply(reply));

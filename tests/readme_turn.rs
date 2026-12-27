@@ -123,6 +123,11 @@ fn observer() -> (Observe, EventLog, EventRx) {
     let log = Arc::clone(&events);
     let (tx, rx) = mpsc::unbounded_channel();
     let observe: Observe = Arc::new(move |turn, event| {
+        // The wait a retry carries is jittered; only its place matters here.
+        let event = match event {
+            Event::Retrying(_) => Event::Retrying(None),
+            event => event,
+        };
         log.lock().unwrap().push((turn, event.clone()));
         let _ = tx.send((turn, event));
     });
@@ -302,7 +307,7 @@ async fn successful_turn(drop_preview: bool) {
 
         if drop_preview {
             expect_event(&mut event_rx, Event::Preview(edit_preview)).await;
-            expect_event(&mut event_rx, Event::Retrying).await;
+            expect_event(&mut event_rx, Event::Retrying(None)).await;
 
             retry_started.wait().await;
             {
@@ -325,7 +330,7 @@ async fn successful_turn(drop_preview: bool) {
                 assert_eq!(attempts[1].input, attempts[2].input);
                 assert_eq!(attempts[1].tools, attempts[2].tools);
                 let log = controller_events.lock().unwrap().clone();
-                assert_eq!(log.last(), Some(&(TURN, Event::Retrying)));
+                assert_eq!(log.last(), Some(&(TURN, Event::Retrying(None))));
                 assert!(
                     !log.iter().any(|(_, event)| matches!(
                         event,
@@ -400,7 +405,7 @@ async fn successful_turn(drop_preview: bool) {
             TURN,
             Event::Preview(Preview::Tool(ToolPreview::new("edit", "e1"))),
         ));
-        expected_events.push((TURN, Event::Retrying));
+        expected_events.push((TURN, Event::Retrying(None)));
     }
     expected_events.extend([
         (TURN, Event::Accepted(4)),
@@ -427,7 +432,7 @@ async fn confirmed_edit() {
     successful_turn(false).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn retry_after_preview() {
     successful_turn(true).await;
 }

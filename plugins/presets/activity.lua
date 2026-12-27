@@ -12,7 +12,9 @@
 --
 --   spinner data: { active = boolean, label = string?,
 --                   frame = integer?, step = integer?,
---                   attempt = integer? }
+--                   attempt = integer?, retry = MoteRetryWait? }
+--     `retry` is set while a failed request waits to be sent again. `label`
+--     then says why and for how long.
 --     `frame` is Rust's spinner tick counter; the glyph sequence is
 --     presentation-owned here. Inactive renders no rows.
 --   queue data:   { pending_input = { { kind = "steering" | "follow_up",
@@ -34,6 +36,7 @@
 ---@field frame number?
 ---@field step number?
 ---@field attempt number?
+---@field retry MoteRetryWait?
 ---@field pending_input PresetQueueItem[]?
 
 ---@class PresetQueueItem
@@ -70,6 +73,10 @@ local function render_spinner(arg)
 	local glyph = FRAMES[(frame % #FRAMES) + 1]
 	local label = type(data.label) == "string" and data.label or "working"
 	local line = glyph .. " " .. label
+	if data.retry then
+		-- The label already counts the attempts.
+		return { lines = { line .. " · Esc to stop" } }
+	end
 	if tonumber(data.step) and data.step > 0 then
 		line = line .. " · step " .. tostring(data.step)
 	end

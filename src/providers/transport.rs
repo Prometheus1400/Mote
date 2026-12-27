@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
 
-use crate::contracts::{CancelToken, ModelError, Pending, Stop};
+use crate::contracts::{CancelToken, ModelError, Pending, READ_TIMEOUT_CODE, Stop};
 use crate::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
 };
@@ -131,6 +131,11 @@ pub trait Transport: Send + Sync {
 pub enum FixtureResponse {
     /// Respond with `status` and stream `chunks` in order, then EOF.
     Stream { status: u16, chunks: Vec<Vec<u8>> },
+    /// Respond with an error `status`, these headers and no body.
+    Refused {
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
     /// Never produce a chunk: the stream stays pending until the caller
     /// cancels (dropping it) — used to prove cancellation propagation.
     Held,
@@ -326,7 +331,11 @@ impl Transport for FixtureTransport {
     ) -> Pending<'_, Result<TransportResponse, TransportError>> {
         let header_names: Vec<String> = req.headers.iter().map(|(name, _)| name.clone()).collect();
         enum Prepared {
-            Stream { status: u16, chunks: Vec<Vec<u8>> },
+            Stream {
+                status: u16,
+                headers: Vec<(String, String)>,
+                chunks: Vec<Vec<u8>>,
+            },
             Held(HeldStream),
             Failed(TransportError),
         }
@@ -373,9 +382,16 @@ impl Transport for FixtureTransport {
                     ))
                 }
                 Some(expected) => match expected.response {
-                    FixtureResponse::Stream { status, chunks } => {
-                        Ok(Prepared::Stream { status, chunks })
-                    }
+                    FixtureResponse::Stream { status, chunks } => Ok(Prepared::Stream {
+                        status,
+                        headers: Vec::new(),
+                        chunks,
+                    }),
+                    FixtureResponse::Refused { status, headers } => Ok(Prepared::Stream {
+                        status,
+                        headers,
+                        chunks: Vec::new(),
+                    }),
                     FixtureResponse::Held => {
                         state.outstanding += 1;
                         Ok(Prepared::Held(HeldStream {
@@ -393,9 +409,13 @@ impl Transport for FixtureTransport {
         Box::pin(async move {
             match prepared {
                 Prepared::Failed(error) => Err(error),
-                Prepared::Stream { status, chunks } => Ok(TransportResponse {
+                Prepared::Stream {
                     status,
-                    headers: Vec::new(),
+                    headers,
+                    chunks,
+                } => Ok(TransportResponse {
+                    status,
+                    headers,
                     body: Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)))
                         as ByteStream,
                 }),
@@ -417,7 +437,7 @@ impl Transport for FixtureTransport {
 // `chatgpt` connections, the exact Go Chat Completions endpoint for the
 // `opencode-go` connection, and the one URL of each endpoint the user
 // configured, for that connection only. No redirects, no retries (the agent
-// loop owns the one transient retry against the immutable step
+// loop owns transient retries against the immutable step
 // address), no other destinations, and no logging of headers, bodies,
 // or error chains — every failure is flattened to a stable code +
 // generic message. The transport is only ever instantiated through the
@@ -447,7 +467,7 @@ pub fn http_client(read_timeout: Duration) -> reqwest::Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         // Explicit, not the default: reqwest's default policy retries
         // protocol errors, and a retried POST could double-submit a model
-        // request. The agent loop owns the single transient retry against
+        // request. The agent loop owns retries of transient failures against
         // the immutable address.
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
@@ -533,11 +553,19 @@ impl ReqwestTransport {
     }
 }
 
+/// Whether the server took the connection and then sent nothing until the read
+/// timeout. A connect timeout is also a connect error, so it is not this.
+pub(crate) fn is_silence(error: &reqwest::Error) -> bool {
+    error.is_timeout() && !error.is_connect()
+}
+
 /// Flatten a reqwest failure to a safe classification. The underlying
 /// error (which may embed URLs or hyper details) is never propagated:
 /// only a stable code and a generic message leave this module.
 fn classify_http_error(error: reqwest::Error) -> TransportError {
-    if error.is_timeout()
+    if is_silence(&error) {
+        TransportError::transient(READ_TIMEOUT_CODE, "the server stopped responding")
+    } else if error.is_timeout()
         || error.is_connect()
         || error.is_request()
         || error.is_body()
@@ -633,7 +661,10 @@ impl Transport for ReqwestTransport {
                 .headers()
                 .iter()
                 .filter(|(name, _)| {
-                    name.as_str() == "content-type" || name.as_str() == "x-request-id"
+                    matches!(
+                        name.as_str(),
+                        "content-type" | "x-request-id" | "retry-after" | "retry-after-ms"
+                    )
                 })
                 .filter_map(|(name, value)| {
                     value
@@ -678,6 +709,61 @@ mod tests {
 
     fn request(route: &str) -> TransportRequest {
         request_for(API_KEY_CONNECTION_ID, route)
+    }
+
+    /// Accept one connection, send `reply` and then nothing, without closing.
+    fn silent_server(reply: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            stream.write_all(reply.as_bytes()).unwrap();
+            // Held open until the client gives up and closes it.
+            while stream.read(&mut request).is_ok_and(|read| read > 0) {}
+        });
+        address.to_string()
+    }
+
+    fn code(error: TransportError) -> Option<String> {
+        match error {
+            TransportError::Transient { code, .. } => code,
+            other => panic!("expected a transient failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_server_is_told_apart_from_a_connect_timeout() {
+        let client = http_client(Duration::from_millis(100)).unwrap();
+
+        let silent = silent_server("");
+        let error = client.get(format!("http://{silent}/")).send().await;
+        let error = classify_http_error(error.expect_err("no headers came"));
+        assert_eq!(code(error).as_deref(), Some(READ_TIMEOUT_CODE));
+
+        let stalled =
+            silent_server("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nhi\r\n");
+        let response = client.get(format!("http://{stalled}/")).send().await;
+        let error = response.expect("headers came").bytes().await;
+        let error = classify_http_error(error.expect_err("the body stopped"));
+        assert_eq!(code(error).as_deref(), Some(READ_TIMEOUT_CODE));
+
+        // The TLS handshake is part of connecting, and is never answered.
+        let connecting = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let unanswered = silent_server("");
+        let error = connecting
+            .get(format!("https://{unanswered}/"))
+            .send()
+            .await;
+        let error = error.expect_err("no handshake came");
+        assert!(error.is_timeout(), "{error:?}");
+        let error = classify_http_error(error);
+        assert_eq!(code(error).as_deref(), Some("http_transient"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod headless;
 pub mod paths;
 pub mod prepare;
 pub mod providers;
+pub mod retry;
 pub mod rewind;
 pub mod runtime;
 pub mod session;

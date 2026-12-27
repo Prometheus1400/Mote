@@ -53,13 +53,14 @@
 
 Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 
-- May the native look show a live row while waiting to retry, and one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
-- Are five attempts over about 15 seconds right for model errors? This replaces [0037](decisions/0037-bounded-model-retries.md).
+- May the native look show one notice when the context passes 70%? This amends [0089](decisions/0089-minimal-native-look-and-notices.md).
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
 - Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
 
 Others:
 
+- Compaction and requests made by Lua do not retry transient failures.
+- A TLS certificate failure looks like any other transport failure, so it is retried.
 - Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
 

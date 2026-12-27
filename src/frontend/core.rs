@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 mod connect;
 mod reflow;
+mod retry;
 mod rewind;
 mod sessions;
 
@@ -37,6 +38,7 @@ use crate::terminal::frontend::picker::{
     ProviderOverview, SecretInput, masked_prompt_frame, model_label,
 };
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
+use crate::terminal::frontend::render::report::fault_report;
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
     render_assistant_markdown, render_call_rows, render_record_styled_with_style, wrap_line,
@@ -81,6 +83,8 @@ pub enum Effect {
     Steer(TurnId, String),
     FollowUp(String),
     Interrupt(TurnId),
+    /// Ask the model again for the unanswered end of history (`/retry`).
+    RetryTurn,
     ResumeFollowUps,
     /// Remove the follow-up at this 0-based index; `text` is the text the
     /// user saw there (the session refuses if it has changed).
@@ -673,6 +677,7 @@ pub struct TerminalCore {
     last_gap_rows: std::cell::Cell<usize>,
     /// When a submitted prompt left the draft, until its record arrives.
     prompt_sent: Option<Instant>,
+    countdown: Option<retry::Countdown>,
     pub(super) replay_streams: Vec<ReplayStream>,
     replay_notice_order: u64,
     replay_notice_bytes: usize,
@@ -747,6 +752,7 @@ impl TerminalCore {
             model_missing: None,
             awaiting_model: false,
             rewind: rewind::RewindState::default(),
+            countdown: None,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -1701,6 +1707,7 @@ impl TerminalCore {
 
     fn attach_with(&mut self, snapshot: Snapshot, request_catchup: bool) -> Vec<Effect> {
         self.bump_transcript_revision();
+        self.countdown = None;
         let mut effects = Vec::new();
         let switched = self.started && snapshot.session != self.session;
         if !self.started || switched {
@@ -2097,7 +2104,11 @@ impl TerminalCore {
                 turn,
                 step,
                 attempt,
-            } => self.on_retrying(turn, step, attempt),
+                wait,
+            } => {
+                self.start_countdown(turn, wait);
+                self.on_retrying(turn, step, attempt)
+            }
             LiveEvent::Call {
                 turn: _,
                 step: _,
@@ -2136,7 +2147,9 @@ impl TerminalCore {
                     // the turn ended, keep the unsent steering in the
                     // transcript (the composer is about to go away),
                     // then exit with the error.
-                    let mut effects = self.on_turn_ended(&fault_label(&fault), true);
+                    let label = fault_label(&fault);
+                    let mut effects =
+                        self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error));
                     if let Some(batch) = &undelivered {
                         effects.push(self.unsent_block(&batch.texts));
                     }
@@ -2144,7 +2157,16 @@ impl TerminalCore {
                     effects
                 } else {
                     self.restore_batch(&undelivered);
-                    self.on_turn_ended(&fault_label(&fault), true)
+                    match fault_report(&fault) {
+                        Some(report) => self.on_turn_ended(
+                            "incomplete reply",
+                            Notice::mote(report.block(), NoticeLevel::Error),
+                        ),
+                        None => {
+                            let label = fault_label(&fault);
+                            self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error))
+                        }
+                    }
                 }
             }
             LiveEvent::Overflow => {
@@ -2185,7 +2207,10 @@ impl TerminalCore {
     ) -> Vec<Effect> {
         self.bound = self.bound.max(through);
         self.restore_batch(&undelivered);
-        self.on_turn_ended("interrupted", true)
+        self.on_turn_ended(
+            "interrupted",
+            Notice::mote("interrupted", NoticeLevel::Info),
+        )
     }
 
     /// Put steering the turn never delivered back in front of the
@@ -2590,24 +2615,25 @@ impl TerminalCore {
         effects
     }
 
-    fn on_turn_ended(&mut self, label: &str, discard_preview: bool) -> Vec<Effect> {
+    /// A turn failed or was interrupted: drop the unprinted preview, mark
+    /// printed text with `marker` and post `outcome`.
+    fn on_turn_ended(&mut self, marker: &str, outcome: Notice) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if discard_preview {
-            if self.printed_source > 0 {
-                self.store_replay_stream();
-                effects.extend(self.notice(Notice::mote(format!("[{label}]"), NoticeLevel::Info)));
-            }
-            self.partial.clear();
-            self.provisional_tool = None;
-            self.printed_source = 0;
-            self.reset_markdown_attempt();
-            self.retained_printed = None;
-            self.preview_key = None;
+        if self.printed_source > 0 {
+            self.store_replay_stream();
+            effects.extend(self.notice(Notice::mote(format!("[{marker}]"), NoticeLevel::Info)));
         }
+        self.partial.clear();
+        self.provisional_tool = None;
+        self.printed_source = 0;
+        self.reset_markdown_attempt();
+        self.retained_printed = None;
+        self.preview_key = None;
+        self.countdown = None;
         self.calls.clear();
         self.active_turn = None;
         self.phase_label = "idle".to_string();
-        effects.extend(self.notice(Notice::mote(label, NoticeLevel::Info)));
+        effects.extend(self.notice(outcome));
         effects.push(self.live());
         effects
     }
@@ -3410,6 +3436,9 @@ impl TerminalCore {
             if definition.builtin && is_provider_command(&name) {
                 return self.submit_provider_command(&name, args, original);
             }
+            if definition.builtin && name == "retry" {
+                return self.submit_retry();
+            }
             if definition.builtin && sessions::is_session_command(&name) {
                 return self.submit_session_command(&name, original);
             }
@@ -3432,6 +3461,7 @@ impl TerminalCore {
             "models" | "model" | "login" | "logout" | "effort" => {
                 return self.submit_provider_command(&name, args, original);
             }
+            "retry" => self.submit_retry(),
             "history" => {
                 self.take_draft();
                 self.submit_history(&args)
@@ -3966,8 +3996,12 @@ impl TerminalCore {
             true,
         ));
         if !self.external_widgets {
-            let queue =
-                native::queue_lines(&self.pending_input, width, self.transcript_style.gutter);
+            let mut queue = self.countdown_rows(width);
+            queue.extend(native::queue_lines(
+                &self.pending_input,
+                width,
+                self.transcript_style.gutter,
+            ));
             if !queue.is_empty() && newest.is_some() {
                 live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
             }
@@ -4610,6 +4644,7 @@ mod tests {
             turn: 3,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         assert!(commits(&effects).is_empty());
         assert!(
@@ -4628,6 +4663,7 @@ mod tests {
             turn: 3,
             step: 1,
             attempt: 3,
+            wait: None,
         });
         // Gap row, then the notice.
         assert_eq!(commits(&effects).len(), 2);
@@ -5931,6 +5967,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Preview {
@@ -6206,6 +6243,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
+            wait: None,
         });
         let _ = core.on_live(LiveEvent::Overflow);
         let effects = core.on_attached(idle_snapshot(0));
@@ -6489,6 +6527,45 @@ mod tests {
         assert!(printed.through >= 1);
         let _ = core.on_attached(idle_snapshot(1));
         assert!(core.transcript_boundary().source_revision > printed.source_revision);
+    }
+
+    #[test]
+    fn a_retry_wait_is_one_row_that_counts_down_and_goes() {
+        let clock = Arc::new(ManualClock::new());
+        let mut core = TerminalCore::new(80, 12);
+        core.set_clock(clock.clone());
+        core.on_attached(idle_snapshot(0));
+        core.on_control_reply(Ok(ControlReply::Started(1)));
+        let error = crate::contracts::ModelError {
+            http_status: Some(529),
+            ..crate::contracts::ModelError::new(crate::contracts::Stop::Transient)
+                .with_provider("openai")
+        };
+        core.on_live(LiveEvent::Retrying {
+            turn: 1,
+            step: 1,
+            attempt: 2,
+            wait: Some(crate::contracts::RetryWait {
+                attempt: 2,
+                max_attempts: 5,
+                delay: Duration::from_secs(8),
+                error,
+            }),
+        });
+        let row = |core: &TerminalCore| {
+            core.live_frame()
+                .into_iter()
+                .filter(|line| line.contains("retrying in"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            row(&core),
+            [" openai overloaded · retrying in 8s · attempt 2 of 5 · Esc to stop"]
+        );
+        clock.advance(Duration::from_millis(6500));
+        assert!(row(&core)[0].contains("retrying in 2s"), "{:?}", row(&core));
+        clock.advance(Duration::from_millis(1500));
+        assert!(row(&core).is_empty());
     }
 
     #[test]

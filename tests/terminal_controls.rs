@@ -1219,3 +1219,45 @@ end }"#,
     model.check_exhausted();
     within(hl.shutdown()).await;
 }
+
+/// `retry` asks again for an unanswered turn, in a later process too. It adds
+/// no user message and runs no finished tool again.
+#[tokio::test]
+async fn retry_reuses_the_saved_turn_and_refuses_an_answered_one() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let (_open, gate) = tokio::sync::watch::channel(true);
+    let write = Call {
+        id: "c1".to_string(),
+        name: "write".to_string(),
+        args: json!({ "path": "out.txt", "content": "one" }).to_string(),
+    };
+    model.reply("", vec![write]);
+    model.fail_gated(Stop::Failed, gate);
+
+    let first = fx.headless(model.clone(), None);
+    within(first.create("s1")).await.unwrap();
+    assert!(within(first.turn("write it".to_string())).await.is_err());
+    within(first.shutdown()).await;
+    let written = fx.work.join("out.txt");
+    std::fs::write(&written, "changed since").unwrap();
+
+    model.reply("done", vec![]);
+    let second = fx.headless(model.clone(), None);
+    within(second.resume("s1")).await.unwrap();
+    within(second.retry()).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "changed since");
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let kinds: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r["entry"]["kind"].as_str())
+        .filter(|kind| *kind != "extension")
+        .collect();
+    assert_eq!(kinds, ["user", "assistant", "tool", "assistant"]);
+    assert_eq!(
+        within(second.retry()).await,
+        Err(Fault::Invalid("nothing to retry".to_string()))
+    );
+    model.check_exhausted();
+}

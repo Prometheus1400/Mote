@@ -556,6 +556,13 @@
 ---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
 ---@alias MoteUiReturn MoteUiValue|nil
 
+---A failed model request waiting to be sent again. It is `data.retry` of the
+---`spinner` view, whose `data.label` meanwhile says why and for how long.
+---@class MoteRetryWait
+---@field seconds number  whole seconds left
+---@field attempt number  the request about to be sent, counting the first as 1
+---@field max_attempts number
+
 ---@class MoteViewContext
 ---@field width number
 ---@field height number

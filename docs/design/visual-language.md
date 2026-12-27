@@ -161,6 +161,8 @@ selection and search keep working.
   (OptIn) adds the working indicator, the queue preview and the footer. The
   other looks bring their own.
 - Queued messages are muted rows under the activity area: ` ↳ 1. text`.
+- While a failed request waits to be sent again, the native look draws one muted
+  row above them ([0101](../decisions/0101-retry-with-backoff.md)).
 - **Command outcomes.** A command that succeeds with no message of its own posts
   nothing. A built-in that would otherwise be silent says one thing, such as
   `reloaded`. Errors always post. Notices wrap onto indented rows rather than

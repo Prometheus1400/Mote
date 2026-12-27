@@ -440,7 +440,7 @@ mod loop_boundary {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn held_save_keeps_request_a_and_its_retry_then_the_tool_step_uses_the_new_level() {
         let dir = tempfile::tempdir().unwrap();
         let (store, gate) = MemStore::gated();
