@@ -22,6 +22,8 @@
 
 pub mod auth;
 pub mod catalog;
+pub mod chat_completions;
+pub mod endpoints;
 pub mod openai;
 pub mod opencode_go;
 pub mod shared_crate;
@@ -396,13 +398,50 @@ impl CredentialSource for StaticCredentialSource {
 // Framed decoding (implemented per provider in Phase 4B).
 // ---------------------------------------------------------------------------
 
+/// How a request carries its credential.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestAuth {
+    /// `authorization: Bearer KEY`
+    Bearer,
+    /// The bare key in the named header.
+    Header(String),
+    /// No credential, for a server that needs none.
+    None,
+}
+
+impl RequestAuth {
+    /// The header that carries `secret`, if any.
+    pub(crate) fn header(&self, secret: &str) -> Option<(String, String)> {
+        match self {
+            RequestAuth::Bearer => Some(("authorization".to_string(), format!("Bearer {secret}"))),
+            RequestAuth::Header(name) => Some((name.clone(), secret.to_string())),
+            RequestAuth::None => None,
+        }
+    }
+}
+
+/// Serialize a finished request body.
+pub(crate) fn encode_json(
+    body: serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<u8>, ModelError> {
+    serde_json::to_vec(&serde_json::Value::Object(body)).map_err(|_| {
+        ModelError::with_code(
+            Stop::Failed,
+            "encode_failed",
+            "request could not be encoded as JSON",
+        )
+    })
+}
+
 /// An encoded provider request: the route to post to, extra headers
-/// (never including the authorization value — the client adds it), and
-/// the exact body bytes.
+/// (never including the credential: the client adds it as `auth` says),
+/// and the exact body bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncodedRequest {
     pub route: String,
     pub headers: Vec<(String, String)>,
+    pub auth: RequestAuth,
     pub body: Vec<u8>,
 }
 
@@ -613,10 +652,7 @@ impl ProviderClient {
             .encode(resolved, req)
             .map_err(|e| stamp(e, resolved))?;
         let mut headers = encoded.headers;
-        headers.push((
-            "authorization".to_string(),
-            format!("Bearer {}", credential.secret()),
-        ));
+        headers.extend(encoded.auth.header(credential.secret()));
         // Subscription credentials authenticate with the bearer token
         // only. The siwc `AccountId` bound to a stored credential is a
         // *local random* identifier for the installed account — it is
@@ -836,6 +872,7 @@ mod tests {
             Ok(EncodedRequest {
                 route: "/v1/responses".to_string(),
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
+                auth: RequestAuth::Bearer,
                 body: b"fake-request".to_vec(),
             })
         }

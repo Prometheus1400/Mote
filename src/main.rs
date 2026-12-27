@@ -32,9 +32,10 @@ use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
 use mote::providers::catalog::management::ModelKey;
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
+use mote::providers::endpoints::{CONNECTIONS_FILE, Endpoints};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
-use mote::providers::transport::ReqwestTransport;
+use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
@@ -101,7 +102,8 @@ Options:
   --hide-tool NAME     Hide the named tool from the model;
                        repeatable.
   --connection NAME    Production provider route: api-key, chatgpt,
-                       anthropic or opencode-go. Requires --model ID; there is
+                       anthropic, opencode-go, or a name from
+                       connections.json. Requires --model ID; there is
                        no fallback to another route. Without
                        --connection, a resumed session's saved model
                        choice or the saved default is used; the offline
@@ -135,7 +137,8 @@ Options:
 
 Per-user files:
   config  $XDG_CONFIG_HOME/mote or ~/.config/mote
-          settings.json, theme.json, init.lua
+          settings.json, theme.json, init.lua, and connections.json
+          for your own OpenAI- or Anthropic-compatible endpoints
   data    $XDG_DATA_HOME/mote or ~/.local/share/mote
           ChatGPT accounts and private API-key credentials
   cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
@@ -143,30 +146,33 @@ Per-user files:
 ";
 
 /// An explicit production provider route ([`Cli::connection`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ConnectionArg {
     ApiKey,
     ChatGpt,
     Anthropic,
     OpenCodeGo,
+    /// A name from `connections.json`, checked once the file is read.
+    Configured(String),
 }
 
 impl ConnectionArg {
-    fn parse(value: &str) -> Result<ConnectionArg, String> {
+    fn parse(value: &str) -> ConnectionArg {
         match value {
-            "api-key" => Ok(ConnectionArg::ApiKey),
-            "chatgpt" => Ok(ConnectionArg::ChatGpt),
-            "anthropic" => Ok(ConnectionArg::Anthropic),
-            "opencode-go" => Ok(ConnectionArg::OpenCodeGo),
-            other => Err(format!("unknown connection {other}\n\n{USAGE}")),
+            "api-key" => ConnectionArg::ApiKey,
+            "chatgpt" => ConnectionArg::ChatGpt,
+            "anthropic" => ConnectionArg::Anthropic,
+            "opencode-go" => ConnectionArg::OpenCodeGo,
+            other => ConnectionArg::Configured(other.to_string()),
         }
     }
-    fn connection_id(self) -> &'static str {
+    fn connection_id(&self) -> &str {
         match self {
             ConnectionArg::ApiKey => API_KEY_CONNECTION_ID,
             ConnectionArg::ChatGpt => CHATGPT_CONNECTION_ID,
             ConnectionArg::Anthropic => ANTHROPIC_CONNECTION_ID,
             ConnectionArg::OpenCodeGo => OPENCODE_GO_CONNECTION_ID,
+            ConnectionArg::Configured(name) => name,
         }
     }
 }
@@ -327,11 +333,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         continue_latest: parsed.continue_latest,
         resume: parsed.resume,
         headless: parsed.headless,
-        connection: parsed
-            .connection
-            .as_deref()
-            .map(ConnectionArg::parse)
-            .transpose()?,
+        connection: parsed.connection.as_deref().map(ConnectionArg::parse),
         model: parsed.model,
         login: parsed.login,
         account: parsed.account,
@@ -371,7 +373,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
             "--prompt and --invoke cannot be combined\n\n{USAGE}"
         ));
     }
-    match (cli.connection, cli.model.is_some()) {
+    match (&cli.connection, cli.model.is_some()) {
         (Some(_), false) => {
             return Err(format!("--model is required with --connection\n\n{USAGE}"));
         }
@@ -387,19 +389,12 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
         if login != "chatgpt" {
             return Err(format!("--login only supports chatgpt\n\n{USAGE}"));
         }
-        if cli.connection == Some(ConnectionArg::ApiKey) {
+        if let Some(connection) = &cli.connection
+            && *connection != ConnectionArg::ChatGpt
+        {
             return Err(format!(
-                "--login chatgpt cannot be combined with --connection api-key\n\n{USAGE}"
-            ));
-        }
-        if cli.connection == Some(ConnectionArg::Anthropic) {
-            return Err(format!(
-                "--login chatgpt cannot be combined with --connection anthropic\n\n{USAGE}"
-            ));
-        }
-        if cli.connection == Some(ConnectionArg::OpenCodeGo) {
-            return Err(format!(
-                "--login chatgpt cannot be combined with --connection opencode-go\n\n{USAGE}"
+                "--login chatgpt cannot be combined with --connection {}\n\n{USAGE}",
+                connection.connection_id()
             ));
         }
     }
@@ -499,31 +494,26 @@ fn siwc_backend(data_root: &Path) -> Result<Arc<SiwcBackend>, String> {
         .map_err(|failure| launcher::auth_message(&failure))
 }
 
-fn production_deps() -> Result<launcher::ClientDeps, String> {
-    let transport: Arc<dyn Transport> = Arc::new(ReqwestTransport::new().map_err(|error| {
-        let code = error
-            .into_model_error()
-            .code
-            .as_deref()
-            .unwrap_or("http_client_failed")
-            .to_string();
-        format!("failed to build the HTTP client ({code})")
-    })?);
+fn production_deps(endpoints: Arc<Endpoints>) -> Result<launcher::ClientDeps, String> {
+    let transport: Arc<dyn Transport> =
+        Arc::new(ReqwestTransport::new(endpoints).map_err(|error| {
+            let code = error
+                .into_model_error()
+                .code
+                .as_deref()
+                .unwrap_or("http_client_failed")
+                .to_string();
+            format!("failed to build the HTTP client ({code})")
+        })?);
     let decoder: Arc<dyn ProviderDecoder> = Arc::new(OpenAiDecoder::new());
     Ok(launcher::ClientDeps { transport, decoder })
 }
 
-/// HTTP client for the Anthropic route, mirroring the production
-/// transport's policy (redirects refused, no protocol retry, bounded
-/// connect/read): the Anthropic adapter owns its send, so the same
-/// no-double-submit guarantees are built into its client here.
-fn anthropic_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .read_timeout(std::time::Duration::from_secs(60))
-        .build()
+/// HTTP client for the Anthropic adapter, which owns its send. It uses the
+/// production transport's policy, so the same no-double-submit guarantees
+/// hold.
+fn anthropic_http_client(read_timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+    http_client(read_timeout)
         .map_err(|_| "failed to build the HTTP client (http_client_failed)".to_string())
 }
 
@@ -816,14 +806,16 @@ fn open_production_runtime(
 ) -> Result<Arc<launcher::runtime::Runtime>, String> {
     paths.ensure_data_parent()?;
     let backend = siwc_backend(&paths.data)?;
+    let endpoints = Arc::new(Endpoints::load(&paths.config)?);
     let deps = launcher::runtime::RuntimeDeps {
         accounts: backend.clone(),
         discovery: backend.clone(),
         sign_out: backend.clone(),
         refresher: backend.clone(),
         env: Arc::new(|name: &str| std::env::var(name).ok()),
-        client: production_deps()?,
-        anthropic_http: Arc::new(|| anthropic_http_client()),
+        client: production_deps(endpoints.clone())?,
+        endpoints,
+        anthropic_http: Arc::new(anthropic_http_client),
         browser: Arc::new(SiwcBrowser { backend }),
     };
     launcher::runtime::Runtime::open_paths(
@@ -981,9 +973,19 @@ async fn run() -> Result<(), String> {
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, "");
     let terminal_settings_root = paths.config.clone();
     let runtime = open_production_runtime(&paths, cli.store.clone(), conversation, cli.headless)?;
-    let explicit_key = match (cli.connection, &cli.model) {
+    if let Some(connection) = &cli.connection
+        && !runtime.knows_connection(connection.connection_id())
+    {
+        runtime.close().await;
+        return Err(format!(
+            "unknown connection {}: not built in, and not in {}",
+            connection.connection_id(),
+            paths.config.join(CONNECTIONS_FILE).display()
+        ));
+    }
+    let explicit_key = match (&cli.connection, &cli.model) {
         (Some(connection), Some(model)) => {
-            let account = if connection == ConnectionArg::ChatGpt {
+            let account = if *connection == ConnectionArg::ChatGpt {
                 cli.account.clone().or_else(|| login_account.clone())
             } else {
                 None
@@ -1433,7 +1435,6 @@ mod tests {
     #[test]
     fn rejects_incoherent_provider_options() {
         for args in [
-            vec!["--connection", "bogus", "--model", "gpt-x"],
             vec!["--model", "gpt-x"],
             vec!["--connection", "chatgpt"],
             vec!["--connection", "api-key"],

@@ -1,0 +1,573 @@
+//! Endpoints the user configures in `connections.json`.
+//!
+//! Each entry names a connection, the API it speaks, and where it is. The name
+//! then works wherever a built-in connection does. Mote reads the file once at
+//! startup and never writes it, so it is safe to edit by hand and to keep in
+//! dotfiles. Keys do not belong in it: they come from the environment variable
+//! named by `key_env`, or from `/login NAME`.
+//!
+//! A mistake in the file is an error that names the connection. Ignoring a bad
+//! entry would leave the user wondering where their model went.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::contracts::{Limits, ModelError, Request};
+use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Dialect};
+use crate::providers::openai::{OpenAiDecoder, encode_body};
+use crate::providers::{
+    DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel, encode_json,
+};
+
+/// User-owned endpoint file under the config root.
+pub const CONNECTIONS_FILE: &str = "connections.json";
+
+/// Identifies Mote to an endpoint, unless the entry sets its own.
+const USER_AGENT: &str = concat!("mote/", env!("CARGO_PKG_VERSION"));
+
+/// Names that already mean a built-in connection or provider, including the
+/// spellings `/login` accepts.
+const RESERVED_NAMES: [&str; 11] = [
+    "anthropic",
+    "api-key",
+    "chatgpt",
+    "claude",
+    "go",
+    "offline",
+    "openai",
+    "openai-api-key",
+    "openai-chatgpt",
+    "opencode",
+    "opencode-go",
+];
+
+/// Headers Mote sets itself. Credentials go through `auth`, never `headers`.
+const RESERVED_HEADERS: [&str; 6] = [
+    "accept",
+    "authorization",
+    "content-length",
+    "content-type",
+    "host",
+    "x-api-key",
+];
+
+/// Reply room kept free when a model gives a window but no output limit.
+const DEFAULT_REPLY_ROOM: usize = 8_000;
+
+/// The wire format an endpoint speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum EndpointApi {
+    /// `POST {base_url}/chat/completions`
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
+    /// `POST {base_url}/responses`
+    #[serde(rename = "openai-responses")]
+    OpenAiResponses,
+    /// `POST {base_url}/v1/messages`
+    #[serde(rename = "anthropic-messages")]
+    AnthropicMessages,
+}
+
+impl EndpointApi {
+    pub fn name(self) -> &'static str {
+        match self {
+            EndpointApi::OpenAiChat => "openai-chat",
+            EndpointApi::OpenAiResponses => "openai-responses",
+            EndpointApi::AnthropicMessages => "anthropic-messages",
+        }
+    }
+
+    fn default_auth(self) -> RequestAuth {
+        match self {
+            EndpointApi::AnthropicMessages => RequestAuth::Header("x-api-key".to_string()),
+            EndpointApi::OpenAiChat | EndpointApi::OpenAiResponses => RequestAuth::Bearer,
+        }
+    }
+
+    /// OpenAI base URLs include the version by convention and Anthropic ones
+    /// do not. An Anthropic URL that already ends in `/v1` is accepted too.
+    fn url(self, base_url: &str) -> String {
+        match self {
+            EndpointApi::OpenAiChat => format!("{base_url}/chat/completions"),
+            EndpointApi::OpenAiResponses => format!("{base_url}/responses"),
+            EndpointApi::AnthropicMessages if base_url.ends_with("/v1") => {
+                format!("{base_url}/messages")
+            }
+            EndpointApi::AnthropicMessages => format!("{base_url}/v1/messages"),
+        }
+    }
+}
+
+/// One model listed for an endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointModel {
+    pub id: String,
+    /// Tokens the model can take in one request, reply included.
+    pub context_window: Option<usize>,
+    /// Most tokens in one reply. Sent with each request when set.
+    pub max_output_tokens: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndpointSpec {
+    api: EndpointApi,
+    base_url: String,
+    auth: Option<RequestAuth>,
+    key_env: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    models: Vec<EndpointModel>,
+}
+
+/// One validated endpoint.
+#[derive(Clone, PartialEq)]
+pub struct Endpoint {
+    name: String,
+    api: EndpointApi,
+    url: String,
+    auth: RequestAuth,
+    key_env: Option<String>,
+    headers: Vec<(String, String)>,
+    models: Vec<EndpointModel>,
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values are left out: a user may put something private there.
+        f.debug_struct("Endpoint")
+            .field("name", &self.name)
+            .field("api", &self.api)
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Endpoint {
+    fn new(name: &str, spec: EndpointSpec) -> Result<Endpoint, String> {
+        validate_name(name)?;
+        let base_url = validate_base_url(&spec.base_url)?;
+        let auth = spec.auth.unwrap_or_else(|| spec.api.default_auth());
+        if let RequestAuth::Header(header) = &auth {
+            reqwest::header::HeaderName::from_bytes(header.as_bytes())
+                .map_err(|_| "auth.header is not a valid header name".to_string())?;
+        }
+        if let Some(variable) = &spec.key_env {
+            if auth == RequestAuth::None {
+                return Err("key_env has no effect when auth is \"none\"".to_string());
+            }
+            if variable.is_empty() || variable.contains(['=', '\0']) {
+                return Err("key_env is not a valid environment variable name".to_string());
+            }
+        }
+        let headers = validate_headers(spec.headers, &auth)?;
+        validate_models(&spec.models)?;
+        Ok(Endpoint {
+            name: name.to_string(),
+            api: spec.api,
+            url: spec.api.url(&base_url),
+            auth,
+            key_env: spec.key_env,
+            headers,
+            models: spec.models,
+        })
+    }
+
+    /// The connection id, which is also the provider tag on replies.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn api(&self) -> EndpointApi {
+        self.api
+    }
+
+    /// The one URL this endpoint's requests go to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn auth(&self) -> &RequestAuth {
+        &self.auth
+    }
+
+    pub fn needs_key(&self) -> bool {
+        self.auth != RequestAuth::None
+    }
+
+    pub fn key_env(&self) -> Option<&str> {
+        self.key_env.as_deref()
+    }
+
+    /// Extra headers for each request, including the user agent.
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn models(&self) -> &[EndpointModel] {
+        &self.models
+    }
+
+    pub fn max_output_tokens(&self, model: &str) -> Option<u32> {
+        self.model(model)?.max_output_tokens
+    }
+
+    /// Budget for `model`. A model that is not listed, or gives no numbers,
+    /// keeps `default`.
+    pub fn limits(&self, model: &str, default: Limits) -> Limits {
+        let Some(model) = self.model(model) else {
+            return default;
+        };
+        let window = model.context_window.unwrap_or(default.window);
+        let reserve = match (model.max_output_tokens, model.context_window) {
+            (Some(tokens), _) => (tokens as usize).min(window / 2),
+            (None, Some(_)) => DEFAULT_REPLY_ROOM.min(window / 4),
+            (None, None) => default.reserve,
+        };
+        Limits {
+            window,
+            reserve,
+            framing: default.framing,
+        }
+    }
+
+    fn model(&self, id: &str) -> Option<&EndpointModel> {
+        self.models.iter().find(|model| model.id == id)
+    }
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    if name.is_empty()
+        || name.len() > 64
+        || !name.bytes().all(allowed)
+        || name.starts_with('-')
+        || name.ends_with('-')
+    {
+        return Err("a name is 1 to 64 characters of a-z, 0-9 and inner hyphens".to_string());
+    }
+    if RESERVED_NAMES.contains(&name) {
+        return Err("this name belongs to a built-in connection; choose another".to_string());
+    }
+    Ok(())
+}
+
+fn validate_base_url(value: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(value).map_err(|_| "base_url is not a valid URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("base_url must start with http:// or https://".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("base_url must not contain a user name or password; use auth".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("base_url must not contain a query or fragment".to_string());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn validate_headers(
+    headers: BTreeMap<String, String>,
+    auth: &RequestAuth,
+) -> Result<Vec<(String, String)>, String> {
+    let mut valid: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        let name = name.to_ascii_lowercase();
+        let is_auth = matches!(auth, RequestAuth::Header(used) if used.eq_ignore_ascii_case(&name));
+        if is_auth || RESERVED_HEADERS.contains(&name.as_str()) {
+            return Err(format!("header `{name}` is set by Mote; use auth for keys"));
+        }
+        reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "headers contains an invalid header name".to_string())?;
+        reqwest::header::HeaderValue::from_str(&value)
+            .map_err(|_| format!("header `{name}` has an invalid value"))?;
+        if valid.iter().any(|(known, _)| *known == name) {
+            return Err(format!("header `{name}` is listed twice"));
+        }
+        valid.push((name, value));
+    }
+    if !valid.iter().any(|(name, _)| name == "user-agent") {
+        valid.push(("user-agent".to_string(), USER_AGENT.to_string()));
+    }
+    Ok(valid)
+}
+
+fn validate_models(models: &[EndpointModel]) -> Result<(), String> {
+    for (index, model) in models.iter().enumerate() {
+        if model.id.trim().is_empty() {
+            return Err("a model has an empty id".to_string());
+        }
+        if models[..index].iter().any(|known| known.id == model.id) {
+            return Err(format!("model `{}` is listed twice", model.id));
+        }
+        if model.context_window == Some(0) || model.max_output_tokens == Some(0) {
+            return Err(format!("model `{}` has a limit of 0 tokens", model.id));
+        }
+        if let (Some(window), Some(output)) = (model.context_window, model.max_output_tokens)
+            && output as usize >= window
+        {
+            return Err(format!(
+                "model `{}` needs max_output_tokens below context_window",
+                model.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every configured endpoint, in name order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Endpoints(Vec<Arc<Endpoint>>);
+
+impl Endpoints {
+    /// Read `connections.json` from the config root. No file means none.
+    pub fn load(config_root: &Path) -> Result<Endpoints, String> {
+        let path = config_root.join(CONNECTIONS_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Endpoints::default());
+            }
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        Endpoints::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Endpoints, String> {
+        // Entries are read one at a time so an error can name its connection.
+        let entries: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        entries
+            .into_iter()
+            .map(|(name, value)| {
+                serde_json::from_value::<EndpointSpec>(value)
+                    .map_err(|error| error.to_string())
+                    .and_then(|spec| Endpoint::new(&name, spec))
+                    .map(Arc::new)
+                    .map_err(|error| format!("connection `{name}`: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Endpoints)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<Endpoint>> {
+        self.0.iter().find(|endpoint| endpoint.name == name)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Endpoint>> {
+        self.0.iter()
+    }
+}
+
+/// Codec for an endpoint with an OpenAI format. Anthropic endpoints go through
+/// [`AnthropicGenaiModel`](super::shared_crate::AnthropicGenaiModel) instead.
+pub struct EndpointDecoder {
+    endpoint: Arc<Endpoint>,
+}
+
+impl EndpointDecoder {
+    pub fn new(endpoint: Arc<Endpoint>) -> EndpointDecoder {
+        EndpointDecoder { endpoint }
+    }
+}
+
+impl ProviderDecoder for EndpointDecoder {
+    fn encode(
+        &self,
+        resolved: &ResolvedModel,
+        req: &Request,
+    ) -> Result<EncodedRequest, ModelError> {
+        let max_output = self.endpoint.max_output_tokens(&resolved.model_id);
+        let body = match self.endpoint.api {
+            EndpointApi::OpenAiResponses => {
+                let mut body = encode_body(resolved, req)?;
+                if let Some(tokens) = max_output {
+                    body.insert("max_output_tokens".to_string(), tokens.into());
+                }
+                body
+            }
+            EndpointApi::OpenAiChat => {
+                ChatCompletionsDecoder::encode_body(resolved, req, max_output)?
+            }
+            EndpointApi::AnthropicMessages => {
+                return Err(ModelError::with_code(
+                    crate::contracts::Stop::Failed,
+                    "unsupported_connection",
+                    "Anthropic endpoints do not use the OpenAI codec",
+                ));
+            }
+        };
+        let mut headers = vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept".to_string(), "text/event-stream".to_string()),
+        ];
+        headers.extend(self.endpoint.headers.iter().cloned());
+        Ok(EncodedRequest {
+            route: self.endpoint.url.clone(),
+            headers,
+            auth: self.endpoint.auth.clone(),
+            body: encode_json(body)?,
+        })
+    }
+
+    fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+        match self.endpoint.api {
+            EndpointApi::OpenAiResponses => OpenAiDecoder::new().session(resolved),
+            EndpointApi::OpenAiChat | EndpointApi::AnthropicMessages => {
+                Box::new(ChatSession::new(resolved, Dialect::Compatible))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULT: Limits = Limits {
+        window: 100_000,
+        reserve: 1_000,
+        framing: 100,
+    };
+
+    fn one(entry: &str) -> Result<Arc<Endpoint>, String> {
+        Endpoints::parse(&format!("{{\"box\": {entry}}}"))
+            .map(|endpoints| Arc::clone(endpoints.get("box").unwrap()))
+    }
+
+    #[test]
+    fn each_api_builds_its_url_and_default_auth() {
+        let x_api_key = RequestAuth::Header("x-api-key".to_string());
+        for (api, base, url, auth) in [
+            (
+                "openai-chat",
+                "http://localhost:11434/v1/",
+                "http://localhost:11434/v1/chat/completions",
+                RequestAuth::Bearer,
+            ),
+            (
+                "openai-responses",
+                "https://gw.example/openai/v1",
+                "https://gw.example/openai/v1/responses",
+                RequestAuth::Bearer,
+            ),
+            (
+                "anthropic-messages",
+                "https://gw.example/anthropic",
+                "https://gw.example/anthropic/v1/messages",
+                x_api_key.clone(),
+            ),
+            (
+                "anthropic-messages",
+                "https://gw.example/v1/",
+                "https://gw.example/v1/messages",
+                x_api_key,
+            ),
+        ] {
+            let endpoint = one(&format!(r#"{{"api": "{api}", "base_url": "{base}"}}"#)).unwrap();
+            assert_eq!(endpoint.url(), url);
+            assert_eq!(endpoint.auth(), &auth);
+            assert_eq!(endpoint.api().name(), api);
+        }
+    }
+
+    #[test]
+    fn mistakes_name_the_connection_and_the_problem() {
+        for (entry, problem) in [
+            (r#"{"base_url": "http://x/v1"}"#, "missing field `api`"),
+            (
+                r#"{"api": "openai", "base_url": "http://x"}"#,
+                "unknown variant",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "baseurl": 1}"#,
+                "unknown field",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "localhost:80"}"#,
+                "http://",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://u:p@x/v1"}"#,
+                "password",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x/v1?a=b"}"#,
+                "query",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "auth": "none", "key_env": "K"}"#,
+                "key_env",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "headers": {"Authorization": "a"}}"#,
+                "use auth",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "models": [{"id": "a"}, {"id": "a"}]}"#,
+                "listed twice",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "models": [{"id": "a", "context_window": 10, "max_output_tokens": 10}]}"#,
+                "below context_window",
+            ),
+        ] {
+            let error = one(entry).unwrap_err();
+            assert!(error.contains("connection `box`"), "{error}");
+            assert!(error.contains(problem), "{error} should mention {problem}");
+        }
+    }
+
+    #[test]
+    fn names_cannot_shadow_a_built_in_connection_or_escape_the_key_store() {
+        for name in [
+            "openai", "api-key", "go", "Box", "a/b", "..", "-a", "a_b", "",
+        ] {
+            let text = format!(r#"{{"{name}": {{"api": "openai-chat", "base_url": "http://x"}}}}"#);
+            assert!(Endpoints::parse(&text).is_err(), "{name:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn limits_follow_the_model_and_leave_room_for_a_reply() {
+        let endpoint = one(
+            r#"{"api": "openai-chat", "base_url": "http://x", "models": [
+                {"id": "plain"},
+                {"id": "small", "context_window": 16000},
+                {"id": "both", "context_window": 200000, "max_output_tokens": 32000}
+            ]}"#,
+        )
+        .unwrap();
+        let pair = |model| {
+            let limits = endpoint.limits(model, DEFAULT);
+            (limits.window, limits.reserve)
+        };
+        assert_eq!(pair("unlisted"), (100_000, 1_000));
+        assert_eq!(pair("plain"), (100_000, 1_000));
+        assert_eq!(pair("small"), (16_000, 4_000));
+        assert_eq!(pair("both"), (200_000, 32_000));
+    }
+
+    #[test]
+    fn a_missing_file_is_empty_and_a_broken_one_names_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(Endpoints::load(root.path()), Ok(Endpoints::default()));
+        std::fs::write(root.path().join(CONNECTIONS_FILE), "{").unwrap();
+        let error = Endpoints::load(root.path()).unwrap_err();
+        assert!(error.contains(CONNECTIONS_FILE), "{error}");
+    }
+
+    #[test]
+    fn debug_output_leaves_out_header_values() {
+        let endpoint = one(
+            r#"{"api": "openai-chat", "base_url": "http://x", "headers": {"x-team": "private"}}"#,
+        )
+        .unwrap();
+        assert!(!format!("{endpoint:?}").contains("private"));
+    }
+}

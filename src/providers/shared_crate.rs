@@ -72,6 +72,7 @@ use crate::contracts::{
 };
 use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 
+use super::endpoints::Endpoint;
 use super::{
     ConnectionKind, CredentialSource, ResolvedModel, SessionUpdate, default_http_error, stamp,
 };
@@ -81,6 +82,10 @@ use super::{
 /// silently serving an OpenAI-routed model through Anthropic (or
 /// vice versa) would bill the wrong account.
 pub const ANTHROPIC_PROVIDER: &str = "anthropic";
+
+/// Messages API version sent to configured endpoints. genai sends the same
+/// one to Anthropic itself.
+const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 // ---------------------------------------------------------------------------
 // Request conversion.
@@ -382,7 +387,7 @@ fn replay_parts(resolved: &ResolvedModel, reply: &Reply) -> Result<Vec<ContentPa
     };
     if replay
         .validate_for(
-            ANTHROPIC_PROVIDER,
+            &resolved.provider,
             &resolved.connection_id,
             &resolved.model_id,
         )
@@ -460,6 +465,7 @@ fn captured_replay(
                     "signature": signature,
                 }));
             }
+            ContentPart::ReasoningContent(_) if resolved.provider != ANTHROPIC_PROVIDER => {}
             ContentPart::ReasoningContent(_) => {
                 return Err(malformed_thinking(
                     "reasoning text arrived without its signature",
@@ -475,6 +481,11 @@ fn captured_replay(
             }
             _ => {}
         }
+    }
+    if resolved.provider != ANTHROPIC_PROVIDER {
+        // A compatible server may not sign its thinking. Such a block cannot
+        // be sent back, but the answer that came with it is still good.
+        payload.retain(is_well_formed_thinking_block);
     }
     if payload.is_empty() {
         return Ok(None);
@@ -1334,7 +1345,8 @@ fn classify_genai_kind(error: &genai::Error) -> ModelError {
 ///   adapter-default environment credential is never consulted and
 ///   no other provider's endpoint or auth can be reached. The
 ///   endpoint is genai's Anthropic default
-///   (`https://api.anthropic.com/v1/`, `messages` appended for chat).
+///   (`https://api.anthropic.com/v1/`, `messages` appended for chat),
+///   or the one [`Endpoint`] given to [`AnthropicGenaiModel::for_endpoint`].
 ///
 /// Cancellation is raced (biased) against the credential fetch, the
 /// request start, and every stream item, exactly as in
@@ -1344,6 +1356,8 @@ pub struct AnthropicGenaiModel {
     credentials: Arc<dyn CredentialSource>,
     http: reqwest::Client,
     preview: Arc<dyn Fn(Preview) + Send + Sync>,
+    /// A configured Anthropic-compatible server, instead of Anthropic.
+    custom: Option<Arc<Endpoint>>,
     /// Test-only base URL (`.../v1/`) so a local fixture server can
     /// receive the exact wire body. Never set in production.
     #[cfg(test)]
@@ -1368,7 +1382,7 @@ impl AnthropicGenaiModel {
         resolved: ResolvedModel,
         credentials: Arc<dyn CredentialSource>,
     ) -> Result<AnthropicGenaiModel, ModelError> {
-        Self::validate(&resolved)?;
+        Self::validate(&resolved, ANTHROPIC_PROVIDER)?;
         let http = reqwest::Client::builder().build().map_err(|_| {
             stamp(
                 ModelError::with_code(
@@ -1384,6 +1398,7 @@ impl AnthropicGenaiModel {
             credentials,
             http,
             preview: Arc::new(|_| {}),
+            custom: None,
             #[cfg(test)]
             endpoint: None,
         })
@@ -1396,15 +1411,56 @@ impl AnthropicGenaiModel {
         credentials: Arc<dyn CredentialSource>,
         http: reqwest::Client,
     ) -> Result<AnthropicGenaiModel, ModelError> {
-        Self::validate(&resolved)?;
+        Self::validate(&resolved, ANTHROPIC_PROVIDER)?;
         Ok(AnthropicGenaiModel {
             resolved,
             credentials,
             http,
             preview: Arc::new(|_| {}),
+            custom: None,
             #[cfg(test)]
             endpoint: None,
         })
+    }
+
+    /// Serve a configured Anthropic-compatible endpoint. Its URL, auth and
+    /// headers replace Anthropic's. The resolved provider must be the
+    /// endpoint's own name, so neither can stand in for the other.
+    pub fn for_endpoint(
+        resolved: ResolvedModel,
+        credentials: Arc<dyn CredentialSource>,
+        http: reqwest::Client,
+        endpoint: Arc<Endpoint>,
+    ) -> Result<AnthropicGenaiModel, ModelError> {
+        Self::validate(&resolved, endpoint.name())?;
+        Ok(AnthropicGenaiModel {
+            resolved,
+            credentials,
+            http,
+            preview: Arc::new(|_| {}),
+            custom: Some(endpoint),
+            #[cfg(test)]
+            endpoint: None,
+        })
+    }
+
+    /// Where and how this attempt authenticates.
+    fn auth(&self, secret: String) -> AuthData {
+        let Some(endpoint) = &self.custom else {
+            return AuthData::from_single(secret);
+        };
+        // A request override replaces every header genai would send.
+        let mut headers = vec![(
+            "anthropic-version".to_string(),
+            ANTHROPIC_VERSION.to_string(),
+        )];
+        headers.retain(|(name, _)| !endpoint.headers().iter().any(|(own, _)| own == name));
+        headers.extend(endpoint.headers().iter().cloned());
+        headers.extend(endpoint.auth().header(&secret));
+        AuthData::RequestOverride {
+            url: endpoint.url().to_string(),
+            headers: headers.into(),
+        }
     }
 
     /// Preview sink for direct requests (turn steps receive previews
@@ -1422,14 +1478,14 @@ impl AnthropicGenaiModel {
         &self.resolved
     }
 
-    fn validate(resolved: &ResolvedModel) -> Result<(), ModelError> {
-        if resolved.provider != ANTHROPIC_PROVIDER {
+    fn validate(resolved: &ResolvedModel, provider: &str) -> Result<(), ModelError> {
+        if resolved.provider != provider {
             return Err(stamp(
                 ModelError::with_code(
                     Stop::Failed,
                     "provider_mismatch",
                     format!(
-                        "model `{}` does not belong to the Anthropic provider",
+                        "model `{}` does not belong to provider `{provider}`",
                         resolved.model_id
                     ),
                 ),
@@ -1543,7 +1599,8 @@ impl AnthropicGenaiModel {
                 resolved,
             ));
         }
-        if credential.secret().trim().is_empty() {
+        let needs_key = self.custom.as_ref().is_none_or(|own| own.needs_key());
+        if needs_key && credential.secret().trim().is_empty() {
             return Err(stamp(
                 ModelError::with_code(
                     Stop::AuthDenied,
@@ -1554,8 +1611,15 @@ impl AnthropicGenaiModel {
             ));
         }
 
-        let (chat_request, options) =
+        let (chat_request, mut options) =
             to_genai_chat_request(resolved, req).map_err(|e| stamp(e, resolved))?;
+        if let Some(tokens) = self
+            .custom
+            .as_ref()
+            .and_then(|endpoint| endpoint.max_output_tokens(&resolved.model_id))
+        {
+            options = options.with_max_tokens(tokens);
+        }
         Ok(PreparedAttempt {
             secret: credential.secret().to_string(),
             chat_request,
@@ -1584,7 +1648,7 @@ impl Model for AnthropicGenaiModel {
                 .with_adapter_kind(AdapterKind::Anthropic)
                 .append_provider_config(
                     AdapterKind::Anthropic,
-                    ProviderConfig::from_auth(AuthData::from_single(prepared.secret.clone())),
+                    ProviderConfig::from_auth(self.auth(prepared.secret)),
                 );
             #[cfg(test)]
             let builder = match self.endpoint.clone() {
