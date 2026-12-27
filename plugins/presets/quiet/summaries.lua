@@ -7,10 +7,12 @@ return function(mote, options, helpers)
         local failures, children, child_failures, elapsed, has_elapsed = 0, 0, 0, 0, false
         for _, call in ipairs(calls) do
             local kind = helpers.kind_key(call)
-            local group = by_kind[kind]
+            -- Tools of one plugin that share a label make one group.
+            local key = call.kind == "generic" and helpers.tool_label(call, "generic") or kind
+            local group = by_kind[key]
             if not group then
                 group = { kind = kind, calls = {}, failures = 0, children = 0, child_failures = 0, elapsed = 0, has_elapsed = false }
-                by_kind[kind] = group
+                by_kind[key] = group
                 groups[#groups + 1] = group
             end
             group.calls[#group.calls + 1] = call
@@ -35,7 +37,9 @@ return function(mote, options, helpers)
             if helpers.status_of(call) == "error" then icon_token = "error"; break end
             if helpers.status_of(call) ~= "success" then icon_token = "warning" end
         end
-        local spans = { helpers.sp(icon, icon_token), helpers.sp(" " .. helpers.tool_label(group.calls[1], group.kind), "text.muted") }
+        local label = helpers.tool_label(group.calls[1], group.kind)
+        if counts ~= false and #group.calls == 1 then label = helpers.verb(group.calls[1]) or label end
+        local spans = { helpers.sp(icon, icon_token), helpers.sp(" " .. label, "text.muted") }
         if counts ~= false and #group.calls > 1 then spans[#spans + 1] = helpers.sp(" " .. #group.calls, "text.muted", helpers.dim) end
         if counts ~= false and group.children > 0 then spans[#spans + 1] = helpers.sp(" → " .. group.children .. (group.children == 1 and " child" or " children"), "text.muted", helpers.dim) end
         return spans
@@ -106,13 +110,19 @@ return function(mote, options, helpers)
         for _, call in ipairs(calls) do
             local spans
             local loose = call.kind == "generic" or call.kind == "mcp" or string.sub(call.name or "", 1, 5) == "mcp__"
-            if loose then
+            local verb = helpers.verb(call)
+            if loose and verb then
+                -- The tool's own words: `started web-dev`.
+                out[#out + 1] = { helpers.sp(verb, "text.muted"), helpers.sp(" " .. helpers.one_line(call.argument or ""), "tool.argument") }
+            elseif loose then
                 -- Unknown and MCP tools: identifying argument, then the
                 -- summary, then the remaining arguments. Details are dropped
                 -- from the end when the row is tight, so `arguments` goes first.
+                -- A cancelled call that its tool describes has one text as both.
+                local summary = call.summary ~= call.arguments and call.summary or ""
                 for _, piece in ipairs({
                     { text = helpers.one_line(call.argument or ""), token = "tool.argument" },
-                    { text = helpers.one_line(call.summary or ""), token = "text.secondary" },
+                    { text = helpers.one_line(summary), token = "text.secondary" },
                     { text = helpers.one_line(call.arguments or ""), token = "text.muted" },
                 }) do
                     if piece.text ~= "" then out[#out + 1] = { helpers.sp(piece.text, piece.token) } end
@@ -182,7 +192,7 @@ return function(mote, options, helpers)
         for _, row in ipairs(previews or {}) do out[#out + 1] = helpers.line_obj(row.spans) end
         return out
     end
-    local function expanded(calls, width, summary, policy_for)
+    local function expanded(calls, width, summary, policy_for, whole)
         summary = summary or model(calls)
         local lines = {}
         for index, group in ipairs(summary.groups) do
@@ -234,10 +244,11 @@ return function(mote, options, helpers)
                 lines[#lines + 1] = helpers.line_obj(helpers.clip_spans({ helpers.sp(branch, "text.muted"), helpers.sp(helpers.clip_string(label, math.max(0, width - mote.ui.display_width(branch))), "text.muted") }, width, true))
             end
         end
-        for _, row in ipairs(error_rails(calls, width)) do lines[#lines + 1] = row end
+        for _, row in ipairs(whole and {} or error_rails(calls, width)) do lines[#lines + 1] = row end
         return lines
     end
-    local function compact(calls, width, policy_for)
+    -- `whole` leaves errors out, for a caller that shows the output itself.
+    local function compact(calls, width, policy_for, whole)
         local summary, parts = model(calls), {}
         for _, group in ipairs(summary.groups) do
             local part = chip(group, policy_for)
@@ -249,7 +260,7 @@ return function(mote, options, helpers)
                 local argument = helpers.one_line(only.argument or "")
                 if argument ~= "" then part[#part + 1] = helpers.sp(" " .. argument, "tool.argument") end
                 local rest = helpers.one_line(only.arguments or "")
-                if rest ~= "" then part[#part + 1] = helpers.sp(" " .. rest, "text.muted", helpers.dim) end
+                if rest ~= "" then part[#part + 1] = helpers.sp((helpers.verb(only) and " · " or " ") .. rest, "text.muted", helpers.dim) end
             end
             if group.kind == "read" then
                 local names, seen = {}, {}
@@ -278,9 +289,9 @@ return function(mote, options, helpers)
                 if helpers.spans_width(with_time) <= width then spans = with_time end
             end
         end
-        if helpers.spans_width(spans) > width then return expanded(calls, width, summary, policy_for) end
+        if helpers.spans_width(spans) > width then return expanded(calls, width, summary, policy_for, whole) end
         local lines = { helpers.line_obj(helpers.clip_spans(spans, width, true)) }
-        for _, row in ipairs(error_rails(calls, width)) do lines[#lines + 1] = row end
+        for _, row in ipairs(whole and {} or error_rails(calls, width)) do lines[#lines + 1] = row end
         return lines
     end
     return { model = model, compact = compact, expanded = expanded }

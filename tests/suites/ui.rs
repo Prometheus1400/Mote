@@ -67,6 +67,8 @@ mod tool_detail_rendering;
 mod tool_display;
 #[path = "../tool_presentation.rs"]
 mod tool_presentation;
+#[path = "../tools_in_looks.rs"]
+mod tools_in_looks;
 #[path = "../transcript_expansion.rs"]
 mod transcript_expansion;
 #[path = "../transcript_expansion_terminal.rs"]

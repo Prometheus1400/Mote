@@ -329,7 +329,7 @@ return {
 		mote.register_tool({
 			name = "process",
 			description = ABOUT,
-			display = { label = "process", argument = "command" },
+			display = { label = "process", describe = require("./describe.lua") },
 			schema = SCHEMA,
 			execute = function(call)
 				local args = call.args or {}

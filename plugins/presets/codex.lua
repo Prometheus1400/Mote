@@ -54,6 +54,16 @@ return function(mote, opts)
             local bullet = kit.span("• ", "text.muted")
             local verb = kit.span(verb_of(call), "text.primary", { bold = true })
             local lead = { bullet, verb, kit.span(" ", "text.primary") }
+            local described = kit.verb(call)
+            if described then
+                -- `Started web-dev (npm run dev)`: the tool's own words.
+                local argument, rest = kit.argument(call), kit.rest(call)
+                local short = kit.concat({ bullet, kit.span(described, "text.primary", { bold = true }) },
+                    argument ~= "" and { kit.span(" " .. argument, "tool.argument") } or {})
+                return kit.choose(width,
+                    kit.concat(short, rest ~= "" and { kit.span(" (" .. rest .. ")", "text.muted") } or {}),
+                    short)
+            end
             if kind == "read" or kind == "edit" or kind == "write" then
                 local path = { kit.span(kit.argument(call), "tool.argument") }
                 local counts = {}

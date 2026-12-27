@@ -151,22 +151,7 @@ This changes two older plans. [Prompt history](prompt-history.md) proposed a Rus
 
 ### Tools in every look
 
-Kaleb wants all looks, such as `codex` and `claude-code`, to support every tool in this repository properly (2026-12-26). Today a look knows `shell`, `read`, `edit`, `write` and `codemode`. Any other tool is drawn as `Called process(...)` with its raw text.
-
-Naming each tool in each look would leave out other people's plugins and looks. Instead the tool says what a call means, and the look decides how that is drawn:
-
-```lua
-display = { describe = function(call)          -- its arguments, status and output
-    return { verb = "Started", subject = "web-dev", detail = "npm run dev", body = {} }
-end }
-```
-
-| Look | That call |
-| --- | --- |
-| `codex` | `• Started web-dev npm run dev` |
-| `claude-code` | `⏺ Process(web-dev)` with `⎿  Started` below |
-
-This is a general part of the tool API, so Rust's native look uses it too. Each look is then checked against every tool here, running, finished and failed. The fields are a proposal.
+Kaleb wants all looks, such as `codex` and `claude-code`, to support every tool in this repository properly (2026-12-26). Naming each tool in each look would leave out other people's plugins and looks, so a tool [describes its calls](../design/terminal-appearance.md#tools-that-describe-their-calls) and the look draws them. A new tool here needs a `describe` and a case in [`tests/tools_in_looks.rs`](../../tests/tools_in_looks.rs), which draws it in every look, running, finished and failed.
 
 Names and fields here are a sketch. Each stage settles its own API before writing the plugin.
 
@@ -194,7 +179,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 1. **Layout and manager** (done). Lua values in `opts`, manifest, git specs, lockfile, commands. Move memory and the effort key. Stop embedding `plugins/`.
 2. **Events and `mote.activity`** (done). Working row, then a summary of time, tokens and cache use when the turn ends.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
-4. **Tools in every look.** `describe` for tools, used by the native look and each preset, first for `process` and the memory tools. Later tools ship with it.
+4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
 5. **`mote.subagents`.** Agents defined in Lua, foreground and background runs, follow-up messages, questions to the parent, and a hook that can change or refuse a run.
 6. **`mote.stash`, `mote.queue`, `mote.history`.** Draft and queue API, action conditions, prompt search.
 7. **`mote.todo`, `mote.ask`, `mote.web-search`.**

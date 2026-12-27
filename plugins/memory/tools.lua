@@ -1,6 +1,7 @@
 local search = require("./search.lua")
 local presentation = require("./presentation.lua")
 local projection = require("./projection.lua")
+local describe = require("./describe.lua")
 local M = {}
 
 function M.setup(mote, opts, blocks, runtime)
@@ -200,6 +201,7 @@ function M.setup(mote, opts, blocks, runtime)
 
 	mote.register_tool({
 		name = "memory_compress",
+		display = { label = "memory", describe = describe.compress },
 		description = "Fold completed history ranges into reversible memory blocks. Batch several ranges in one call.",
 		schema = compression_schema,
 		execute = function(call)
@@ -212,6 +214,7 @@ function M.setup(mote, opts, blocks, runtime)
 	})
 	mote.register_tool({
 		name = "memory_recall",
+		display = { label = "memory", describe = describe.recall },
 		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
 		schema = object({
 			block_id = { type = "string" }, full = { type = "boolean" }, first = { type = "integer" },
@@ -221,6 +224,7 @@ function M.setup(mote, opts, blocks, runtime)
 	})
 	mote.register_tool({
 		name = "memory_search",
+		display = { label = "memory", describe = describe.search },
 		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
 		schema = object({ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } }, { "query" }),
 		execute = function(call)
@@ -232,6 +236,7 @@ function M.setup(mote, opts, blocks, runtime)
 	})
 	mote.register_tool({
 		name = "memory_status",
+		display = { label = "memory", describe = describe.status },
 		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
 		schema = object({ scope = { type = "string", enum = { "uncompressed", "compressed" } },
 			view = { type = "string", enum = { "ranges", "messages" } },
@@ -245,6 +250,7 @@ function M.setup(mote, opts, blocks, runtime)
 	})
 	mote.register_tool({
 		name = "memory_cache",
+		display = { label = "memory", describe = describe.cache },
 		description = "Inspect the bounded cache and fold economics report.",
 		schema = object({ detail = { type = "string", enum = { "summary", "full" } },
 			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),

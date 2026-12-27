@@ -118,7 +118,7 @@ return function(mote, opts)
             ---@type MoteStyledSpan[]
             local spans = {
                 { text = glyph .. " ", token = glyph_token },
-                { text = ctx.name or "", token = "tool.name" },
+                { text = ctx.verb or ctx.name or "", token = "tool.name" },
             }
             local argument = ctx.argument or ""
             if argument ~= "" then

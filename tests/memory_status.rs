@@ -2,18 +2,21 @@
 use mlua::{Lua, Table};
 
 const TOOLS: &str = include_str!("../plugins/memory/tools.lua");
+const DESCRIBE: &str = include_str!("../plugins/memory/describe.lua");
 const PRESENTATION: &str = include_str!("../plugins/memory/presentation.lua");
 const PROJECTION: &str = include_str!("../plugins/memory/projection.lua");
 const SEARCH: &str = include_str!("../plugins/memory/search.lua");
 
 fn fixture() -> (Lua, Table, Table, Table, Table) {
     let lua = Lua::new();
+    lua.globals().set("describe_source", DESCRIBE).unwrap();
     lua.globals()
         .set("presentation_source", PRESENTATION)
         .unwrap();
     lua.globals().set("search_source", SEARCH).unwrap();
     lua.globals().set("projection_source", PROJECTION).unwrap();
     lua.load(r#"
+        package.preload['./describe.lua'] = function() return assert(load(describe_source))() end
         package.preload['./presentation.lua'] = function() return assert(load(presentation_source))() end
         package.preload['./search.lua'] = function() return assert(load(search_source))() end
         package.preload['./projection.lua'] = function() return assert(load(projection_source))() end

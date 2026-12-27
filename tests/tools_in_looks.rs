@@ -1,0 +1,405 @@
+//! Every tool of a plugin in this repository, drawn by the native look and by
+//! each preset, while it runs, when it worked and when it failed.
+
+use std::sync::Arc;
+
+use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
+use mote::extensions::assets::BundledSources;
+use mote::extensions::host::{self, Loaded};
+use mote::terminal::frontend::views::ToolGroupTracker;
+use serde_json::{Value, json};
+
+const LOOKS: [&str; 4] = ["native", "codex", "claude-code", "quiet"];
+
+async fn look(name: &str) -> Arc<Loaded> {
+    let dir = tempfile::tempdir().unwrap();
+    let init = dir.path().join("init.lua");
+    let preset = match name {
+        "native" => String::new(),
+        name => format!(", {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
+    };
+    let source = format!(
+        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory'{preset} }} }} }}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::write(&init, source).unwrap();
+    let specs = BundledSources::embedded_only().specs_for(&["bundled.theme.default-dark"]);
+    let loaded = host::load_with_home(Some(&init), specs, None)
+        .await
+        .unwrap();
+    assert!(
+        loaded.live_diagnostics().is_empty(),
+        "{:?}",
+        loaded.live_diagnostics()
+    );
+    Arc::new(loaded)
+}
+
+/// The rows of one group. A call without a result is still running.
+async fn draw(
+    loaded: &Loaded,
+    width: usize,
+    expanded: bool,
+    calls: &[(&str, Value, Option<(Status, &str)>)],
+) -> String {
+    let mut tracker = ToolGroupTracker::new(width);
+    tracker.set_expanded(expanded);
+    let mut made = Vec::new();
+    for (index, (name, args, _)) in calls.iter().enumerate() {
+        let id = format!("c{index}");
+        tracker.on_call(CallActivity {
+            id: id.clone(),
+            name: name.to_string(),
+            parent: None,
+            state: CallState::Accepted,
+            preview: None,
+            outcome: None,
+        });
+        made.push(Call {
+            id,
+            name: name.to_string(),
+            args: args.to_string(),
+        });
+    }
+    tracker.feed_record(&Record {
+        pos: 1,
+        entry: Entry::Assistant(Reply {
+            effort: None,
+            replay: None,
+            text: String::new(),
+            calls: made,
+            usage: None,
+            metadata: None,
+        }),
+    });
+    for (index, (_, _, result)) in calls.iter().enumerate() {
+        if let Some((status, output)) = result {
+            tracker.feed_record(&Record {
+                pos: index as u64 + 2,
+                entry: Entry::Tool(Outcome::new(format!("c{index}"), status.clone(), *output)),
+            });
+        }
+    }
+    let rows = tracker.drain_live_rows_styled(loaded).await;
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| row.plain_text().trim_end().to_string())
+        .collect();
+    assert!(
+        loaded.live_diagnostics().is_empty(),
+        "{:?}",
+        loaded.live_diagnostics()
+    );
+    for row in &rows {
+        let wide = unicode_width::UnicodeWidthStr::width(row.as_str());
+        assert!(wide <= width, "{wide} columns in {width}: {row}");
+    }
+    rows.join("\n")
+}
+
+type Case = (&'static str, Value, Option<(Status, &'static str)>);
+
+fn cases() -> Vec<Case> {
+    let ok = |text| Some((Status::Succeeded, text));
+    let failed = |text| Some((Status::Failed, text));
+    let start = json!({"action": "start", "name": "web", "command": "npm run dev"});
+    vec![
+        ("process", start.clone(), None),
+        (
+            "process",
+            start.clone(),
+            ok("Process web (p1): running, pid 7.\nOutput:\nlistening on 80"),
+        ),
+        (
+            "process",
+            start,
+            failed("Process web (p1): failed with exit code 1, pid 7.\nOutput:\nport in use"),
+        ),
+        (
+            "process",
+            json!({"action": "stop", "id": "p1"}),
+            ok("Process web (p1): stopped."),
+        ),
+        (
+            "process",
+            json!({"action": "watch", "id": "p1", "watch": ["ready"]}),
+            ok("Watching process web (p1) for 1 texts."),
+        ),
+        (
+            "process",
+            json!({"action": "write", "id": "p1", "text": "y\n"}),
+            ok("Sent to process web (p1)."),
+        ),
+        (
+            "process",
+            json!({"action": "output", "id": "p9"}),
+            failed("there is no process p9; use the list action"),
+        ),
+        (
+            "process",
+            json!({"action": "list"}),
+            ok("p1  web  running, 4s  npm run dev"),
+        ),
+        (
+            "memory_compress",
+            json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
+            None,
+        ),
+        (
+            "memory_compress",
+            json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
+            ok("Compressed blocks:\nb1 [1–9] retry fix"),
+        ),
+        (
+            "memory_compress",
+            json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
+            ok("Compression failed: overlaps b1"),
+        ),
+        (
+            "memory_recall",
+            json!({"block_id": "b1"}),
+            ok("Evidence page offset=0; items=1; total_items=3\nposition 1 (user): hi"),
+        ),
+        (
+            "memory_search",
+            json!({"query": "retry"}),
+            ok("Search results:\nposition 4, block b1\nretry twice"),
+        ),
+        (
+            "memory_status",
+            json!({}),
+            ok("Memory status: scope=uncompressed; view=ranges\nBudget: a\nb\nc"),
+        ),
+        (
+            "memory_cache",
+            json!({}),
+            ok(
+                "Cache report: partial=false input=10 cached=9 output=1 hit_pct=90.0 new=1 repay=0 unknown=0\nx",
+            ),
+        ),
+    ]
+}
+
+/// Each case alone, as one text per look.
+async fn all(loaded: &Loaded, width: usize) -> String {
+    let mut out = Vec::new();
+    for case in cases() {
+        out.push(draw(loaded, width, false, std::slice::from_ref(&case)).await);
+    }
+    out.join("\n")
+}
+
+fn assert_rows(shown: &str, expected: &[&str]) {
+    for row in expected {
+        assert!(
+            shown.lines().any(|line| line.trim_end() == *row),
+            "no row {row:?} in\n{shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_native_look_uses_the_tools_words() {
+    let shown = all(&*look("native").await, 100).await;
+    assert_rows(
+        &shown,
+        &[
+            " · starting web · npm run dev",
+            " • started web · npm run dev",
+            "   listening on 80",
+            " × could not start web · npm run dev",
+            "   port in use",
+            " • stopped web",
+            " • watching web · \"ready\"",
+            " • wrote to web · \"y\"",
+            " × could not read output of p9",
+            " • listed 1 process",
+            " · folding 1 range · retry fix",
+            " • folded 1 range · retry fix",
+            " • could not fold 1 range · retry fix",
+            "   Compression failed: overlaps b1",
+            " • recalled block b1 · 1 of 3 items",
+            " • searched memory for retry · 1 match",
+            " • checked memory",
+            " • checked the memory cache · 90% cached",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn codex_uses_the_tools_words() {
+    let shown = all(&*look("codex").await, 100).await;
+    assert_rows(
+        &shown,
+        &[
+            "• Starting web (npm run dev)",
+            "• Started web (npm run dev)",
+            "  └ listening on 80",
+            "• Could not start web (npm run dev)",
+            "    port in use",
+            "• Stopped web",
+            "• Watching web (\"ready\")",
+            "• Could not read output of p9",
+            "• Listed 1 process",
+            "• Folding 1 range (retry fix)",
+            "• Could not fold 1 range (retry fix)",
+            "  └ Compression failed: overlaps b1",
+            "• Recalled block b1 (1 of 3 items)",
+            "• Searched memory for retry (1 match)",
+            "• Checked the memory cache (90% cached)",
+        ],
+    );
+    assert!(!shown.contains("Called"), "{shown}");
+}
+
+#[tokio::test]
+async fn claude_code_names_the_tool_and_says_what_it_did_below() {
+    let shown = all(&*look("claude-code").await, 100).await;
+    assert_rows(
+        &shown,
+        &[
+            "⏺ Process(web)",
+            "  ⎿  Starting web…",
+            "  ⎿  Started web (npm run dev)",
+            "     listening on 80",
+            "  ⎿  Could not start web (npm run dev)",
+            "     port in use",
+            "  ⎿  Wrote to web (\"y\")",
+            "  ⎿  Listed 1 process",
+            "⏺ Memory(1 range)",
+            "  ⎿  Folding 1 range…",
+            "  ⎿  Folded 1 range (retry fix)",
+            "  ⎿  Searched memory for retry (1 match)",
+            "⏺ Memory",
+            "  ⎿  Checked the memory cache (90% cached)",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
+    let loaded = look("quiet").await;
+    let shown = all(&loaded, 100).await;
+    for text in [
+        "starting web · npm run dev · 1 running",
+        "started web · npm run dev",
+        "could not start web · npm run dev",
+        "wrote to web · \"y\"",
+        "listed 1 process",
+        "folded 1 range · retry fix",
+        "searched memory for retry · 1 match",
+        "checked memory",
+    ] {
+        assert!(shown.contains(text), "no {text:?} in\n{shown}");
+    }
+    let together = draw(&loaded, 100, false, &cases()[1..]).await;
+    let first = together.lines().next().unwrap();
+    assert!(
+        first.contains("process 7") && first.contains("memory 7"),
+        "{together}"
+    );
+    assert!(
+        first.contains("2 failed") && first.contains("1 running"),
+        "{together}"
+    );
+}
+
+/// `draw` checks that every row fits and that nothing is reported.
+#[tokio::test]
+async fn every_call_fits_and_names_its_subject_at_every_width() {
+    for name in LOOKS {
+        let loaded = look(name).await;
+        for width in [20, 40, 100] {
+            let shown = all(&loaded, width).await;
+            for text in ["web", "memory"] {
+                let found = shown.to_lowercase().contains(text);
+                assert!(found, "{name} at {width} lost {text}:\n{shown}");
+            }
+            draw(&loaded, width, false, &cases()[1..]).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn expanded_calls_show_the_whole_recorded_output() {
+    for name in LOOKS {
+        let loaded = look(name).await;
+        for case in cases() {
+            let Some((_, output)) = &case.2 else { continue };
+            let shown = draw(&loaded, 200, true, std::slice::from_ref(&case)).await;
+            for line in output.lines() {
+                assert!(shown.contains(line), "{name} lost {line:?}:\n{shown}");
+            }
+        }
+    }
+}
+
+/// A shell command gives the group another path through the looks that have
+/// their own full view of it.
+#[tokio::test]
+async fn a_described_call_reads_the_same_next_to_a_shell_command() {
+    let shell = (
+        "shell",
+        json!({"command": "ls"}),
+        Some((Status::Succeeded, "src\nexit 0")),
+    );
+    for name in LOOKS {
+        let loaded = look(name).await;
+        let calls = [shell.clone(), cases()[1].clone()];
+        let shown = draw(&loaded, 100, true, &calls).await;
+        assert!(
+            shown.to_lowercase().contains("started web"),
+            "{name}:\n{shown}"
+        );
+        for line in ["src", "running, pid 7", "listening on 80"] {
+            assert!(shown.contains(line), "{name} lost {line:?}:\n{shown}");
+        }
+    }
+}
+
+/// How long one redraw takes. Prints; run with `--ignored --nocapture`.
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn cost_of_a_redraw() {
+    for name in LOOKS {
+        let loaded = look(name).await;
+        let long = "x".repeat(100) + "\n";
+        let output: &'static str = format!(
+            "Process web (p1): running, pid 7.\nOutput:\n{}",
+            long.repeat(150)
+        )
+        .leak();
+        let args = json!({"action": "start", "name": "web", "command": "npm run dev"});
+        for tool in ["process", "unknown"] {
+            let calls: Vec<Case> = (0..10)
+                .map(|_| (tool, args.clone(), Some((Status::Succeeded, output))))
+                .collect();
+            let started = std::time::Instant::now();
+            for _ in 0..50 {
+                draw(&loaded, 100, false, &calls).await;
+            }
+            println!("{name} {tool}: {:?} for 10 calls", started.elapsed() / 50);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_call_is_not_described_as_done() {
+    for name in LOOKS {
+        let loaded = look(name).await;
+        let calls = [(
+            "process",
+            json!({"action": "start", "name": "web", "command": "npm run dev"}),
+            Some((Status::Cancelled, "")),
+        )];
+        let shown = draw(&loaded, 100, false, &calls).await.to_lowercase();
+        assert!(!shown.contains("started"), "{name}: {shown}");
+        assert!(
+            shown.contains("web") && shown.contains("npm run dev"),
+            "{name}: {shown}"
+        );
+        assert_eq!(shown.matches("npm run dev").count(), 1, "{name}: {shown}");
+        let says_so = shown.contains("cancelled") || shown.contains("interrupted");
+        assert!(says_so, "{name}: {shown}");
+    }
+}

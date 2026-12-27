@@ -14,6 +14,7 @@
 ---@field state fun(call: MoteToolGroupCall): string
 ---@field applied fun(call: MoteToolGroupCall): boolean
 ---@field title fun(call: MoteToolGroupCall): string
+---@field verb fun(call: MoteToolGroupCall): string?
 ---@field argument fun(call: MoteToolGroupCall): string
 ---@field rest fun(call: MoteToolGroupCall): string
 ---@field exit_code fun(call: MoteToolGroupCall): integer?
@@ -205,6 +206,15 @@ return function(mote)
         local label = clean(call.label)
         if label == "" then label = clean(call.name) end
         return label
+    end
+
+    --- What the call does, in the words of its tool ("Started"), or nil. The
+    --- argument and the rest are then the tool's words too.
+    ---@param call MoteToolGroupCall
+    ---@return string?
+    function kit.verb(call)
+        local verb = clean(call.verb)
+        return verb ~= "" and verb or nil
     end
 
     --- The identifying argument: path, command or the primary value.

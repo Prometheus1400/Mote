@@ -44,7 +44,10 @@ return function(mote, opts)
                 if server ~= "" then return server .. " - " .. title .. " (MCP)" end
                 return title
             end
-            return kit.title(call)
+            local title = kit.title(call)
+            -- Capitalised like the built-in names, when the tool cares how it reads.
+            if kit.verb(call) then title = title:gsub("^%l", string.upper) end
+            return title
         end
 
         ---@param call MoteToolGroupCall
@@ -75,7 +78,8 @@ return function(mote, opts)
             if argument ~= "" then
                 args = { kit.span("(", "text.muted"), kit.span(argument, "tool.argument") }
             end
-            local rest = kit.rest(call)
+            -- A described call says the rest in its result row.
+            local rest = kit.verb(call) and "" or kit.rest(call)
             local with_rest = {}
             if rest ~= "" then
                 if argument ~= "" then
@@ -115,14 +119,23 @@ return function(mote, opts)
             local limit = (not expanded) and OUTPUT_ROWS or nil
             local diff_limit = (not expanded) and DIFF_ROWS or nil
 
+            -- `Started web-dev (npm run dev)`: the tool's own words.
+            local verb = kit.verb(call)
+            if verb then
+                local subject, rest = kit.argument(call), kit.rest(call)
+                if subject ~= "" then verb = verb .. " " .. subject end
+                if rest ~= "" and state ~= "running" then verb = verb .. " (" .. rest .. ")" end
+            end
             if state == "running" then
-                push("Running…", "text.muted")
+                push((verb or "Running") .. "…", "text.muted")
             elseif state == "cancelled" then
                 push(edit_like and "Cancelled; not applied" or "Cancelled", "text.secondary")
             elseif state == "unresolved" then
                 push("Unresolved", "text.muted")
             elseif state == "failed" then
-                if kind == "shell" then
+                if verb then
+                    push(verb, "tool.error")
+                elseif kind == "shell" then
                     -- No exit code: `Error` and the output below it.
                     local code = kit.exit_code(call)
                     push(code ~= nil and ("Error: exit " .. tostring(code)) or "Error", "tool.error")
@@ -131,6 +144,9 @@ return function(mote, opts)
                 else
                     push("Error: failed", "tool.error")
                 end
+                push_rows(limit, "text.secondary")
+            elseif verb then
+                push(verb, "text.secondary")
                 push_rows(limit, "text.secondary")
             elseif kind == "read" then
                 local count = tonumber(call.output_line_count) or #rows

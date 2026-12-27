@@ -40,6 +40,17 @@ notify = function(process, event)
 end
 ```
 
+The tool [describes its calls](../../docs/design/terminal-appearance.md#tools-that-describe-their-calls), such as "Started web", and your look draws them. To use other words, replace the description in your `init.lua`:
+
+```lua
+mote.register_tool_display("process", {
+    label = "process",
+    describe = function(call)
+        return { verb = call.args.action, subject = call.args.name or call.args.id }
+    end,
+})
+```
+
 ## Use it from another plugin
 
 | Name | What it does |

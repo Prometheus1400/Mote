@@ -296,11 +296,20 @@ return function(mote, options)
     local function tool_label(call, kind)
         if kind == "ask_user_question" then return "ask" end
         if kind == "skill" then return skill_name(call) or "skill" end
-        if (kind == "mcp" or kind == "generic") and call.label ~= nil and call.label ~= "" then return call.label end
+        if (kind == "mcp" or kind == "generic" or call.kind == "generic") and call.label ~= nil and call.label ~= "" then return call.label end
         local name = call.name
         if name ~= nil and name ~= "" then return name end
         if kind == "shell" then return "shell" end
         return kind or "tool"
+    end
+
+    --- What the call does in the words of its tool, in lower case, or nil.
+    ---@param call MoteToolGroupCall
+    ---@return string?
+    local function verb(call)
+        local text = one_line(call.verb or "")
+        if text == "" then return nil end
+        return (text:gsub("^%u", string.lower))
     end
 
     ---@param spans MoteStyledSpan[]
@@ -338,7 +347,7 @@ return function(mote, options)
         append_spans = append_spans, line_obj = line_obj, clip_spans = clip_spans,
         clip_string = clip_string, spans_width = spans_width, status_breakdown = status_breakdown,
         is_error = is_error, is_success = is_success, status_of = status_of,
-        status_token = status_token, status_label = status_label, tool_label = tool_label,
+        status_token = status_token, status_label = status_label, tool_label = tool_label, verb = verb,
         path_text = path_text, fail_icon = FAIL_ICON, one_line = one_line,
         split_lines = split_lines, error_line = error_line,
         format_duration = format_duration, elapsed_of = elapsed_of,
@@ -431,12 +440,30 @@ return function(mote, options)
                 run = {}
             end
         end
+        -- One call in full: its row, then every line it returned.
+        local function whole(call)
+            local lines = summaries.compact({ call }, inner, policy, true)
+            local token = helpers.is_error(call) and "error" or "text.muted"
+            local rows = mote.ui.split_span_lines({ { text = call.output or "", token = token } })
+            while #rows > 0 and mote.ui.spans_width(rows[#rows]) == 0 do table.remove(rows) end
+            for _, spans in ipairs(rows) do
+                table.insert(spans, 1, sp("  ", "text.muted"))
+                lines[#lines + 1] = helpers.line_obj(spans)
+            end
+            local cut = (tonumber(call.output_lines) or 0) - #rows
+            if cut > 0 then lines[#lines + 1] = helpers.line_obj({ sp(("  … +%d lines"):format(cut), "text.muted") }) end
+            return lines
+        end
         for _, call in ipairs(calls) do
             local kind = helpers.kind_key(call)
             local item_policy = policy(call)
             local individual = item_policy.layout == "individual"
                 or (item_policy.layout == "individual_if_single" and kind_counts[kind] == 1)
-            if individual and item_policy.preview == "file" then
+            local loose = call.kind == "generic" or call.kind == "mcp"
+            if ctx.expanded and loose then
+                flush()
+                units[#units + 1] = whole(call)
+            elseif individual and item_policy.preview == "file" then
                 flush()
                 units[#units + 1] = previews.file(call, inner, item_policy.icon)
             elseif individual and item_policy.preview == "shell" then
