@@ -196,7 +196,7 @@ Up on the first row shows the previous prompt, and Down on the last row comes ba
 
 A recalled prompt is an ordinary draft. Editing it ends the walk and leaves one undo step back to your draft. It opens no suggestion menu, or a recalled command would take the next Up. Going up leaves the cursor on the first row and going down at the end, so repeating a key passes prompts of several lines.
 
-Ctrl+R searches the same prompts in the list picker. Enter puts one in the composer without sending it, and Ctrl+A widens the list to every directory in the store.
+Ctrl+R searches the same prompts in the list picker. Enter puts one in the composer without sending it, and Ctrl+A widens the list to every directory in the store. [`mote.history`](../../plugins/history/README.md) opens a richer search from an empty composer, with `mote.history.prompts` in the Lua API.
 
 **What is offered**, newest first and each text once:
 

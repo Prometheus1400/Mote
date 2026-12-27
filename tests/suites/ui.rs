@@ -23,6 +23,8 @@ mod external_editor;
 mod file_mentions;
 #[path = "../group_trace.rs"]
 mod group_trace;
+#[path = "../history_plugin.rs"]
+mod history_plugin;
 #[path = "../keyboard_appearance.rs"]
 mod keyboard_appearance;
 #[path = "../line_plugin.rs"]

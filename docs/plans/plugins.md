@@ -117,22 +117,8 @@ Kaleb asked for this on 2026-12-26: use Mote's architecture, extension points an
 | `mote.queue` | Keeps its own queue and watches raw terminal input | Drives the session's own queue, so what you see is what will be sent |
 | `mote.stash` | A file per session, shown in the footer | A session record, offered to the footer as an item of `mote.line` |
 | `mote.line` | `setStatus(key, text)` on a fixed footer | Rows, order and colours are options. Plugins export items, and looks export options |
-| `mote.history` | Reads every session file each time | One query over the session store |
+| `mote.history` | Reads every session file each time | Asks the session store for the newest 500 prompts, and shows them in the list that `/resume` uses |
 | `mote.web-search` | One fixed provider | A `search` function in `opts` picks the service; the plugin owns the tool and its display |
-
-### Stash, queue and history
-
-Kaleb wants these three to behave as they do in Pi (2026-12-26). The keys below are Pi's, read from its `composer` extension, and each can be changed in `opts`.
-
-| Plugin | Key | Result |
-| --- | --- | --- |
-| `mote.stash` | Ctrl+Shift+S | Puts the draft aside. With a stash, swaps the two, or restores it into an empty composer |
-| | `/stash pop`, `/stash clear` | Restores or discards it. The footer shows `stash` and a preview |
-| `mote.history` | Up, empty composer, nothing queued | A picker with fuzzy search and a preview of the whole prompt |
-| | Tab in the picker | Switches between this session, this repository and all |
-| | Enter, Esc in the picker | Loads the prompt without sending it, or closes |
-
-The core already [recalls prompts](../design/frontend.md#earlier-prompts) with Up and Down in a draft and searches them with Ctrl+R. The plugin adds the list on an empty composer. [Interrupt and queue](interrupt-and-queue.md) proposed Alt+Up to take queued text back. Its fixes to stopping and quitting still stand.
 
 ### Tools in every look
 
@@ -148,8 +134,6 @@ Read from the source on 2026-12-26. Lua cannot do these today:
 | --- | --- | --- |
 | Wait inside a tool until something happens | Only for a process to end | ask |
 | Structured output from a headless run | Plain text | subagents |
-| Read and change the queue: steer, remove, reorder, send now | Rust commands only | queue |
-| List past prompts across sessions | Nothing | history |
 | HTTP requests | Nothing | web search |
 
 A subagent is a separate `mote --headless` process, because [a process runs one session](../decisions/0072-session-extension-lifetime.md). Rows reach the dock through [exports](../decisions/0027-extension-communication.md), so processes and subagents work without it.
@@ -165,7 +149,7 @@ Each stage ends with the full test suite passing and its design docs updated.
 3. **Processes and `mote.dock`** (done). Process API, agent messages, output watches that wake the agent, dock rows with inspect and stop. `/reload` stops background processes, as [0072](../decisions/0072-session-extension-lifetime.md) requires (Kaleb, 2026-12-26).
 4. **Tools in every look** (done). `process` and the memory tools describe their calls. Later tools ship with it.
 5. **`mote.subagents`** (done). Agents defined in Markdown, foreground and background runs, follow-ups, a list above the composer, and opening an agent to talk to it. See [its README](../../plugins/subagents/README.md). Not built: how many agents an agent has started, progress inside the tool call (Lua tools cannot stream it), and permission prompts from an agent. Left out (Kaleb, 2026-12-27): Ctrl+B to send a waiting call to the background, `@name` in the composer, `/agents`, `/ps`, and finished agents in the dock.
-6. **`mote.stash` and `mote.queue`** (done; see [the stash](../../plugins/stash/README.md) and [the queue](../../plugins/queue/README.md)), **`mote.history`.** Prompt search.
+6. **`mote.stash`, `mote.queue` and `mote.history`** (done; see [the stash](../../plugins/stash/README.md), [the queue](../../plugins/queue/README.md) and [the history](../../plugins/history/README.md)). Lists match words, as all of Mote's do, not letters in between.
 7. **`mote.line` and `mote.widgets`** (done; see [the footer](../../plugins/line/README.md) and [the rows above the composer](../../plugins/widgets/README.md)). `mote.widgets` only places views, which stay with their plugins, because keys, focus and clicks belong to them.
 8. **`mote.todo`, `mote.ask`, `mote.web-search`.**
 9. **Presets as files.** Rebuild each look from the separate plugins, publish it as a file to copy, and remove `mote.ui.presets`.

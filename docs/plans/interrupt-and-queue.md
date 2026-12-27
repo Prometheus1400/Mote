@@ -2,7 +2,7 @@
 
 **Partly built · 2026-12-26.** Built: Esc stops the turn and keeps the draft, undelivered steering returns to the composer ([0097](../decisions/0097-undelivered-input.md)), follow-ups pause after a stop, and `/steer` and `/followup` keep new lines. Not built: Alt+Up and `/edit-queue`, Enter to resume, undoable clearing, the second Ctrl+C to quit, and the labelled queue sections · [Ranking](../research/ux-gaps.md) · [Order and foundations](README.md) · Builds on decisions [0005](../decisions/0005-queued-follow-ups.md), [0006](../decisions/0006-steering-after-tool-batches.md), [0051](../decisions/0051-interrupt-shortcut.md) and [0075](../decisions/0075-turn-boundaries.md)
 
-> Managing the queue now belongs to the [plugin plan](plugins.md#stash-queue-and-history), which follows Kaleb's Pi setup.
+> Managing the queue now belongs to the [plugin plan](plugins.md), which follows Kaleb's Pi setup.
 
 **Goal:** Esc stops the turn, and text the user typed is never discarded without a way back.
 

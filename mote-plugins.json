@@ -13,6 +13,10 @@
       "path": "plugins/examples/notice-footer",
       "description": "Example: show notices in the footer for a few seconds"
     },
+    "mote.history": {
+      "path": "plugins/history",
+      "description": "Searches what you wrote before, with a preview, from an empty composer"
+    },
     "mote.line": {
       "path": "plugins/line",
       "description": "The footer, with items from any plugin, in the rows and order you choose"

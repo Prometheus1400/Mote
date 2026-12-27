@@ -10,6 +10,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | --- | --- | --- |
 | `activity/` | `mote.activity` | A working row while a turn runs, then tokens, cache use and time. See [its README](activity/README.md) |
 | `dock/` | `mote.dock` | Running work from any plugin above the composer, to look at or stop. See [its README](dock/README.md) |
+| `history/` | `mote.history` | Searches what you wrote before, from an empty composer. See [its README](history/README.md) |
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
 | `memory/` | `mote.memory` | The model folds finished work into summaries and can read the originals back. See [reversible memory](../docs/design/memory.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
