@@ -60,6 +60,21 @@ async fn one_call_can_finish_start_and_add() {
         text,
         "1 of 3 done\n1  done  Read it\n3  open  Fix it\n2  now   Write tests"
     );
+    // A call can start what it adds, here on an empty list.
+    let fresh = open("{}", "").await;
+    let text = todo(
+        &fresh,
+        json!({ "add": ["Read it", "Write it"], "start": [1] }),
+    )
+    .await;
+    assert_eq!(text, "0 of 2 done\n1  now   Read it\n2  open  Write it");
+    // What is finished stays when the same call starts it again.
+    todo(&fresh, json!({ "done": [1, 2] })).await;
+    let text = todo(&fresh, json!({ "start": [2], "add": ["Fix it"] })).await;
+    assert!(
+        text.contains("2  now   Write it") && text.contains("3  open  Fix it"),
+        "{text}"
+    );
     // Starting one puts the other back, and what was done before is left out.
     let text = todo(&session, json!({ "start": [3] })).await;
     assert_eq!(text, "1 of 3 done\n3  now   Fix it\n2  open  Write tests");

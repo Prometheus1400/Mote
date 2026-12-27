@@ -41,17 +41,6 @@ function List.changed(list, change)
 	for _, id in ipairs(change.done or {}) do
 		find(out, id).status, touched[id] = "done", true
 	end
-	if change.start then
-		local active = {}
-		for _, id in ipairs(change.start) do active[find(out, id)] = true end
-		for _, item in ipairs(out.items) do
-			if active[item] then
-				item.status, touched[item.id] = "active", true
-			elseif item.status == "active" then
-				item.status = "open"
-			end
-		end
-	end
 	for _, id in ipairs(change.remove or {}) do
 		local _, index = find(out, id)
 		table.remove(out.items, index)
@@ -62,9 +51,11 @@ function List.changed(list, change)
 		if change.before then
 			_, place = find(out, change.before)
 		else
-			-- What is finished belongs to earlier work.
+			-- What is finished belongs to earlier work, unless it starts again.
 			local done, total = List.count(out)
-			if done == total then out.items, place = {}, 1 end
+			local again = false
+			for _, id in ipairs(change.start or {}) do again = again or id < list.next end
+			if done == total and not again then out.items, place = {}, 1 end
 		end
 		for offset, title in ipairs(titles) do
 			local item = { id = out.next, title = title, status = "open" }
@@ -73,6 +64,18 @@ function List.changed(list, change)
 		end
 	elseif change.before then
 		error("`before` needs `add`", 0)
+	end
+	-- Last, so that a call can start what it adds.
+	if change.start then
+		local active = {}
+		for _, id in ipairs(change.start) do active[find(out, id)] = true end
+		for _, item in ipairs(out.items) do
+			if active[item] then
+				item.status, touched[item.id] = "active", true
+			elseif item.status == "active" then
+				item.status = "open"
+			end
+		end
 	end
 	return out, touched
 end
