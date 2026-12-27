@@ -101,7 +101,36 @@ Rebind the external editor by registering an action with its name. The same work
 mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
 ```
 
-Suggestions come from contributors, pass through filters and are ordered by one ranker. Mote itself suggests only slash commands and their arguments. [File mentions are planned](../plans/file-mentions.md).
+## Suggestions
+
+Suggestions come from contributors, pass through filters and are ordered by one ranker. Mote itself suggests slash commands and their arguments, and a plugin suggests [files](#file-mentions). A contributor that only answers to a marker names it as its `trigger`, so other typing never enters Lua.
+
+- Escape closes the menu, and it stays closed for that word. Tab asks again.
+- A suggestion can say where accepting leaves the cursor, and ask for the menu to stay open.
+- When an answer changes later, because a file walk has found more, the menu is asked again. That happens only while the draft and cursor are unchanged and the menu was not dismissed. A row you moved to stays highlighted.
+
+## File mentions
+
+Typing `@` at the start of a word suggests paths under the session directory. The `mote.mentions` plugin does this through the public API, so `{ name = "mote.mentions", enabled = false }` removes it and another plugin can take its place ([0106](../decisions/0106-file-mentions.md)).
+
+| Action | Result |
+| --- | --- |
+| Enter or Tab on a file | `@src/main.rs ` replaces the word |
+| Enter or Tab on a directory | `@src/` with the menu still open on what is inside |
+| A name with spaces | `@"my notes/a.md"`. Typing `@"` lets the query hold spaces |
+| `me@example.com`, `@~/`, `@../`, `@/` | Nothing is suggested, and the text is sent as typed |
+
+The model receives the mention as text. No file is attached: the model reads it with its `read` tool when it needs to, and one line of prompt guidance tells it to leave out the `@`.
+
+[`mote.fs.search`](../../src/file_index.rs) does the finding, in Rust:
+
+- `.git` and what Git ignores are left out, and hidden files are kept. Outside a repository, only `.gitignore` files inside the directory apply.
+- Symbolic links are listed but never walked into, so a search cannot leave the directory or loop. Names with control characters are left out.
+- Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sfc.rs` for `src/frontend/core.rs`. An empty query lists the top level.
+- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers.
+- At most 200,000 entries are indexed. In your home directory or a filesystem root nothing is walked: only the directory the query names is listed.
+
+[Measurements](../../experiments/08-file-mentions/README.md) show the cost in a large tree.
 
 ## Views from plugins
 

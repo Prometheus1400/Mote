@@ -746,6 +746,8 @@
 ---@field annotation string|nil
 ---@field source string
 ---@field replace_range [number, number]|nil
+---@field cursor integer|nil
+---@field keep_open boolean
 
 ---@class MoteSuggestionSpec
 ---@field label? string
@@ -759,9 +761,11 @@
 ---@field detail? string
 ---@field annotation? string
 ---@field description? string
----@field source? string
+---@field source? string shown beside the row; the contributor's name by default, "" for none
 ---@field replace_range? [number, number]
 ---@field range? [number, number]
+---@field cursor? integer where accepting leaves the cursor, in characters from the start of the inserted text
+---@field keep_open? boolean ask for suggestions again after accepting
 
 ---@class MoteSuggestionWrapper
 ---@field suggestions? (MoteSuggestionSpec|string)[]
@@ -1118,6 +1122,25 @@ function mote.env.cwd() end
 
 ---@class MoteFsApi
 mote.fs = {}
+
+---@class MoteFileMatch
+---@field path string relative to the session directory, with "/" separators
+---@field kind "file"|"directory"
+
+---@class MoteFileSearchResult
+---@field matches MoteFileMatch[] best first
+---@field indexing boolean the first walk is still running, so searching again may find more
+---@field truncated boolean the directory holds more entries than Mote indexes
+
+---Search the paths under the session directory by fuzzy query. `.git` and what
+---Git ignores are left out, hidden files are kept and links are not walked
+---into. An empty query, or one ending in "/", lists the nearest entries. The
+---first call starts the walk and does not wait for a large tree. In the home
+---directory or a filesystem root only the directory the query names is listed.
+---@param query string
+---@param opts? { limit?: integer } 20 results by default, at most 1000
+---@return MoteFileSearchResult
+function mote.fs.search(query, opts) end
 
 ---@param path string
 ---@return string|nil
@@ -1571,10 +1594,14 @@ function mote.register_action(name, handler) end
 ---@return nil
 function mote.register_editor(editor) end
 
+---@class MoteAutocompleteContributorOptions
+---@field trigger? string call only while the cursor's line holds this text before the cursor
+
 ---@param source string
 ---@param callback MoteAutocompleteContributor
+---@param options? MoteAutocompleteContributorOptions
 ---@return nil
-function mote.register_autocomplete_contributor(source, callback) end
+function mote.register_autocomplete_contributor(source, callback, options) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil

@@ -48,7 +48,7 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 | Policy | Examples |
 | --- | --- |
 | Required: a session cannot open without one | Context manager, prompt builder, session store |
-| Default: on unless disabled | Themes, Shift+Tab for effort |
+| Default: on unless disabled | Themes, Shift+Tab for effort, `@` file mentions |
 | Opt-in: only when named | UI presets, memory |
 
 A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). A debug build reads it from the repository, so `/reload` picks up your edits.

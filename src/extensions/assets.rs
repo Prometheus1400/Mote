@@ -111,6 +111,8 @@ pub const ASSET_THEME_ROSE_PINE: BundledAsset = asset!(
 );
 pub const ASSET_EFFORT_KEYS: BundledAsset =
     asset!("mote.keys.effort", "plugins/effort/init.lua", Default);
+pub const ASSET_MENTIONS: BundledAsset =
+    asset!("mote.mentions", "plugins/mentions/init.lua", Default);
 /// The UI presets plugin. Its looks are modules in the same folder; the
 /// modules come from [`FOLDER_MODULES`].
 pub const ASSET_UI_PRESETS: BundledAsset =
@@ -173,6 +175,7 @@ pub const BUNDLED_ASSETS: &[BundledAsset] = &[
     ASSET_THEME_TOKYO_NIGHT,
     ASSET_THEME_ROSE_PINE,
     ASSET_EFFORT_KEYS,
+    ASSET_MENTIONS,
     ASSET_UI_PRESETS,
     ASSET_EXAMPLE_NOTICE_FOOTER,
 ];

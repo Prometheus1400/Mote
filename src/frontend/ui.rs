@@ -1564,8 +1564,14 @@ impl UiBridge {
                 Some(vec![core.render_live()])
             }
             // Standard menu controls (accept/dismiss/navigation)
-            // never refresh: dismissal is explicit and sticky.
-            RouteOutcome::MenuHandled(_) => Some(vec![core.render_live()]),
+            // never refresh, so dismissal is sticky. An accepted
+            // directory asks for what is inside it.
+            RouteOutcome::MenuHandled(_) => {
+                if core.composer_mut().take_reopen() {
+                    self.refresh_suggestions(core, &loaded).await;
+                }
+                Some(vec![core.render_live()])
+            }
             // Submit through the core's Enter path (same composer
             // store) regardless of which key the editor chose to
             // submit on; Alt+Enter keeps follow-up semantics.
@@ -1601,6 +1607,7 @@ impl UiBridge {
                 // (contributors/filters/ranker, plus command seed);
                 // if none exist, the legacy completion path runs.
                 if stroke.key == "tab" {
+                    core.composer_mut().undismiss_menu();
                     self.refresh_suggestions(core, &loaded).await;
                     if core.composer().menu().is_open() {
                         return Some(vec![core.render_live()]);
@@ -1703,6 +1710,25 @@ impl UiBridge {
         // The user's action may have closed rows above the composer.
         core.release_composer_hold();
         vec![core.render_live()]
+    }
+
+    /// Redo the suggestions when a contributor's earlier answer has changed.
+    pub async fn refresh_late_suggestions(&mut self, core: &mut TerminalCore) {
+        let Some(loaded) = self.host.clone() else {
+            return;
+        };
+        if !loaded.take_suggestion_refresh() {
+            return;
+        }
+        let definitions = core.definitions().to_vec();
+        let outcome = core
+            .composer_mut()
+            .refresh_late_suggestions(&loaded, Some(&definitions))
+            .await;
+        if let Some(outcome) = outcome {
+            self.post_warnings(core, outcome.warnings);
+            self.dirty = true;
+        }
     }
 
     async fn refresh_suggestions(&mut self, core: &mut TerminalCore, loaded: &Loaded) {

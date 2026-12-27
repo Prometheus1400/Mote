@@ -34,7 +34,7 @@ A paste of more than 10 lines or 1,000 characters becomes a placeholder:
 | Action | Result |
 | --- | --- |
 | Paste or drag an image file path | `[Image #1 login.png 1280×720]` |
-| Accept `@shot.png` from [file mentions](file-mentions.md) | Same |
+| Accept `@shot.png` from [file mentions](../design/frontend.md#file-mentions) | Same |
 | Ctrl+V with an image on the clipboard | `[Image #1 1280×720]` |
 | Paste a path that is not a readable image | Plain text |
 

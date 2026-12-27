@@ -1158,6 +1158,7 @@ impl HeadlessCore {
                 return Err(fault);
             }
         };
+        loaded.set_session_directory(descriptor.directory.clone());
         let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
         tools.set_history(Some(session.live_view()));
         let epoch = {

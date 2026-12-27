@@ -4,7 +4,7 @@
 
 ## Next: terminal features
 
-[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is file mentions, and images and large pastes. Interrupt and queue, and composer editing keys, are partly built. The others have not started.
+[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. The [next round](plans/README.md#next-round) is images and large pastes. Interrupt and queue, and composer editing keys, are partly built. Prompt history has not started.
 
 ## Unverified against real services
 
@@ -33,6 +33,8 @@
 - Plugins are not told when the effort level changes.
 - ChatGPT sign-in shows no link when a browser cannot be opened, for example over SSH: it waits until it times out (found by reading `login` in `src/providers/auth.rs`, not tried).
 - API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
+- [File mentions](design/frontend.md#file-mentions): a bare `@` does not put files changed in Git first, Tab does not complete a path typed without `@`, and a linked directory cannot be browsed.
+- A slow autocomplete contributor delays typing. Nothing limits it.
 - [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
 - `/fork` still needs a history position that nothing shows. `/rewind` covers going back to a prompt, but no command copies the whole conversation.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
@@ -63,7 +65,6 @@
 Waiting for Kaleb, from the [next round](plans/README.md#next-round):
 
 - May a user entry hold [images](plans/attachments.md#images-in-history) itself?
-- Is `nucleo-matcher` (MPL-2.0) acceptable as an unmodified dependency for [file mentions](plans/file-mentions.md)?
 
 Others:
 
