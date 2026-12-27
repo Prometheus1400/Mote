@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod connect;
 mod reflow;
 mod sessions;
 
@@ -609,6 +610,12 @@ pub struct TerminalCore {
     picker: Option<ModelPicker>,
     /// The `/resume` list; while open it owns keyboard input.
     session_picker: Option<sessions::SessionPicker>,
+    /// The `/login` list; while open it owns keyboard input.
+    login_picker: Option<connect::LoginPicker>,
+    /// Why a prompt cannot be sent for lack of a model.
+    model_missing: Option<String>,
+    /// A prompt was held back until a model is connected.
+    awaiting_model: bool,
     /// Native theme picker; while open it owns keyboard input without
     /// touching the composer draft or the active turn.
     theme_picker: Option<ThemePicker>,
@@ -727,6 +734,9 @@ impl TerminalCore {
             picker: None,
             theme_picker: None,
             session_picker: None,
+            login_picker: None,
+            model_missing: None,
+            awaiting_model: false,
             theme_previewed: None,
             masked: None,
             spinner_frame: 0,
@@ -1050,6 +1060,7 @@ impl TerminalCore {
             || self.masked.is_some()
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
+            || self.login_picker.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -2614,6 +2625,12 @@ impl TerminalCore {
                 input => self.on_session_picker_input(input),
             };
         }
+        if self.login_picker.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_login_list_input(input),
+            };
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -3114,6 +3131,7 @@ impl TerminalCore {
         match reply {
             Ok(message) => {
                 self.submitted_text = None;
+                let message = self.model_ready(message);
                 self.post_notice(message, NoticeLevel::Info);
             }
             Err(fault) => {
@@ -3196,6 +3214,19 @@ impl TerminalCore {
                     "enter credentials (input is hidden)".to_string(),
                     NoticeLevel::Info,
                 );
+            }
+            Ok(ProviderActionReply::Choose(choices)) => {
+                self.submitted_text = None;
+                self.open_login_list(choices);
+            }
+            Ok(ProviderActionReply::Connected {
+                connection,
+                message,
+                model,
+            }) => {
+                self.submitted_text = None;
+                self.masked = None;
+                return self.on_connected(&connection, message, model);
             }
             Err(fault) => {
                 if restore_submitted {
@@ -3299,6 +3330,13 @@ impl TerminalCore {
         let text = self.composer.draft().trim_end().to_string();
         if text.trim().is_empty() {
             return Vec::new();
+        }
+        // A prompt no model can take stays in the composer.
+        if !text.starts_with('/')
+            && self.active_turn.is_none()
+            && let Some(effects) = self.hold_for_model()
+        {
+            return effects;
         }
         self.dismiss_startup();
         if let Some(command) = text.strip_prefix('/') {
@@ -3418,6 +3456,11 @@ impl TerminalCore {
                 if rest.is_empty() {
                     self.post_notice("/followup needs text".to_string(), NoticeLevel::Warning);
                     return vec![self.live()];
+                }
+                if self.active_turn.is_none()
+                    && let Some(effects) = self.hold_for_model()
+                {
+                    return effects;
                 }
                 self.take_draft();
                 self.submitted_text = Some(rest.clone());
@@ -3550,6 +3593,9 @@ impl TerminalCore {
                 self.prompt_sent = None;
                 if let Some(text) = self.submitted_text.take() {
                     self.restore_before_draft(&text);
+                }
+                if let Fault::NoModel(reason) = &fault {
+                    return self.held_for_model(reason);
                 }
                 self.post_notice(fault_label(&fault), NoticeLevel::Error);
                 vec![self.live()]
@@ -3989,13 +4035,15 @@ impl TerminalCore {
             let mut lines = legacy_prompt(prompt_lines);
             lines.extend(legacy_menu(menu_lines, true));
             lines
-        } else if let Some(picker) = &self.session_picker {
+        } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
+            .or(self.login_picker.as_ref().map(|picker| &picker.list))
+        {
             let default_look = PickerPresentation::default();
             let look = match &self.picker_style {
                 Some(PickerStyle::Structured(look)) => look,
                 _ => &default_look,
             };
-            picker.list.styled_frame(width, input_budget, look)
+            list.styled_frame(width, input_budget, look)
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker
@@ -6282,6 +6330,7 @@ mod tests {
     #[test]
     fn picker_escape_consumes_submitted_provider_command_and_preserves_unrelated_draft() {
         let overview = || ProviderOverview {
+            typed: Vec::new(),
             entries: Vec::new(),
             default_model: None,
             preferred: Vec::new(),

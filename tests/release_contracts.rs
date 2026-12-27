@@ -33,6 +33,7 @@ mod presets;
 #[path = "support/transport.rs"]
 mod transport_support;
 
+use mote::headless::PreparedRoute;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
@@ -200,10 +201,12 @@ impl Fx {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model,
-            resolver,
+            route: Some(PreparedRoute {
+                model,
+                resolver,
+                limits: limits(),
+            }),
             model_alias: None,
-            limits: limits(),
             observe,
         }))
     }

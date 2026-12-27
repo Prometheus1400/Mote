@@ -835,13 +835,15 @@ mod headless {
             home: None,
             store_root: env.store.clone(),
             directory: env.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(Address(ModelAddress {
-                model: default.model.clone(),
-                connection: default.connection.clone(),
-            })),
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(Address(ModelAddress {
+                    model: default.model.clone(),
+                    connection: default.connection.clone(),
+                })),
+                limits: limits(),
+            }),
             model_alias: None,
-            limits: limits(),
             observe,
         })
         .with_provider_actions(actions.clone() as Arc<dyn ProviderActions>)

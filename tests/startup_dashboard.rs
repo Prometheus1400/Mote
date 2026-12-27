@@ -7,6 +7,7 @@ mod jsonl;
 
 #[path = "support/wait.rs"]
 mod wait;
+use mote::headless::PreparedRoute;
 use wait::{DEADLOCK, wait_for, within};
 
 use std::{
@@ -94,14 +95,16 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         }))
     }

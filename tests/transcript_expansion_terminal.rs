@@ -10,6 +10,7 @@ mod scripted;
 #[path = "support/wait.rs"]
 mod wait;
 
+use mote::headless::PreparedRoute;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -73,14 +74,16 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: model as Arc<dyn Model>,
+                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe,
         }))
     }

@@ -1760,6 +1760,7 @@ where
                 match input {
                     Some(event) => {
                         bridge.mark_dirty();
+                        core.set_model_missing(port.model_missing());
                         // The bridge routes through editor / menu /
                         // shortcut stages when a host is present;
                         // `None` (no host, or an explicit fall-through)

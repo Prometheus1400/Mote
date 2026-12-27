@@ -42,24 +42,30 @@ local function render(ctx)
 
     local model = fact(ctx.model)
     local provider = fact(ctx.provider)
-    out[#out + 1] = clipped({
-        sp("model ", "text.muted", DIM),
-        sp(model ~= "" and model or "not configured", model ~= "" and "text.primary" or "text.muted"),
-        sp(" · connection ", "text.muted", DIM),
-        sp(provider ~= "" and provider or "unknown", provider ~= "" and "text.secondary" or "text.muted"),
-    })
-
-    if mote.ui.display_width("/model choose model   /help commands") <= width then
+    local action, label = "/model", " choose model"
+    if model ~= "" then
         out[#out + 1] = clipped({
-            sp("/model", "accent"),
-            sp(" choose model   ", "text.muted"),
+            sp("model ", "text.muted", DIM),
+            sp(model, "text.primary"),
+            sp(" · connection ", "text.muted", DIM),
+            sp(provider ~= "" and provider or "unknown", provider ~= "" and "text.secondary" or "text.muted"),
+        })
+    else
+        action, label = "/login", " connect a model"
+        out[#out + 1] = clipped({ sp("no model connected", "text.muted") })
+    end
+
+    if display_width(action .. label .. "   /help commands") <= width then
+        out[#out + 1] = clipped({
+            sp(action, "accent"),
+            sp(label .. "   ", "text.muted"),
             sp("/help", "accent"),
             sp(" commands", "text.muted"),
         })
     else
         out[#out + 1] = clipped({
-            sp("/model", "accent"),
-            sp(" choose model", "text.muted"),
+            sp(action, "accent"),
+            sp(label, "text.muted"),
         })
         out[#out + 1] = clipped({
             sp("/help", "accent"),

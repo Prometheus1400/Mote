@@ -2,6 +2,7 @@
 
 #[allow(dead_code, unused_imports)]
 mod support;
+use mote::headless::PreparedRoute;
 use mote::{
     contracts::{
         Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
@@ -157,14 +158,16 @@ impl Fixture {
             home: Some(self.home.clone()),
             store_root: self.store.clone(),
             directory: self.work.clone(),
-            model: Arc::clone(script) as Arc<dyn Model>,
-            resolver: Arc::new(Resolver),
+            route: Some(PreparedRoute {
+                model: Arc::clone(script) as Arc<dyn Model>,
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            }),
             model_alias: None,
-            limits: Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
             observe: Arc::new(|_, _| {}),
         }))
     }
@@ -613,14 +616,16 @@ async fn manual_compact_uses_the_scripted_offline_model() {
         home: Some(fx.home.clone()),
         store_root: fx.store.clone(),
         directory: fx.work.clone(),
-        model: Arc::clone(&script) as Arc<dyn Model>,
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: Arc::clone(&script) as Arc<dyn Model>,
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 12_000,
+                reserve: 100,
+                framing: 10,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 12_000,
-            reserve: 100,
-            framing: 10,
-        },
         observe: Arc::new(|_, _| {}),
     }));
     hl.create("manual").await.unwrap();
@@ -660,14 +665,16 @@ fn small_window(fx: &Fixture, script: &Arc<Script>, init: PathBuf) -> Arc<Persis
         home: Some(fx.home.clone()),
         store_root: fx.store.clone(),
         directory: fx.work.clone(),
-        model: Arc::clone(script) as Arc<dyn Model>,
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: Arc::clone(script) as Arc<dyn Model>,
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 12_000,
+                reserve: 100,
+                framing: 10,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 12_000,
-            reserve: 100,
-            framing: 10,
-        },
         observe: Arc::new(|_, _| {}),
     }))
 }
@@ -791,14 +798,16 @@ async fn copied_tags_never_reach_the_display_or_history() {
         home: Some(fx.home.clone()),
         store_root: fx.store.clone(),
         directory: fx.work.clone(),
-        model: Arc::clone(&script) as Arc<dyn Model>,
-        resolver: Arc::new(Resolver),
+        route: Some(PreparedRoute {
+            model: Arc::clone(&script) as Arc<dyn Model>,
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe: Arc::new(move |_, event| {
             if let mote::contracts::Event::Preview(mote::contracts::Preview::Text(text)) = event {
                 seen.lock().unwrap().push(text.clone());

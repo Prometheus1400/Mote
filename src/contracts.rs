@@ -48,11 +48,17 @@ pub enum Fault {
     StaleTurn,
     Cancelled,
     Invalid(String),
-    Extension { owner: String, message: String },
+    Extension {
+        owner: String,
+        message: String,
+    },
     Read(String),
     Save(String),
     Model(ModelError),
     Budget,
+    /// No model is connected, so a request has nowhere to go. The text says
+    /// why. A prompt is refused with this before anything is saved.
+    NoModel(String),
 }
 
 impl Fault {

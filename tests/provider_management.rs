@@ -1,6 +1,7 @@
 //! Phase 7E integration coverage for provider management wired through the
 //! production runtime seam with offline injected fakes (ADR 0080).
 
+use mote::headless::PreparedRoute;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1309,10 +1310,12 @@ mod terminal_management {
             home: Some(root.path().join("home")),
             store_root: store_root.clone(),
             directory: work,
-            model: Arc::new(UnusedModel),
-            resolver: Arc::new(InitialResolver),
+            route: Some(PreparedRoute {
+                model: Arc::new(UnusedModel),
+                resolver: Arc::new(InitialResolver),
+                limits: launcher::PRODUCTION_LIMITS,
+            }),
             model_alias: None,
-            limits: launcher::PRODUCTION_LIMITS,
             observe: Arc::new(|_, _| {}),
         };
         let headless = Arc::new(

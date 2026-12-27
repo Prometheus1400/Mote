@@ -1,6 +1,7 @@
 //! Ignored, offline PTY benchmark for real session resume. The external driver
 //! creates isolated fixture files and launches this test executable under a PTY.
 
+use mote::headless::PreparedRoute;
 use std::{env, path::PathBuf, sync::Arc};
 
 use mote::contracts::{
@@ -92,14 +93,16 @@ async fn interactive_resume_probe() {
         home: Some(root.join("home")),
         store_root,
         directory: work,
-        model: Arc::new(ScriptedModel),
-        resolver: Arc::new(ScriptedResolver),
+        route: Some(PreparedRoute {
+            model: Arc::new(ScriptedModel),
+            resolver: Arc::new(ScriptedResolver),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
         model_alias: None,
-        limits: Limits {
-            window: 100_000,
-            reserve: 1_000,
-            framing: 100,
-        },
         observe: Arc::new(|_, _| {}),
     }));
     match mode.as_str() {

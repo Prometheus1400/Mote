@@ -5,14 +5,13 @@
 //! registry (`src/headless.rs`): the interactive client drives the
 //! terminal frontend through the production `SessionPort`, the
 //! headless client submits literal lines as turns. An explicit
-//! `--connection api-key|chatgpt|anthropic|opencode-go --model ID`
-//! selects that production provider route exactly; otherwise a
-//! resumed session's saved model choice takes precedence over the
-//! saved default. Only when neither exists does the offline scripted
-//! model answer deterministically (echoing the last user entry)
-//! without credentials or a network. Saved routes may read stored
-//! credentials or reach their provider. There is no fallback between
-//! routes. Run `--help` for flags.
+//! `--connection NAME --model ID` selects that provider route
+//! exactly; otherwise a resumed session's saved model choice takes
+//! precedence over the saved default. Without a connected model
+//! there is no route: the terminal keeps prompts until one is
+//! connected, and headless prompts fail. Saved routes may read
+//! stored credentials or reach their provider. There is no fallback
+//! between routes. Run `--help` for flags.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -22,9 +21,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use mote::contracts::{
-    CancelToken, DirectModel, DirectRequest, Entry, Event, Fault, InvokeOutcome, Limits, Message,
-    Model, ModelAddress, ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request,
-    ResultOf, TurnId,
+    CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
 };
 use mote::effort::EffortChoice;
 use mote::headless::{DEFAULT_STORE_ROOT, PersistentConfig, PersistentHeadless, ProviderActions};
@@ -106,9 +103,9 @@ Options:
                        connections.json. Requires --model ID; there is
                        no fallback to another route. Without
                        --connection, a resumed session's saved model
-                       choice or the saved default is used; the offline
-                       scripted model runs only when neither exists
-                       (no credentials or network). api-key, anthropic
+                       choice or the saved default is used. With neither,
+                       connect one with /login; a headless prompt then
+                       fails. api-key, anthropic
                        and opencode-go read their stored key or the
                        matching environment variable. chatgpt never
                        reads either API key.
@@ -420,74 +417,6 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
     Ok(Some(cli))
 }
 
-// ---------------------------------------------------------------------------
-// Explicit offline scripted model for runs without a provider route.
-// ---------------------------------------------------------------------------
-
-fn scripted_reply(input: &[Message]) -> Reply {
-    let mut last_user: Option<String> = None;
-    let mut summarize = false;
-    for message in input {
-        match message {
-            Message::Instruction(text) if text.contains("Summarize") => summarize = true,
-            Message::Conversation(Entry::User(text)) => last_user = Some(text.clone()),
-            _ => {}
-        }
-    }
-    let text = if summarize {
-        "(scripted) summary of the earlier conversation".to_string()
-    } else {
-        match last_user {
-            Some(text) => format!("(scripted) {text}"),
-            None => "(scripted) ready".to_string(),
-        }
-    };
-    Reply {
-        effort: None,
-        replay: None,
-        usage: None,
-        metadata: None,
-        text,
-        calls: Vec::new(),
-    }
-}
-
-struct ScriptedModel;
-
-impl Model for ScriptedModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let reply = scripted_reply(&req.input);
-        emit(Preview::Text(reply.text.clone()));
-        Box::pin(async move { Ok(reply) })
-    }
-}
-
-impl DirectModel for ScriptedModel {
-    fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
-        let reply = scripted_reply(&req.input);
-        Box::pin(async move {
-            cancel.check()?;
-            Ok(reply)
-        })
-    }
-}
-
-struct ScriptedResolver;
-
-impl ModelResolver for ScriptedResolver {
-    fn resolve(&self, alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: alias.unwrap_or("scripted").to_string(),
-            connection: "offline".to_string(),
-        })
-    }
-}
-
 fn siwc_backend(data_root: &Path) -> Result<Arc<SiwcBackend>, String> {
     SiwcBackend::private_files("mote", data_root)
         .map(Arc::new)
@@ -610,12 +539,22 @@ fn absolute_dir(dir: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot resolve directory {}: {error}", dir.display()))
 }
 
+/// What a failed headless command or prompt prints.
+fn headless_fault(fault: Fault) -> String {
+    match fault {
+        Fault::NoModel(reason) => format!(
+            "{reason}. Run `mote` and use /login to connect one, \
+             or pass --connection NAME --model ID"
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
 async fn run_headless(
     headless: &PersistentHeadless,
     prompt: Option<String>,
     invoke: Option<(String, Vec<String>)>,
 ) -> Result<(), String> {
-    let format = |fault: Fault| format!("{fault:?}");
     if let Some((name, arguments)) = invoke {
         let display = name.trim_start_matches('/');
         // Commands route through the registry, never as literal
@@ -624,7 +563,7 @@ async fn run_headless(
         match headless
             .invoke_command(&name, arguments)
             .await
-            .map_err(format)?
+            .map_err(headless_fault)?
         {
             InvokeOutcome::Handled => {
                 println!("/{display}: handled");
@@ -639,7 +578,7 @@ async fn run_headless(
         }
     }
     if let Some(text) = prompt {
-        headless.turn(text).await.map_err(format)?;
+        headless.turn(text).await.map_err(headless_fault)?;
         return Ok(());
     }
     let stdin = io::stdin();
@@ -654,7 +593,10 @@ async fn run_headless(
         }
         // A fault (in particular a failed save) exits the headless
         // client, matching the interactive client's fatal path.
-        headless.turn(line.to_string()).await.map_err(format)?;
+        headless
+            .turn(line.to_string())
+            .await
+            .map_err(headless_fault)?;
     }
     Ok(())
 }
@@ -998,43 +940,17 @@ async fn run() -> Result<(), String> {
         }
         _ => None,
     };
-    let (model, resolver, model_alias, limits, provider_label) = match explicit_key.as_ref() {
-        Some(key) => {
-            let prepared = match runtime.prepare_route(key).await {
-                Ok(prepared) => prepared,
-                Err(fault) => {
-                    runtime.close().await;
-                    return Err(format!("{fault:?}; use /login or /models"));
-                }
-            };
-            let label = match &key.account {
-                Some(account) => format!(
-                    "provider {} account {} model {}",
-                    key.connection, account, key.model
-                ),
-                None => format!("provider {} model {}", key.connection, key.model),
-            };
-            (
-                prepared.model,
-                prepared.resolver,
-                Some(key.model.clone()),
-                prepared.limits,
-                label,
-            )
-        }
-        None => (
-            Arc::new(ScriptedModel) as Arc<dyn Model>,
-            Arc::new(ScriptedResolver) as Arc<dyn ModelResolver>,
-            None,
-            Limits {
-                window: 100_000,
-                reserve: 1_000,
-                framing: 100,
-            },
-            "offline scripted model - no provider is configured; connect one with \
-             /login or /models (replies are labeled (scripted) echoes)"
-                .to_string(),
-        ),
+    let route = match &explicit_key {
+        Some(key) => match runtime.prepare_route(key).await {
+            Ok(prepared) => Some(prepared),
+            Err(fault) if cli.headless => {
+                runtime.close().await;
+                return Err(format!("{fault:?}; use /login or /models"));
+            }
+            // The terminal opens anyway and says what is wrong.
+            Err(_) => None,
+        },
+        None => None,
     };
     let mut options = ToolOptions::default();
     options.hidden = cli.hide_tools.iter().cloned().collect();
@@ -1054,10 +970,8 @@ async fn run() -> Result<(), String> {
             home: cli.home.clone(),
             store_root: cli.store.clone(),
             directory,
-            model,
-            resolver,
-            model_alias,
-            limits,
+            route,
+            model_alias: explicit_key.as_ref().map(|key| key.model.clone()),
             observe,
         },
         options,
@@ -1086,7 +1000,6 @@ async fn run() -> Result<(), String> {
         &headless,
         &cli,
         &planned,
-        &provider_label,
         &mcp_skipped,
         terminal_settings_root,
     )
@@ -1097,9 +1010,11 @@ async fn run() -> Result<(), String> {
     outcome
 }
 
+/// The lines shown at startup. `model` is the model in use, or why there is
+/// none.
 fn startup_lines(
     headless: bool,
-    provider_label: &str,
+    model: Result<&str, &str>,
     session_id: Option<&str>,
     command_diagnostics: &[String],
     mcp_skipped: &[String],
@@ -1107,10 +1022,13 @@ fn startup_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if headless {
-        lines.push(format!("mote: {provider_label}"));
+        let (Ok(model) | Err(model)) = model;
+        lines.push(format!("mote: {model}"));
         if let Some(id) = session_id {
             lines.push(format!("mote: session {id} (resume with --session {id})"));
         }
+    } else if let Err(reason) = model {
+        lines.push(format!("mote: {reason} · type /login to connect one"));
     }
     for diagnostic in command_diagnostics {
         lines.push(format!("mote: command diagnostic: {diagnostic}"));
@@ -1138,7 +1056,6 @@ async fn open_and_run(
     headless: &Arc<PersistentHeadless>,
     cli: &Cli,
     planned: &PlannedSession,
-    provider_label: &str,
     mcp_skipped: &[String],
     settings_root: PathBuf,
 ) -> Result<(), String> {
@@ -1150,13 +1067,14 @@ async fn open_and_run(
     // screen and homes the cursor, which would erase anything printed
     // beforehand, so the terminal commits these lines to scrollback above
     // the live prompt right after its anchor — visible rather than lost.
-    let active_provider_label = headless
+    let missing = headless.model_missing();
+    let active = headless
         .active_model_key()
         .map(|key| format!("provider {}", model_label(&key)))
-        .unwrap_or_else(|| provider_label.to_string());
+        .unwrap_or_default();
     let startup_lines = startup_lines(
         cli.headless,
-        &active_provider_label,
+        missing.as_deref().map_or(Ok(active.as_str()), Err),
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
         mcp_skipped,
@@ -1295,7 +1213,7 @@ mod tests {
     fn startup_reports_each_skipped_server_on_one_line() {
         let skipped = vec!["mcp server \"github\" did not list its tools within 10s".to_string()];
         assert_eq!(
-            startup_lines(true, "provider x", None, &[], &skipped, &[]),
+            startup_lines(true, Ok("provider x"), None, &[], &skipped, &[]),
             [
                 "mote: provider x",
                 "mote: skipped: mcp server \"github\" did not list its tools within 10s",
@@ -1318,7 +1236,7 @@ mod tests {
         assert_eq!(
             startup_lines(
                 false,
-                "provider chatgpt model gpt-a",
+                Ok("provider chatgpt model gpt-a"),
                 Some("s1"),
                 &command_diagnostics,
                 &[],
@@ -1333,7 +1251,7 @@ mod tests {
         assert_eq!(
             startup_lines(
                 true,
-                "provider chatgpt model gpt-a",
+                Ok("provider chatgpt model gpt-a"),
                 Some("s1"),
                 &command_diagnostics,
                 &[],
@@ -1350,7 +1268,20 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_offline_with_no_provider_options() {
+    fn startup_without_a_model_says_how_to_connect_one() {
+        let reason = Err("no model is connected");
+        assert_eq!(
+            startup_lines(false, reason, Some("s1"), &[], &[], &[]),
+            ["mote: no model is connected · type /login to connect one"]
+        );
+        assert_eq!(
+            startup_lines(true, reason, None, &[], &[], &[]),
+            ["mote: no model is connected"]
+        );
+    }
+
+    #[test]
+    fn defaults_choose_no_provider() {
         let cli = parse(&[]).unwrap();
         assert_eq!(cli.connection, None);
         assert_eq!(cli.model, None);
@@ -1611,7 +1542,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::Duration;
 
-        use mote::contracts::{LiveEvent, Stop};
+        use mote::contracts::{LiveEvent, ModelAddress, ModelResolver, ResultOf, Stop};
+        use mote::headless::PreparedRoute;
         use mote::providers::auth::{
             AccountRecord, AccountSource, AuthFailure, ChatGptCredentialSource, FakeAccountSource,
             FakeTokenRefresher, ModelDiscovery,
@@ -1868,10 +1800,12 @@ mod tests {
                 home: Some(home),
                 store_root,
                 directory,
-                model,
-                resolver: resolver.clone(),
+                route: Some(PreparedRoute {
+                    model,
+                    resolver: resolver.clone(),
+                    limits,
+                }),
                 model_alias: model_alias.clone(),
-                limits,
                 observe: Arc::new(|_, _| {}),
             }));
             within(headless.create("s1")).await.unwrap();

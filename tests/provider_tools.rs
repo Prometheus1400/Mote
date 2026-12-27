@@ -19,6 +19,7 @@ mod jsonl;
 #[path = "support/transport.rs"]
 mod transport_support;
 
+use mote::headless::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -181,10 +182,12 @@ impl Harness {
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
-            model: Arc::new(client) as Arc<dyn Model>,
-            resolver: Arc::clone(&self.catalog) as Arc<dyn ModelResolver>,
+            route: Some(PreparedRoute {
+                model: Arc::new(client) as Arc<dyn Model>,
+                resolver: Arc::clone(&self.catalog) as Arc<dyn ModelResolver>,
+                limits: limits(),
+            }),
             model_alias: Some(alias.to_string()),
-            limits: limits(),
             observe,
         }))
     }

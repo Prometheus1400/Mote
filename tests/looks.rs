@@ -6,6 +6,7 @@
 #[path = "support/jsonl.rs"]
 mod jsonl;
 
+use mote::headless::PreparedRoute;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -287,14 +288,16 @@ impl Fixture {
                 home: Some(self.path("home")),
                 store_root,
                 directory: self.path("work"),
-                model: Arc::clone(&self.model) as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                route: Some(PreparedRoute {
+                    model: Arc::clone(&self.model) as Arc<dyn Model>,
+                    resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                    limits: Limits {
+                        window: 100_000,
+                        reserve: 1_000,
+                        framing: 100,
+                    },
+                }),
                 model_alias: None,
-                limits: Limits {
-                    window: 100_000,
-                    reserve: 1_000,
-                    framing: 100,
-                },
                 observe,
             })
             .with_settings_root(self.path("settings")),
