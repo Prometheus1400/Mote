@@ -41,7 +41,7 @@ use mote::providers::{
 };
 use mote::terminal::frontend::picker::{LoginChoice, ProviderActionReply};
 
-use super::{ClientDeps, PRODUCTION_LIMITS, auth_message, finish};
+use super::{ClientDeps, auth_message, finish};
 
 /// Browser sign-in seam. Production adapts the siwc flow; tests inject
 /// an offline fake. Returns the local account id, never a token.
@@ -1000,7 +1000,7 @@ impl Runtime {
             ));
         }
         let catalog = self
-            .single_model_catalog(key, endpoint.as_deref())
+            .single_model_catalog(key)
             .map_err(|error| self.catalog_error(key, error))?;
         let (inner_model, inner_resolver, limits) = if speaks_anthropic {
             let resolved = catalog.entries()[0].clone();
@@ -1055,15 +1055,8 @@ impl Runtime {
     }
 
     /// Catalog holding exactly the chosen model, as its own default.
-    fn single_model_catalog(
-        &self,
-        key: &ModelKey,
-        endpoint: Option<&Endpoint>,
-    ) -> Result<ConfiguredCatalog, CatalogError> {
-        let limits = match endpoint {
-            Some(endpoint) => endpoint.limits(&key.model, PRODUCTION_LIMITS),
-            None => PRODUCTION_LIMITS,
-        };
+    fn single_model_catalog(&self, key: &ModelKey) -> Result<ConfiguredCatalog, CatalogError> {
+        let (limits, _) = self.state.endpoints.budget(&key.connection, &key.model);
         let mut catalog = ConfiguredCatalog::new();
         catalog.add_connection(
             &key.connection,
@@ -1109,6 +1102,7 @@ impl Runtime {
                     guarded_chatgpt_source(&state, &key_for_factory, snapshot, account_id)
                 },
                 deps,
+                &self.state.endpoints,
                 CancelToken::new(),
             )
             .await
@@ -1143,6 +1137,7 @@ impl Runtime {
                 guarded_chatgpt_source(&state_for_factory, &key_for_factory, snapshot, account_id)
             },
             deps,
+            self.state.endpoints.clone(),
         )
         .map_err(|message| {
             RuntimeState::model_fault(self.state.key_error(
@@ -1660,11 +1655,7 @@ impl ProviderActions for Runtime {
     }
 
     fn window_source(&self, key: &ModelKey) -> WindowSource {
-        match self.state.endpoints.get(&key.connection) {
-            Some(endpoint) if endpoint.context_window(&key.model).is_some() => WindowSource::Stated,
-            Some(_) => WindowSource::Unknown,
-            None => WindowSource::Budget,
-        }
+        self.state.endpoints.budget(&key.connection, &key.model).1
     }
 
     fn effort_default(&self) -> ResultOf<Option<EffortChoice>> {

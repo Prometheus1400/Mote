@@ -13,6 +13,8 @@ use mote::providers::auth::{
     FakeAccountSource, FakeModelDiscovery, FakeTokenRefresher, ModelDiscovery,
 };
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
+use mote::providers::endpoints::Endpoints;
+use mote::providers::model_sizes::UNLISTED_LIMITS;
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::shared_crate::ANTHROPIC_PROVIDER;
 use mote::providers::transport::FixtureTransport;
@@ -49,7 +51,7 @@ fn api_key_launcher_resolves_explicit_model_on_api_key_connection() {
     let launcher =
         build_api_key_launcher("gpt-test", "test-key-not-real".to_string(), deps).unwrap();
     assert_eq!(launcher.alias, "gpt-test");
-    assert_eq!(launcher.limits, PRODUCTION_LIMITS);
+    assert_eq!(launcher.limits, UNLISTED_LIMITS);
     assert_eq!(
         launcher.resolver.resolve(None).unwrap(),
         ModelAddress {
@@ -84,7 +86,7 @@ fn make_anthropic_launcher() -> BuiltLauncher {
 fn anthropic_launcher_resolves_explicit_model_on_anthropic_connection() {
     let launcher = make_anthropic_launcher();
     assert_eq!(launcher.alias, "claude-test");
-    assert_eq!(launcher.limits, PRODUCTION_LIMITS);
+    assert_eq!(launcher.limits, UNLISTED_LIMITS);
     let address = ModelAddress {
         model: "claude-test".to_string(),
         connection: ANTHROPIC_CONNECTION_ID.to_string(),
@@ -101,7 +103,7 @@ fn anthropic_launcher_resolves_explicit_model_on_anthropic_connection() {
     assert_eq!(entry.provider, ANTHROPIC_PROVIDER);
     assert_eq!(entry.kind, ConnectionKind::ApiKey);
     assert_eq!(entry.connection_id, ANTHROPIC_CONNECTION_ID);
-    assert_eq!(entry.limits, PRODUCTION_LIMITS);
+    assert_eq!(entry.limits, UNLISTED_LIMITS);
 }
 
 #[test]
@@ -182,6 +184,7 @@ async fn chatgpt_launcher_discovers_pins_account_and_defaults_to_chosen_model() 
         &discovery,
         chatgpt_factory(accounts.clone(), refresher.clone()),
         deps,
+        &Endpoints::default(),
         CancelToken::new(),
     )
     .await
@@ -222,6 +225,7 @@ async fn chatgpt_launcher_requires_available_model_and_unambiguous_account() {
         &discovery,
         chatgpt_factory(accounts.clone(), refresher.clone()),
         deps,
+        &Endpoints::default(),
         CancelToken::new(),
     )
     .await
@@ -239,6 +243,7 @@ async fn chatgpt_launcher_requires_available_model_and_unambiguous_account() {
         &discovery,
         chatgpt_factory(accounts.clone(), refresher.clone()),
         deps,
+        &Endpoints::default(),
         CancelToken::new(),
     )
     .await
@@ -264,6 +269,7 @@ async fn chatgpt_launcher_rejects_unknown_explicit_account() {
         &discovery,
         chatgpt_factory(accounts.clone(), refresher),
         deps,
+        &Endpoints::default(),
         CancelToken::new(),
     )
     .await
@@ -291,6 +297,7 @@ async fn chatgpt_launcher_rejects_account_without_plan_use_before_discovery() {
         &discovery,
         chatgpt_factory(accounts.clone(), refresher.clone()),
         deps,
+        &Endpoints::default(),
         CancelToken::new(),
     )
     .await
@@ -354,11 +361,12 @@ async fn pending_resolver_starts_local_then_delegates_second_discovered_alias() 
         discovery.clone(),
         chatgpt_factory(accounts.clone(), refresher.clone()),
         deps,
+        Arc::default(),
     )
     .unwrap();
 
     assert_eq!(route.alias, "gpt-a");
-    assert_eq!(route.limits, PRODUCTION_LIMITS);
+    assert_eq!(route.limits, UNLISTED_LIMITS);
     assert_eq!(
         route.resolver.resolve(None).unwrap(),
         ModelAddress {

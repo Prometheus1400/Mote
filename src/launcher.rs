@@ -25,6 +25,8 @@ use mote::providers::auth::{
 use mote::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, ConfiguredCatalog, OPENAI_PROVIDER,
 };
+use mote::providers::endpoints::Endpoints;
+use mote::providers::model_sizes::UNLISTED_LIMITS;
 use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
 use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AliasResolver, ConnectionKind, CredentialSource, ProviderClient,
@@ -34,14 +36,6 @@ use tokio::sync::watch;
 
 #[path = "launcher/runtime.rs"]
 pub mod runtime;
-
-/// Limits stamped on production catalog entries. The loop's budget
-/// runs off the resolved model's limits.
-pub const PRODUCTION_LIMITS: Limits = Limits {
-    window: 100_000,
-    reserve: 1_000,
-    framing: 100,
-};
 
 /// A built production route: the provider client as the turn model,
 /// the catalog as the [`ModelResolver`] the core/Lua contract
@@ -75,7 +69,7 @@ fn finish(
         .default_alias()
         .and_then(|alias| catalog.entries().iter().find(|e| e.alias == alias))
         .map(|entry| entry.limits.clone())
-        .unwrap_or(PRODUCTION_LIMITS);
+        .unwrap_or(UNLISTED_LIMITS);
     let alias = catalog.default_alias().unwrap_or_default().to_string();
     let catalog = Arc::new(catalog);
     let client = ProviderClient::new(
@@ -119,7 +113,9 @@ pub fn build_api_key_launcher(
         API_KEY_CONNECTION_ID,
         ConnectionKind::ApiKey,
         model_id,
-        PRODUCTION_LIMITS,
+        Endpoints::default()
+            .budget(API_KEY_CONNECTION_ID, model_id)
+            .0,
     )
     .map_err(|error| format!("invalid model configuration: {error:?}"))?;
     let credentials: Arc<dyn CredentialSource> = Arc::new(ApiKeyCredentialSource::explicit_key(
@@ -165,7 +161,9 @@ pub fn build_anthropic_launcher(
             ANTHROPIC_CONNECTION_ID,
             model_id.to_string(),
             model_id.to_string(),
-            PRODUCTION_LIMITS,
+            Endpoints::default()
+                .budget(ANTHROPIC_CONNECTION_ID, model_id)
+                .0,
         )
         .map_err(|error| format!("invalid model configuration: {error:?}"))?;
     catalog
@@ -294,6 +292,7 @@ async fn prepare_chatgpt_launcher(
     discovery: &dyn ModelDiscovery,
     make_credentials: impl FnOnce(String) -> Arc<dyn CredentialSource>,
     deps: ClientDeps,
+    endpoints: &Endpoints,
     cancel: CancelToken,
 ) -> Result<BuiltLauncher, ModelError> {
     let pinned = choose_chatgpt_account_typed(accounts, account, cancel.clone()).await?;
@@ -320,7 +319,7 @@ async fn prepare_chatgpt_launcher(
         CHATGPT_CONNECTION_ID,
         ConnectionKind::ChatGptSubscription,
         &discovered,
-        PRODUCTION_LIMITS,
+        |model| endpoints.budget(CHATGPT_CONNECTION_ID, model).0,
         Some(model_id),
     )
     .map_err(|error| {
@@ -342,6 +341,7 @@ pub async fn build_chatgpt_launcher(
     discovery: &dyn ModelDiscovery,
     make_credentials: impl FnOnce(String) -> Arc<dyn CredentialSource>,
     deps: ClientDeps,
+    endpoints: &Endpoints,
     cancel: CancelToken,
 ) -> Result<BuiltLauncher, String> {
     prepare_chatgpt_launcher(
@@ -351,6 +351,7 @@ pub async fn build_chatgpt_launcher(
         discovery,
         make_credentials,
         deps,
+        endpoints,
         cancel,
     )
     .await
@@ -482,7 +483,7 @@ impl Drop for LauncherTask {
 /// An immediately usable local ChatGPT route plus the handle to its
 /// single background validation/discovery task. The local catalog
 /// resolves only the selected exact `(chatgpt, model)` address (and the
-/// selected alias) with [`PRODUCTION_LIMITS`]; every `Model::attempt`
+/// selected alias) with that model's own limits; every `Model::attempt`
 /// waits on the shared readiness before delegating to the built client.
 pub struct BackgroundLauncher {
     pub route: BuiltLauncher,
@@ -500,6 +501,7 @@ pub fn build_pending_chatgpt_launcher<F>(
     discovery: Arc<dyn ModelDiscovery>,
     make_credentials: F,
     deps: ClientDeps,
+    endpoints: Arc<Endpoints>,
 ) -> Result<BackgroundLauncher, String>
 where
     F: FnOnce(String) -> Arc<dyn CredentialSource> + Send + 'static,
@@ -508,7 +510,7 @@ where
         CHATGPT_CONNECTION_ID,
         ConnectionKind::ChatGptSubscription,
         model_id,
-        PRODUCTION_LIMITS,
+        endpoints.budget(CHATGPT_CONNECTION_ID, model_id).0,
     )
     .map_err(|error| format!("invalid model configuration: {error:?}"))?;
     let alias = local_catalog
@@ -547,6 +549,7 @@ where
                 &*discovery,
                 make_credentials,
                 deps,
+                &endpoints,
                 work_cancel,
             ) => result,
         };

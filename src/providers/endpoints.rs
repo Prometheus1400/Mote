@@ -6,6 +6,8 @@
 //! dotfiles. Keys do not belong in it: they come from the environment variable
 //! named by `key_env`, or from `/login NAME`.
 //!
+//! An entry named after a built-in connection only sets the size of its models.
+//!
 //! A mistake in the file is an error that names the connection. Ignoring a bad
 //! entry would leave the user wondering where their model went.
 
@@ -15,8 +17,14 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::context_usage::WindowSource;
 use crate::contracts::{Limits, ModelError, Request};
+use crate::providers::ANTHROPIC_CONNECTION_ID;
+use crate::providers::catalog::{
+    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
+};
 use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Dialect};
+use crate::providers::model_sizes::{self, UNLISTED_LIMITS};
 use crate::providers::openai::{OpenAiDecoder, encode_body};
 use crate::providers::{
     DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel, encode_json,
@@ -27,6 +35,14 @@ pub const CONNECTIONS_FILE: &str = "connections.json";
 
 /// Identifies Mote to an endpoint, unless the entry sets its own.
 const USER_AGENT: &str = concat!("mote/", env!("CARGO_PKG_VERSION"));
+
+/// Connections whose entry may only set model sizes.
+const BUILT_IN: [&str; 4] = [
+    ANTHROPIC_CONNECTION_ID,
+    API_KEY_CONNECTION_ID,
+    CHATGPT_CONNECTION_ID,
+    OPENCODE_GO_CONNECTION_ID,
+];
 
 /// Names that already mean a built-in connection or provider, including the
 /// spellings `/login` accepts.
@@ -53,9 +69,6 @@ const RESERVED_HEADERS: [&str; 6] = [
     "host",
     "x-api-key",
 ];
-
-/// Reply room kept free when a model gives a window but no output limit.
-const DEFAULT_REPLY_ROOM: usize = 8_000;
 
 /// The wire format an endpoint speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -123,6 +136,20 @@ struct EndpointSpec {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     models: Vec<EndpointModel>,
+}
+
+/// Entry for a built-in connection. Mote knows the rest.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltInSpec {
+    models: Vec<BuiltInModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltInModel {
+    id: String,
+    context_window: usize,
 }
 
 /// One validated endpoint.
@@ -217,28 +244,17 @@ impl Endpoint {
         self.model(model)?.max_output_tokens
     }
 
-    /// The `context_window` the file gives `model`, if it gives one.
-    pub fn context_window(&self, model: &str) -> Option<usize> {
-        self.model(model)?.context_window
-    }
-
-    /// Budget for `model`. A model that is not listed, or gives no numbers,
-    /// keeps `default`.
-    pub fn limits(&self, model: &str, default: Limits) -> Limits {
-        let Some(model) = self.model(model) else {
-            return default;
+    /// Budget for `model`, and what its window stands for.
+    fn budget(&self, model: &str) -> (Limits, WindowSource) {
+        let listed = self.model(model);
+        let (mut limits, source) = match listed.and_then(|model| model.context_window) {
+            Some(window) => (model_sizes::sized(window), WindowSource::Stated),
+            None => (UNLISTED_LIMITS, WindowSource::Unknown),
         };
-        let window = model.context_window.unwrap_or(default.window);
-        let reserve = match (model.max_output_tokens, model.context_window) {
-            (Some(tokens), _) => (tokens as usize).min(window / 2),
-            (None, Some(_)) => DEFAULT_REPLY_ROOM.min(window / 4),
-            (None, None) => default.reserve,
-        };
-        Limits {
-            window,
-            reserve,
-            framing: default.framing,
+        if let Some(tokens) = listed.and_then(|model| model.max_output_tokens) {
+            limits.reserve = (tokens as usize).min(limits.window / 2);
         }
+        (limits, source)
     }
 
     fn model(&self, id: &str) -> Option<&EndpointModel> {
@@ -325,9 +341,35 @@ fn validate_models(models: &[EndpointModel]) -> Result<(), String> {
     Ok(())
 }
 
-/// Every configured endpoint, in name order.
+fn built_in_sizes(name: &str, spec: BuiltInSpec) -> Result<Vec<(ModelKey, usize)>, String> {
+    let models: Vec<EndpointModel> = spec
+        .models
+        .iter()
+        .map(|model| EndpointModel {
+            id: model.id.clone(),
+            context_window: Some(model.context_window),
+            max_output_tokens: None,
+        })
+        .collect();
+    validate_models(&models)?;
+    Ok(spec
+        .models
+        .into_iter()
+        .map(|model| ((name.to_string(), model.id), model.context_window))
+        .collect())
+}
+
+/// Connection and model.
+type ModelKey = (String, String);
+
+/// What `connections.json` holds.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Endpoints(Vec<Arc<Endpoint>>);
+pub struct Endpoints {
+    /// Every configured endpoint, in name order.
+    configured: Vec<Arc<Endpoint>>,
+    /// Sizes the user set for models on built-in connections.
+    sizes: BTreeMap<ModelKey, usize>,
+}
 
 impl Endpoints {
     /// Read `connections.json` from the config root. No file means none.
@@ -347,25 +389,48 @@ impl Endpoints {
         // Entries are read one at a time so an error can name its connection.
         let entries: BTreeMap<String, serde_json::Value> =
             serde_json::from_str(text).map_err(|error| error.to_string())?;
-        entries
-            .into_iter()
-            .map(|(name, value)| {
-                serde_json::from_value::<EndpointSpec>(value)
-                    .map_err(|error| error.to_string())
-                    .and_then(|spec| Endpoint::new(&name, spec))
-                    .map(Arc::new)
-                    .map_err(|error| format!("connection `{name}`: {error}"))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Endpoints)
+        let mut endpoints = Endpoints::default();
+        for (name, value) in entries {
+            endpoints
+                .add(&name, value)
+                .map_err(|error| format!("connection `{name}`: {error}"))?;
+        }
+        Ok(endpoints)
+    }
+
+    fn add(&mut self, name: &str, value: serde_json::Value) -> Result<(), String> {
+        if BUILT_IN.contains(&name) {
+            let spec = serde_json::from_value(value).map_err(|error| {
+                format!("{error}; an entry for a built-in connection only sets the context_window of its models")
+            })?;
+            self.sizes.extend(built_in_sizes(name, spec)?);
+            return Ok(());
+        }
+        let spec = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        self.configured.push(Arc::new(Endpoint::new(name, spec)?));
+        Ok(())
+    }
+
+    /// Request budget for `model` on any connection, and what its window
+    /// stands for.
+    pub fn budget(&self, connection: &str, model: &str) -> (Limits, WindowSource) {
+        if let Some(endpoint) = self.get(connection) {
+            return endpoint.budget(model);
+        }
+        match self.sizes.get(&(connection.to_string(), model.to_string())) {
+            Some(window) => (model_sizes::sized(*window), WindowSource::Stated),
+            None => model_sizes::default_budget(connection, model),
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<Endpoint>> {
-        self.0.iter().find(|endpoint| endpoint.name == name)
+        self.configured
+            .iter()
+            .find(|endpoint| endpoint.name == name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Endpoint>> {
-        self.0.iter()
+        self.configured.iter()
     }
 }
 
@@ -433,12 +498,6 @@ impl ProviderDecoder for EndpointDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DEFAULT: Limits = Limits {
-        window: 100_000,
-        reserve: 1_000,
-        framing: 100,
-    };
 
     fn one(entry: &str) -> Result<Arc<Endpoint>, String> {
         Endpoints::parse(&format!("{{\"box\": {entry}}}"))
@@ -531,10 +590,58 @@ mod tests {
     #[test]
     fn names_cannot_shadow_a_built_in_connection_or_escape_the_key_store() {
         for name in [
-            "openai", "api-key", "go", "Box", "a/b", "..", "-a", "a_b", "",
+            "openai", "api-key", "chatgpt", "go", "Box", "a/b", "..", "-a", "a_b", "",
         ] {
             let text = format!(r#"{{"{name}": {{"api": "openai-chat", "base_url": "http://x"}}}}"#);
             assert!(Endpoints::parse(&text).is_err(), "{name:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_built_in_connection_takes_model_sizes_and_nothing_else() {
+        let endpoints = Endpoints::parse(
+            r#"{"anthropic": {"models": [
+                {"id": "claude-opus-5-6", "context_window": 1000000},
+                {"id": "claude-next", "context_window": 16000}
+            ]}}"#,
+        )
+        .unwrap();
+        let budget = |connection, model| {
+            let (limits, source) = endpoints.budget(connection, model);
+            (limits.window, limits.reserve, source)
+        };
+        let stated = WindowSource::Stated;
+        // The user's number wins over the cap, and reaches unlisted models.
+        assert_eq!(
+            budget("anthropic", "claude-opus-5-6"),
+            (1_000_000, 8_000, stated)
+        );
+        assert_eq!(budget("anthropic", "claude-next"), (16_000, 4_000, stated));
+        assert_eq!(
+            budget("opencode-go", "claude-opus-5-6").0,
+            100_000,
+            "another connection keeps its own size"
+        );
+        assert_eq!(endpoints.iter().count(), 0, "it is not an endpoint");
+
+        for (entry, problem) in [
+            (
+                r#"{"base_url": "http://x", "models": []}"#,
+                "only sets the context_window",
+            ),
+            (r#"{"models": [{"id": "a"}]}"#, "missing field"),
+            (
+                r#"{"models": [{"id": "a", "context_window": 0}]}"#,
+                "0 tokens",
+            ),
+            (
+                r#"{"models": [{"id": "a", "context_window": 9}, {"id": "a", "context_window": 9}]}"#,
+                "listed twice",
+            ),
+        ] {
+            let error = Endpoints::parse(&format!("{{\"anthropic\": {entry}}}")).unwrap_err();
+            assert!(error.contains("connection `anthropic`"), "{error}");
+            assert!(error.contains(problem), "{error} should mention {problem}");
         }
     }
 
@@ -549,7 +656,7 @@ mod tests {
         )
         .unwrap();
         let pair = |model| {
-            let limits = endpoint.limits(model, DEFAULT);
+            let (limits, _) = endpoint.budget(model);
             (limits.window, limits.reserve)
         };
         assert_eq!(pair("unlisted"), (100_000, 1_000));

@@ -2008,6 +2008,7 @@ mod tests {
                     ) as Arc<dyn CredentialSource>
                 },
                 deps,
+                Arc::default(),
             )
             .expect("interactive ChatGPT route builds locally");
             let launcher::BackgroundLauncher { route, task } = pending;
@@ -2018,7 +2019,7 @@ mod tests {
             let provider_label = "provider chatgpt model gpt-a";
             assert_eq!(model_alias.as_deref(), Some("gpt-a"));
             assert_eq!(provider_label, "provider chatgpt model gpt-a");
-            assert_eq!(limits, launcher::PRODUCTION_LIMITS);
+            assert_eq!(limits, mote::providers::model_sizes::UNLISTED_LIMITS);
             let expected = ModelAddress {
                 model: "gpt-a".to_string(),
                 connection: CHATGPT_CONNECTION_ID.to_string(),

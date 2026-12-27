@@ -17,8 +17,9 @@ pub enum WindowSource {
     /// Someone said how big this model's context is.
     #[default]
     Stated,
-    /// Mote's own budget, the same for every built-in model. Mote compacts
-    /// against it, so the share of it is real, but the model may hold more.
+    /// Mote's own budget for a built-in model: its size is not known, or Mote
+    /// uses less than all of it. Mote compacts against the budget, so the share
+    /// of it is real, but the model may hold more.
     Budget,
     /// A configured endpoint's model with no `context_window`. Its server may
     /// hold far less than Mote budgets, so there is no share to show.

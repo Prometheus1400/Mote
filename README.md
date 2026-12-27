@@ -65,6 +65,14 @@ Restart Mote, then pick a model in `/models`, or run `mote --connection ollama -
 | `headers` | Extra headers to send with each request |
 | `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply |
 
+Mote knows how much context most models on the built-in connections hold, and uses up to 272,000 tokens of it. Long requests cost more, so it stops earlier for a model whose price goes up sooner. To use another size, name the model under its connection (`anthropic`, `api-key`, `chatgpt` or `opencode-go`):
+
+```json
+{
+  "anthropic": { "models": [{ "id": "claude-opus-5-6", "context_window": 1000000 }] }
+}
+```
+
 ## Use it
 
 Type a prompt and press Enter. While Mote works, `/steer TEXT` corrects the current turn and Alt+Enter queues a message for the next one.

@@ -51,8 +51,9 @@ The window is the one the [request budget](session-runtime-and-agent-loop.md#a-s
 
 | Route | Shown |
 | --- | --- |
-| Built-in connection | A share of Mote's fixed 100,000-token budget, which `/session` says is not the model's own window |
-| Configured endpoint with a `context_window` | A share of that |
+| Any connection, with a `context_window` in `connections.json` | A share of that |
+| Built-in connection, and the budget is the model's whole window | A share of that |
+| Built-in connection, and the model holds more or its size is not known | A share of Mote's budget, which `/session` says is not the model's own window |
 | Configured endpoint without one | The count alone |
 
 It appears in three places:
