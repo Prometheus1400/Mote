@@ -39,9 +39,12 @@ use crate::terminal::frontend::render::{
     render_assistant_markdown, render_call_rows, render_record_styled_with_style, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
-use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, place_block};
+use crate::terminal::frontend::spacing::{
+    BlockKind, TranscriptStyle, is_unpainted_blank, place_block,
+};
 use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
 use crate::terminal::frontend::theme::ThemePicker;
+use crate::terminal::frontend::tool_presentation::ToolPresentation;
 
 /// Longest wait for a submitted prompt's record before a frame is drawn
 /// without it.
@@ -520,7 +523,8 @@ pub struct TerminalCore {
     pending_completion: Option<PendingCompletion>,
     /// Cumulative preview text of the current attempt.
     partial: String,
-    provisional_tool: Option<String>,
+    /// The call the model is writing now, before the reply is accepted.
+    provisional_tool: Option<ToolPresentation>,
     calls: Vec<crate::contracts::CallActivity>,
     preview_key: Option<PreviewKey>,
     /// Byte offset into `partial` already committed to scrollback.
@@ -1757,7 +1761,10 @@ impl TerminalCore {
             // the next preview/accepted event via the same machinery;
             // (Accepted history, not completion, prints the rest.)
         }
-        self.provisional_tool = snapshot.provisional_tool.clone();
+        self.provisional_tool = snapshot
+            .provisional_tool
+            .as_ref()
+            .map(ToolPresentation::from_preview);
         self.calls = snapshot.calls.clone();
         self.active_turn = snapshot.turn;
         if matches!(snapshot.phase, Phase::Idle) {
@@ -2465,7 +2472,7 @@ impl TerminalCore {
                 effects
             }
             Preview::Tool(tool) => {
-                self.provisional_tool = Some(tool);
+                self.provisional_tool = Some(ToolPresentation::from_preview(&tool));
                 vec![self.live()]
             }
         }
@@ -3811,10 +3818,15 @@ impl TerminalCore {
         // committing them moves nothing on screen.
         let gap = self.transcript_style.gap;
         let mut newest = self.last_block;
+        let mut reply = self.markdown_live.clone();
+        // A block that has begun but has no text yet draws no empty row.
+        while reply.last().is_some_and(is_unpainted_blank) {
+            reply.pop();
+        }
         let streaming = place_block(
             &mut newest,
             BlockKind::Prose,
-            self.markdown_live.clone(),
+            reply,
             self.transcript_style,
             self.message_prefixes.assistant.is_empty(),
             false,
@@ -3831,19 +3843,14 @@ impl TerminalCore {
                 }
             }
         }
-        // Arguments still streaming hold the row their call will take. Under
-        // an open group the call may join a row that is already there, so
-        // nothing is drawn for them.
+        // A call the model is still writing holds the row it will take. Under
+        // an open group it may join a row that is already there, so nothing is
+        // drawn for it.
         if let Some(tool) = &self.provisional_tool
             && tools.is_empty()
             && host_tools.is_empty()
         {
-            let text =
-                styled::truncate_text(&format!(" · {}", tool.replace('\n', " ")), width, true);
-            tools.push(StyledLine::new(vec![Span::new(
-                text,
-                Token::new(tokens::TOOL_RUNNING),
-            )]));
+            tools.push(native::call_header(tool, width));
         }
         tools.extend(host_tools.iter().cloned());
         let mut live_blocks = streaming;
@@ -3983,7 +3990,6 @@ impl TerminalCore {
                         presentation.gap_above
                     }
                     .min(input_budget.saturating_sub(1));
-                    let is_blank = crate::terminal::frontend::spacing::is_unpainted_blank;
                     let mut gap = 0usize;
                     if !self.has_visible_transcript() {
                         // Nothing to separate the composer from.
@@ -3993,7 +3999,7 @@ impl TerminalCore {
                         let trailing = live_blocks
                             .iter()
                             .rev()
-                            .take_while(|line| is_blank(line))
+                            .take_while(|line| is_unpainted_blank(line))
                             .count();
                         gap = configured_gap.saturating_sub(trailing);
                     } else {
@@ -4002,7 +4008,10 @@ impl TerminalCore {
                         // same row, directly under the agent's newest output, so
                         // a turn ends without moving the composer. Only a prompt
                         // with no output yet keeps a gap above the line.
-                        let leading = views.iter().take_while(|line| is_blank(line)).count();
+                        let leading = views
+                            .iter()
+                            .take_while(|line| is_unpainted_blank(line))
+                            .count();
                         let missing = configured_gap.saturating_sub(leading);
                         if self.active_turn.is_none() {
                             gap = missing;
@@ -4173,6 +4182,7 @@ fn phase_label(phase: &Phase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::ToolPreview;
     use crate::contracts::{
         Call, CallActivity, CallState, ChildCallRecord, Entry, Fault, Outcome, Reply, Status,
     };
@@ -4672,14 +4682,16 @@ mod tests {
             turn: 2,
             step: 1,
             attempt: 1,
-            preview: Preview::Tool("reading src/main.rs".to_string()),
+            preview: Preview::Tool(ToolPreview::new(
+                "deploy",
+                r#"{"path":"src/main.rs","password":"hunter2","token":"abc"#,
+            )),
         });
         assert!(commits(&effects).is_empty());
-        assert!(
-            core.live_frame()
-                .iter()
-                .any(|l| l.contains("reading src/main.rs"))
-        );
+        let live = core.live_frame().join("\n");
+        assert!(live.contains("deploy src/main.rs"), "{live}");
+        assert!(live.contains("password=•••"), "{live}");
+        assert!(!live.contains("hunter2") && !live.contains("abc"), "{live}");
     }
 
     #[test]

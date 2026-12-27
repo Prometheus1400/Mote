@@ -86,7 +86,7 @@ use serde_json::{Map, Value, json};
 
 use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
-    Request, Stop, Usage,
+    Request, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
@@ -1098,7 +1098,7 @@ impl OpenCodeGoSession {
                 };
                 for entry in tool_calls {
                     match apply_tool_delta(&mut self.fragments, entry) {
-                        Ok(Some(args)) => emit(Preview::Tool(args)),
+                        Ok(Some(tool)) => emit(Preview::Tool(tool)),
                         Ok(None) => {}
                         Err(error) => return Some(self.stop(error)),
                     }
@@ -1214,7 +1214,7 @@ fn delta_has_payload(delta: &Map<String, Value>) -> bool {
 fn apply_tool_delta(
     fragments: &mut BTreeMap<u64, Fragment>,
     entry: &Value,
-) -> Result<Option<String>, ModelError> {
+) -> Result<Option<ToolPreview>, ModelError> {
     let Some(entry) = entry.as_object() else {
         return Err(malformed(
             "malformed_tool_call",
@@ -1307,7 +1307,10 @@ fn apply_tool_delta(
                     };
                     if !args.is_empty() {
                         fragment.args.push_str(args);
-                        changed = Some(fragment.args.clone());
+                        changed = fragment
+                            .name
+                            .as_ref()
+                            .map(|name| ToolPreview::new(name, &fragment.args));
                     }
                 }
             }
@@ -1848,9 +1851,12 @@ mod tests {
             vec![
                 Preview::Text("Let me ".to_string()),
                 Preview::Text("Let me check.".to_string()),
-                Preview::Tool("{\"path\":".to_string()),
-                Preview::Tool("{\"path\":\"a.txt\"}".to_string()),
-                Preview::Tool("{\"path\":\"b.txt\",\"content\":\"hi\"}".to_string()),
+                Preview::Tool(ToolPreview::new("write", "{\"path\":")),
+                Preview::Tool(ToolPreview::new("read", "{\"path\":\"a.txt\"}")),
+                Preview::Tool(ToolPreview::new(
+                    "write",
+                    "{\"path\":\"b.txt\",\"content\":\"hi\"}"
+                )),
             ]
         );
         // Terminal state is sticky; EOF alone never changes a completed reply.
@@ -1888,7 +1894,7 @@ mod tests {
         let bytes = fixture("interrupted_tool_call.sse");
         let (update, previews) = feed(&mut session, &bytes, 5);
         assert_eq!(update, SessionUpdate::Pending);
-        assert!(previews.contains(&Preview::Tool("{\"path\":\"a\"".to_string())));
+        assert!(previews.contains(&Preview::Tool(ToolPreview::new("read", "{\"path\":\"a\""))));
         let error = stopped(session.finish());
         assert_eq!(error.stop, Stop::Transient);
         assert_eq!(error.code.as_deref(), Some("early_eof"));

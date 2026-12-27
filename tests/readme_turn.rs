@@ -15,7 +15,8 @@ use std::{
 use mote::{
     contracts::{
         Call, Definition, Entry, Event, Fault, Limits, Message, Observe, Outcome, Pending, Pos,
-        Preview, Record, Reply, Request, ResultOf, Services, Status, Stop, Tools, TurnId,
+        Preview, Record, Reply, Request, ResultOf, Services, Status, Stop, ToolPreview, Tools,
+        TurnId,
     },
     headless,
     tools::NativeTools,
@@ -250,7 +251,7 @@ async fn successful_turn(drop_preview: bool) {
     let (retry_started, retry_started_opener) = gate();
     let (answer_gate, answer_opener) = gate();
     let (step3_started, step3_started_opener) = gate();
-    let edit_preview = Preview::Tool("e1".to_owned());
+    let edit_preview = Preview::Tool(ToolPreview::new("edit", "e1"));
     let mut attempts =
         vec![ExpectedAttempt::reply(request1.clone(), read_reply).hold_until(step1_gate)];
     if drop_preview {
@@ -395,7 +396,10 @@ async fn successful_turn(drop_preview: bool) {
         (TURN, Event::Confirmed(3)),
     ];
     if drop_preview {
-        expected_events.push((TURN, Event::Preview(Preview::Tool("e1".to_owned()))));
+        expected_events.push((
+            TURN,
+            Event::Preview(Preview::Tool(ToolPreview::new("edit", "e1"))),
+        ));
         expected_events.push((TURN, Event::Retrying));
     }
     expected_events.extend([

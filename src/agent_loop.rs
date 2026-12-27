@@ -612,6 +612,7 @@ async fn fail(turn: &Arc<dyn ActiveTurn>, fault: Fault) -> ResultOf<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::ToolPreview;
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -924,15 +925,15 @@ mod tests {
         let edit_call = call("e1", "edit");
         let model = Arc::new(FakeModel::new(vec![
             ModelStep::Reply {
-                previews: vec![Preview::Tool("read preview".to_owned())],
+                previews: vec![Preview::Tool(ToolPreview::new("read", "preview"))],
                 reply: reply("reading", vec![read_call.clone()]),
             },
             ModelStep::Stop {
-                previews: vec![Preview::Tool("edit preview".to_owned())],
+                previews: vec![Preview::Tool(ToolPreview::new("edit", "preview"))],
                 stop: Stop::Transient,
             },
             ModelStep::Reply {
-                previews: vec![Preview::Tool("edit preview 2".to_owned())],
+                previews: vec![Preview::Tool(ToolPreview::new("edit", "preview 2"))],
                 reply: reply("editing", vec![edit_call.clone()]),
             },
             ModelStep::Reply {
@@ -965,9 +966,9 @@ mod tests {
         assert_eq!(
             *turn.progress.lock().unwrap(),
             vec![
-                Preview::Tool("read preview".to_owned()),
-                Preview::Tool("edit preview".to_owned()),
-                Preview::Tool("edit preview 2".to_owned()),
+                Preview::Tool(ToolPreview::new("read", "preview")),
+                Preview::Tool(ToolPreview::new("edit", "preview")),
+                Preview::Tool(ToolPreview::new("edit", "preview 2")),
             ]
         );
         let dispatched: Vec<String> = tools
@@ -2069,7 +2070,7 @@ mod tests {
                 previews: vec![
                     text("a"),
                     text("a#b"),
-                    Preview::Tool("read".into()),
+                    Preview::Tool(ToolPreview::new("read", "")),
                     text("a#b#c"),
                 ],
                 reply: reply("a#b#c#d", vec![]),
@@ -2079,7 +2080,11 @@ mod tests {
         .await;
         assert_eq!(
             *turn.progress.lock().unwrap(),
-            vec![text("ab"), Preview::Tool("read".into()), text("abc")]
+            vec![
+                text("ab"),
+                Preview::Tool(ToolPreview::new("read", "")),
+                text("abc")
+            ]
         );
         assert_eq!(*filter.pushes.lock().unwrap(), ["a#b", "#c", "#d"]);
         assert_eq!(recorded_text(&turn), "abcd!");
@@ -2090,7 +2095,11 @@ mod tests {
         let filter = HashFilter::new(Some("c"));
         let turn = run_filtered(
             vec![ModelStep::Reply {
-                previews: vec![text("a#b"), Preview::Tool("read".into()), text("a#bc")],
+                previews: vec![
+                    text("a#b"),
+                    Preview::Tool(ToolPreview::new("read", "")),
+                    text("a#bc"),
+                ],
                 reply: reply("a#bc#", vec![]),
             }],
             &filter,

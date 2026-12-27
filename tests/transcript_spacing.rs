@@ -21,7 +21,7 @@ use std::{
 
 use mote::contracts::{
     Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf, Stop,
+    Reply, Request, ResultOf, Stop, ToolPreview,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
@@ -1157,10 +1157,12 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
 /// Streamed reply texts for the live spacing test. The last reply commits in
 /// several stages: its earlier paragraphs reach scrollback while it streams.
 const INTRO: &str = "INTROMARK is one sentence.";
-const STAGES: [&str; 4] = [
+const STAGES: [&str; 5] = [
     "STAGEONE",
     "STAGEONE is done.\n\n",
     "STAGEONE is done.\n\nSTAGETWO",
+    // A list item whose text has not arrived draws no empty row.
+    "STAGEONE is done.\n\nSTAGETWO is done.\n\n- ",
     "STAGEONE is done.\n\nSTAGETWO is done.\n\n- STAGETHREE",
 ];
 
@@ -1223,8 +1225,11 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
         model.push(Attempt {
             previews: vec![
                 Preview::Text(INTRO.to_string()),
-                // Longer than one row: arguments stream as raw text.
-                Preview::Tool(format!("{{\"path\":\"{}ARGSMARK", "long/".repeat(30))),
+                // The last argument is still arriving, so it is not shown.
+                Preview::Tool(ToolPreview::new(
+                    "read",
+                    r#"{"path":"README1.md","note":"ARGSMARK"#,
+                )),
             ],
             gate: Some(Arc::clone(&gates[0])),
             paced: true,
@@ -1234,7 +1239,7 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             previews: STAGES.map(|text| Preview::Text(text.to_string())).to_vec(),
             gate: Some(Arc::clone(&gates[1])),
             paced: true,
-            end: End::Reply(reply(&format!("{} LASTMARK", STAGES[3]), vec![])),
+            end: End::Reply(reply(&format!("{} LASTMARK", STAGES[4]), vec![])),
         });
         let running = Running::start(&hl);
         running.shows("Write a message").await;
@@ -1245,10 +1250,11 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
         };
         for (gate, mark) in [
             (0, "INTROMARK"),
-            (0, "path"),
+            (0, "README1"),
             (1, "STAGEONE"),
             (1, "STAGEONE is done"),
             (1, "STAGETWO"),
+            (1, "STAGETWO is done"),
             (1, "STAGETHREE"),
         ] {
             running.shows(mark).await;
@@ -1262,6 +1268,14 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
 
         failures.extend(upward_moves(preset.name, &entries, true));
         failures.extend(double_blanks(preset.name, &entries));
+        for entry in &entries {
+            if texts(&entry.lines)
+                .iter()
+                .any(|row| row.contains("ARGSMARK"))
+            {
+                failures.push(format!("{}: raw arguments drawn", preset.name));
+            }
+        }
         let mut columns: std::collections::BTreeMap<&str, usize> = Default::default();
         for rows in documents(&entries) {
             let text = texts(&rows);

@@ -12,7 +12,7 @@ use crate::contracts::{
     JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver, MAX_PAGE_ENTRIES, Next, Observe,
     OpenedSession, Outcome, Page, Pending, PendingInput, PendingKind, PendingTurn, Phase, Pos,
     Preview, PreviewSlot, Record, ResultOf, SessionBackend, SessionId, Snapshot, Status, StepEnd,
-    Store, TurnId, Undelivered,
+    Store, ToolPreview, TurnId, Undelivered,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -1107,7 +1107,7 @@ struct InboxState {
     step: u64,
     attempt: u64,
     partial_text: String,
-    provisional_tool: Option<String>,
+    provisional_tool: Option<ToolPreview>,
     calls: Vec<CallActivity>,
     /// Top-level call ids whose outcome entry was accepted this
     /// turn, plus their tracked descendant ids at acceptance.
@@ -2092,7 +2092,7 @@ async fn inbox_task(
                         }
                         match &preview {
                             Preview::Text(text) => state.partial_text = text.clone(),
-                            Preview::Tool(text) => state.provisional_tool = Some(text.clone()),
+                            Preview::Tool(tool) => state.provisional_tool = Some(tool.clone()),
                         }
                         state.broadcast_preview(LiveEvent::Preview {
                             turn,
@@ -3556,10 +3556,13 @@ mod tests {
                 preview: Preview::Text("draft one".into()),
             }
         );
-        turn.progress(Preview::Tool("edit e1".into()));
+        turn.progress(Preview::Tool(ToolPreview::new("edit", "e1")));
         assert_eq!(
             next_event(&mut event_rx).await,
-            (turn_id, Event::Preview(Preview::Tool("edit e1".into())))
+            (
+                turn_id,
+                Event::Preview(Preview::Tool(ToolPreview::new("edit", "e1")))
+            )
         );
         assert_eq!(
             next_live(&mut attached.receiver).await,
@@ -3567,12 +3570,15 @@ mod tests {
                 turn: turn_id,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Tool("edit e1".into()),
+                preview: Preview::Tool(ToolPreview::new("edit", "e1")),
             }
         );
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.partial_reply, "draft one");
-        assert_eq!(snapshot.provisional_tool.as_deref(), Some("edit e1"));
+        assert_eq!(
+            snapshot.provisional_tool,
+            Some(ToolPreview::new("edit", "e1"))
+        );
 
         // A retry discards the failed attempt's preview and advances
         // the attempt within the same step.

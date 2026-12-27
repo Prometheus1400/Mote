@@ -68,7 +68,7 @@ use serde_json::{Value, json};
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
     ModelError, Pending, Preview, ProviderMetadata, ProviderReplay, Reply, Request, ResultOf, Stop,
-    Usage,
+    ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 
@@ -677,8 +677,8 @@ impl AnthropicStreamTranslator {
             }
         };
         self.calls[index].args = snapshot;
-        let current = self.calls[index].args.clone();
-        emit(Preview::Tool(current));
+        let call = &self.calls[index];
+        emit(Preview::Tool(ToolPreview::new(&call.fn_name, &call.args)));
         SessionUpdate::Pending
     }
 
@@ -1922,9 +1922,12 @@ mod tests {
             vec![
                 Preview::Text("Let me look that up. ".to_string()),
                 Preview::Text("Let me look that up. One moment.".to_string()),
-                Preview::Tool("{\"ci".to_string()),
-                Preview::Tool("{\"city\": \"Par".to_string()),
-                Preview::Tool("{\"city\": \"Paris\", \"units\": \"metric\"}".to_string()),
+                Preview::Tool(ToolPreview::new("lookup", "{\"ci")),
+                Preview::Tool(ToolPreview::new("lookup", "{\"city\": \"Par")),
+                Preview::Tool(ToolPreview::new(
+                    "lookup",
+                    "{\"city\": \"Paris\", \"units\": \"metric\"}"
+                )),
             ]
         );
         let SessionUpdate::Completed(reply) = update else {
@@ -2285,8 +2288,8 @@ mod tests {
         assert_eq!(
             previews,
             vec![
-                Preview::Tool("{\"a\"".to_string()),
-                Preview::Tool("{\"a\":1}".to_string()),
+                Preview::Tool(ToolPreview::new("lookup", "{\"a\"")),
+                Preview::Tool(ToolPreview::new("lookup", "{\"a\":1}")),
             ],
             "second preview is the cumulative snapshot, not a concatenation"
         );

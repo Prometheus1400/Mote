@@ -59,7 +59,7 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
-    Request, Stop, Usage,
+    Request, Stop, ToolPreview, Usage,
 };
 use crate::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
@@ -861,8 +861,9 @@ impl OpenAiSession {
                 if let Some(fragment) = self.fragments.get_mut(index) {
                     if let Some(delta) = value.get("delta").and_then(Value::as_str) {
                         fragment.args.push_str(delta);
-                        let cumulative = fragment.args.clone();
-                        emit(Preview::Tool(cumulative));
+                        if let Some(name) = &fragment.name {
+                            emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
+                        }
                     }
                 }
                 None
@@ -1883,10 +1884,10 @@ mod tests {
         assert!(
             previews
                 .iter()
-                .any(|preview| matches!(preview, Preview::Tool(args) if args == "{\"path\":"))
+                .any(|preview| matches!(preview, Preview::Tool(tool) if tool.name == "read" && tool.args == "{\"path\":"))
         );
         assert!(previews.iter().any(
-            |preview| matches!(preview, Preview::Tool(args) if args == "{\"path\":\"README.md\"}")
+            |preview| matches!(preview, Preview::Tool(tool) if tool.name == "read" && tool.args == "{\"path\":\"README.md\"}")
         ));
     }
 

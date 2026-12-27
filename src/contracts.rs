@@ -524,7 +524,24 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Preview {
     Text(String),
-    Tool(String),
+    Tool(ToolPreview),
+}
+
+/// A call the model is still writing. `args` is the raw text so far, usually
+/// incomplete JSON that can end inside a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolPreview {
+    pub name: String,
+    pub args: String,
+}
+
+impl ToolPreview {
+    pub fn new(name: impl Into<String>, args: impl Into<String>) -> ToolPreview {
+        ToolPreview {
+            name: name.into(),
+            args: args.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1474,7 +1491,7 @@ pub struct Snapshot {
     /// restore it.
     pub ended_undelivered: Option<Undelivered>,
     pub partial_reply: String,
-    pub provisional_tool: Option<String>,
+    pub provisional_tool: Option<ToolPreview>,
     pub calls: Vec<CallActivity>,
     pub effort: EffortState,
 }

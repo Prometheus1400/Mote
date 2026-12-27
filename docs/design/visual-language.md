@@ -114,9 +114,11 @@ A cut is always announced: `… 12 earlier lines (ctrl+o to expand)` before a
 tail or `… 12 more lines (ctrl+o to expand)` after a head. Child calls appear
 as one-row calls indented under their parent.
 
-**Streaming arguments.** While a call's arguments stream, their raw text holds
-the one row the call will take, cut to fit. Nothing is drawn for them under an
-open group of calls.
+**Calls being written.** While the model writes a call, its header holds the
+one row the call will take: the tool's name, then each argument once it is
+complete. A value still arriving is never drawn, so credentials are masked here
+too. This row uses the native look in every preset. Nothing is drawn for it
+under an open group of calls.
 
 **Running calls.** A call gets its row as soon as the model names it, before it
 runs: the same header with `·` and no body, one row, cut to fit like a finished
