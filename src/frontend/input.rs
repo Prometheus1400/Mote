@@ -24,6 +24,9 @@ pub const EXTERNAL_EDITOR_KEY: &str = "ctrl+g";
 /// transcript). Ctrl+T and F2 are alternatives to Ctrl+O. Registering the
 /// action replaces all of them, like any other default binding.
 pub const TOGGLE_EXPANDED_KEYS: [&str; 3] = ["ctrl+o", "ctrl+t", "f2"];
+/// Default key for the `search-history` action, which searches earlier
+/// prompts. Registering the action replaces it.
+pub const PROMPT_SEARCH_KEY: &str = "ctrl+r";
 
 /// One frontend-level input. Editor-internal keys (Vim modes, menus)
 /// stay in the composer handling; only these cross into core actions.

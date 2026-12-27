@@ -48,7 +48,8 @@ use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
 use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
-    EXTERNAL_EDITOR_KEY, InputEvent, PointerInput, PointerKind, TOGGLE_EXPANDED_KEYS,
+    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
+    TOGGLE_EXPANDED_KEYS,
 };
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
@@ -156,6 +157,15 @@ const TOGGLE_EXPANDED_ACTION: &str = "toggle-expanded";
 
 fn is_toggle_expanded_action(action: &ViewActionRegistration) -> bool {
     action.action_name == TOGGLE_EXPANDED_ACTION
+        && action.scope == crate::contracts::ActionScope::Global
+}
+
+/// A global action with this name opens the prompt search after its Lua
+/// callback (`ctrl+r` by default), in the same way.
+const PROMPT_SEARCH_ACTION: &str = "search-history";
+
+fn is_prompt_search_action(action: &ViewActionRegistration) -> bool {
+    action.action_name == PROMPT_SEARCH_ACTION
         && action.scope == crate::contracts::ActionScope::Global
 }
 
@@ -1722,6 +1732,7 @@ impl UiBridge {
         core.reset_cursor_blink();
         core.note_input(event);
         let draft_before = core.composer().draft().to_string();
+        let recalls_before = core.composer().recall_count();
         let context = RouteContext {
             turn_active: core.active_turn().is_some() || core.shell_running(),
             queue_present,
@@ -1741,8 +1752,11 @@ impl UiBridge {
             RouteOutcome::EditorHandled { .. } | RouteOutcome::DefaultEdited => {
                 // Refresh suggestions only when the text actually
                 // changed: a key that only moves the cursor must not
-                // reopen a closed menu.
-                if core.composer().draft() != draft_before {
+                // reopen a closed menu. A recalled prompt is not being
+                // typed: a menu over it would take the next Up.
+                if core.composer().draft() != draft_before
+                    && core.composer().recall_count() == recalls_before
+                {
                     self.refresh_suggestions(core, &loaded).await;
                 }
                 Some(vec![core.render_live()])
@@ -1814,6 +1828,14 @@ impl UiBridge {
                         .action_registrations()
                         .iter()
                         .any(is_toggle_expanded_action)
+                {
+                    return Some(Vec::new());
+                }
+                if stroke.key == PROMPT_SEARCH_KEY
+                    && loaded
+                        .action_registrations()
+                        .iter()
+                        .any(is_prompt_search_action)
                 {
                     return Some(Vec::new());
                 }
@@ -1899,6 +1921,9 @@ impl UiBridge {
         }
         if is_toggle_expanded_action(action) {
             return core.toggle_expanded();
+        }
+        if is_prompt_search_action(action) {
+            return core.open_prompt_search();
         }
         // The user's action may have closed rows above the composer.
         core.release_composer_hold();

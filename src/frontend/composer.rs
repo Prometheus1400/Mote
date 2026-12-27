@@ -38,6 +38,7 @@
 //! untouched.
 
 mod menu;
+mod recall;
 
 use std::cell::Cell;
 
@@ -267,6 +268,10 @@ pub enum EditOp {
     ClearSelection,
     Undo,
     Redo,
+    /// Recall the next older submitted prompt.
+    HistoryPrevious,
+    /// Recall the next newer one, then the draft the recall started from.
+    HistoryNext,
 }
 
 /// How an editor call's edits join the undo history.
@@ -340,6 +345,7 @@ pub struct Composer {
     /// submitted, cleared, restored, loaded or edited externally.
     draft_epoch: u64,
     editor_presentation: EditorPresentation,
+    recall: recall::Recall,
 }
 
 impl Composer {
@@ -429,6 +435,7 @@ impl Composer {
         self.open_group = None;
         self.typing_run = false;
         self.menu.close();
+        self.end_browsing();
         self.new_draft_epoch();
     }
 
@@ -492,6 +499,7 @@ impl Composer {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
         };
+        self.end_browsing();
         self.redo_stack.push(self.snapshot());
         self.restore(snapshot);
         self.typing_run = false;
@@ -503,6 +511,7 @@ impl Composer {
         let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
+        self.end_browsing();
         self.undo_stack.push(self.snapshot());
         self.restore(snapshot);
         self.typing_run = false;
@@ -542,6 +551,7 @@ impl Composer {
         let before_text = self.draft.clone();
         let changing = ops.iter().any(|op| self.op_changes_text(op));
         if changing {
+            self.end_browsing();
             self.redo_stack.clear();
             match directive {
                 UndoGroupDirective::Begin => {
@@ -633,6 +643,8 @@ impl Composer {
                 EditOp::Redo => {
                     self.redo();
                 }
+                EditOp::HistoryPrevious => self.history_previous(),
+                EditOp::HistoryNext => self.history_next(),
             }
         }
         if directive == UndoGroupDirective::End {
@@ -862,12 +874,17 @@ impl Composer {
                 self.set_cursor(target);
                 DefaultAction::Edited
             }
+            // Past the first or last row, Up and Down walk earlier prompts.
             "up" => {
-                self.move_vertical(-1);
+                if !self.move_vertical(-1) {
+                    self.history_previous();
+                }
                 DefaultAction::Edited
             }
             "down" => {
-                self.move_vertical(1);
+                if !self.move_vertical(1) {
+                    self.history_next();
+                }
                 DefaultAction::Edited
             }
             "enter" if self.continue_line() => DefaultAction::Edited,
@@ -1820,6 +1837,8 @@ pub fn parse_edit_ops(value: &JsonValue) -> (Vec<EditOp>, Vec<String>) {
             "clear_selection" => ops.push(EditOp::ClearSelection),
             "undo" => ops.push(EditOp::Undo),
             "redo" => ops.push(EditOp::Redo),
+            "history_previous" => ops.push(EditOp::HistoryPrevious),
+            "history_next" => ops.push(EditOp::HistoryNext),
             other => warnings.push(format!("unknown editor op '{other}'; skipped")),
         }
     }

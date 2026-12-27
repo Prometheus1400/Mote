@@ -57,6 +57,7 @@ use crate::extensions::host::{
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::images::{ImageModel, ImageStore};
 use crate::prepare::ContextAdapter;
+use crate::prompt_history::{SavedPrompt, saved_prompts};
 use crate::providers::EffortRoute;
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
 use crate::remote::client::Program;
@@ -1440,6 +1441,18 @@ impl HeadlessCore {
         }
         sort_newest_first(&mut rows);
         Ok(rows)
+    }
+
+    /// Earlier prompts of the current directory, or of every directory in
+    /// the store, newest first. This does not hold the operation lock: it can
+    /// take a while, and must not refuse `/resume` or `/new` meanwhile.
+    pub async fn saved_prompts(&self, all_directories: bool) -> ResultOf<Vec<SavedPrompt>> {
+        let Some(backend) = self.state.lock().unwrap().backend.clone() else {
+            return Ok(Vec::new());
+        };
+        let (current, here) = (self.session_id(), self.directory());
+        let directory = (!all_directories).then_some(here.as_path());
+        saved_prompts(backend.as_ref(), current.as_deref(), directory).await
     }
 
     /// The most recently used session of the current directory.
@@ -3763,6 +3776,11 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn session_rows(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.session_rows(all_directories).await })
+    }
+
+    fn saved_prompts(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SavedPrompt>>> {
+        let core = Arc::clone(&self.core);
+        Box::pin(async move { core.saved_prompts(all_directories).await })
     }
 
     fn session_switch(&self, id: crate::contracts::SessionId) -> Pending<'_, ResultOf<()>> {

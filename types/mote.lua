@@ -723,6 +723,8 @@
 ---| "clear_selection"
 ---| "undo"
 ---| "redo"
+---| "history_previous" recall the previous submitted prompt, as Up does on the first row
+---| "history_next" recall the next newer one, then the draft the recall started from
 
 ---@alias MoteMenuAction "open"|"dismiss"|"close"|"accept"|"next"|"previous"|"prev"
 ---@alias MoteUndoGroupDirective boolean|"begin"|"start"|"continue"|"join"|"end"|"stop"|"begin_end"|"atomic"|"group"

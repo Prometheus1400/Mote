@@ -11,6 +11,7 @@ pub mod images;
 pub mod paths;
 pub mod plugins;
 pub mod prepare;
+pub mod prompt_history;
 pub mod providers;
 pub mod remote;
 pub mod retry;

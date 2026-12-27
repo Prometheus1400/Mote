@@ -15,6 +15,7 @@ pub mod list_picker;
 pub mod loop_;
 pub mod native;
 pub mod picker;
+pub mod recall;
 pub mod render;
 pub mod session_port;
 pub mod shell_view;

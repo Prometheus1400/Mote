@@ -65,7 +65,7 @@ Covered already: line-edge joins and the kill-and-yank cases (`kill_keys_delete_
 | Ctrl+P | Cycle model, consumed before the composer. This rules out Ctrl+P and Ctrl+N as Up and Down. |
 | Ctrl+G | External editor ([0087](../decisions/0087-composer-editor-and-newline.md)) |
 | Ctrl+C, Esc | Interrupt and clear |
-| Ctrl+R | [Prompt history search](prompt-history.md) |
+| Ctrl+R | [Prompt history search](../design/frontend.md#earlier-prompts) |
 
 Pickers and the masked prompt keep their own key handling.
 

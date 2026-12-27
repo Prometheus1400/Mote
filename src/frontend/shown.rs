@@ -14,6 +14,7 @@ use crate::contracts::{
     Pos, QueueChange, ResultOf, SessionId, TurnId,
 };
 use crate::extensions::host::Loaded;
+use crate::prompt_history::SavedPrompt;
 use crate::providers::catalog::management::ModelKey;
 use crate::rewind::{RewindTarget, Rewound};
 use crate::session_list::SessionRow;
@@ -220,6 +221,10 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
 
     fn session_rows(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SessionRow>>> {
         self.open.session_rows(all_directories)
+    }
+
+    fn saved_prompts(&self, all_directories: bool) -> Pending<'_, ResultOf<Vec<SavedPrompt>>> {
+        self.open.saved_prompts(all_directories)
     }
 
     fn take_session_picker(&self) -> Option<String> {

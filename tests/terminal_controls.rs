@@ -38,6 +38,8 @@ mod context;
 mod images;
 #[path = "terminal_controls/picker.rs"]
 mod picker;
+#[path = "terminal_controls/recall.rs"]
+mod recall;
 #[path = "terminal_controls/rewind.rs"]
 mod rewind;
 #[path = "terminal_controls/sessions.rs"]

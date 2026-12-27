@@ -132,7 +132,7 @@ Kaleb wants these three to behave as they do in Pi (2026-12-26). The keys below 
 | | Tab in the picker | Switches between this session, this repository and all |
 | | Enter, Esc in the picker | Loads the prompt without sending it, or closes |
 
-This changes two older plans. [Prompt history](prompt-history.md) proposed a Rust feature where Up walks back one prompt at a time, with a separate history file. [Interrupt and queue](interrupt-and-queue.md) proposed Alt+Up to take queued text back. Its fixes to stopping and quitting still stand.
+The core already [recalls prompts](../design/frontend.md#earlier-prompts) with Up and Down in a draft and searches them with Ctrl+R. The plugin adds the list on an empty composer. [Interrupt and queue](interrupt-and-queue.md) proposed Alt+Up to take queued text back. Its fixes to stopping and quitting still stand.
 
 ### Tools in every look
 

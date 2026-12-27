@@ -88,6 +88,8 @@ Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-
 | Ctrl+C | Stop the turn, then clear the draft, then quit |
 | Ctrl+D | Quit, when the composer is empty and nothing runs |
 | Ctrl+J or Shift+Enter | New line |
+| Up, Down | From the first or last line, walk earlier prompts and return to your draft |
+| Ctrl+R | Search earlier prompts |
 | Ctrl+G | Edit the draft in `$VISUAL` or `$EDITOR` |
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |

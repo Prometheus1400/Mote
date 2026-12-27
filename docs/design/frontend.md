@@ -118,6 +118,8 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | --- | --- |
 | Enter, Alt+Enter | Send, or queue as a follow-up |
 | Shift+Enter, Ctrl+J, `\` then Enter | New line. Shift+Enter needs a terminal that reports it |
+| Up on the first row, Down on the last | Earlier prompts, then back to your draft |
+| Ctrl+R | Search earlier prompts |
 | Ctrl+A or Home, Ctrl+E or End | Start or end of the line |
 | Alt/Ctrl+Left or Alt+B, Alt/Ctrl+Right or Alt+F | Back or forward one word |
 | Ctrl+W or Alt+Backspace, Alt+D or Alt+Delete | Delete a word back or forward |
@@ -127,7 +129,7 @@ Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/
 | Ctrl+- or Ctrl+_ | Undo |
 | Ctrl+G | Edit in `$VISUAL` or `$EDITOR`. Output is held until you return |
 
-Rebind the external editor by registering an action with its name. The same works for `interrupt` and `toggle-expanded`.
+Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded` and `search-history`.
 
 ```lua
 mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
@@ -187,6 +189,21 @@ A command shows its newest output lines while it runs, then a block like a `shel
 - Tool checks, filters and replaced `shell` tools do not apply: you are running the command, not the model.
 
 `!!` blocks, and a `!` run that could not be saved, are redrawn on resize and `/reload` but end with the Mote process. The newest 20 are kept, up to 512 KiB of output. A resumed or forked session does not have them.
+
+## Earlier prompts
+
+Up on the first row shows the previous prompt, and Down on the last row comes back toward the draft you were writing, which returns with its cursor and undo history. An open menu takes Up and Down first, then an editor plugin, then a global shortcut, so recall is only what they leave. An editor can ask for it with the `history_previous` and `history_next` ops, as Vim does for `k` and `j`.
+
+A recalled prompt is an ordinary draft. Editing it ends the walk and leaves one undo step back to your draft. It opens no suggestion menu, or a recalled command would take the next Up. Going up leaves the cursor on the first row and going down at the end, so repeating a key passes prompts of several lines.
+
+Ctrl+R searches the same prompts in the list picker. Enter puts one in the composer without sending it, and Ctrl+A widens the list to every directory in the store.
+
+**What is offered**, newest first and each text once:
+
+1. Whatever was submitted in this run, including slash commands. `/login` and `/logout` are left out, and a key typed at the masked prompt never passes through the composer.
+2. The user entries of saved sessions: the open session, then the others from the last used. Those include steering and follow-ups that were delivered.
+
+**Mote keeps no history file** ([0102](../decisions/0102-prompt-history-from-sessions.md)). Saved prompts are read from the [store](context-and-session-store.md#the-store) through its ordinary `list` and `read`, in the background, on the first Up or Ctrl+R of a session. Deleting a session forgets its prompts, and a store that saves nothing remembers nothing. So slash commands and cleared drafts last only as long as the process. A read stops at 500 prompts, 10,000 records or 100 sessions. A store that records no times, such as JSONL, offers the sessions other than the open one in the order it lists them.
 
 ## Views from plugins
 
