@@ -988,11 +988,12 @@ impl UiBridge {
     /// unchanged.
     pub fn compose_live_frame(&self, core: &TerminalCore) -> Vec<StyledLine> {
         let mut frame = core.live_frame_styled();
-        if self.style_rows.is_empty() {
+        let below = self.below_rows(core);
+        if below.is_empty() && self.style_rows.is_empty() {
             return frame;
         }
         let height = core.height().max(1);
-        let footer = &self.style_rows;
+        let footer = [below.as_slice(), &self.style_rows].concat();
         // Reserve room for the footer and the active input line; oversized
         // upper output drops first, preserving the composer and footer.
         let max_above = height.saturating_sub(footer.len()).max(0);
@@ -1006,6 +1007,20 @@ impl UiBridge {
             frame.drain(..remove);
         }
         frame
+    }
+
+    /// The rows of views between the composer and the footer. A low terminal
+    /// cuts them off before it does the composer.
+    fn below_rows(&self, core: &TerminalCore) -> Vec<StyledLine> {
+        const COMPOSER_ROWS: usize = 4;
+        let room = core
+            .height()
+            .saturating_sub(self.style_rows.len() + COMPOSER_ROWS);
+        let views = self.frame.views.iter().filter(|view| view.below());
+        views
+            .flat_map(|view| view.styled_rows.iter().cloned())
+            .take(room)
+            .collect()
     }
 
     pub fn has_host(&self) -> bool {
@@ -1345,10 +1360,10 @@ impl UiBridge {
         let style_warning = self
             .refresh_ui_status(&loaded, snapshot, status_owned)
             .await;
-        core.set_footer_height(self.style_rows.len());
+        self.frame = frame;
+        core.set_footer_height(self.below_rows(core).len() + self.style_rows.len());
         core.set_external_widgets(status_owned);
         core.set_external_queue(queue_owned);
-        self.frame = frame;
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
         warnings.extend(startup_warning);
@@ -1682,7 +1697,7 @@ impl UiBridge {
         let tool_rows = self.views.tool_live_rows_styled();
         core.set_above_composer_tool_rows(tool_rows.len());
         rows.extend(tool_rows);
-        for view in &self.frame.views {
+        for view in self.frame.views.iter().filter(|view| !view.below()) {
             rows.extend(view.styled_rows.iter().cloned());
         }
         // Next to the composer, since it says where the text will go.
@@ -2057,7 +2072,14 @@ impl UiBridge {
         if relative >= drawn_rows {
             return vec![core.render_live()];
         }
+        let below = self.below_rows(core).len();
+        let below_start = (start + drawn_rows).saturating_sub(below + self.style_rows.len());
         let relative = start + relative;
+        if (below_start..below_start + below).contains(&relative) {
+            return self
+                .press_view_row(core, loaded, true, relative - below_start)
+                .await;
+        }
         let Some(above_start) = core.above_composer_start() else {
             self.views.set_focus_composer();
             return vec![core.render_live()];
@@ -2071,13 +2093,28 @@ impl UiBridge {
             self.views.set_focus_composer();
             return vec![core.render_live()];
         }
-        let view_rows: usize = self.frame.views.iter().map(|view| view.rows.len()).sum();
+        let above = self.frame.views.iter().filter(|view| !view.below());
+        let view_rows: usize = above.map(|view| view.rows.len()).sum();
         let tool_rows = self.frame.rows.len().saturating_sub(view_rows);
         if above_relative < tool_rows {
             return vec![core.render_live()];
         }
-        let mut row_in_views = above_relative - tool_rows;
+        self.press_view_row(core, loaded, false, above_relative - tool_rows)
+            .await
+    }
+
+    /// A press on this row of the views above or below the composer.
+    async fn press_view_row(
+        &mut self,
+        core: &mut TerminalCore,
+        loaded: &Loaded,
+        below: bool,
+        mut row_in_views: usize,
+    ) -> Vec<Effect> {
         for view in self.frame.views.clone() {
+            if view.below() != below {
+                continue;
+            }
             if row_in_views >= view.rows.len() {
                 row_in_views -= view.rows.len();
                 continue;

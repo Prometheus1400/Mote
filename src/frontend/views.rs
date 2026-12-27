@@ -150,6 +150,9 @@ pub struct ViewPlacement {
     pub key: ViewKey,
     /// Blank rows between it and the view drawn above it.
     pub gap: usize,
+    /// Blank rows between it and the text when it is the first one drawn above
+    /// the composer. Those it starts with itself count.
+    pub top: usize,
     /// It gets this as `height`, and what it draws beyond is cut off.
     pub max_rows: Option<usize>,
 }
@@ -159,6 +162,7 @@ impl ViewPlacement {
         ViewPlacement {
             key,
             gap: 0,
+            top: 0,
             max_rows: None,
         }
     }
@@ -185,17 +189,18 @@ impl ViewPlacement {
                     None => Err(format!("'{field}' must be a whole number")),
                 },
             };
-            let gap = count("gap")?.unwrap_or(0);
-            if gap > MAX_GAP {
-                return Err(format!("'gap' must be at most {MAX_GAP}"));
-            }
+            let blank = |field: &str| match count(field)?.unwrap_or(0) {
+                rows if rows > MAX_GAP => Err(format!("'{field}' must be at most {MAX_GAP}")),
+                rows => Ok(rows as usize),
+            };
             let max_rows = count("max_rows")?;
             if max_rows == Some(0) {
                 return Err("'max_rows' must be at least 1; leave a view out to hide it".into());
             }
             Ok(ViewPlacement {
                 key: ViewKey::new(name("owner")?, name("id")?),
-                gap: gap as usize,
+                gap: blank("gap")?,
+                top: blank("top")?,
                 max_rows: max_rows.map(|rows| rows as usize),
             })
         };
@@ -279,9 +284,20 @@ pub struct DisplayedView {
     pub focused: bool,
 }
 
+/// The area between the composer and the footer. Views of any other area are
+/// drawn above the composer.
+pub const BELOW_COMPOSER: &str = "below-composer";
+
+impl DisplayedView {
+    pub fn below(&self) -> bool {
+        self.area == BELOW_COMPOSER
+    }
+}
+
 /// The result of one [`ViewManager::update`] frame: practical live
 /// rows for the real frontend plus bookkeeping. `rows` is tool-group
-/// live rows followed by each view's rows in layout order — splice
+/// live rows followed by the rows of each view above the composer in
+/// layout order — splice
 /// it into the live area above the composer. `committed_rows` is
 /// always empty here: views never commit scrollback (that is the
 /// tool group's job, via its close return values), so an unaffected
@@ -2003,7 +2019,13 @@ impl ViewManager {
         // The refresh requests of a hidden view are gone, so what it drew
         // before would never change again. It starts over when it is back.
         self.cache.retain(|key, _| placed.contains(key));
-        for ViewPlacement { key, gap, max_rows } in placements {
+        for ViewPlacement {
+            key,
+            gap,
+            top,
+            max_rows,
+        } in placements
+        {
             let registration = self.registrations.get(&key).unwrap().clone();
             let max_height = max_rows.or(input.max_height);
             let focused = self.focus.view_key() == Some(&key);
@@ -2095,8 +2117,21 @@ impl ViewManager {
                     }
                 }
             };
-            let above = frame.views.iter().any(|view| !view.rows.is_empty());
-            let gap = if above && !rows.is_empty() { gap } else { 0 };
+            let area = &registration.area;
+            let first = frame
+                .views
+                .iter()
+                .all(|view| view.rows.is_empty() || view.below() != (area == BELOW_COMPOSER));
+            let gap = if rows.is_empty() {
+                0
+            } else if first && area == BELOW_COMPOSER {
+                0
+            } else if first {
+                let blank = rows.iter().take_while(|row| row.is_empty()).count();
+                top.saturating_sub(blank)
+            } else {
+                gap
+            };
             rows.splice(0..0, vec![String::new(); gap]);
             styled_rows.splice(0..0, vec![StyledLine::default(); gap]);
             // Pointers carry their view; cached targets already do.
@@ -2118,10 +2153,12 @@ impl ViewManager {
                 pointer_targets: targets,
                 focused,
             };
-            frame.rows.extend(displayed.rows.iter().cloned());
-            frame
-                .styled_rows
-                .extend(displayed.styled_rows.iter().cloned());
+            if !displayed.below() {
+                frame.rows.extend(displayed.rows.iter().cloned());
+                frame
+                    .styled_rows
+                    .extend(displayed.styled_rows.iter().cloned());
+            }
             frame.views.push(displayed.clone());
             new_displayed.insert(key, displayed);
         }

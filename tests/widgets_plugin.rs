@@ -8,6 +8,7 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::frontend::input::{PointerInput, PointerKind};
 use mote::terminal::frontend::ui::UiBridge;
 
 /// Three plugins with views. `me.list` can have the keys, counts how often it
@@ -244,4 +245,62 @@ async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
         .await
         .views();
     assert_eq!(views, "first one|_|first two");
+}
+
+/// The dock of a plugin that is between the composer and the footer.
+const BELOW: &str = "plugin('me.dock', function()
+    local pressed = 'none'
+    mote.register_view({ id = 'dock', area = 'below-composer', focusable = true, render = function(ctx)
+        local rows = {}
+        for i = 1, 3 do rows[i] = { key = 'k' .. i, label = 'job ' .. i .. ' ' .. pressed } end
+        return { type = 'column', activate = 'press', rows = rows }
+    end })
+    mote.register_action('press', function(arg) pressed = arg.target_id mote.ui.request_refresh('dock') end, { view = 'dock' })
+    mote.register_ui_status(function() return { text = 'the footer' } end)
+end)";
+
+impl Screen {
+    fn rows(&self) -> Vec<String> {
+        let live = self.bridge.compose_live_frame(&self.core);
+        live.iter().map(|line| line.plain_text()).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_view_below_the_composer_is_above_the_footer_and_takes_clicks() {
+    let mut screen = Screen::new(BELOW).await;
+    assert_eq!(screen.views(), format!("first one|first two|{LIST}|last"));
+    let rows = screen.rows();
+    let at = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap();
+    assert!(at("Write a message") < at("job 1"), "{rows:?}");
+    assert_eq!(at("job 3"), at("job 1") + 2);
+    assert!(at("job 3") < at("the footer"), "{rows:?}");
+
+    let row = at("job 2") as u16;
+    screen.bridge.note_drawn(Some((0, 0, rows.len())));
+    let press = InputEvent::Pointer(PointerInput {
+        column: 1,
+        row,
+        kind: PointerKind::Down(crossterm::event::MouseButton::Left),
+    });
+    screen.bridge.route_input(&mut screen.core, &press).await;
+    screen.bridge.refresh(&mut screen.core).await;
+    let rows = screen.rows();
+    assert!(rows.iter().any(|row| row.contains("job 1 k2")), "{rows:?}");
+}
+
+#[tokio::test]
+async fn a_low_terminal_keeps_the_composer_and_the_footer() {
+    let mut screen = Screen::new(BELOW).await;
+    let size = InputEvent::Resize {
+        width: 80,
+        height: 6,
+    };
+    screen.core.on_input(size);
+    screen.bridge.mark_dirty();
+    screen.bridge.refresh(&mut screen.core).await;
+    let rows = screen.rows().join("|");
+    assert!(rows.contains("Write a message"), "{rows}");
+    assert!(rows.contains("the footer"), "{rows}");
+    assert!(!rows.contains("job 3"), "{rows}");
 }

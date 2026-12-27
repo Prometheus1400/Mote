@@ -619,19 +619,19 @@
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
 
 ---@class MoteViewOpts
----@field area? string
+---@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
 ---@field focusable? boolean
 
 ---@class MoteViewTable
 ---@field id? string
 ---@field view_id? string
 ---@field name? string
----@field area? string
+---@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
 ---@field focusable? boolean
 
 ---@class MoteViewSpec
 ---@field id string
----@field area? string
+---@field area? "above-composer"|"below-composer"  above it by default; below is between the composer and the footer
 ---@field focusable? boolean
 ---@field render MoteViewRenderer
 
@@ -2095,6 +2095,7 @@ function mote.register_ui_shown(callback) end
 ---@field owner string
 ---@field id string
 ---@field gap? integer  blank rows between it and the view drawn above it, at most 8
+---@field top? integer  blank rows between the text and it when it is the first one drawn above the composer, at most 8; those it starts with itself count
 ---@field max_rows? integer  it gets this as `ctx.height`, and what it draws beyond is cut off
 
 --- Choose which views are drawn above the composer, and in what order. A view
