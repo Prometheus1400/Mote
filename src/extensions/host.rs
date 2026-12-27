@@ -94,6 +94,8 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
+mod pick;
+pub use pick::{PickRequest, PickRow, PickRows, PickTab};
 mod queue;
 mod sessions;
 pub use sessions::{SessionPrograms, SessionRun};
@@ -811,7 +813,9 @@ impl Loaded {
             if cancel.is_cancelled() || self.host.generation() != generation {
                 return false;
             }
-            if self.has_refresh(generation) || self.shared.suggestions_stale.load(Ordering::SeqCst)
+            if self.has_refresh(generation)
+                || self.shared.suggestions_stale.load(Ordering::SeqCst)
+                || self.shared.picks.lock().unwrap().waiting()
             {
                 return true;
             }
@@ -1604,6 +1608,7 @@ struct Shared {
     /// Delayed refresh requests for the frontend to schedule.
     refresh_timers: Mutex<Vec<RefreshTimer>>,
     after_timers: Mutex<AfterTimers>,
+    picks: Mutex<pick::Picks>,
     /// Notices from `mote.ui.notify`, drained by the frontend.
     notices: Mutex<Vec<PendingNotice>>,
     /// Rate windows of `mote.ui.notify`, per owner.
@@ -1672,6 +1677,7 @@ impl Shared {
             refresh_queue: Mutex::new(Vec::new()),
             refresh_timers: Mutex::new(Vec::new()),
             after_timers: Mutex::new(AfterTimers::default()),
+            picks: Mutex::default(),
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
@@ -4683,6 +4689,7 @@ end"#,
                     .map_err(runtime_err)
             })?,
         )?;
+        pick::install(lua, &ui, ctx)?;
         let c = ctx.clone();
         ui.raw_set(
             "request_refresh",
@@ -6556,6 +6563,10 @@ impl VmOwner for LuaHostOwner {
             entry
                 .zip(name)
                 .and_then(|(entry, name)| entry.callbacks.get(name).cloned())
+        } else if req.kind == CallbackKind::Pick {
+            let name = req.args.first().and_then(JsonValue::as_str);
+            let picks = self.shared.picks.lock().unwrap();
+            name.and_then(|name| picks.function(&export, name))
         } else {
             self.shared
                 .functions
@@ -6580,7 +6591,7 @@ impl VmOwner for LuaHostOwner {
             let mut args = Vec::new();
             let passed = match kind {
                 CallbackKind::Timer => &[][..],
-                CallbackKind::Process => &req.args[1..],
+                CallbackKind::Process | CallbackKind::Pick => &req.args[1..],
                 _ => &req.args[..],
             };
             for arg in passed {

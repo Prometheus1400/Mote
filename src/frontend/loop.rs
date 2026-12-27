@@ -1868,7 +1868,9 @@ where
                             || is_provider_global_shortcut(&event)
                             || theme_command_submit
                         {
-                            core.on_input(event)
+                            let mut effects = core.on_input(event);
+                            effects.extend(bridge.finish_pick(&mut core).await);
+                            effects
                         } else {
                             match bridge.route_input(&mut core, &event).await {
                                 Some(effects) => {

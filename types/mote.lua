@@ -1963,6 +1963,42 @@ function mote.ui.after(key, delay_ms, callback) end
 ---@return nil
 function mote.ui.notify(text, opts) end
 
+---One row of a list. Any other fields come back with it.
+---@class MotePickRow
+---@field title string
+---@field detail? string  muted, after the title
+---@field preview? string  the whole of it, under the list while the row is selected
+---@field disabled? string  why it cannot be chosen
+---@field value? MoteJsonValue
+
+---@alias MotePickRows MotePickRow[]|fun(): MotePickRow[]  a function is called when its tab is first shown. It may wait; the list says so and stays usable
+
+---@class MotePickTab
+---@field title string
+---@field rows MotePickRows
+
+---@class MotePickSpec
+---@field title? string
+---@field rows? MotePickRows
+---@field tabs? MotePickTab[]  instead of `rows`; Tab and Shift+Tab switch, and keep what was typed
+---@field tab? integer  the first one shown, from 1
+---@field query? string  what to filter by at first
+---@field query_prefix? string
+---@field empty? string  shown when there are no rows
+---@field empty_filtered? string  shown when none match
+---@field hint? string  the row that names the keys
+---@field preview_rows? integer  most rows of preview; default 8, 0 for none. A small terminal shows fewer
+---@field style? MotePickerStyle  changes to `max_rows`, `markers` and `tokens` of the look's lists
+---@field on_choose fun(row: MotePickRow, about: { tab: integer, query: string }): MoteActionResult|nil
+
+---Open a list over the composer. The user types to filter: a row matches when
+---its title, detail and preview together have every word. Escape closes it and
+---leaves the draft alone. Returns at once. A second call replaces the list, and
+---a list that Mote opened itself, such as `/resume`, stays. Not during setup.
+---@param spec MotePickSpec
+---@return nil
+function mote.ui.pick(spec) end
+
 ---@class MoteNotice
 ---@field text string
 ---@field level "info"|"warning"|"error"

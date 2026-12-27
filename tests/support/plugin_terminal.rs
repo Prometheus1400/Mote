@@ -70,6 +70,7 @@ impl Terminal {
         }
     }
 
+    #[allow(dead_code)]
     pub fn send(&self, text: &str) {
         self.write(text);
         self.input.push(InputEvent::Enter);

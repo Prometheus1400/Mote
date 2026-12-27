@@ -19,11 +19,14 @@ use std::time::{Duration, Instant};
 
 mod connect;
 mod context;
+mod pick;
 mod reflow;
 mod retry;
 mod rewind;
 mod sessions;
 mod shell;
+
+pub use pick::PickChoice;
 
 use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
@@ -642,6 +645,10 @@ pub struct TerminalCore {
     session_picker: Option<sessions::SessionPicker>,
     /// The `/login` list; while open it owns keyboard input.
     login_picker: Option<connect::LoginPicker>,
+    /// The open list of a plugin.
+    plugin_picker: Option<pick::PluginPicker>,
+    /// The row chosen from it, until the plugin is told.
+    pick_choice: Option<PickChoice>,
     /// Why a prompt cannot be sent for lack of a model.
     model_missing: Option<String>,
     /// A prompt was held back until a model is connected.
@@ -778,6 +785,8 @@ impl TerminalCore {
             theme_picker: None,
             session_picker: None,
             login_picker: None,
+            plugin_picker: None,
+            pick_choice: None,
             model_missing: None,
             awaiting_model: false,
             rewind: rewind::RewindState::default(),
@@ -1110,6 +1119,7 @@ impl TerminalCore {
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
             || self.login_picker.is_some()
+            || self.plugin_picker.is_some()
     }
 
     /// The open theme picker, for focused tests and rendering.
@@ -2778,6 +2788,12 @@ impl TerminalCore {
                 input => self.on_login_list_input(input),
             };
         }
+        if self.plugin_picker.is_some() {
+            return match input {
+                InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
+                input => self.on_plugin_picker_input(input),
+            };
+        }
         // Any edit other than Tab itself abandons the current
         // completion cycle and any in-flight completion request.
         if !matches!(
@@ -4236,13 +4252,19 @@ impl TerminalCore {
             lines
         } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
             .or(self.login_picker.as_ref().map(|picker| &picker.list))
+            .or(self.plugin_picker.as_ref().map(|picker| &picker.list))
         {
             let default_look = PickerPresentation::default();
             let look = match &self.picker_style {
                 Some(PickerStyle::Structured(look)) => look,
                 _ => &default_look,
             };
-            list.styled_frame(width, input_budget, look)
+            let own = self
+                .plugin_picker
+                .as_ref()
+                .and_then(|picker| picker.style());
+            let restyled = own.and_then(|style| look.clone().restyled(style).ok());
+            list.styled_frame(width, input_budget, restyled.as_ref().unwrap_or(look))
         } else if let Some(picker) = &self.picker {
             match &self.picker_style {
                 Some(PickerStyle::Structured(presentation)) => picker
@@ -4350,6 +4372,7 @@ impl TerminalCore {
         if self.masked.is_none()
             && self.theme_picker.is_none()
             && self.session_picker.is_none()
+            && self.plugin_picker.is_none()
             && self.picker.is_none()
         {
             input_styled.extend(self.shell_hint_rows());

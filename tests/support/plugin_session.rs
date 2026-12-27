@@ -66,6 +66,7 @@ pub struct Session {
 impl Session {
     /// Open session `s1` in the folder `work`. `plugins` lists entries of this
     /// repository as Lua. `finish` adds what a test needs before that.
+    #[allow(dead_code)]
     pub async fn open(
         plugins: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,

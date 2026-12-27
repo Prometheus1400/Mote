@@ -271,6 +271,7 @@ fn list_row(row: &SessionRow, with_directory: bool, now: i64) -> ListRow {
         id: descriptor.id.clone(),
         title: row.label().to_string(),
         detail: details.join(" · "),
+        preview: String::new(),
         disabled: row
             .missing_directory
             .then(|| format!("{directory} no longer exists")),

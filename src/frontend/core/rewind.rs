@@ -118,6 +118,7 @@ fn list_row(number: usize, target: &RewindTarget) -> ListRow {
         id: target.prompt.to_string(),
         title: clean_label(&target.text).unwrap_or_else(|| "(empty prompt)".to_string()),
         detail,
+        preview: String::new(),
         disabled: None,
     }
 }

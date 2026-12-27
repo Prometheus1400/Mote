@@ -81,6 +81,7 @@ impl TerminalCore {
                     Some(how) => format!("{how} · {}", choice.detail),
                     None => choice.detail.clone(),
                 },
+                preview: String::new(),
                 disabled: None,
             })
             .collect();

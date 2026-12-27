@@ -94,6 +94,16 @@ mote.register_action("open", function() return { focus = "jobs" } end,
 
 An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back. An action reads the composer's text as `ctx.draft`, and one that returns `draft` replaces it in one step that can be undone. With `submit = "send"` or `"follow_up"`, it then sends the composer's text as Enter or Alt+Enter would.
 
+A plugin asks the user to choose with `mote.ui.pick`, which opens the list that `/resume` uses, with an optional preview and tabs. It has the keys until it closes. `on_choose` returns what an action returns.
+
+```lua
+mote.ui.pick({
+    title = "Branches",
+    rows = function() return branches() end,   -- { { title = "main", detail = "2h ago" }, ... }
+    on_choose = function(row) return { draft = "Rebase onto " .. row.title } end,
+})
+```
+
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
 Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`. While another session is on screen it goes back instead.

@@ -46,7 +46,7 @@ use serde_json::json;
 
 use super::clock::{Clock, SystemClock};
 use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
-use super::core::{Effect, Notice, NoticeLevel, ReplayNotice, TerminalCore};
+use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PointerInput, PointerKind, TOGGLE_EXPANDED_KEYS,
 };
@@ -1076,6 +1076,7 @@ impl UiBridge {
         core.set_footer_height(0);
         core.set_external_widgets(false);
         core.set_external_queue(false);
+        core.close_pick();
         core.set_above_composer_styled_rows(Vec::new());
     }
 
@@ -1141,7 +1142,7 @@ impl UiBridge {
 
     /// Notices and delayed refreshes queued by Lua since the last frame.
     /// Delays become timers on the bridge clock; due timers request a refresh.
-    fn take_host_requests(&mut self, loaded: &Loaded, core: &mut TerminalCore) {
+    fn take_host_requests(&mut self, loaded: &Arc<Loaded>, core: &mut TerminalCore) {
         for timer in loaded.take_refresh_timers() {
             let due = self.clock.now() + std::time::Duration::from_millis(timer.delay_ms);
             match self
@@ -1169,6 +1170,15 @@ impl UiBridge {
                 pending.owner != request.owner || pending.key != request.key
             });
             self.after_timers.push((due, request));
+        }
+        if let Some(request) = loaded.take_pick() {
+            core.open_pick(request);
+        }
+        for rows in loaded.take_pick_rows() {
+            core.on_pick_rows(rows);
+        }
+        if let Some((owner, id, tab)) = core.take_pick_load() {
+            loaded.load_pick_rows(owner, id, tab);
         }
         for notice in loaded.take_notices() {
             core.queue_notice(Notice {
@@ -1875,50 +1885,9 @@ impl UiBridge {
         action: &ViewActionRegistration,
         result: &serde_json::Value,
     ) -> Vec<Effect> {
-        self.dirty = true;
-        match result.get("draft") {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(text)) => {
-                core.composer_mut().replace_draft(text);
-            }
-            Some(other) => {
-                return core.notify_text(
-                    NoticeLevel::Warning,
-                    format!(
-                        "action {}: draft is not a text: {other}",
-                        action.action_name
-                    ),
-                );
-            }
-        }
-        match result.get("focus").and_then(serde_json::Value::as_str) {
-            None => {}
-            Some("composer") => self.views.set_focus_composer(),
-            Some(view) => {
-                let key = ViewKey::new(action.owner.clone(), view);
-                if !self.views.set_focus_view(key) {
-                    return core.notify_text(
-                        NoticeLevel::Warning,
-                        format!("action {}: no focusable view {view}", action.action_name),
-                    );
-                }
-            }
-        }
-        match result.get("submit") {
-            None | Some(serde_json::Value::Null) => {}
-            Some(how) => match how.as_str() {
-                Some("send") => return core.submit_composer(false),
-                Some("follow_up") => return core.submit_composer(true),
-                _ => {
-                    return core.notify_text(
-                        NoticeLevel::Warning,
-                        format!(
-                            "action {}: submit is \"send\" or \"follow_up\", not {how}",
-                            action.action_name
-                        ),
-                    );
-                }
-            },
+        let name = format!("action {}", action.action_name);
+        if let Some(effects) = self.apply_result(core, &action.owner, &name, result) {
+            return effects;
         }
         if action.action_name == "interrupt"
             && action.scope == crate::contracts::ActionScope::Global
@@ -1934,6 +1903,70 @@ impl UiBridge {
         // The user's action may have closed rows above the composer.
         core.release_composer_hold();
         vec![core.render_live()]
+    }
+
+    /// Tell a plugin which row of its `mote.ui.pick` list was chosen. What it
+    /// returns takes effect as for an action.
+    pub async fn finish_pick(&mut self, core: &mut TerminalCore) -> Vec<Effect> {
+        let (Some(choice), Some(loaded)) = (core.take_pick_choice(), self.host.clone()) else {
+            return Vec::new();
+        };
+        let PickChoice {
+            owner,
+            id,
+            row,
+            tab,
+            query,
+        } = choice;
+        let name = format!("{owner}: mote.ui.pick");
+        match loaded.choose_pick(&owner, id, row, tab, &query).await {
+            Ok(result) => self
+                .apply_result(core, &owner, &name, &result)
+                .unwrap_or_else(|| vec![core.render_live()]),
+            Err(fault) => core.notify_text(NoticeLevel::Error, format!("{name} failed: {fault:?}")),
+        }
+    }
+
+    /// The draft, focus and submission a callback returned. Effects end what
+    /// the caller does about it.
+    fn apply_result(
+        &mut self,
+        core: &mut TerminalCore,
+        owner: &str,
+        name: &str,
+        result: &serde_json::Value,
+    ) -> Option<Vec<Effect>> {
+        self.dirty = true;
+        let warn = |core: &mut TerminalCore, message: String| {
+            Some(core.notify_text(NoticeLevel::Warning, format!("{name}: {message}")))
+        };
+        match result.get("draft") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(text)) => {
+                core.composer_mut().replace_draft(text);
+            }
+            Some(other) => return warn(core, format!("draft is not a text: {other}")),
+        }
+        match result.get("focus").and_then(serde_json::Value::as_str) {
+            None => {}
+            Some("composer") => self.views.set_focus_composer(),
+            Some(view) => {
+                if !self.views.set_focus_view(ViewKey::new(owner, view)) {
+                    return warn(core, format!("no focusable view {view}"));
+                }
+            }
+        }
+        match result.get("submit") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(how) => match how.as_str() {
+                Some("send") => Some(core.submit_composer(false)),
+                Some("follow_up") => Some(core.submit_composer(true)),
+                _ => warn(
+                    core,
+                    format!("submit is \"send\" or \"follow_up\", not {how}"),
+                ),
+            },
+        }
     }
 
     /// Redo the suggestions when a contributor's earlier answer has changed.

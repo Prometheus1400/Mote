@@ -60,6 +60,9 @@ pub enum CallbackKind {
     /// A `mote.process` or `mote.session` callback: the export is its id and the
     /// arguments are the callback's name followed by its own arguments.
     Process,
+    /// A `mote.ui.pick` callback: the export is the list's id and the arguments
+    /// are the callback's name followed by its own arguments.
+    Pick,
 }
 
 /// Services made available to one callback invocation. `history` is the
