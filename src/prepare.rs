@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
-    Appender, CallbackFailure, CancelToken, CharEstimator, CompactContext, ContextManager,
-    Definition, DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits,
-    Message, Page, PrepareContext, Record, SessionId, TokenEstimator, is_host_control,
+    Appender, CancelToken, CharEstimator, CompactContext, ContextManager, Definition, DirectModel,
+    Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits, Message, Page, PrepareContext,
+    Record, SessionId, TokenEstimator, is_host_control,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use serde_json::json;
@@ -17,6 +17,7 @@ use crate::contracts::{
     Call, EffortBoundary, Outcome, Pending, Pos, Prepare, Reply, Request, ResultOf, Status,
 };
 use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
+use crate::extensions::host::{ReportFailure, callback_error};
 use crate::providers::EffortRoute;
 use crate::user_shell::ShellRecord;
 
@@ -199,7 +200,9 @@ impl Estimator {
     }
 
     fn definition(&self, definition: &Definition) -> usize {
-        self.text(&definition.name) + self.text(&definition.schema)
+        self.text(&definition.name)
+            + self.text(&definition.description)
+            + self.text(&definition.schema)
     }
 
     fn definitions(&self, tools: &[Definition]) -> usize {
@@ -445,7 +448,7 @@ pub struct ContextAdapter {
     effort_route: EffortRoute,
     preparations: AtomicUsize,
     gate: Arc<std::sync::atomic::AtomicBool>,
-    failures: Arc<Mutex<Vec<CallbackFailure>>>,
+    report: Option<ReportFailure>,
     records: Arc<Mutex<RecordCache>>,
 }
 
@@ -531,7 +534,7 @@ impl ContextAdapter {
             effort_route: EffortRoute::unknown(),
             preparations: AtomicUsize::new(0),
             gate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            failures: Arc::new(Mutex::new(Vec::new())),
+            report: None,
             records: Arc::default(),
         }
     }
@@ -636,8 +639,10 @@ impl ContextAdapter {
         self.gate.load(Ordering::SeqCst)
     }
 
-    pub fn contribution_failures(&self) -> Vec<CallbackFailure> {
-        self.failures.lock().unwrap().clone()
+    /// Who hears that a prompt contribution failed.
+    pub fn with_report(mut self, report: ReportFailure) -> ContextAdapter {
+        self.report = Some(report);
+        self
     }
 
     /// See [`StepBuilder`]: the reserve is the larger of the configured
@@ -707,11 +712,19 @@ impl ContextAdapter {
                     }
                 }
                 Err(fault) => {
-                    self.failures.lock().unwrap().push(CallbackFailure {
-                        owner: owner.clone(),
-                        source: export.clone(),
-                        message: format!("{fault:?}"),
-                    });
+                    // The step goes on, so the user has to hear that the model
+                    // did not get this text.
+                    if let Some(report) = &self.report
+                        && !matches!(fault, Fault::Cancelled)
+                    {
+                        report(
+                            owner,
+                            format!(
+                                "left out of the system prompt, because it failed: {}",
+                                callback_error(&fault)
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -1016,11 +1029,13 @@ mod tests {
     fn fixture_definitions() -> Vec<Definition> {
         vec![
             Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "read".into(),
                 schema: padded(r#"{"path":"string"}"#, 160),
             },
             Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "edit".into(),
                 schema: padded(r#"{"path":"string","old":"string","new":"string"}"#, 152),
@@ -1388,6 +1403,8 @@ mod tests {
             fail_owners: vec!["bad-guidance".into()],
         });
         let manager = Arc::new(FakeManager::new("bundled.context"));
+        let failures = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&failures);
         let adapter = adapter(
             manager.clone(),
             Some(host),
@@ -1396,18 +1413,16 @@ mod tests {
                 ("bad-guidance".into(), "prompt.contribute".into()),
                 ("good-guidance".into(), "prompt.contribute".into()),
             ],
-        );
+        )
+        .with_report(Arc::new(move |owner, message| {
+            heard.lock().unwrap().push((owner.to_string(), message));
+        }));
         let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
         adapter.build(view, 1, Vec::new()).await.unwrap();
-        let failures = adapter.contribution_failures();
+        let failures = failures.lock().unwrap();
         assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0].owner, "bad-guidance");
-        assert_eq!(failures[0].source, "prompt.contribute");
-        assert!(
-            failures[0].message.contains("boom"),
-            "{}",
-            failures[0].message
-        );
+        assert_eq!(failures[0].0, "bad-guidance");
+        assert!(failures[0].1.contains("boom"), "{}", failures[0].1);
         assert_eq!(adapter.preparations(), 1);
     }
 
@@ -1628,7 +1643,8 @@ return {
             vec![("test.promptmodel".into(), "prompt.contribute".into())],
             direct.clone() as Arc<dyn DirectModel>,
             recording_appender(&entries),
-        );
+        )
+        .with_report(Arc::new(|owner, message| panic!("{owner}: {message}")));
         let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
         adapter.build(view, 1, Vec::new()).await.unwrap();
 
@@ -1638,11 +1654,6 @@ return {
         assert_eq!(
             *manager.guidances.lock().unwrap(),
             vec!["model guidance".to_string()]
-        );
-        assert!(
-            adapter.contribution_failures().is_empty(),
-            "{:?}",
-            adapter.contribution_failures()
         );
         let calls = direct.calls();
         assert_eq!(calls.len(), 1);

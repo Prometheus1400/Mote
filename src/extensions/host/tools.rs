@@ -6,10 +6,10 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use serde_json::{Value as JsonValue, json};
 
 use super::{
-    PluginCtx, domain, failure::fault_err, json_to_lua, lua_to_json, runtime_err, services_or_err,
-    tool_display_from_value,
+    PluginCtx, ToolDef, domain, failure::fault_err, json_to_lua, lua_to_json, runtime_err,
+    services_or_err, tool_display_from_value,
 };
-use crate::contracts::{Availability, Call, OutcomeData, ToolContext};
+use crate::contracts::{Availability, Call, Definition, OutcomeData, ToolContext};
 
 fn availability_from_name(value: &str) -> mlua::Result<Availability> {
     match value {
@@ -38,6 +38,51 @@ fn schema_from_value(value: &Value) -> mlua::Result<String> {
     }
 }
 
+/// The names a tool's function can have, in the order they are looked for.
+const TOOL_FUNCTIONS: [&str; 4] = ["execute", "run", "handler", "call"];
+
+fn tool_from_table(table: &Table) -> mlua::Result<(Definition, Function)> {
+    let name = table
+        .get::<Option<String>>("name")?
+        .ok_or_else(|| runtime_err("tool table needs a name"))?;
+    // A field that is silently ignored is guidance the model never gets.
+    for pair in table.pairs::<Value, Value>() {
+        let field = pair?.0.to_string()?;
+        if !["name", "description", "schema", "availability", "display"].contains(&field.as_str())
+            && !TOOL_FUNCTIONS.contains(&field.as_str())
+        {
+            return Err(runtime_err(format!(
+                "mote.tools.register: tool \"{name}\" has an unknown field \"{field}\""
+            )));
+        }
+    }
+    let mut func = None;
+    for field in TOOL_FUNCTIONS {
+        if let Ok(Some(found)) = table.get::<Option<Function>>(field) {
+            func = Some(found);
+            break;
+        }
+    }
+    let func =
+        func.ok_or_else(|| runtime_err("tool table needs an execute/run/handler function"))?;
+    let text = |field: &str| match table.get::<Option<Value>>(field)? {
+        Some(Value::String(text)) => Ok(Some(text.to_str()?.to_string())),
+        Some(other) => Err(runtime_err(format!(
+            "mote.tools.register {field} must be a string, got {}",
+            other.type_name()
+        ))),
+        None => Ok(None),
+    };
+    let availability = match text("availability")? {
+        Some(value) => availability_from_name(&value)?,
+        None => Availability::Everywhere,
+    };
+    let schema = schema_from_value(&table.get("schema")?)?;
+    let tool = Definition::with_availability(name, schema, availability)
+        .described(text("description")?.unwrap_or_default());
+    Ok((tool, func))
+}
+
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "tools")?;
     {
@@ -47,51 +92,19 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
                 let mut display = None;
-                let (name, func, schema, availability) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => (
-                        name.to_str()?.to_string(),
+                let (tool, func) = match values.as_slice() {
+                    [Value::String(name), Value::Function(func), rest @ ..] if rest.len() < 2 => (
+                        Definition::new(
+                            name.to_str()?.to_string(),
+                            schema_from_value(rest.first().unwrap_or(&Value::Nil))?,
+                        ),
                         func.clone(),
-                        "{}".to_string(),
-                        Availability::Everywhere,
-                    ),
-                    [Value::String(name), Value::Function(func), schema_value] => (
-                        name.to_str()?.to_string(),
-                        func.clone(),
-                        schema_from_value(schema_value)?,
-                        Availability::Everywhere,
                     ),
                     [Value::Table(table)] => {
-                        let name = table
-                            .get::<Option<String>>("name")?
-                            .ok_or_else(|| runtime_err("tool table needs a name"))?;
-                        let mut found = None;
-                        for field in ["execute", "run", "handler", "call"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("tool table needs an execute/run/handler function")
-                        })?;
-                        let schema = match table.get::<Option<Value>>("schema") {
-                            Ok(Some(value)) => schema_from_value(&value)?,
-                            _ => "{}".to_string(),
-                        };
-                        let availability = match table.get::<Option<Value>>("availability")? {
-                            Some(Value::String(text)) => availability_from_name(&text.to_str()?)?,
-                            Some(other) => {
-                                return Err(runtime_err(format!(
-                                    "mote.tools.register availability must be a string, got {}",
-                                    other.type_name()
-                                )));
-                            }
-                            None => Availability::Everywhere,
-                        };
                         if let Some(value) = table.get::<Option<Value>>("display")? {
                             display = Some(tool_display_from_value(&value, "mote.tools.register")?);
                         }
-                        (name, func, schema, availability)
+                        tool_from_table(table)?
                     }
                     _ => {
                         return Err(runtime_err(
@@ -99,11 +112,20 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         ));
                     }
                 };
+                let name = tool.name.clone();
                 if let Some(display) = display {
                     c.add_tool_display(name.clone(), display, false);
                 }
                 c.add_callback(format!("tool.{name}"), Value::Function(func));
-                c.register(|regs| regs.tool_defs.push((name.clone(), schema, availability)));
+                c.register(|regs| {
+                    regs.tool_defs.push(ToolDef {
+                        owner: c.owner.clone(),
+                        name: tool.name,
+                        description: tool.description,
+                        schema: tool.schema,
+                        availability: tool.availability,
+                    });
+                });
                 c.add_candidate(format!("tool.{name}"));
                 Ok(())
             })?,

@@ -65,6 +65,8 @@ mod commands;
 mod context;
 mod extensions;
 mod failure;
+pub(crate) use failure::callback_error;
+pub use failure::without_traceback;
 mod files;
 mod prompt;
 mod store;
@@ -128,6 +130,10 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+/// Takes the plugin and the message of a callback that failed while the turn
+/// goes on without it.
+pub type ReportFailure = Arc<dyn Fn(&str, String) + Send + Sync>;
+
 impl Diagnostic {
     pub fn new(owner: Option<String>, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
@@ -177,13 +183,14 @@ pub struct ReplyFilterRef {
     pub export: String,
 }
 
-/// Schema recorded for a tool registered through `mote.tools.register`.
-/// `schema` is JSON text (`"{}"` when the plugin supplied none).
+/// A tool registered through `mote.tools.register`. `description` is empty
+/// when the plugin supplied none. `schema` is JSON text (`"{}"` when the plugin supplied none).
 /// `availability` defaults to [`Availability::Everywhere`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolDef {
     pub owner: String,
     pub name: String,
+    pub description: String,
     pub schema: String,
     pub availability: Availability,
 }
@@ -300,7 +307,7 @@ impl Loaded {
         &self.reply_filters
     }
 
-    /// Schemas recorded by `mote.tools.register` at load.
+    /// Tools recorded by `mote.tools.register` at load.
     pub fn tool_definitions(&self) -> &[ToolDef] {
         &self.tool_defs
     }
@@ -571,12 +578,25 @@ impl Loaded {
     ///
     /// A problem already in the list is not added again: what draws a view or
     /// a call runs on every redraw, and fails the same way each time.
-    pub fn report_diagnostic(&self, owner: Option<&str>, message: impl Into<String>) {
+    /// Returns whether it was new.
+    pub fn report_diagnostic(&self, owner: Option<&str>, message: impl Into<String>) -> bool {
         let problem = Diagnostic::new(owner.map(str::to_string), message);
         let mut known = self.shared.diagnostics.lock().unwrap();
-        if !known.contains(&problem) {
+        let new = !known.contains(&problem);
+        if new {
             known.push(problem);
         }
+        new
+    }
+
+    /// Record that a callback of `owner` failed, and tell the user. False if
+    /// the same failure is already known: most callbacks run again and again.
+    pub fn report_failure(&self, owner: &str, message: &str) -> bool {
+        if !self.report_diagnostic(Some(owner), message) {
+            return false;
+        }
+        self.notice(format!("{owner}: {message}"), "warning");
+        true
     }
 
     /// Monotonic revision for committed UI surface registrations.
@@ -1078,7 +1098,7 @@ struct PendingRegs {
     tool_checks: Vec<(String, Value)>,
     tool_filters: Vec<Value>,
     reply_filters: Vec<Value>,
-    tool_defs: Vec<(String, String, Availability)>,
+    tool_defs: Vec<ToolDef>,
     tool_detail_defaults: Vec<(String, Value, UiRank)>,
     tool_displays: Vec<(ToolDisplayReg, UiRank)>,
     explicit: Vec<(String, String)>,
@@ -1985,15 +2005,10 @@ impl Shared {
                 export,
             });
         }
-        for (name, schema, availability) in pending.tool_defs {
+        for tool in pending.tool_defs {
             let mut defs = self.tool_defs.lock().unwrap();
-            defs.retain(|def| !(def.owner == owner && def.name == name));
-            defs.push(ToolDef {
-                owner: owner.to_string(),
-                name,
-                schema,
-                availability,
-            });
+            defs.retain(|def| !(def.owner == owner && def.name == tool.name));
+            defs.push(tool);
         }
         for (name, value, rank) in pending.tool_detail_defaults {
             let export = format!("tool-detail:{name}");
@@ -5866,6 +5881,7 @@ mote.extensions.export("api_probe", {
     impl Tools for NestedTools {
         fn definitions(&self) -> Vec<Definition> {
             vec![Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),
@@ -7903,6 +7919,28 @@ return {
         );
     }
 
+    /// What the model would never get must not go unnoticed.
+    #[tokio::test]
+    async fn a_tool_field_mote_does_not_know_fails_the_setup() {
+        for (field, wanted) in [
+            (
+                r#"descripton = "typo""#,
+                r#"tool "probe" has an unknown field "descripton""#,
+            ),
+            ("description = 5", "description must be a string"),
+        ] {
+            let source = format!(
+                r#"return {{ setup = function()
+    mote.tools.register({{ name = "probe", {field}, execute = function() end }})
+end }}"#
+            );
+            let loaded = load(None, bundled(&[("faulty", &source)])).await.unwrap();
+            assert!(loaded.tool_definitions().is_empty());
+            let problems = format!("{:?}", loaded.diagnostics);
+            assert!(problems.replace("\\", "").contains(wanted), "{problems}");
+        }
+    }
+
     #[tokio::test]
     async fn tool_checks_and_definitions_accessible() {
         let loaded = load(
@@ -7913,7 +7951,7 @@ return {
 return {
     setup = function()
         mote.tools.register("read", function(_call) return "bytes" end, { type = "object" })
-        mote.tools.register({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
+        mote.tools.register({ name = "edit", description = "Change a file.", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
         mote.tools.register_check("read", function(call)
             if call.args.path == "secret.txt" then
                 return "blocked: secret.txt"
@@ -7935,6 +7973,8 @@ return {
         assert!(read_def.schema.contains("\"type\":\"object\""));
         let edit_def = defs.iter().find(|def| def.name == "edit").unwrap();
         assert_eq!(edit_def.schema, "{\"type\":\"object\"}");
+        assert_eq!(edit_def.description, "Change a file.");
+        assert_eq!(read_def.description, "");
         // Pre-dispatch checks are independently invocable by 2E.
         let checks = loaded.tool_checks_for("read");
         assert_eq!(checks.len(), 1);

@@ -379,10 +379,12 @@ pub(crate) async fn present(
                 result.content = body;
             }
         }
-        Err(problem) => loaded.report_diagnostic(
-            describe.owner(),
-            format!("display.describe of tool {} {problem:#}", tool.name),
-        ),
+        Err(problem) => {
+            loaded.report_diagnostic(
+                describe.owner(),
+                format!("display.describe of tool {} {problem:#}", tool.name),
+            );
+        }
     }
     tool
 }

@@ -244,12 +244,16 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
                 format!("schema of tool `{name}` is not a JSON object"),
             ));
         }
-        tools.push(json!({
+        let mut tool = json!({
             "type": "function",
             "name": definition.name,
             "parameters": schema,
             "strict": false,
-        }));
+        });
+        if !definition.description.is_empty() {
+            tool["description"] = json!(definition.description);
+        }
+        tools.push(tool);
     }
     Ok(tools)
 }
@@ -1778,6 +1782,7 @@ mod tests {
                 })),
             ],
             tools: vec![Definition {
+description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}".to_string(),
@@ -1945,6 +1950,7 @@ mod tests {
 
         let mut bad = request();
         bad.tools = vec![Definition {
+            description: String::new(),
             availability: crate::contracts::Availability::Everywhere,
             name: "read".to_string(),
             schema: "{nope".to_string(),
@@ -1957,6 +1963,7 @@ mod tests {
         not_object.tools = vec![Definition {
             availability: crate::contracts::Availability::Everywhere,
             name: "read".to_string(),
+            description: String::new(),
             schema: "[1,2]".to_string(),
         }];
         let error = decoder
@@ -1967,11 +1974,13 @@ mod tests {
         let mut dup = request();
         dup.tools = vec![
             Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),
             },
             Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "read".to_string(),
                 schema: "{}".to_string(),

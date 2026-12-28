@@ -35,6 +35,16 @@ async fn look(name: &str) -> Arc<Loaded> {
     Arc::new(loaded)
 }
 
+#[tokio::test]
+async fn every_tool_tells_the_model_what_it_does() {
+    let loaded = look("native").await;
+    let tools = loaded.tool_definitions();
+    assert!(tools.len() > 5);
+    for tool in tools {
+        assert!(!tool.description.is_empty(), "{}", tool.name);
+    }
+}
+
 /// The rows of one group. A call without a result is still running.
 async fn draw(
     loaded: &Loaded,

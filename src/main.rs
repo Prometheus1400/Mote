@@ -658,9 +658,11 @@ async fn run_headless(
             }
         }
     }
+    let mut told = headless.diagnostics().len();
     if let Some(text) = prompt {
-        headless.turn(text).await.map_err(headless_fault)?;
-        return Ok(());
+        let outcome = headless.turn(text).await;
+        tell_failures(headless, &mut told);
+        return outcome.map_err(headless_fault);
     }
     let mut lines = read_stdin(Some);
     while let Some(line) = lines.recv().await {
@@ -673,15 +675,16 @@ async fn run_headless(
             break;
         }
         if line == "/retry" {
-            headless.retry().await.map_err(retry_failure)?;
+            let outcome = headless.retry().await;
+            tell_failures(headless, &mut told);
+            outcome.map_err(retry_failure)?;
             continue;
         }
         // A fault (in particular a failed save) exits the headless
         // client, matching the interactive client's fatal path.
-        headless
-            .turn(line.to_string())
-            .await
-            .map_err(headless_fault)?;
+        let outcome = headless.turn(line.to_string()).await;
+        tell_failures(headless, &mut told);
+        outcome.map_err(headless_fault)?;
     }
     Ok(())
 }
@@ -740,7 +743,9 @@ async fn run_json(
         Some(text) => Work::Prompt(text),
         None => Work::Requests(read_stdin(Result::ok)),
     };
-    let outcome = remote::serve(headless, work, output, stop).await;
+    let mut told = headless.diagnostics().len();
+    let outcome = remote::serve(headless.clone(), work, output, stop).await;
+    tell_failures(&headless, &mut told);
     // A second Ctrl+C now ends the process at once.
     signals.release(&STOP_SIGNALS);
     outcome.map_err(|fault| match fault {
@@ -829,14 +834,11 @@ impl StopSignals {
 fn fault_line(fault: &Fault) -> String {
     let message = match fault {
         Fault::Invalid(message) => message.clone(),
-        // A Lua error carries a traceback, which says nothing to the user.
         Fault::Extension { owner, message } => {
-            let message = message
-                .split("\nstack traceback:")
-                .next()
-                .unwrap_or(message);
-            let message = message.strip_prefix("runtime error: ").unwrap_or(message);
-            format!("{owner}: {message}")
+            format!(
+                "{owner}: {}",
+                mote::extensions::host::without_traceback(message)
+            )
         }
         other => format!("{other:?}"),
     };
@@ -1300,12 +1302,26 @@ fn startup_lines(
         if command_diagnostics.contains(&diagnostic.message) {
             continue;
         }
-        match &diagnostic.owner {
-            Some(owner) => lines.push(format!("mote: diagnostic: {owner}: {}", diagnostic.message)),
-            None => lines.push(format!("mote: diagnostic: {}", diagnostic.message)),
-        }
+        lines.push(diagnostic_line(diagnostic));
     }
     lines
+}
+
+fn diagnostic_line(diagnostic: &mote::extensions::host::Diagnostic) -> String {
+    match &diagnostic.owner {
+        Some(owner) => format!("mote: diagnostic: {owner}: {}", diagnostic.message),
+        None => format!("mote: diagnostic: {}", diagnostic.message),
+    }
+}
+
+/// Print the plugin callbacks that failed since `told` diagnostics were
+/// printed. Stderr may be a closed terminal: `eprintln!` would panic.
+fn tell_failures(headless: &PersistentHeadless, told: &mut usize) {
+    let known = headless.diagnostics();
+    for diagnostic in known.iter().skip(*told) {
+        let _ = writeln!(io::stderr(), "{}", diagnostic_line(diagnostic));
+    }
+    *told = known.len();
 }
 
 async fn open_and_run(

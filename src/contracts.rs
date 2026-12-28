@@ -302,6 +302,10 @@ impl Availability {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
+    /// What the tool does and when to use it, for the model. Empty when the
+    /// tool gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub schema: String,
     /// Absent in rows recorded before availability existed;
     /// `#[serde(default)]` keeps old JSONL readable and omitted on
@@ -312,11 +316,7 @@ pub struct Definition {
 
 impl Definition {
     pub fn new(name: impl Into<String>, schema: impl Into<String>) -> Definition {
-        Definition {
-            name: name.into(),
-            schema: schema.into(),
-            availability: Availability::Everywhere,
-        }
+        Definition::with_availability(name, schema, Availability::Everywhere)
     }
 
     pub fn with_availability(
@@ -326,9 +326,15 @@ impl Definition {
     ) -> Definition {
         Definition {
             name: name.into(),
+            description: String::new(),
             schema: schema.into(),
             availability,
         }
+    }
+
+    pub fn described(mut self, description: impl Into<String>) -> Definition {
+        self.description = description.into();
+        self
     }
 }
 
@@ -2132,7 +2138,9 @@ impl TokenEstimator for CharEstimator {
     }
 
     fn definition(&self, definition: &Definition) -> usize {
-        self.text(&definition.name) + self.text(&definition.schema)
+        self.text(&definition.name)
+            + self.text(&definition.description)
+            + self.text(&definition.schema)
     }
 
     fn definitions(&self, definitions: &[Definition]) -> usize {

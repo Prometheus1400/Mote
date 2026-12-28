@@ -51,6 +51,10 @@ An image reaches the model as [a file it reads](../decisions/0111-images-are-rea
 - **Scripts.** Code Mode results are text, so a script that reads an image is told to have the model read it directly.
 - **Plugins.** Outcomes have an `images` list, so a plugin that wraps `read` can pass it on. `edit`, `shell` and MCP tools return no images.
 
+## What the model is told
+
+Every request lists the tools that are available, each with its name, `description` and argument schema. The description says what the tool does and when to use it, so advice about one tool belongs there and not in the [system prompt](context-and-session-store.md#building-a-request): it comes and goes with the tool. A plugin gives it to `mote.tools.register`, and an MCP server sends its own. A field that `mote.tools.register` does not know is an error, because advice in a misspelled one would never reach the model.
+
 ## Controlling tools
 
 - **Checks** (`mote.tools.register_check`) run before each call. Any one can block it. This is where approval prompts belong. `mote.agent.register_check` is a different thing: it reads the reply that would end a turn, and can send the agent back to work.

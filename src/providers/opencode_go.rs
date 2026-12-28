@@ -436,6 +436,7 @@ mod tests {
                 })),
             ],
             tools: vec![Definition {
+                description: String::new(),
                 name: "read".to_string(),
                 schema: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}"
                     .to_string(),

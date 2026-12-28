@@ -142,13 +142,11 @@ pub(super) fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, Mod
                 format!("schema of tool `{name}` is not a JSON object"),
             ));
         }
-        tools.push(json!({
-            "type": "function",
-            "function": {
-                "name": definition.name,
-                "parameters": schema,
-            },
-        }));
+        let mut function = json!({ "name": definition.name, "parameters": schema });
+        if !definition.description.is_empty() {
+            function["description"] = json!(definition.description);
+        }
+        tools.push(json!({ "type": "function", "function": function }));
     }
     Ok(tools)
 }
@@ -1378,6 +1376,17 @@ mod tests {
 
     fn call(id: &str, name: &str, args: &str) -> Value {
         json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
+    }
+
+    #[test]
+    fn a_tool_is_sent_with_its_description_if_it_has_one() {
+        let tools = [
+            Definition::new("look", "{}").described("Look at it."),
+            Definition::new("bare", "{}"),
+        ];
+        let sent = encode_tools(&tools).unwrap();
+        assert_eq!(sent[0]["function"]["description"], "Look at it.");
+        assert!(sent[1]["function"].get("description").is_none());
     }
 
     /// `prompt_tokens` is the whole prompt, cache hits included, whether

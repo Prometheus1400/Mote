@@ -3,7 +3,7 @@
 //! and reaches the registry only through the `tools` object built
 //! for that call.
 //!
-//! JS contract (also stated in the tool schema):
+//! JS contract (also stated in the tool description):
 //!
 //! - The script is an async function body: use top-level `await`
 //!   and `return`. The final text is any `output(...)` lines plus
@@ -69,13 +69,21 @@ pub const CODEMODE_TOOL_NAME: &str = "codemode";
 /// Heap cap for each script runtime.
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 
+const DESCRIPTION: &str = "Run a JavaScript function that calls other tools. Use it to make many calls at once, to \
+feed the result of one into the next, or to cut large output down to what you need. `tools.<name>(args)`, or \
+`tools[name](args)`, starts a call right away, even if not awaited, and returns a promise of `{id, status, content}`, \
+where status is succeeded, rejected, failed, cancelled or unresolved. A failed call does not throw. The script ends only \
+after every call it started has ended. `output(value)` adds a line to the result, and the returned value comes last, as \
+JSON unless it is a string. Every call to this tool starts afresh, with no fetch, process or file system, and without \
+`codemode` itself.";
+
 pub fn schema() -> Value {
     json!({
         "type": "object",
         "properties": {
             "code": {
                 "type": "string",
-                "description": "JavaScript async function body to execute in a fresh, capability-free runtime. Use top-level `await` and `return`. `tools.<name>(args)` (also `tools[name](args)`) is available for every tool usable inside Code Mode; each call spawns a child of this call right away — even if not awaited — and returns a promise resolving to `{id, status, content}` where status is succeeded/rejected/failed/cancelled/unresolved. The parent settles only after all admitted children settle. `output(value)` appends a line to the result text; the returned value (JSON-stringified unless a string) is appended last. No host globals (fetch, process, filesystem) exist. `codemode` itself is not available inside."
+                "description": "The body of a JavaScript async function. Use top-level `await` and `return`."
             }
         },
         "required": ["code"],
@@ -91,6 +99,7 @@ pub fn definition() -> Definition {
         schema().to_string(),
         Availability::OutsideCodeModeOnly,
     )
+    .described(DESCRIPTION)
 }
 
 /// Fresh rquickjs async runtime for one invocation. Kept here so

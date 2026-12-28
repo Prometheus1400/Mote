@@ -88,6 +88,7 @@
 
 ---@class MoteDefinition
 ---@field name string
+---@field description? string
 ---@field schema string
 ---@field availability? MoteAvailability
 
@@ -421,6 +422,7 @@
 
 ---@class MoteToolSpec
 ---@field name string
+---@field description? string what the tool does and when to use it, for the model
 ---@field display? MoteToolDisplay
 ---@field execute? MoteToolHandler
 ---@field run? MoteToolHandler

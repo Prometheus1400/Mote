@@ -124,6 +124,8 @@ pub fn qualify(server: &str, original: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiscoveredTool {
     pub reference: McpToolRef,
+    /// The server's own words, empty when it gave none.
+    pub description: String,
     pub input_schema: Value,
 }
 
@@ -546,7 +548,7 @@ impl NativeMcpClient {
                     server.name
                 )));
             }
-            let mut input_schema = tool.schema_as_json_value();
+            let input_schema = tool.schema_as_json_value();
             // rmcp guarantees a JSON object here, but not a valid
             // JSON Schema (`{"type": "nonsense"}` parses fine):
             // validate with the same checker the registry uses
@@ -558,22 +560,9 @@ impl NativeMcpClient {
                     server.name
                 )));
             }
-            // `Definition` carries only name + schema, so the
-            // server's tool description survives discovery as the
-            // schema's top-level `description` — unless the schema
-            // already has one, which is never overwritten.
-            if let (Some(description), Value::Object(schema)) =
-                (&tool.description, &mut input_schema)
-                && !description.is_empty()
-                && !schema.contains_key("description")
-            {
-                schema.insert(
-                    "description".to_string(),
-                    Value::String(description.to_string()),
-                );
-            }
             discovered.push(DiscoveredTool {
                 reference: McpToolRef::new(server.name.clone(), original_name),
+                description: tool.description.as_deref().unwrap_or_default().to_string(),
                 input_schema,
             });
         }
@@ -941,16 +930,8 @@ mod tests {
         assert_eq!(get_issue.reference.original_name, "get_issue");
         assert_eq!(get_issue.reference.qualified_name(), "github__get_issue");
         assert!(get_issue.input_schema.is_object());
-        // The server's tool description is preserved as the
-        // schema's top-level `description` (the schema has none).
-        assert_eq!(
-            get_issue.input_schema["description"],
-            "Look up an issue by number."
-        );
-        assert_eq!(
-            discovered[1].input_schema["description"],
-            "Edit a file on the fake server."
-        );
+        assert_eq!(get_issue.description, "Look up an issue by number.");
+        assert_eq!(discovered[1].description, "Edit a file on the fake server.");
         // The collision case: the server's `edit` advertises as
         // `github__edit`, never replacing the native `edit`.
         assert_eq!(discovered[1].reference.original_name, "edit");
@@ -1046,7 +1027,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_keeps_existing_schema_description() {
+    async fn a_servers_description_is_apart_from_its_schema() {
         let mut config = FakeMcpServerConfig::default();
         config.tools = vec![
             serde_json::json!({
@@ -1068,12 +1049,9 @@ mod tests {
         let server = duplex_server("github");
         let discovered = client.discover(&server).await.unwrap();
         assert_eq!(discovered.len(), 2);
-        // Absent in the schema: the server description fills it in.
-        assert_eq!(
-            discovered[0].input_schema["description"],
-            "server alpha description"
-        );
-        // Present in the schema: never overwritten by the server's.
+        assert_eq!(discovered[0].description, "server alpha description");
+        assert!(discovered[0].input_schema.get("description").is_none());
+        assert_eq!(discovered[1].description, "server beta description");
         assert_eq!(
             discovered[1].input_schema["description"],
             "schema beta description"
