@@ -260,16 +260,16 @@ function M.setup(mote, opts, blocks, runtime)
 			return cache(detail, args.first, args.limit)
 		end,
 	})
-	mote.register_command("memory", function(ctx)
-		local command = ctx.args or ""
+	local function answer(command, session_id)
 		local detail, first, limit = command:match("^cache%s*(%S*)%s*(%d*)%s*(%d*)")
 		if command:match("^cache") then return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit)) end
 		local id, first, last, offset = command:match("^recall%s+(%S+)%s*(%d*)%s*(%d*)%s*(%d*)")
 		if id then return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) }) end
 		local scope, view, page, limit = command:match("^status%s*(%S*)%s*(%S*)%s*(%d*)%s*(%d*)")
-		if scope and scope ~= "" then return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, ctx.session_id) end
-		return inspect({}, ctx.session_id)
-	end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
+		if scope and scope ~= "" then return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id) end
+		return inspect({}, session_id)
+	end
+	mote.register_command("memory", function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
 	return true
 end
 
