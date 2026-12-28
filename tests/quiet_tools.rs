@@ -1,7 +1,6 @@
 //! Offline checks for the bundled quiet `tool_group` preset.
 
-#[path = "support/presets.rs"]
-mod presets;
+use crate::presets;
 use std::sync::Arc;
 
 use serde_json::{Value, json};

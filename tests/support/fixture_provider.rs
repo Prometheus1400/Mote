@@ -3,8 +3,6 @@
 //! program holds no test model. Replies are queued in order and a request with
 //! none queued is refused (ADR 0080). An echoing one answers every request.
 
-#![allow(dead_code)]
-
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

@@ -1,8 +1,7 @@
 //! Tool, model and user text cannot drive the terminal, in the native look or
 //! through the hooks of a plugin's look.
 
-#[path = "support/escapes.rs"]
-mod escapes;
+use crate::escapes;
 use escapes::{Field, check_every_field, tool_fixture};
 use mote::extensions::host;
 use mote::terminal::frontend::tool_presentation::ToolPresentation;

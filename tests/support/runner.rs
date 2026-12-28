@@ -1,28 +1,17 @@
 //! A session with a plugin that runs whatever Lua a test hands it, so checks of
 //! the plugin API depend on no first-party plugin.
 
+use crate::scripted::Resolver;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mote::contracts::{InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, ResultOf};
+use mote::contracts::{InvokeOutcome, Limits, Model};
 use mote::extensions::host::Loaded;
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::{Value, json};
 
-#[path = "jsonl.rs"]
-mod jsonl;
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
-}
+use crate::jsonl;
 
 /// `/run <lua>` runs code whose `out` table the `out` view shows.
 const PLUGIN: &str = r#"return { setup = function()

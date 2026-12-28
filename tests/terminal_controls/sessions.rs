@@ -10,7 +10,7 @@ use super::picker::{
     finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
     typed_events, wait_for,
 };
-use super::{Fixture, QueueModel, turn_ok, wait_idle, within};
+use super::{Attempt, Fixture, Gate, QueueModel, turn_ok, wait_idle, within};
 
 fn labels(rows: &[SessionRow]) -> Vec<&str> {
     rows.iter().map(SessionRow::label).collect()
@@ -202,7 +202,8 @@ async fn new_resume_and_name_work_from_the_terminal() {
 async fn quit_and_ctrl_d_leave_mote() {
     let ctrl_d = || InputEvent::Key(KeyStroke::named("ctrl+d", None));
     let fx = Fixture::new();
-    let hl = fx.headless(QueueModel::new(), None);
+    let no_model = QueueModel::new();
+    let hl = fx.headless(no_model.clone(), None);
     within(hl.create("s1")).await.unwrap();
 
     for command in ["/quit", "/exit"] {
@@ -234,8 +235,8 @@ async fn quit_and_ctrl_d_leave_mote() {
 async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (gate, opened) = tokio::sync::watch::channel(false);
-    model.fail_gated(Stop::Failed, opened);
+    let gate = Gate::new();
+    model.attempt_with(Attempt::fail(Stop::Failed).hold(&gate));
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
     assert!(matches!(
@@ -265,7 +266,7 @@ async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
                 .contains("finish or interrupt the current turn first")
         );
     }
-    gate.send(true).unwrap();
+    gate.release();
     wait_idle(&hl).await;
     for command in ["/resume s2", "/new", "/rewind"] {
         let notice = refused(command).await;

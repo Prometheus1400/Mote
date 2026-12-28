@@ -22,14 +22,9 @@
 //! plugin plus the bundled `mote` look (spinner +
 //! queue views) must be unaffected.
 
-#[allow(dead_code)]
-#[path = "support/anthropic.rs"]
-mod anthropic_support;
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[allow(dead_code)]
-#[path = "support/transport.rs"]
-mod transport_support;
+use crate::anthropic as anthropic_support;
+use crate::jsonl;
+use crate::transport as transport_support;
 
 use mote::headless::PreparedRoute;
 use std::collections::VecDeque;

@@ -15,14 +15,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-#[path = "support/editor_cases.rs"]
-mod editor_cases;
-#[path = "support/lua_driver.rs"]
-mod lua_driver;
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
-#[path = "support/plugin_terminal.rs"]
-mod plugin_terminal;
+use crate::editor_cases;
+use crate::lua_driver;
 use lua_driver::{Driver, run_file};
 use mlua::{Function, Table, Value};
 

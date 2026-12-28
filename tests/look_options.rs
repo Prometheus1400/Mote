@@ -1,7 +1,5 @@
 //! Messages and tool rows of the quiet look, and the options that change them.
 
-#[path = "support/presets.rs"]
-mod presets;
 use mote::contracts::{Entry, LiveEvent, Phase, Preview, Record, Reply, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};

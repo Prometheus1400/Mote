@@ -2,6 +2,7 @@
 //! lines say, that nothing asked for is lost at the end, and that the program
 //! stops when it should.
 
+use crate::scripted::Resolver;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -10,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mote::contracts::{
-    CancelToken, Fault, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    ProviderReplay, Reply, Request, ResultOf, Stop,
+    CancelToken, Fault, Limits, Model, ModelError, Pending, Preview, ProviderReplay, Reply,
+    Request, ResultOf, Stop,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use mote::remote::{Line, Work, serve};
@@ -20,10 +21,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::fixture_provider;
+use crate::jsonl;
 use fixture_provider::FixtureProvider;
 
 /// One scripted answer: held until its gate opens, or an error.
@@ -76,17 +75,6 @@ impl Model for Script {
                 usage: None,
                 metadata: None,
             })
-        })
-    }
-}
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
         })
     }
 }

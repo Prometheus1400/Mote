@@ -3,6 +3,38 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test plugins <file>::`.
 
+// Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/editor_cases.rs"]
+#[allow(dead_code)]
+mod editor_cases;
+#[path = "../support/escapes.rs"]
+#[allow(dead_code)]
+mod escapes;
+#[path = "../support/jsonl.rs"]
+#[allow(dead_code)]
+mod jsonl;
+#[path = "../support/lua_driver.rs"]
+#[allow(dead_code)]
+mod lua_driver;
+#[path = "../support/plugin_session.rs"]
+#[allow(dead_code)]
+mod plugin_session;
+#[path = "../support/plugin_terminal.rs"]
+#[allow(dead_code)]
+mod plugin_terminal;
+#[path = "../support/presets.rs"]
+#[allow(dead_code)]
+mod presets;
+#[path = "../support/scripted.rs"]
+#[allow(dead_code)]
+mod scripted;
+#[path = "../support/mod.rs"]
+#[allow(dead_code)]
+mod support;
+#[path = "../support/wait.rs"]
+#[allow(dead_code)]
+mod wait;
+
 #[path = "../activity_plugin.rs"]
 mod activity_plugin;
 #[path = "../editor_plugins.rs"]

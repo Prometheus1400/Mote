@@ -19,9 +19,9 @@ use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{InputEvent, ManualClock, StyledLine};
 use serde::Deserialize;
 
-use super::plugin_session::scripted::{Attempt, reply};
 use super::plugin_session::{Session, Store};
 use super::plugin_terminal::Terminal;
+use crate::scripted::{Attempt, reply};
 
 const PRELUDE: &str = r#"
 local function show(value)

@@ -6,8 +6,8 @@
 //! then replayed in the same process and resumed by a fresh headless instance.
 //! Presets are listed in `PRESETS`, so more can be added without new code.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::Resolver;
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -21,8 +21,8 @@ use std::{
 };
 
 use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf, Stop, ToolPreview,
+    Call, CancelToken, Limits, Model, ModelError, ModelResolver, Pending, Preview, Reply, Request,
+    ResultOf, Stop, ToolPreview,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::retry::RetryPolicy;
@@ -308,17 +308,6 @@ impl Model for QueueModel {
     }
 }
 
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
-
 struct Fixture {
     root: TempDir,
     work: PathBuf,
@@ -376,7 +365,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,

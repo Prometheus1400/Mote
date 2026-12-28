@@ -21,8 +21,7 @@ use mote::terminal::{
 };
 use serde_json::json;
 
-#[path = "support/port.rs"]
-mod port;
+use crate::port;
 use port::ScriptPort;
 
 const UI_OWNERS: [&str; 3] = [
@@ -276,8 +275,7 @@ end)
     );
 }
 
-#[path = "support/replay.rs"]
-mod replay;
+use crate::replay;
 
 #[tokio::test(flavor = "current_thread")]
 async fn expanded_replay_renders_accepted_markdown_independently_with_active_style() {

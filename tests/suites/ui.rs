@@ -5,6 +5,35 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test ui <file>::`.
 
+// Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/escapes.rs"]
+#[allow(dead_code)]
+mod escapes;
+#[path = "../support/jsonl.rs"]
+#[allow(dead_code)]
+mod jsonl;
+#[path = "../support/plugin_session.rs"]
+#[allow(dead_code)]
+mod plugin_session;
+#[path = "../support/plugin_terminal.rs"]
+#[allow(dead_code)]
+mod plugin_terminal;
+#[path = "../support/port.rs"]
+#[allow(dead_code)]
+mod port;
+#[path = "../support/replay.rs"]
+#[allow(dead_code)]
+mod replay;
+#[path = "../support/scripted.rs"]
+#[allow(dead_code)]
+mod scripted;
+#[path = "../support/wait.rs"]
+#[allow(dead_code)]
+mod wait;
+#[path = "../support/writer.rs"]
+#[allow(dead_code)]
+mod writer;
+
 #[path = "../action_conditions.rs"]
 mod action_conditions;
 #[path = "../composer_appearance.rs"]

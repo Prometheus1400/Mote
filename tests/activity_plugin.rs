@@ -1,62 +1,20 @@
 //! `mote.activity` and the turn events it is built on, through a real session
 //! with a scripted model.
 
-use std::collections::VecDeque;
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf, Stop, Usage,
-};
+use mote::contracts::{Call, Limits, ModelError, Reply, Stop, Usage};
 use mote::extensions::host::Loaded;
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use mote::retry::RetryPolicy;
 use mote::terminal::SessionPort;
 use mote::terminal::frontend::views::parse_ui_lines;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-
-type Attempt = (Option<Arc<Notify>>, Result<Reply, ModelError>);
-
-struct Script(Mutex<VecDeque<Attempt>>);
-
-impl Model for Script {
-    fn attempt(
-        &self,
-        _req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let (gate, reply) = self
-            .0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("a scripted reply");
-        Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.notified().await;
-            }
-            reply
-        })
-    }
-}
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
-}
+use crate::jsonl;
 
 fn reply(text: &str, calls: Vec<Call>, tokens: Option<(u64, u64, u64)>) -> Reply {
     Reply {
@@ -89,11 +47,16 @@ end }"#;
 
 struct Session {
     _root: tempfile::TempDir,
+    _model: Scripted,
     headless: Arc<PersistentHeadless>,
 }
 
 impl Session {
     async fn open(opts: &str, script: Vec<Attempt>) -> Session {
+        let model = QueueModel::new();
+        for attempt in script {
+            model.attempt_with(attempt);
+        }
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
         for dir in ["work", "store", "home"] {
@@ -115,7 +78,7 @@ impl Session {
             store_root: path("store"),
             directory: path("work"),
             route: Some(PreparedRoute {
-                model: Arc::new(Script(Mutex::new(script.into()))),
+                model: model.clone(),
                 resolver: Arc::new(Resolver),
                 limits: Limits {
                     window: 100_000,
@@ -129,6 +92,7 @@ impl Session {
         headless.create("s1").await.unwrap();
         let session = Session {
             _root: root,
+            _model: model,
             headless,
         };
         let problems = session.host().live_diagnostics();
@@ -198,7 +162,7 @@ fn events<'a>(probe: &'a Value, name: &str) -> Vec<&'a Value> {
 
 #[tokio::test]
 async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
-    let gate = Arc::new(Notify::new());
+    let gate = Gate::new();
     let read = Call {
         id: "c1".into(),
         name: "read".into(),
@@ -207,11 +171,8 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
     let session = Session::open(
         "{}",
         vec![
-            (None, Ok(reply("", vec![read], Some((10_000, 5_000, 200))))),
-            (
-                Some(Arc::clone(&gate)),
-                Ok(reply("done", vec![], Some((12_000, 11_500, 1_060)))),
-            ),
+            Attempt::reply(reply("", vec![read], Some((10_000, 5_000, 200)))),
+            Attempt::reply(reply("done", vec![], Some((12_000, 11_500, 1_060)))).hold(&gate),
         ],
     )
     .await;
@@ -228,7 +189,7 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
         "⠸ working · 1m 02s · 200 out"
     );
 
-    gate.notify_one();
+    gate.release();
     turn.await.unwrap().unwrap();
     let probe = session
         .until(|probe| probe["turn"]["status"] == "completed")
@@ -265,7 +226,7 @@ async fn a_wait_before_another_request_says_why_and_counts_down() {
         .with_http_status(429)
         .with_provider("openai");
     let opts = "{ working = { parts = { 'retry', 'elapsed' } } }";
-    let session = Session::open(opts, vec![(None, Err(busy))]).await;
+    let session = Session::open(opts, vec![Attempt::fail(busy)]).await;
     session.headless.set_retry_policy(RetryPolicy {
         base: Duration::from_secs(20),
         jitter: 0.0,

@@ -1,23 +1,20 @@
 //! Phase 9E: rebuildable inline transcript integration over the real
 //! offline `PersistentHeadless` session, real Lua plugins and stores,
 //! and real terminal loop. The model is a strict scripted queue (an
-//! unexpected attempt panics), waits are bounded polls under a
+//! unexpected attempt fails the test), waits are bounded polls under a
 //! deadlock guard, and no sleeps, network services or ambient
 //! preferences are used.
 
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, reply};
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use mote::contracts::{
-    Call, CancelToken, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending,
-    Preview, Reply, Request, ResultOf, TurnId,
-};
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, Preview, ResultOf, TurnId};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
 use mote::terminal::frontend::theme::{ColorCapability, load_preference, preference_path};
@@ -44,109 +41,6 @@ async fn wait_for<F: Fn() -> bool>(condition: F) {
         }
     })
     .await;
-}
-
-struct QueueItem {
-    result: Result<Reply, ModelError>,
-    gate: Option<tokio::sync::watch::Receiver<bool>>,
-    preview: Option<String>,
-}
-
-struct QueueModel {
-    queue: Mutex<VecDeque<QueueItem>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Arc::new(QueueModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn reply(&self, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            }),
-            gate: None,
-            preview: None,
-        });
-    }
-
-    fn reply_gated_preview(
-        &self,
-        preview: &str,
-        text: &str,
-        gate: tokio::sync::watch::Receiver<bool>,
-    ) {
-        self.queue.lock().unwrap().push_back(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls: Vec::new(),
-            }),
-            gate: Some(gate),
-            preview: Some(preview.to_string()),
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let item = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        Box::pin(async move {
-            if let Some(preview) = item.preview {
-                emit(Preview::Text(preview));
-            }
-            if let Some(mut gate) = item.gate {
-                let _ = gate.wait_for(|open| *open).await;
-            }
-            item.result
-        })
-    }
-}
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
 }
 
 struct Fixture {
@@ -210,7 +104,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,
@@ -972,8 +866,12 @@ async fn resize_keeps_installed_host_and_each_reload_runs_setup_once() {
 async fn replacement_during_live_stream_preserves_stream_and_draft_once() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
-    model.reply_gated_preview("STREAM-PARTIAL", "STREAM-FINAL completed", gate_rx);
+    let gate = Gate::new();
+    model.attempt_with(
+        Attempt::reply(reply("STREAM-FINAL completed", vec![]))
+            .previews([Preview::Text("STREAM-PARTIAL".into())])
+            .hold(&gate),
+    );
     let hl = fx.headless(Arc::clone(&model), None);
     within(hl.create("s1")).await.unwrap();
 
@@ -1006,7 +904,7 @@ async fn replacement_during_live_stream_preserves_stream_and_draft_once() {
     })
     .await;
 
-    gate_tx.send(true).unwrap();
+    gate.release();
     wait_for(|| hl.confirmed_through() == 2 && !hl.is_busy()).await;
     wait_for(|| any_committed_contains(&term.trace, "STREAM-FINAL")).await;
     wait_for(|| latest_live_contains(&term.trace, "DRAFT-KEEP")).await;

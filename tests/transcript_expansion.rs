@@ -15,8 +15,7 @@ use mote::terminal::frontend::core::{
 };
 use mote::terminal::frontend::styled::StyledLine;
 
-#[path = "support/replay.rs"]
-mod replay;
+use crate::replay;
 use replay::{ReplayPort, assistant, snapshot, tool, user};
 
 fn joined(rows: &[StyledLine]) -> String {

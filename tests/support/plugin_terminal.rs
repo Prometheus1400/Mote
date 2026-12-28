@@ -71,7 +71,6 @@ impl Terminal {
     /// Wait until the terminal has handled every key so far and drawn a frame
     /// after them, which also runs the Lua callbacks that were due. It types a
     /// mark and deletes it again, so the draft is as before.
-    #[allow(dead_code)]
     pub async fn handled(&self) {
         self.input.push(InputEvent::Char('§'));
         self.until("typed the mark", |_, live| live.contains('§'))
@@ -87,7 +86,6 @@ impl Terminal {
         }
     }
 
-    #[allow(dead_code)]
     pub fn send(&self, text: &str) {
         self.write(text);
         self.input.push(InputEvent::Enter);

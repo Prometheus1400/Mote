@@ -28,8 +28,7 @@ use mote::terminal::{
     Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
 };
 
-#[path = "support/writer.rs"]
-mod writer;
+use crate::writer;
 use writer::SharedWriter;
 
 const THEME_OWNERS: [&str; 6] = [

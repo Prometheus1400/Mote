@@ -13,7 +13,7 @@ use super::picker::{
     finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
     typed_events, wait_for,
 };
-use super::{Fixture, QueueModel, TestResolver, jsonl, turn_ok, within};
+use super::{Fixture, QueueModel, Resolver, jsonl, turn_ok, within};
 
 const STORES: [&str; 2] = ["sqlite", "jsonl"];
 
@@ -31,7 +31,7 @@ async fn open(
         directory: directory.to_path_buf(),
         route: Some(PreparedRoute {
             model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {
                 window: 100_000,
                 reserve: 1_000,
@@ -51,7 +51,7 @@ async fn save(fx: &Fixture, store: &str, directory: &Path, prompts: &[&str]) -> 
     for _ in prompts {
         model.reply("answer", vec![]);
     }
-    let hl = open(fx, store, directory, model).await;
+    let hl = open(fx, store, directory, model.clone()).await;
     for prompt in prompts {
         turn_ok(&hl, prompt).await;
     }
@@ -112,7 +112,8 @@ async fn the_open_session_offers_its_own_prompts_first() {
         let fx = Fixture::new();
         let a = save(&fx, store, &fx.work, &["shared", "from a"]).await;
         let b = save(&fx, store, &fx.work, &["from b", "shared"]).await;
-        let hl = open(&fx, store, &fx.work, QueueModel::new()).await;
+        let no_model = QueueModel::new();
+        let hl = open(&fx, store, &fx.work, no_model.clone()).await;
 
         for (id, expected) in [
             (&a, ["from a", "shared", "from b"]),
@@ -172,7 +173,8 @@ async fn ctrl_r_searches_and_never_sends() {
 #[tokio::test]
 async fn commands_are_recalled_without_the_menu_taking_the_next_up() {
     let fx = Fixture::new();
-    let hl = open(&fx, "sqlite", &fx.work, QueueModel::new()).await;
+    let no_model = QueueModel::new();
+    let hl = open(&fx, "sqlite", &fx.work, no_model.clone()).await;
     let (input, trace, handle) = start_terminal(&hl);
     let send = |events: Vec<InputEvent>| events.into_iter().for_each(|event| input.push(event));
     let live = |needle: &str| latest_live_contains(&trace, needle);
@@ -208,7 +210,8 @@ async fn a_search_history_action_moves_the_key() {
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./search.lua" }"#);
-    let hl = fx.headless(QueueModel::new(), Some(init));
+    let no_model = QueueModel::new();
+    let hl = fx.headless(no_model.clone(), Some(init));
     within(hl.create("s1")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
     let live = |needle: &str| latest_live_contains(&trace, needle);
@@ -236,7 +239,8 @@ async fn time_reading_saved_prompts() {
         for store in STORES {
             let fx = Fixture::new();
             seed(&fx, store, sessions, records).await;
-            let hl = open(&fx, store, &fx.work, QueueModel::new()).await;
+            let no_model = QueueModel::new();
+            let hl = open(&fx, store, &fx.work, no_model.clone()).await;
             let start = std::time::Instant::now();
             let prompts = hl.saved_prompts(false).await.unwrap();
             println!(

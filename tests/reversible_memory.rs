@@ -2,12 +2,10 @@
 
 #[allow(dead_code, unused_imports)]
 mod support;
+use crate::scripted::Resolver;
 use mote::headless::PreparedRoute;
 use mote::{
-    contracts::{
-        Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
-        Request, ResultOf,
-    },
+    contracts::{Call, CancelToken, Limits, Model, ModelError, Pending, Reply, Request},
     headless::{PersistentConfig, PersistentHeadless},
 };
 use serde_json::{Value, json};
@@ -71,15 +69,6 @@ impl Model for Script {
             }
         }
         Box::pin(async move { Ok(reply) })
-    }
-}
-struct Resolver;
-impl ModelResolver for Resolver {
-    fn resolve(&self, _: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
     }
 }
 fn reply(text: &str, calls: Vec<Call>) -> Reply {

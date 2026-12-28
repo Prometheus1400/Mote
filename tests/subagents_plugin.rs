@@ -13,11 +13,9 @@ use mote::remote::client::Program;
 use mote::terminal::{InputEvent, SessionPort};
 use serde_json::{Value, json};
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
+use crate::plugin_session;
+use crate::plugin_terminal;
 use plugin_session::Session;
-#[path = "support/plugin_terminal.rs"]
-mod plugin_terminal;
 use plugin_terminal::Terminal;
 
 /// The model of every agent. It echoes the newest message. `HOLD` in a message
@@ -829,7 +827,10 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
         .unwrap();
     terminal
         .until("went back", |transcript, live| {
-            transcript.contains("general · Look around has ended") && !live.contains(BACK)
+            // It ends while it is shown, or while the terminal asks it again.
+            transcript.contains("general · Look around")
+                && transcript.contains("has ended")
+                && !live.contains(BACK)
         })
         .await;
     assert!(!terminal.running.is_finished());

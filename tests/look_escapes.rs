@@ -1,9 +1,7 @@
 //! The escape-injection checks on every preset.
 
-#[path = "support/escapes.rs"]
-mod escapes;
-#[path = "support/presets.rs"]
-mod presets;
+use crate::escapes;
+use crate::presets;
 use mote::extensions::assets::BundledSources;
 
 #[tokio::test]

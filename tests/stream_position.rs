@@ -10,11 +10,9 @@ use mote::extensions::assets::BundledSources;
 use mote::terminal::{LoopConfig, ManualClock, QueueInput, RatatuiSink, run_terminal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-#[path = "support/port.rs"]
-mod port;
+use crate::port;
+use crate::writer;
 use port::ScriptPort;
-#[path = "support/writer.rs"]
-mod writer;
 use writer::SharedWriter;
 
 const UI_OWNERS: [&str; 3] = [

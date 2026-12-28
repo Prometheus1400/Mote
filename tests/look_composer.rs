@@ -1,7 +1,6 @@
 //! The composer, picker and footer of the quiet look.
 
-#[path = "support/presets.rs"]
-mod presets;
+use crate::presets;
 use mote::contracts::{Phase, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;

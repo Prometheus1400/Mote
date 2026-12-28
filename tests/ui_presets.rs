@@ -4,14 +4,14 @@
 //! fixtures through the public `tool_group` hook. No provider or network is
 //! involved.
 
+use crate::scripted::Resolver;
 use mote::headless::PreparedRoute;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-#[path = "support/presets.rs"]
-mod presets;
+use crate::presets;
 
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
@@ -759,29 +759,13 @@ async fn footers_show_nothing_for_unknown_values() {
 
 // -- /preset, the saved choice and the `add` export (decision 0090) --------
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[allow(dead_code)]
-#[path = "support/mod.rs"]
-mod support;
+use crate::jsonl;
+use crate::support;
 
 use std::{future::Future, path::Path, sync::Arc as StdArc, time::Duration};
 
-use mote::contracts::{
-    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, ResultOf,
-};
+use mote::contracts::{InvokeOutcome, Limits, Model, ModelResolver, Observe};
 use mote::headless::{PersistentConfig, PersistentHeadless};
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(20), future)

@@ -1,7 +1,6 @@
 //! Tool groups as `mote.tools` draws them in the quiet look.
 
-#[path = "support/presets.rs"]
-mod presets;
+use crate::presets;
 use mote::contracts::{
     Call, CallActivity, CallState, ChildCallRecord, Entry, Outcome, Pos, Record, Reply, Status,
 };

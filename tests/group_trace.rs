@@ -24,6 +24,7 @@
 //!
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui group_trace:: -- --nocapture`
 
+use crate::scripted::Resolver;
 use mote::headless::PreparedRoute;
 use std::{
     path::PathBuf,
@@ -31,7 +32,7 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Limits, Model, ModelAddress, ModelResolver, Reply, ResultOf};
+use mote::contracts::{Call, Limits, Model, ModelResolver, Reply};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
@@ -50,24 +51,11 @@ const FINAL_TEXT: &str = "group-final-text";
 // outcomes (2) + assistant final text (1).
 const EXPECTED_THROUGH: u64 = 7;
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use wait::{wait_for, within};
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 fn committed_lines(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
     trace
@@ -192,7 +180,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 1_000_000,
                     reserve: 1_000,

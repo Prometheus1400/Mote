@@ -21,8 +21,8 @@
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui spinner_trace:: -- --nocapture`
 //! The `[spinner-trace]` lines are the measurement output.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::Resolver;
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -31,7 +31,7 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Limits, Model, ModelAddress, ModelResolver, ResultOf};
+use mote::contracts::{Limits, Model, ModelResolver};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
@@ -40,8 +40,7 @@ use mote::terminal::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use wait::{wait_for, within};
 
 // ---------------------------------------------------------------------
@@ -102,20 +101,8 @@ end }"#;
 // Held scripted model: one gated attempt, panics on any extra.
 // ---------------------------------------------------------------------
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 // ---------------------------------------------------------------------
 // Trace helpers.
@@ -243,7 +230,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 1_000_000,
                     reserve: 1_000,

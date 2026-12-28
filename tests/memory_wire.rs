@@ -9,9 +9,9 @@ use mote::providers::{
 };
 use serde_json::{Value, json};
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
-use plugin_session::{Session, scripted::reply};
+use crate::plugin_session;
+use crate::scripted::reply;
+use plugin_session::Session;
 
 fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedModel {
     ResolvedModel {

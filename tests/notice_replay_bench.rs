@@ -7,8 +7,7 @@ use std::sync::Arc;
 use mote::terminal::{SessionPort as _, TerminalCore};
 use serde_json::json;
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
+use crate::plugin_session;
 use plugin_session::Session;
 
 const NOTICES: usize = 512;

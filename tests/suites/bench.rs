@@ -3,6 +3,17 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --features bench --test bench <file>::`.
 
+// Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/jsonl.rs"]
+#[allow(dead_code)]
+mod jsonl;
+#[path = "../support/plugin_session.rs"]
+#[allow(dead_code)]
+mod plugin_session;
+#[path = "../support/scripted.rs"]
+#[allow(dead_code)]
+mod scripted;
+
 #[path = "../file_mentions_bench.rs"]
 mod file_mentions_bench;
 #[path = "../interactive_resume_bench.rs"]

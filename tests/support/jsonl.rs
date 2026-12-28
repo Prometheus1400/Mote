@@ -1,4 +1,3 @@
-#![allow(dead_code)] // each test binary includes this module and uses one entry point
 use std::path::{Path, PathBuf};
 
 /// Build an init file that explicitly selects the JSONL store and imports

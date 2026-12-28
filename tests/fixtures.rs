@@ -3,14 +3,13 @@ mod support;
 
 use std::sync::Arc;
 
+use crate::plugin_session;
+use crate::scripted::{Attempt, Gate, QueueModel, Scripted};
 use mote::contracts::{
     CancelToken, Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop,
     Store,
 };
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
 use plugin_session::Session;
-use plugin_session::scripted::{Attempt, Gate, QueueModel, Scripted};
 use support::store::ControlledStore;
 use support::{ExpectedAttempt, ScriptedModel, gate};
 

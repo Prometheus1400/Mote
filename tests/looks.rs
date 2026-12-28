@@ -3,22 +3,18 @@
 //! directory outside the Mote tree, made of `init.lua` and subfolders, which
 //! uses only the public API. Scripted model only; no provider, no network.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted, reply};
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf,
-};
+use mote::contracts::{Call, Limits, Model, ModelResolver, Preview, ResultOf};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::styled::StyledLine;
@@ -29,7 +25,6 @@ use mote::terminal::{
 };
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::sync::Notify;
 
 const DEADLOCK: Duration = Duration::from_secs(20);
 
@@ -170,75 +165,6 @@ fn write_plugin(directory: &Path) -> PathBuf {
 
 // -- model and session -----------------------------------------------------
 
-struct Attempt {
-    previews: Vec<String>,
-    gate: Option<Arc<Notify>>,
-    reply: Reply,
-}
-
-#[derive(Default)]
-struct QueueModel {
-    queue: Mutex<VecDeque<Attempt>>,
-}
-
-impl QueueModel {
-    fn say(&self, text: &str) {
-        self.push(Vec::new(), None, text, Vec::new());
-    }
-
-    fn push(&self, previews: Vec<String>, gate: Option<Arc<Notify>>, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(Attempt {
-            previews,
-            gate,
-            reply: Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            },
-        });
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let attempt = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        Box::pin(async move {
-            for preview in attempt.previews {
-                emit(Preview::Text(preview));
-            }
-            if let Some(gate) = attempt.gate {
-                gate.notified().await;
-            }
-            Ok(attempt.reply)
-        })
-    }
-}
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
-
 fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
     Call {
         id: id.to_string(),
@@ -251,7 +177,7 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
 struct Fixture {
     root: TempDir,
     outside: TempDir,
-    model: Arc<QueueModel>,
+    model: Scripted,
 }
 
 impl Fixture {
@@ -264,7 +190,7 @@ impl Fixture {
         Fixture {
             root,
             outside: TempDir::new().unwrap(),
-            model: Arc::new(QueueModel::default()),
+            model: QueueModel::new(),
         }
     }
 
@@ -291,7 +217,7 @@ impl Fixture {
                 directory: self.path("work"),
                 route: Some(PreparedRoute {
                     model: Arc::clone(&self.model) as Arc<dyn Model>,
-                    resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                    resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                     limits: Limits {
                         window: 100_000,
                         reserve: 1_000,
@@ -472,13 +398,10 @@ async fn an_idle_switch_redraws_every_surface_and_nil_restores_the_native_look()
     let fixture = Fixture::new();
     let plugin = fixture.plugin();
     let hl = fixture.open(&[plugin]).await;
-    fixture.model.push(
-        Vec::new(),
-        None,
-        "",
-        vec![call("r1", "read", json!({ "path": "notes.md" }))],
-    );
-    fixture.model.say("FIRSTREPLY");
+    fixture
+        .model
+        .reply("", vec![call("r1", "read", json!({ "path": "notes.md" }))]);
+    fixture.model.reply("FIRSTREPLY", Vec::new());
     let terminal = Terminal::start(&hl);
     within(turn(&hl, "hello there")).await.unwrap().unwrap();
     let before = terminal.shows("FIRSTREPLY").await;
@@ -510,7 +433,7 @@ async fn an_idle_switch_redraws_every_surface_and_nil_restores_the_native_look()
     assert_eq!(count(&beta, "BETA-TOOL read"), 1, "{beta}");
 
     // The next turn commits in the new look.
-    fixture.model.say("SECONDREPLY");
+    fixture.model.reply("SECONDREPLY", Vec::new());
     within(turn(&hl, "again")).await.unwrap().unwrap();
     let after = terminal.shows("SECONDREPLY").await;
     assert!(!after.contains("ALPHA"), "{after}");
@@ -532,13 +455,12 @@ async fn a_switch_during_streaming_keeps_the_turn_and_its_text() {
     let fixture = Fixture::new();
     let plugin = fixture.plugin();
     let hl = fixture.open(&[plugin]).await;
-    let gate = Arc::new(Notify::new());
+    let gate = Gate::new();
     let whole = "STABLEPART paragraph.\n\nTAILPART is still coming";
-    fixture.model.push(
-        vec![whole.to_string()],
-        Some(Arc::clone(&gate)),
-        whole,
-        Vec::new(),
+    fixture.model.attempt_with(
+        Attempt::reply(reply(whole, Vec::new()))
+            .previews([Preview::Text(whole.into())])
+            .hold(&gate),
     );
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "stream");
@@ -556,7 +478,7 @@ async fn a_switch_during_streaming_keeps_the_turn_and_its_text() {
     assert_eq!(count(&during, "TAILPART"), 1, "{during}");
     assert!(!running.is_finished());
 
-    gate.notify_one();
+    gate.release();
     within(running).await.unwrap().unwrap();
     let after = terminal
         .redrawn(&["TAILPART", "BETA-SAYS"], &["ALPHA", "BETA-SPIN"])
@@ -572,17 +494,14 @@ async fn a_switch_during_an_open_tool_call_keeps_the_call() {
     let fixture = Fixture::new();
     let plugin = fixture.plugin();
     let hl = fixture.open(&[plugin]).await;
-    fixture.model.push(
-        Vec::new(),
-        None,
-        "",
+    fixture.model.reply("",
         vec![call(
             "s1",
             "shell",
             json!({ "command": "touch started; while [ ! -f go ]; do sleep 0.02; done; echo done" }),
         )],
     );
-    fixture.model.say("AFTERTOOL");
+    fixture.model.reply("AFTERTOOL", Vec::new());
     let terminal = Terminal::start(&hl);
     terminal.shows("ALPHA-FOOTER").await;
     let running = turn(&hl, "run it");
@@ -622,8 +541,8 @@ async fn a_tool_that_sets_a_look_redraws_without_any_input() {
     let hl = fixture.open(&[plugin]).await;
     fixture
         .model
-        .push(Vec::new(), None, "", vec![call("t1", "restyle", json!({}))]);
-    fixture.model.say("RESTYLED");
+        .reply("", vec![call("t1", "restyle", json!({}))]);
+    fixture.model.reply("RESTYLED", Vec::new());
     let terminal = Terminal::start(&hl);
     // Attach before the turn: a terminal that attaches while the tool runs
     // can draw the call and its result as separate native rows.
@@ -653,7 +572,7 @@ async fn a_failing_look_keeps_the_old_one() {
     let fixture = Fixture::new();
     let plugin = fixture.plugin();
     let hl = fixture.open(&[plugin]).await;
-    fixture.model.say("REPLY");
+    fixture.model.reply("REPLY", Vec::new());
     let terminal = Terminal::start(&hl);
     within(turn(&hl, "hi")).await.unwrap().unwrap();
     terminal.shows("REPLY").await;
@@ -679,14 +598,9 @@ async fn draft_queue_and_notices_survive_a_switch_and_the_choice_is_restored() {
     terminal.command("/look alpha");
     terminal.shows("ALPHA-NOTE chose alpha").await;
 
-    let gate = Arc::new(Notify::new());
-    fixture.model.push(
-        Vec::new(),
-        Some(Arc::clone(&gate)),
-        "FIRSTANSWER",
-        Vec::new(),
-    );
-    fixture.model.say("SECONDANSWER");
+    let gate = Gate::new();
+    fixture.model.reply_held("FIRSTANSWER", &gate);
+    fixture.model.reply("SECONDANSWER", Vec::new());
     let running = turn(&hl, "first");
     terminal.shows("ALPHA-SPIN").await;
     within(hl.followup("QUEUEDTEXT".to_string())).await.unwrap();
@@ -709,7 +623,7 @@ async fn draft_queue_and_notices_survive_a_switch_and_the_choice_is_restored() {
         .await;
     assert_eq!(count(&screen, "chose alpha"), 1, "{screen}");
 
-    gate.notify_one();
+    gate.release();
     within(running).await.unwrap().unwrap();
     terminal.shows("SECONDANSWER").await;
     terminal.stop().await;
@@ -817,9 +731,7 @@ end }
     );
     let hl = fixture.open(&[init]).await;
     for index in 0..TURNS {
-        fixture.model.push(
-            Vec::new(),
-            None,
+        fixture.model.reply(
             "Looking at the file first.",
             vec![call(
                 &format!("r{index}"),
@@ -827,9 +739,9 @@ end }
                 json!({ "path": "notes.md" }),
             )],
         );
-        fixture.model.say(&format!(
+        fixture.model.reply(&format!(
             "## Result {index}\n\nThe file holds **one** note with `inline code`.\n\n- first point\n- second point\n\n```rust\nfn main() {{ println!(\"{index}\"); }}\n```"
-        ));
+        ), Vec::new());
         within(hl.turn(format!("question number {index}")))
             .await
             .unwrap();

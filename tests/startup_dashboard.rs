@@ -2,11 +2,10 @@
 //! replaceable `mote.register_ui_startup`, fresh-vs-resumed eligibility, dismissal and
 //! latch behavior, width/height safety, and full composer band padding.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::Resolver;
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use mote::headless::PreparedRoute;
 use wait::{DEADLOCK, wait_for, within};
 
@@ -18,7 +17,7 @@ use std::{
 
 use mote::contracts::{
     CallActivity, CallState, Entry, ExtensionEntry, InvokeOutcome, Limits, LiveEvent, Model,
-    ModelAddress, ModelResolver, Phase, Record, ResultOf, Snapshot,
+    ModelResolver, Phase, Record, ResultOf, Snapshot,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::core::TerminalCore;
@@ -39,20 +38,8 @@ const FRESH_MARKERS: [&str; 4] = [
     "/model choose model   /help commands",
 ];
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 struct Fixture {
     root: TempDir,
@@ -101,7 +88,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,

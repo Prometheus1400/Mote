@@ -1,8 +1,7 @@
 //! Offline session-level checks for confirmed reasoning-effort state.
 //! No model or provider is contacted: records are kept in memory.
 
-#[path = "support/prepare.rs"]
-mod support;
+use crate::prepare as support;
 
 use std::sync::{Arc, Mutex};
 

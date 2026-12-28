@@ -1,8 +1,6 @@
 //! Shared offline replay port: a scripted record list served by page, with
 //! a few fault modes. No store, provider or network is involved.
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -1,4 +1,3 @@
-#![allow(dead_code)] // each test binary includes this module and uses some of it
 //! The first-party presets plugin (`mote.ui.presets`) in tests.
 //!
 //! A test enables it the way a user does: an `init.lua` names the plugin and

@@ -1,7 +1,6 @@
 //! Single tool calls and their details as `mote.tools` draws them in the quiet look.
 
-#[path = "support/presets.rs"]
-mod presets;
+use crate::presets;
 use mote::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;

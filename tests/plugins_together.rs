@@ -3,11 +3,9 @@
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::composer::KeyStroke;
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
+use crate::plugin_session;
+use crate::plugin_terminal;
 use plugin_session::Session;
-#[path = "support/plugin_terminal.rs"]
-mod plugin_terminal;
 use plugin_terminal::Terminal;
 
 #[tokio::test]

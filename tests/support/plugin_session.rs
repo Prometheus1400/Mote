@@ -1,38 +1,22 @@
 //! A real session with first-party plugins and a scripted model.
 
+use crate::scripted::Resolver;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use mote::contracts::{
-    Call, Entry, Limits, Message, Model, ModelAddress, ModelResolver, ResultOf, Status,
-};
+use mote::contracts::{Call, Entry, Limits, Message, Model, Status};
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::Value;
 
-#[path = "jsonl.rs"]
-mod jsonl;
-#[path = "scripted.rs"]
-pub mod scripted;
-use scripted::{QueueModel, Scripted};
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
-}
+use crate::jsonl;
+use crate::scripted::{QueueModel, Scripted};
 
 /// Where a session is kept. Mote's own choice is SQLite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Store {
     Sqlite,
-    #[allow(dead_code)]
     Jsonl,
 }
 
@@ -43,14 +27,12 @@ pub struct Session {
     /// over fails the test when the session is dropped.
     pub model: Scripted,
     pub headless: Arc<PersistentHeadless>,
-    #[allow(dead_code)]
     calls: AtomicUsize,
 }
 
 impl Session {
     /// Open session `s1` in the folder `work`. `plugins` lists entries of this
     /// repository as Lua. `finish` adds what a test needs before that.
-    #[allow(dead_code)]
     pub async fn open(
         plugins: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
@@ -59,7 +41,6 @@ impl Session {
     }
 
     /// The same, with Lua that the user's `init.lua` runs first.
-    #[allow(dead_code)]
     pub async fn open_with(
         before: &str,
         plugins: &str,
@@ -131,7 +112,6 @@ impl Session {
 
     /// End this process and resume `id` in a new one, as after a restart.
     /// What `finish` added is gone.
-    #[allow(dead_code)]
     pub async fn restart(&mut self, id: &str) {
         self.headless.shutdown().await;
         let headless = Self::process(self._root.path(), self.store, &self.model);
@@ -140,13 +120,11 @@ impl Session {
     }
 
     /// The folder the session works in.
-    #[allow(dead_code)]
     pub fn work(&self) -> PathBuf {
         self._root.path().join("work")
     }
 
     /// Queue a reply that calls `name`, and return the id of the call.
-    #[allow(dead_code)]
     pub fn expect_call(&self, name: &str, args: Value) -> String {
         let call = self.new_call(name, args);
         let id = call.id.clone();
@@ -155,7 +133,6 @@ impl Session {
     }
 
     /// A call with an id of its own, for a reply the test builds.
-    #[allow(dead_code)]
     pub fn new_call(&self, name: &str, args: Value) -> Call {
         let number = self.calls.fetch_add(1, Ordering::SeqCst);
         Call {
@@ -166,7 +143,6 @@ impl Session {
     }
 
     /// Queue `count` plain answers, each of which ends a turn or a step.
-    #[allow(dead_code)]
     pub fn expect_answers(&self, count: usize) {
         for _ in 0..count {
             self.model.reply("ok", Vec::new());
@@ -174,7 +150,6 @@ impl Session {
     }
 
     /// Run a turn that the model answers at once.
-    #[allow(dead_code)]
     pub async fn turn(&self, text: &str) {
         self.expect_answers(1);
         self.headless.turn(text.into()).await.unwrap();
@@ -182,13 +157,11 @@ impl Session {
 
     /// Run one turn in which the model calls `name` and then answers, and
     /// return the result of the call.
-    #[allow(dead_code)]
     pub async fn call(&self, name: &str, args: Value) -> (Status, String) {
         self.call_with(name, args, 1).await
     }
 
     /// The same, when the turn takes `answers` replies after the call.
-    #[allow(dead_code)]
     pub async fn call_with(&self, name: &str, args: Value, answers: usize) -> (Status, String) {
         let id = self.expect_call(name, args);
         self.expect_answers(answers);
@@ -207,7 +180,6 @@ impl Session {
     }
 
     /// Messages the model has read from plugins.
-    #[allow(dead_code)]
     pub fn messages(&self) -> Vec<String> {
         let requests = self.model.requests();
         let newest = requests.last().into_iter();
@@ -222,7 +194,6 @@ impl Session {
 
     /// Wait until the model has had `count` requests in all and the last turn
     /// has ended.
-    #[allow(dead_code)]
     pub async fn settled_after(&self, count: usize) {
         for _ in 0..1000 {
             if self.model.attempts() >= count && !self.headless.is_busy() {
@@ -236,7 +207,6 @@ impl Session {
 
     /// Wait until the model has read a message with `containing`. One that
     /// wakes an idle agent takes a reply, which the test queues beforehand.
-    #[allow(dead_code)]
     pub async fn message(&self, containing: &str) -> String {
         for _ in 0..800 {
             if let Some(found) = self.messages().iter().find(|m| m.contains(containing)) {

@@ -6,8 +6,6 @@
 //! ends: nothing unexpected was asked, nothing queued is left, and no attempt
 //! was dropped unless the test said it would be.
 
-#![allow(dead_code)]
-
 use std::{
     collections::VecDeque,
     ops::Deref,
@@ -18,8 +16,21 @@ use std::{
 };
 
 use mote::contracts::{
-    Call, CancelToken, Model, ModelError, Pending, Preview, Reply, Request, Stop,
+    Call, CancelToken, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview, Reply,
+    Request, ResultOf, Stop,
 };
+
+/// The address of the scripted model, whatever is asked for.
+pub struct Resolver;
+
+impl ModelResolver for Resolver {
+    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
+        Ok(ModelAddress {
+            model: "scripted".into(),
+            connection: "scripted".into(),
+        })
+    }
+}
 
 /// An awaitable latch. Starts closed; [`Gate::release`] opens it for good.
 pub struct Gate {
@@ -135,13 +146,13 @@ pub struct QueueModel {
     hold: Hold,
 }
 
-/// The test's handle to its model. Checks it when the test ends.
+/// The test's handle to its model. Checks it when the test ends, or earlier
+/// with [`QueueModel::check_exhausted`].
 pub struct Scripted(Arc<QueueModel>, AtomicBool);
 
 impl Scripted {
     /// The caller runs [`QueueModel::check`] itself, because it drops this where
     /// a panic would abort.
-    #[allow(dead_code)]
     pub fn check_by_hand(&self) {
         self.1.store(true, Ordering::SeqCst);
     }
@@ -193,6 +204,22 @@ impl QueueModel {
     /// Queues a plain text reply with the given tool calls.
     pub fn reply(&self, text: &str, calls: Vec<Call>) {
         self.push(reply(text, calls));
+    }
+
+    /// Queues a reply that waits for `gate`.
+    pub fn reply_held(&self, text: &str, gate: &Arc<Gate>) {
+        self.attempt_with(Attempt::reply(reply(text, Vec::new())).hold(gate));
+    }
+
+    /// Queues a reply that never comes: the test stops the turn instead.
+    pub fn never_answer(&self) {
+        let never = reply("the turn was not stopped", Vec::new());
+        self.attempt_with(Attempt::reply(never).hold(&Gate::new()).cut_off());
+    }
+
+    /// Queues an attempt that fails.
+    pub fn fail(&self, error: impl Into<ModelError>) {
+        self.attempt_with(Attempt::fail(error));
     }
 
     /// Queues a fully built reply for the next attempt.

@@ -4,9 +4,7 @@ use std::path::Path;
 
 use mote::terminal::frontend::composer::Composer;
 
-#[allow(dead_code)]
-#[path = "support/editor_cases.rs"]
-mod editor_cases;
+use crate::editor_cases;
 use editor_cases::{load, press};
 
 #[tokio::test]

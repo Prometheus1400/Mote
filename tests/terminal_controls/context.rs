@@ -9,7 +9,7 @@ use super::picker::{
     finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
     typed_events, wait_for,
 };
-use super::{Fixture, QueueModel, within};
+use super::{Fixture, QueueModel, reply_using, within};
 
 const NOTICE: &str = "% full (";
 
@@ -29,9 +29,9 @@ fn notices(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
 async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    model.reply_using("first answer", 40_000);
-    model.reply_using("second answer", 82_000);
-    model.reply_using("third answer", 84_000);
+    model.push(reply_using("first answer", 40_000));
+    model.push(reply_using("second answer", 82_000));
+    model.push(reply_using("third answer", 84_000));
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
@@ -75,7 +75,7 @@ async fn a_look_with_a_footer_posts_no_notice() {
     let init = fx.write("init.lua", "return { './look.lua' }");
     fx.write("look.lua", look);
     let model = QueueModel::new();
-    model.reply_using("first answer", 92_000);
+    model.push(reply_using("first answer", 92_000));
     let hl = fx.headless(model.clone(), Some(init));
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);

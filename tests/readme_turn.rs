@@ -1,5 +1,4 @@
-#[path = "support/prepare.rs"]
-mod local;
+use crate::prepare as local;
 #[allow(dead_code)]
 mod support;
 

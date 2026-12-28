@@ -15,7 +15,7 @@ const PICKER: &str = "Rewind · files on disk are not changed";
 /// and "third question".
 async fn three_prompts() -> (
     Fixture,
-    std::sync::Arc<QueueModel>,
+    crate::scripted::Scripted,
     std::sync::Arc<mote::headless::PersistentHeadless>,
 ) {
     let fx = Fixture::new();

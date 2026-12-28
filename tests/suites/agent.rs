@@ -5,6 +5,38 @@
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test agent <file>::`.
 
+// Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/anthropic.rs"]
+#[allow(dead_code)]
+mod anthropic;
+#[path = "../support/fixture_provider.rs"]
+#[allow(dead_code)]
+mod fixture_provider;
+#[path = "../support/jsonl.rs"]
+#[allow(dead_code)]
+mod jsonl;
+#[path = "../support/mcp.rs"]
+#[allow(dead_code)]
+mod mcp;
+#[path = "../support/plugin_session.rs"]
+#[allow(dead_code)]
+mod plugin_session;
+#[path = "../support/prepare.rs"]
+#[allow(dead_code)]
+mod prepare;
+#[path = "../support/runner.rs"]
+#[allow(dead_code)]
+mod runner;
+#[path = "../support/scripted.rs"]
+#[allow(dead_code)]
+mod scripted;
+#[path = "../support/transport.rs"]
+#[allow(dead_code)]
+mod transport;
+#[path = "../support/wait.rs"]
+#[allow(dead_code)]
+mod wait;
+
 #[path = "../background_work.rs"]
 mod background_work;
 #[path = "../context_usage.rs"]
