@@ -1,0 +1,59 @@
+name: Bug report
+description: Report something in Mote that is not working as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues before filing a new report. Remove API keys, tokens, private prompts, and other sensitive information from configuration, logs, and screenshots.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What went wrong?
+      description: Describe the problem and what it prevents you from doing.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the commands or minimal configuration needed to reproduce the problem. If it is intermittent, say how often it happens.
+      placeholder: |
+        1. Configure ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include the exact error message, if there is one.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mote version
+      description: Paste the output of mote --version. For a source build, include the commit if known.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and terminal
+      placeholder: macOS 15.5, Apple silicon, Ghostty 1.1.3
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Configuration, logs, and other context
+      description: Include relevant providers, model IDs, plugins and their versions, sanitized configuration, logs, or screenshots. Note any workaround you found.
