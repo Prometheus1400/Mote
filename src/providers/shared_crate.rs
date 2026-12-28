@@ -107,7 +107,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 ///   or duplicate names, unparseable or non-object schemas fail);
 /// * [`Message::Instruction`]s join with `"\n\n"` into the genai
 ///   system prompt, empty ones skipped. A request with tools is marked
-///   for the prompt cache (see [`mark_for_cache`]);
+///   for the prompt cache (see `mark_for_cache`);
 /// * user entries become user messages (even when empty), assistant
 ///   entries become an assistant message with its text part followed
 ///   by its tool-call parts (recorded argument strings must parse as

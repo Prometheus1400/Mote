@@ -237,7 +237,7 @@ fn render_table(rows: &[Vec<String>], aligns: &[Align], width: usize) -> Vec<Str
 
 /// Wrap multi-line text, preserving explicit line breaks. A table
 /// (header row immediately followed by a delimiter row, then body
-/// rows) renders aligned via [`render_table`]; lines inside a
+/// rows) renders aligned via `render_table`; lines inside a
 /// fenced code block are literal, pipes included. This one layout
 /// serves the live streaming tail, stable commits, and accepted
 /// history, so a block never changes shape when it is printed.

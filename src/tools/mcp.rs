@@ -22,9 +22,9 @@
 //! [`McpTransport::LocalDuplex`]) driven by the reusable raw
 //! JSON-RPC fake in `tests/support/mcp.rs` — never a hosted
 //! service and never ambient network. Connections are cached per server name
-//! (a stdio server is spawned once and reused until [`close`], a
+//! (a stdio server is spawned once and reused until [`NativeMcpClient::close`], a
 //! transport failure evicts it, or the client is dropped, which
-//! cancels the rmcp service and kills the child). Call [`close`]
+//! cancels the rmcp service and kills the child). Call [`NativeMcpClient::close`]
 //! to await cleanup instead of relying on drop.
 
 pub mod config;
@@ -434,7 +434,7 @@ impl NativeMcpClient {
     }
 
     /// Close every cached connection, waiting (bounded by
-    /// [`CLOSE_TIMEOUT`] per connection) for rmcp cleanup —
+    /// `CLOSE_TIMEOUT` per connection) for rmcp cleanup —
     /// including killing stdio child processes — and drop any
     /// unused duplex end. Safe to call more than once.
     pub async fn close(&self) {

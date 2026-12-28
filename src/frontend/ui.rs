@@ -1181,7 +1181,7 @@ impl UiBridge {
     }
 
     /// Record the geometry the sink actually drew for the last
-    /// live frame (see [`OutputSink::last_live_area`]).
+    /// live frame (see [`OutputSink::last_live_area`](crate::terminal::OutputSink::last_live_area)).
     pub fn note_drawn(&mut self, drawn: Option<(u16, usize, usize)>) {
         self.drawn = drawn;
     }
