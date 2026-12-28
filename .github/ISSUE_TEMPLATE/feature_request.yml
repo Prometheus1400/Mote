@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement to Mote.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues before filing a new request. Remove API keys, tokens, private prompts, and other sensitive information from examples and screenshots.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe what you are trying to do and where the current behavior gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you would like Mote to work. A concrete example of the command, configuration, or interaction helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What have you tried or considered, and why is it not enough?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include relevant plugins, providers, screenshots, or related issues.
