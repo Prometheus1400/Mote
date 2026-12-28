@@ -77,5 +77,3 @@ mod tools_in_looks;
 mod transcript_spacing;
 #[path = "../ui_presets.rs"]
 mod ui_presets;
-#[path = "../widgets_plugin.rs"]
-mod widgets_plugin;

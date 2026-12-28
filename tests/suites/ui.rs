@@ -96,3 +96,5 @@ mod transcript_expansion;
 mod transcript_expansion_terminal;
 #[path = "../ui_hooks.rs"]
 mod ui_hooks;
+#[path = "../view_layout.rs"]
+mod view_layout;

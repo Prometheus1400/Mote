@@ -1,5 +1,6 @@
-//! The order of the views above the composer: the hook that chooses it, and
-//! `mote.widgets`, which is built on it. Both through the real UI bridge.
+//! Where views are drawn: the layout hook, hidden views, Mote's own rows and
+//! views below or in place of the composer. All through the real UI bridge.
+//! The rules of `mote.widgets`, which is built on this, are tested beside it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,13 +76,6 @@ impl Screen {
             core,
             bridge,
         }
-    }
-
-    /// With `mote.widgets` and these options.
-    async fn with(opts: &str) -> Screen {
-        let folder = env!("CARGO_MANIFEST_DIR");
-        let plugin = format!("{{ 'mote.widgets', opts = {opts} }}");
-        Screen::new(&format!("{{ dir = {folder:?}, plugins = {{ {plugin} }} }}")).await
     }
 
     /// With this body of the hook itself.
@@ -178,8 +172,15 @@ async fn a_hidden_view_is_not_drawn_and_never_keeps_the_keys() {
     screen.press("x").await;
     assert_eq!(screen.core.composer().draft(), "x");
 
-    let mut screen = Screen::with("{ views = { ['me.list'] = false } }").await;
-    assert_eq!(screen.views(), "_|first one|first two|last");
+    let mut screen = Screen::hook(
+        "local out = {}
+        for _, view in ipairs(ctx.views) do
+            if view.owner ~= 'me.list' then out[#out + 1] = view end
+        end
+        return out",
+    )
+    .await;
+    assert_eq!(screen.views(), "first one|first two|last");
     let views = screen.press("ctrl+y").await;
     assert!(!views.contains("list"), "{views}");
     assert_eq!(screen.core.composer().draft(), "drawn 0");
@@ -208,58 +209,19 @@ async fn a_view_that_comes_back_is_drawn_again() {
 }
 
 #[tokio::test]
-async fn widgets_places_plugins_and_single_views() {
-    let default = Screen::with("nil").await.views();
-    assert_eq!(default, format!("_|first one|first two|{LIST}|last"));
-
-    let own = "{ order = { 'me.list', '*', { 'me.first/one', gap = 1 } } }";
-    let views = Screen::with(own).await.views();
-    assert_eq!(views, format!("_|{LIST}|first two|last|_|first one"));
-
-    // A view named by itself is not also placed with its plugin.
-    let own = "{ gap = 1, order = { 'me.first/two', 'me.first' }, views = { ['me.first'] = { gap = 0 } } }";
-    assert_eq!(Screen::with(own).await.views(), "_|first two|first one");
-
-    let own = "{ views = {
-        ['me.first'] = { min_width = 81 }, ['me.last'] = { min_height = 25 }, ['me.list/list'] = { max_rows = 1 },
-    } }";
-    assert_eq!(Screen::with(own).await.views(), "_|list idle height 1");
-
-    let own = "{ layout = function(default, ctx) return { default[#default], default[3] } end }";
-    assert_eq!(Screen::with(own).await.views(), "_|last|first one");
-}
-
-#[tokio::test]
 async fn a_view_keeps_its_keys_wherever_it_is_and_gets_its_room() {
-    let own =
-        "{ gap = 1, order = { 'me.last', 'me.list' }, views = { ['me.list'] = { max_rows = 1 } } }";
-    let mut screen = Screen::with(own).await;
-    assert_eq!(screen.views(), "_|last|_|list idle height 1");
-    let open = "_|last|_|list keys height 0|list b|list c";
+    let mut screen = Screen::hook(
+        "local last, list = ctx.views[6], ctx.views[5]
+        list.gap, list.max_rows = 1, not list.focused and 1 or nil
+        return { last, list }",
+    )
+    .await;
+    assert_eq!(screen.views(), "last|_|list idle height 1");
+    let open = "last|_|list keys height 0|list b|list c";
     assert_eq!(screen.press("ctrl+t").await, open);
-    assert_eq!(screen.press("q").await, "_|last|_|list idle height 1");
+    assert_eq!(screen.press("q").await, "last|_|list idle height 1");
     // A view that shows nothing has no gap either.
-    assert_eq!(screen.press("ctrl+e").await, "_|last");
-}
-
-#[tokio::test]
-async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
-    let look = "plugin('me.look', function()
-        mote.extensions.export('ui.options', function(owner)
-            if owner == 'mote.widgets' then return { order = { 'me.last', 'me.first' }, gap = 1 } end
-        end)
-    end)";
-    let folder = env!("CARGO_MANIFEST_DIR");
-    let with = |opts: &str| {
-        let plugin = format!("{{ 'mote.widgets', opts = {opts} }}");
-        format!("{look}, {{ dir = {folder:?}, plugins = {{ {plugin} }} }}")
-    };
-    let views = Screen::new(&with("nil")).await.views();
-    assert_eq!(views, "_|last|_|first one|_|first two");
-    let views = Screen::new(&with("{ order = { 'me.first' }, top = 0 }"))
-        .await
-        .views();
-    assert_eq!(views, "first one|_|first two");
+    assert_eq!(screen.press("ctrl+e").await, "last");
 }
 
 /// The dock of a plugin that is between the composer and the footer.
@@ -336,63 +298,16 @@ async fn the_first_view_has_blank_rows_above_it() {
     assert_eq!(screen.views(), "_|own");
 
     // Below the composer there is no text to keep away from.
-    let folder = env!("CARGO_MANIFEST_DIR");
-    let with_dock = format!("{BELOW}, {{ dir = {folder:?}, plugins = {{ 'mote.widgets' }} }}");
+    let top = "for _, view in ipairs(ctx.views) do view.top = 1 end return ctx.views";
+    let with_dock = format!(
+        "{BELOW}, plugin('me.order', function() mote.ui.register_layout(function(ctx) {top} end) end)"
+    );
     let rows = Screen::new(&with_dock).await.rows();
     let dock = rows.iter().position(|row| row.contains("job 1")).unwrap();
     let rows_alone = Screen::new(BELOW).await.rows();
     let alone = rows_alone.iter().position(|row| row.contains("job 1"));
     // The blank row is above the first view instead of under the last one.
     assert_eq!(Some(dock), alone, "{rows:?}");
-}
-
-/// One setting for the rows above and below the composer and the footer, up to
-/// both edges of the terminal.
-#[tokio::test]
-async fn one_margin_is_for_every_plugin_and_can_be_zero() {
-    let jobs = "plugin('me.jobs', function()
-        mote.extensions.export('dock_rows', function()
-            return { { id = 'a', label = ('x'):rep(200) } }
-        end)
-        mote.extensions.export('line_items', function() return { { id = 'edge', text = 'edge' } } end)
-    end)";
-    let folder = env!("CARGO_MANIFEST_DIR");
-    for (widgets, dock, area, left, right) in [
-        ("nil", "nil", "below-composer", 1, 0),
-        ("0", "nil", "below-composer", 0, 0),
-        ("0", "nil", "above-composer", 0, 0),
-        ("2", "nil", "below-composer", 2, 2),
-        ("{ left = 0, right = 3 }", "nil", "above-composer", 0, 3),
-        ("{ right = 3 }", "nil", "below-composer", 1, 3),
-        ("4", "{ left = 0 }", "below-composer", 0, 4),
-    ] {
-        let mut screen = Screen::new(&format!(
-            "{jobs}, {{ dir = {folder:?}, plugins = {{
-                {{ 'mote.widgets', opts = {{ margin = {widgets} }} }},
-                {{ 'mote.dock', opts = {{ margin = {dock}, area = '{area}', marker = '' }} }},
-                {{ 'mote.line', opts = {{ margin = {dock},
-                    lines = {{ {{ left = {{ 'me.jobs' }}, right = {{ 'me.jobs' }} }} }} }} }},
-            }} }}"
-        ))
-        .await;
-        screen.press("down").await;
-        let rows = screen.rows();
-        let edges = |row: &String| {
-            let start = row.chars().take_while(|cell| *cell == ' ').count();
-            (start, 80 - row.trim_end().chars().count())
-        };
-        let job = rows.iter().find(|row| row.contains("xxx")).unwrap();
-        assert_eq!(
-            edges(job),
-            (left, right),
-            "{widgets} {dock} {area}: {rows:?}"
-        );
-        assert_eq!(
-            edges(rows.last().unwrap()),
-            (left, right),
-            "the footer: {rows:?}"
-        );
-    }
 }
 
 /// A plugin of somebody else is restyled as Mote's own are, whichever loads
@@ -615,26 +530,18 @@ async fn a_layout_moves_hides_and_limits_the_queue_like_any_view() {
     );
     assert_eq!(plain.queue(&[]).await, PLAIN);
 
+    let last = "{ owner = 'me.last', id = 'last' }";
+    let first = "{ owner = 'mote', id = 'queue', gap = 1, max_rows = 1 }";
     for (own, expected) in [
         (
-            "{ order = { 'me.last', 'mote/queue' } }",
-            "_|last| ↳ 1. a| ↳ 2. b",
+            format!("{last}, {{ owner = 'mote', id = 'queue' }}"),
+            "last| ↳ 1. a| ↳ 2. b",
         ),
-        (
-            "{ order = { 'me.last', { 'mote', gap = 1, max_rows = 1 } } }",
-            "_|last|_| ↳ 1. a",
-        ),
-        ("{ order = { 'me.last' } }", "_|last"),
-        (
-            "{ order = { 'me.last', '*' }, views = { ['me.first'] = false, ['me.list'] = false, ['mote/queue'] = false } }",
-            "_|last",
-        ),
+        (format!("{last}, {first}"), "last|_| ↳ 1. a"),
+        (last.to_string(), "last"),
     ] {
-        assert_eq!(
-            Screen::with(own).await.queue(&queue).await,
-            expected,
-            "{own}"
-        );
+        let mut screen = Screen::hook(&format!("return {{ {own} }}")).await;
+        assert_eq!(screen.queue(&queue).await, expected, "{own}");
     }
     // A plugin that calls itself so is not Mote.
     let mut other =
@@ -649,14 +556,17 @@ async fn a_layout_moves_hides_and_limits_the_queue_like_any_view() {
 #[tokio::test]
 async fn the_wait_before_a_retry_is_a_view_too() {
     let row = "openai request failed · retrying in 60s";
-    let mut screen = Screen::with("{ order = { 'me.last', 'mote/retry' } }").await;
+    let mut screen = Screen::hook(
+        "return { { owner = 'me.last', id = 'last' }, { owner = 'mote', id = 'retry' } }",
+    )
+    .await;
     screen.retry().await;
     let views = screen.views();
     assert!(
-        views.starts_with("_|last| ") && views.contains(row),
+        views.starts_with("last| ") && views.contains(row),
         "{views}"
     );
-    let mut screen = Screen::with("{ views = { ['mote/retry'] = false } }").await;
+    let mut screen = Screen::hook("return { { owner = 'me.last', id = 'last' } }").await;
     screen.retry().await;
     assert!(!screen.views().contains("retrying"), "{}", screen.views());
 }
@@ -713,37 +623,21 @@ async fn a_plugin_suggests_what_to_hide_and_the_layout_decides() {
             mote.ui.register_hidden_view('mote/queue')
             mote.ui.register_hidden_view('me.list/list')
         end)";
-    let folder = env!("CARGO_MANIFEST_DIR");
-    let with = |opts: &str| {
-        format!(
-            "{hide}, {{ dir = {folder:?}, plugins = {{ {{ 'mote.widgets', opts = {opts} }} }} }}"
-        )
-    };
     let rest = "first one|first two|last";
     assert_eq!(Screen::new(hide).await.queue(&["a"]).await, rest);
-    for (opts, expected) in [
-        ("nil", format!("_|{rest}")),
-        (
-            "{ order = { 'mote/queue', '*' } }",
-            format!("_| ↳ 1. a|{rest}"),
-        ),
-        (
-            "{ views = { ['mote/queue'] = true } }",
-            format!("_| ↳ 1. a|{rest}"),
-        ),
-        // Settings alone say how it looks if it is there.
-        (
-            "{ views = { ['mote/queue'] = { gap = 2 } } }",
-            format!("_|{rest}"),
-        ),
-        ("{ order = { 'me.list' } }", format!("_|{LIST}")),
-    ] {
-        assert_eq!(
-            Screen::new(&with(opts)).await.queue(&["a"]).await,
-            expected,
-            "{opts}"
-        );
-    }
+
+    // A layout sees which are hidden, and shows those it names.
+    let named = format!(
+        "{hide}, plugin('me.order', function() mote.ui.register_layout(function(ctx)
+            local out = {{}}
+            for _, view in ipairs(ctx.views) do
+                if view.hidden then out[#out + 1] = view end
+            end
+            return out
+        end) end)"
+    );
+    let shown = Screen::new(&named).await.queue(&["a"]).await;
+    assert_eq!(shown, format!(" ↳ 1. a|{LIST}"));
 
     let failing =
         "plugin('me.a', function() mote.ui.register_hidden_view('mote/queue') error('no') end)";
