@@ -54,13 +54,13 @@ test("the list is above the composer until the turn after the last one", functio
 	local t = s:terminal()
 	todo(s, { add = { "one", "two", "three", "four", "five", "six" } })
 	todo(s, { done = { 1, 2 }, start = { 5 } })
-	local full = " Todo 2/6\n │ ○ three\n │ ○ four\n │ ▸ five\n ╰ 1 more · 2 done"
+	local full = "Todo 2/6\n│ ○ three\n│ ○ four\n│ ▸ five\n╰ 1 more · 2 done"
 	t:shows(full)
 	toggled(s, t, full)
 	t:reload()
 	t:shows(full)
 	todo(s, { done = { 3, 4, 5 } })
-	t:shows(" Todo 5/6\n │ ✓ four\n │ ✓ five\n │ ○ six\n ╰ 3 done")
+	t:shows("Todo 5/6\n│ ✓ four\n│ ✓ five\n│ ○ six\n╰ 3 done")
 	todo(s, { done = { 6 } })
 	t:shows("Todo 6/6")
 	s:turn("next")
@@ -96,7 +96,7 @@ end)
 for name, wanted in pairs({
 	codex = "Todo 0/2\n  □ one\n  □ two",
 	["claude-code"] = "  ☐ one\n  ☐ two",
-	quiet = " Todo 0/2\n │ ○ one\n ╰ ○ two",
+	quiet = "Todo 0/2\n│ ○ one\n╰ ○ two",
 }) do
 	test("the list in the look " .. name, function()
 		local s = open({ plugins = ("'mote.todo', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(name) })
@@ -107,7 +107,7 @@ for name, wanted in pairs({
 end
 
 for name, case in pairs({
-	["a heading"] = { "heading = 'Mine'", " Mine 0/2\n │ ○ one\n ╰ ○ two" },
+	["a heading"] = { "heading = 'Mine'", "Mine 0/2\n│ ○ one\n╰ ○ two" },
 	["a margin"] = { "margin = { left = 3 }", "   Todo 0/2\n   │ ○ one\n   ╰ ○ two" },
 	["a drawing"] = {
 		"render = function(list) return { text = ('%d left of %d'):format(list.total - list.done, list.total) } end",

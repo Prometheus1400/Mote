@@ -78,7 +78,7 @@ test("it shows facts and the items of every plugin", function()
 	local s = start()
 	local rows, spans = draw(s, 90)
 	eq(#rows, 1)
-	eq(rows[1]:find(" ~/mote · on main · 2 behind · +3 -1   ", 1, true), 1)
+	eq(rows[1]:find("~/mote · on main · 2 behind · +3 -1   ", 1, true), 1)
 	eq(rows[1]:sub(-#" gpt-5 · medium · 25% context"), " gpt-5 · medium · 25% context")
 	eq(utf8.len(rows[1]), 90)
 	eq({ token(spans[1], "2 behind"), token(spans[1], "+3") }, { "warning", "success" })
@@ -86,7 +86,7 @@ test("it shows facts and the items of every plugin", function()
 	-- When it is too narrow, the longest items on the left are shortened first,
 	-- so a deep directory does not push out what comes after it.
 	rows = draw(s, 80, { cwd = "~/work/a-long-name/.worktrees/topic" })
-	eq(rows[1]:find(" …ame/.worktrees/topic · on main · 2 behind · +3 -1 ", 1, true), 1)
+	eq(rows[1]:find("…name/.worktrees/topic · on main · 2 behind · +3 -1 ", 1, true), 1)
 	has(rows[1], "gpt-5 · medium · 25% context")
 	eq(utf8.len(rows[1]), 80)
 	eq(#draw(s, 20), 1)
@@ -94,7 +94,7 @@ end)
 
 test("what is not known is left out, and nothing at all takes no row", function()
 	local rows = draw(start(), 90, { branch = false, effort = false, context_used = false })
-	eq(rows[1]:find(" ~/mote · 2 behind", 1, true), 1)
+	eq(rows[1]:find("~/mote · 2 behind", 1, true), 1)
 	eq(rows[1]:sub(-#" gpt-5 · 200k window"), " gpt-5 · 200k window")
 	eq(draw(start("{ lines = { { left = { 'queued', 'phase', 'elapsed', 'me.weak' } } } }"), 90), {})
 end)
@@ -102,11 +102,11 @@ end)
 test("the context warns as it fills and says why it is not known", function()
 	local s = start("{ lines = { { left = { 'context' } } } }")
 	for _, case in ipairs({
-		{ { context_used = 158000 }, " 79% context", "text.muted" },
-		{ { context_used = 160000 }, " 80% context", "warning" },
-		{ { context_used = 180000 }, " 90% context · /compact", "error" },
-		{ { context_used = false, context_unknown = "compacted" }, " context compacted", "text.muted" },
-		{ { context_used = false, context_unknown = "uncounted" }, " context unknown", "text.muted" },
+		{ { context_used = 158000 }, "79% context", "text.muted" },
+		{ { context_used = 160000 }, "80% context", "warning" },
+		{ { context_used = 180000 }, "90% context · /compact", "error" },
+		{ { context_used = false, context_unknown = "compacted" }, "context compacted", "text.muted" },
+		{ { context_used = false, context_unknown = "uncounted" }, "context unknown", "text.muted" },
 	}) do
 		local rows, spans = draw(s, 60, case[1])
 		eq({ (rows[1]:gsub("%s+$", "")), spans[1][#spans[1]].token }, { case[2], case[3] })
@@ -146,14 +146,14 @@ test("an item can be hidden or drawn by the user, and so can the footer", functi
 	} }]]),
 		90
 	)
-	eq(rows[1]:find(" ~/mote · on main · +3 -1  ", 1, true), 1)
+	eq(rows[1]:find("~/mote · on main · +3 -1  ", 1, true), 1)
 	eq(rows[1]:sub(-#" GPT-5 · medium"), " GPT-5 · medium")
 	eq((draw(start("{ render = function(default) return 'own ' .. #default.lines end }"), 90)), { "own 1" })
 end)
 
 test("an item that fails is named and the rest stays", function()
 	local s = start("{ lines = { { left = { 'model', '*', function() error('oops', 0) end } } } }")
-	eq((draw(s, 90, { phase = "bad" })), { " gpt-5 · 2 behind · +3 -1", " me.weak: no network", " mote.line: oops" })
+	eq((draw(s, 90, { phase = "bad" })), { "gpt-5 · 2 behind · +3 -1", "me.weak: no network", "mote.line: oops" })
 end)
 
 for _, look in ipairs({ "codex", "claude-code" }) do

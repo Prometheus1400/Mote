@@ -68,7 +68,7 @@ test("the open process scrolls, keeps its place, and stays to show how it ended"
 	s:expect_answers(1)
 	s:write_file("end", "")
 	-- A long line takes the rows it needs.
-	t:shows({ "job · failed with exit code 3 after", "line-9\n   www", "lines 9–10 of 10", "escape back" }, "x stop")
+	t:shows({ "job · failed with exit code 3 after", "line-9\n  www", "lines 9–10 of 10", "escape back" }, "x stop")
 	s:message("failed with exit code 3")
 	t:press("escape")
 	t:hides("line-9")

@@ -357,15 +357,15 @@ async fn the_dashboard_shows_the_facts_and_a_hint_that_fits() {
     assert_eq!(
         rows(ctx.clone()).await,
         [
-            " Mote 1.2",
-            " cwd    ~/mote",
-            " model  scripted · fixture",
-            " /model choose model   /help commands",
+            "Mote 1.2",
+            "cwd    ~/mote",
+            "model  scripted · fixture",
+            "/model choose model   /help commands",
         ]
     );
     ctx["width"] = json!(24);
     let narrow = rows(ctx.clone()).await;
-    assert_eq!(narrow[3..], [" /model choose model", " /help commands"]);
+    assert_eq!(narrow[3..], ["/model choose model", "/help commands"]);
     assert!(
         narrow.iter().all(|row| row.chars().count() <= 24),
         "{narrow:?}"
@@ -375,9 +375,9 @@ async fn the_dashboard_shows_the_facts_and_a_hint_that_fits() {
     assert_eq!(
         without[2..],
         [
-            " model  none connected",
-            " /login connect a model",
-            " /help commands"
+            "model  none connected",
+            "/login connect a model",
+            "/help commands"
         ]
     );
 }

@@ -15,12 +15,12 @@ local function edges(row)
 end
 
 for _, case in ipairs({
-	{ "nil", "nil", "below-composer", 1, 0 },
-	{ "0", "nil", "below-composer", 0, 0 },
-	{ "0", "nil", "above-composer", 0, 0 },
+	{ "nil", "nil", "below-composer", 0, 0 },
+	{ "nil", "nil", "above-composer", 0, 0 },
+	{ "{ left = 1 }", "nil", "below-composer", 1, 0 },
 	{ "2", "nil", "below-composer", 2, 2 },
 	{ "{ left = 0, right = 3 }", "nil", "above-composer", 0, 3 },
-	{ "{ right = 3 }", "nil", "below-composer", 1, 3 },
+	{ "{ right = 3 }", "nil", "below-composer", 0, 3 },
 	{ "4", "{ left = 0 }", "below-composer", 0, 4 },
 }) do
 	local all, own, area = case[1], case[2], case[3]

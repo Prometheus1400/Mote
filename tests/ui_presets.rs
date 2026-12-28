@@ -1080,8 +1080,8 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
 #[tokio::test]
 async fn each_look_styles_the_working_row_and_the_dock() {
     for (look, working, dock) in [
-        ("mote", " ⠋ working", " › server · npm run dev"),
-        ("quiet", " ⠋ working", " › server · npm run dev"),
+        ("mote", "⠋ working", "› server · npm run dev"),
+        ("quiet", "⠋ working", "› server · npm run dev"),
         (
             "codex",
             "• Working (ctrl+c to interrupt)",
@@ -1185,9 +1185,9 @@ async fn a_look_restyles_somebody_elses_plugin_until_the_next_switch() {
             .await;
         parse_ui_lines(&drawn.unwrap().tree).unwrap()[0].plain_text()
     };
-    assert_eq!(clock().await, " plain");
+    assert_eq!(clock().await, "plain");
     preset(&hl, &["fancy"]).await;
     assert_eq!(clock().await, "   fancy");
     preset(&hl, &["mote"]).await;
-    assert_eq!(clock().await, " plain");
+    assert_eq!(clock().await, "plain");
 }

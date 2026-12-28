@@ -29,10 +29,10 @@ test("the summary gives up parts when it is narrow and says how old it is", func
 	s:expect_reply("done", { input_tokens = 22000, cached_tokens = 16500, output_tokens = 1260 })
 	s:run("go")
 	local full = row(s, 70000)
-	eq(full:find(" 22K in · 1.3K out · cache 75% · ", 1, true), 1, full)
+	eq(full:find("22K in · 1.3K out · cache 75% · ", 1, true), 1, full)
 	eq(row(s, 260000), full .. " · 3m ago")
 	local elapsed = full:match("([^ ]+)$")
-	eq(row(s, 260000, 15), " " .. elapsed .. " · 3m ago")
+	eq(row(s, 260000, 15), elapsed .. " · 3m ago")
 end)
 
 test("a failed turn says so, and the user can draw it", function()

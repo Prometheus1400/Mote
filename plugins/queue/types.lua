@@ -32,7 +32,7 @@
 ---@field keys? MoteQueueKeys the user's only: a look cannot change them
 ---@field max_rows? integer|false messages shown at once
 ---@field preview_columns? integer
----@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 0
 ---@field indent? string
 ---@field marker? string before the selected message
 ---@field separator? string
