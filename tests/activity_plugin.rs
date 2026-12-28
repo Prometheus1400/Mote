@@ -126,9 +126,9 @@ impl Session {
         assert!(above.iter().all(|line| line.plain_text().is_empty()));
         // The same place during and after a turn, so the composer stays put.
         assert_eq!(above.len(), usize::from(!text.is_empty()), "{text}");
-        assert!(text.is_empty() || text.starts_with(' '), "{text}");
+        assert!(!text.starts_with(' '), "{text}");
         assert!(text.chars().count() <= width, "{text}");
-        text.trim_start().to_string()
+        text
     }
 
     async fn probe(&self) -> Value {
@@ -280,7 +280,7 @@ async fn the_running_call_is_shown_with_its_own_time() {
     );
     assert_eq!(
         session.row(5_000, 32).await,
-        "⠋ 4s · $ until [ -e … · 4s · +1",
+        "⠋ 4s · $ until [ -e g… · 4s · +1",
         "the command is what gets cut"
     );
 

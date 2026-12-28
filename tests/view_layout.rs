@@ -341,7 +341,7 @@ async fn any_plugin_takes_options_and_margins_from_any_look() {
         look.replace("LOOK", "z.look"),
     );
     for (plugins, expected) in [
-        (view("nil"), " *ab79"),
+        (view("nil"), "*ab80"),
         (format!("{before}, {}", view("nil")), "  >Ab73"),
         (format!("{}, {after}", view("nil")), "  >Ab73"),
         (
@@ -356,7 +356,10 @@ async fn any_plugin_takes_options_and_margins_from_any_look() {
     ] {
         let screen = Screen::new(&plugins).await;
         let rows = screen.rows();
-        let row = rows.iter().find(|row| row.contains("b7")).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.contains("80") || row.contains("b7"))
+            .unwrap();
         assert_eq!(row.trim_end(), expected);
     }
 }

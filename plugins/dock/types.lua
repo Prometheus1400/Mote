@@ -57,7 +57,7 @@
 ---@field max_rows? integer
 ---@field inspect_rows? integer
 ---@field refresh_ms? integer how often it asks for rows again while any are shown
----@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 0
 ---@field separator? string
 ---@field marker? string
 ---@field main? string label of the row that goes back to the main conversation

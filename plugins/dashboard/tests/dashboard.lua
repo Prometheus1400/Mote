@@ -28,6 +28,7 @@ test("it lines up the facts, takes items of other plugins, and goes away", funct
 	s:expect_answers(1)
 	t:send("hello")
 	t:hides("latest news")
+	t:printed("ok")
 end)
 
 test("the user chooses the rows and the words", function()

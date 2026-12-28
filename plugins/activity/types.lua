@@ -54,7 +54,7 @@
 ---@field view? boolean `false` draws nothing; the exports and the event still work
 ---@field separator? string
 ---@field gap? integer blank rows between the text and the row
----@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 0
 ---@field working? MoteActivityWorking|false
 ---@field summary? MoteActivitySummary|false
 

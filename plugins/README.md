@@ -77,7 +77,7 @@ Copy one of the files next to your `init.lua`, change it, and add it. It then ap
 return function(mote)
     mote.ui.register_composer({ prompt = "» ", border = false })
     return {
-        margin = 0,                             -- blank columns at the sides of every plugin's rows
+        margin = 1,                             -- blank columns at the sides of every plugin's rows
         tools = { layout = "blocks", blocks = { mark = "* " } },
         line = { items = { model = { token = "accent" } } },
         todo = { widget = { heading = "" } },
@@ -145,7 +145,7 @@ return {
 }
 ```
 
-The user's options go over the look's, and those over the defaults. For each side, the margin is the plugin's own option, then `mote.widgets`, then the look, then one column on the left. Ask while drawing, as here, so that a new look shows at once.
+The user's options go over the look's, and those over the defaults. For each side, the margin is the plugin's own option, then `mote.widgets`, then the look, then none. Ask while drawing, as here, so that a new look shows at once.
 
 ## Pick a theme
 

@@ -54,8 +54,7 @@ function M.options(mote, name, defaults, given, failed)
 end
 
 ---Blank columns left and right of a plugin's rows. Each side is the first one
----set of: the plugin's `own` option, the providers by priority, and one column
----on the left, in line with the text.
+---set of: the plugin's `own` option, the providers by priority, and none.
 ---@param mote Mote
 ---@param own? integer|{ left?: integer, right?: integer }
 ---@return integer left
@@ -72,7 +71,7 @@ function M.margins(mote, own)
 		if a.priority ~= b.priority then return a.priority > b.priority end
 		return a.place < b.place
 	end)
-	local function side(name, default)
+	local function side(name)
 		local function columns(margin)
 			if type(margin) == "table" then return margin[name] end
 			return margin
@@ -81,9 +80,9 @@ function M.margins(mote, own)
 		for _, offer in ipairs(offers) do
 			found = found or columns(offer.margin)
 		end
-		return found or default
+		return found or 0
 	end
-	return side("left", 1), side("right", 0)
+	return side("left"), side("right")
 end
 
 ---What `draw` returns for a view, between those margins.

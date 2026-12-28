@@ -49,7 +49,6 @@ return function(mote)
 
 	-- Options for the other plugins.
 	return {
-		margin = 0,
 		tools = {
 			layout = "blocks",
 			blocks = {

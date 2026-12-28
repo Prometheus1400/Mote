@@ -70,7 +70,7 @@
 ---@field preview? MoteAskPreview|false `false` shows none
 ---@field mark? string before the question
 ---@field marker? string before the option under the cursor
----@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 1 and 0
+---@field margin? integer|{ left?: integer, right?: integer } blank columns at the sides; what is not given is that of `mote.widgets`, of the look, or 0
 ---@field indent? string
 ---@field numbers? boolean
 ---@field icons? { answered?: string, checked?: string, unchecked?: string }
