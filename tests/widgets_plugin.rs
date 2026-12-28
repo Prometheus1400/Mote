@@ -2,14 +2,15 @@
 //! `mote.widgets`, which is built on it. Both through the real UI bridge.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::InputEvent;
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::input::{PointerInput, PointerKind};
 use mote::terminal::frontend::ui::UiBridge;
+use mote::terminal::{Clock, InputEvent, ManualClock, SystemClock};
 
 /// Three plugins with views. `me.list` can have the keys, counts how often it
 /// was drawn, and shows nothing after `ctrl+e`.
@@ -48,6 +49,11 @@ struct Screen {
 
 impl Screen {
     async fn new(extra: &str) -> Screen {
+        Screen::at(Arc::new(SystemClock), extra).await
+    }
+
+    /// With the time of `clock`.
+    async fn at(clock: Arc<dyn Clock>, extra: &str) -> Screen {
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.lua");
         std::fs::write(&init, VIEWS.replace("EXTRA", extra)).unwrap();
@@ -58,6 +64,7 @@ impl Screen {
         let loaded = Arc::new(loaded);
         let mut core = TerminalCore::new(80, 24);
         let mut bridge = UiBridge::new();
+        bridge.set_clock(clock);
         bridge.sync_host(Some(Arc::clone(&loaded)), &mut core);
         bridge.refresh(&mut core).await;
         Screen {
@@ -384,7 +391,9 @@ async fn one_margin_is_for_every_plugin_and_can_be_zero() {
 /// starts then, and not with the next frame.
 #[tokio::test]
 async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
-    let mut screen = Screen::new(
+    let clock = Arc::new(ManualClock::new());
+    let mut screen = Screen::at(
+        clock.clone(),
         "plugin('me.count', function()
             local drawn = 0
             mote.register_view({ id = 'count', area = 'above-composer', render = function()
@@ -398,10 +407,12 @@ async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
     for frame in 1..=3 {
         assert!(screen.views().ends_with(&format!("frame {frame}")));
         let due = screen.bridge.next_timer().expect("a frame is due");
-        let wait = due.saturating_duration_since(std::time::Instant::now());
-        assert!(wait <= std::time::Duration::from_millis(50), "{wait:?}");
+        let wait = due.saturating_duration_since(clock.now());
+        assert_eq!(wait, Duration::from_millis(50));
         // The loop sleeps this long and redraws. Nothing else marks a change.
-        tokio::time::sleep(wait + std::time::Duration::from_millis(2)).await;
+        clock.advance(wait - Duration::from_millis(1));
+        assert!(!screen.bridge.refresh(&mut screen.core).await, "too early");
+        clock.advance(Duration::from_millis(1));
         assert!(screen.bridge.refresh(&mut screen.core).await);
     }
 }

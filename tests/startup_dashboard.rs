@@ -800,19 +800,33 @@ end }"#,
     .await;
     let records_before_reload = records(&fx.store_root, "s1.jsonl").len();
     let host_before = SessionPort::ui_host(&*hl).expect("bundled host loaded");
+    let shows = |lines: &[StyledLine], text: &str| {
+        let rows = row_texts(lines);
+        rows.iter().any(|row| row.contains(text))
+    };
+    // While the turn runs, Escape is about the turn and /reload is refused.
+    wait_for(|| !hl.is_busy()).await;
+    terminal.wait_live(|lines| !shows(lines, "working")).await;
     terminal
         .input
         .push(InputEvent::Paste("/reload".to_string()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let menu = "Reload extensions";
+    terminal.wait_live(|lines| shows(lines, menu)).await;
     terminal.input.push(InputEvent::Escape);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    terminal
+        .wait_live(|lines| shows(lines, "/reload") && !shows(lines, menu))
+        .await;
     terminal.input.push(InputEvent::Enter);
     wait_for(|| SessionPort::ui_host(&*hl).is_some_and(|host| !Arc::ptr_eq(&host, &host_before)))
         .await;
     // The new host is installed before the session reopens; freshness is
     // only meaningful once it has.
     wait_for(|| SessionPort::session_fresh(&*hl)).await;
-    live_sleep().await;
+    // A frame after the reload: one with a draft that was typed after it.
+    terminal.type_text("typed later");
+    terminal
+        .wait_live(|lines| shows(lines, "typed later"))
+        .await;
     let reloaded = terminal.latest_live();
     let reloaded_rows = row_texts(&reloaded);
     assert!(
@@ -849,12 +863,6 @@ end }"#,
     assert_eq!(model.requests().len(), 1);
     terminal.finish().await;
     within(hl.shutdown()).await;
-}
-
-async fn live_sleep() {
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
 }
 
 #[test]

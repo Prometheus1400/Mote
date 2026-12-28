@@ -414,6 +414,25 @@ async fn wait_until(label: &str, condition: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
 }
 
+/// Wait until the loop has handled everything pushed so far. It takes input in
+/// order, so this types a mark, sees it in a new frame and deletes it again.
+async fn handled(sender: &InputSender, handle: &Arc<Mutex<Vec<TraceEntry>>>) {
+    for (event, shown) in [
+        (InputEvent::Char('§'), true),
+        (InputEvent::Backspace, false),
+    ] {
+        let before = trace(handle).len();
+        sender.push(event);
+        wait_until("the mark after the last event", || {
+            let entries = trace(handle);
+            live_entries(&entries[before..])
+                .last()
+                .is_some_and(|entry| entry.lines.iter().any(|line| line.contains('§')) == shown)
+        })
+        .await;
+    }
+}
+
 fn keys(text: &str) -> Vec<InputEvent> {
     text.chars().map(InputEvent::Char).collect()
 }
@@ -465,7 +484,7 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     // A burst coalesces to one read only after the full 75 ms quiet period.
     clock.advance(Duration::from_millis(70));
     sender.push(InputEvent::Tick);
-    wait_until("70 ms tick processed", || entries_have_tick(&trace_handle)).await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "not due before debounce");
 
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE - Duration::from_millis(70));
@@ -474,6 +493,8 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
         state.requests().len() == 2
     })
     .await;
+    handled(&sender, &trace_handle).await;
+    assert_eq!(state.requests().len(), 2, "one read for the whole burst");
 
     state.set_page_open(true);
     wait_until("initial resume commits once", || {
@@ -488,16 +509,23 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     // Repeated ticks never commit history again.
     sender.push(InputEvent::Tick);
     sender.push(InputEvent::Tick);
-    wait_until("ticks drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
 
     let entries = trace(&trace_handle);
     assert_eq!(committed_count(&entries), 1, "history commits once");
     assert_eq!(replaced_count(&entries), 0);
-    let resizes = resize_widths(&entries);
-    assert!(resizes.contains(&(50, 20)));
-    assert!(resizes.contains(&(60, 20)));
-    assert!(resizes.contains(&(72, 20)));
+    assert_eq!(
+        resize_widths(&entries),
+        [(50, 20), (60, 20), (72, 20)],
+        "the one commit is for the last of these"
+    );
+    let resized = entries
+        .iter()
+        .rposition(|entry| matches!(entry.kind, WriteKind::Resize { .. }));
+    let committed = entries
+        .iter()
+        .position(|entry| entry.kind == WriteKind::Committed);
+    assert!(resized < committed, "{resized:?} {committed:?}");
     let final_rows = transcript(&trace_handle);
     assert!(final_rows.iter().any(|row| row.contains("first history")));
     assert!(final_rows.iter().any(|row| row.contains("second history")));
@@ -515,16 +543,6 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     sender.close();
     let result = within(run).await.expect("loop task joins");
     assert!(result.is_ok(), "loop completes: {result:?}");
-}
-
-fn entries_have_tick(handle: &Arc<Mutex<Vec<TraceEntry>>>) -> bool {
-    // A manual Tick produces a live redraw; require at least one live frame.
-    live_entries(&trace(handle)).iter().any(|entry| {
-        entry
-            .lines
-            .iter()
-            .any(|line| line.contains('d') || line.contains("Write a message"))
-    })
 }
 
 #[tokio::test]
@@ -584,8 +602,7 @@ async fn stale_inflight_replacement_is_discarded_and_latest_resize_replaces_once
 
     clock.advance(Duration::from_millis(70));
     sender.push(InputEvent::Tick);
-    wait_until("partial quiet tick drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 2, "coalesces behind in-flight read");
 
     clock.advance(Duration::from_millis(5));
@@ -607,8 +624,7 @@ async fn stale_inflight_replacement_is_discarded_and_latest_resize_replaces_once
     for _ in 0..3 {
         sender.push(InputEvent::Tick);
     }
-    wait_until("ticks drained after replacement", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
 
     let entries = trace(&trace_handle);
     assert_eq!(
@@ -749,7 +765,7 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
         !state.invoke_names.lock().unwrap().is_empty()
     })
     .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     let after_failure = trace(&trace_handle);
     assert_eq!(
         state.attach_count.load(Ordering::SeqCst),
@@ -1018,11 +1034,7 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     // A failed initial page is not retried in a loop; resize explicitly retries.
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE + Duration::from_millis(1));
     sender.push(InputEvent::Tick);
-    wait_until("failed initial read idle tick drained", || {
-        sender.len() == 0
-    })
-    .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "failure does not spin retries");
 
     state.page_fail.store(false, Ordering::SeqCst);
@@ -1036,8 +1048,7 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     .await;
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE - Duration::from_millis(1));
     sender.push(InputEvent::Tick);
-    wait_until("initial retry debounce tick drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "resize retry waits for quiet");
 
     clock.advance(Duration::from_millis(1));
@@ -1356,11 +1367,7 @@ async fn streaming_acceptance_during_held_replacement_commits_once_and_replays_l
     for _ in 0..3 {
         sender.push(InputEvent::Tick);
     }
-    wait_until("ticks after streaming replacement drained", || {
-        sender.len() == 0
-    })
-    .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(committed_count(&trace(&trace_handle)), 2);
     wait_until("draft survives streaming replacement", || {
         live_contains(&trace_handle, "q")

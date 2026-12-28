@@ -679,8 +679,7 @@ async fn interrupted_preview_source_is_not_double_rendered() {
     assert_eq!(body.matches("already accepted").count(), 1, "{body}");
     assert_eq!(body.matches("interrupted block").count(), 1, "{body}");
     assert_eq!(body.matches("[interrupted]").count(), 1, "{body}");
-    assert_eq!(body.matches("interrupted block").count(), 1, "{body}");
-    assert!(body.contains("partial"), "transient tail missing: {body}");
+    assert_eq!(body.matches("partial").count(), 1, "transient tail: {body}");
 }
 
 #[tokio::test]
@@ -717,10 +716,12 @@ async fn repeated_retries_bound_notices_and_stream_bytes() {
     let body = joined(&replay.rows);
     assert!(body.contains("older messages hidden"));
     assert!(body.matches("discarded below").count() <= TRANSCRIPT_ROW_BUDGET);
-    assert!(
-        body.contains("000") || body.contains("attempt block"),
-        "{body}"
-    );
+    // The newest attempts stay and the first ones made room for them.
+    let has = |attempt: u64| {
+        let block = format!("attempt block {attempt}");
+        body.lines().filter(|row| row.trim() == block).count()
+    };
+    assert_eq!((has(700), has(1)), (1, 0), "{body}");
 }
 
 #[tokio::test]

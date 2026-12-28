@@ -1,10 +1,11 @@
 //! `mote.ask` in the terminal of a real session, with a scripted model.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use mote::contracts::Status;
-use mote::terminal::InputEvent;
 use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::{InputEvent, ManualClock};
 use serde_json::{Value, json};
 
 #[path = "support/plugin_session.rs"]
@@ -76,7 +77,7 @@ async fn answered(
     let act = async {
         terminal.shows(&[&first], &[]).await;
         // The timer of `guard_ms` ends with the next frame.
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        terminal.handled().await;
         act.await;
     };
     let ((status, text), ()) = tokio::join!(session.call("ask", questions(list)), act);
@@ -230,11 +231,20 @@ async fn stopping_the_turn_takes_the_question_away() {
 
 #[tokio::test]
 async fn a_new_question_ignores_enter_for_a_moment() {
-    let (session, terminal) = open("{ 'mote.ask', opts = { guard_ms = 600 } }").await;
+    let clock = Arc::new(ManualClock::new());
+    let plugin = "{ 'mote.ask', opts = { guard_ms = 600 } }";
+    let session = Session::open(plugin, |_, headless| headless).await;
+    let terminal = Terminal::open_at(&session, clock.clone());
     let text = answered(&session, &terminal, &[cache()], async {
         terminal.press(&["enter", "down"]);
         terminal.shows(&["▸ 2 On disk"], &[]).await;
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        clock.advance(Duration::from_millis(599));
+        terminal.handled().await;
+        terminal.press(&["enter"]);
+        terminal.handled().await;
+        terminal.shows(&["▸ 2 On disk"], &[]).await;
+        clock.advance(Duration::from_millis(1));
+        terminal.handled().await;
         terminal.press(&["enter"]);
     })
     .await;
@@ -297,7 +307,7 @@ async fn another_plugin_can_ask_and_a_user_can_draw_it() {
             terminal
                 .shows(&["¿ Run true?", "1 von 1"], &["esc skip"])
                 .await;
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            terminal.handled().await;
             terminal.press(keys);
         };
         let command = json!({ "command": "true" });
