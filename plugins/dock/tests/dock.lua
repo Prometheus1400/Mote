@@ -15,7 +15,7 @@ test("the dock lists, opens and stops a process", function()
 	t:press("down")
 	t:shows("> two · running")
 	t:press("enter")
-	t:shows({ "two · pid ", "  from two" }, "> one")
+	t:shows({ "two · running for ", "pid ", " · echo from two; sleep 60", "  from two" }, "> one")
 	t:press("escape")
 	t:shows("> two · running")
 	t:press("x")
@@ -31,4 +31,47 @@ test("the dock lists, opens and stops a process", function()
 	s:turn("next")
 	eq(#s:requests(), 5)
 	eq(s:messages(), { "The user stopped process two (p2).", "The user stopped process one (p1)." })
+end)
+
+test("the open process scrolls, keeps its place, and stays to show how it ended", function()
+	local s = open({
+		plugins = "{ 'mote.processes', opts = { grace_ms = 0 } }, { 'mote.dock', opts = { inspect_rows = 3 } }",
+	})
+	local t = s:terminal()
+	s:call("process", {
+		action = "start",
+		name = "job",
+		command = "for i in 1 2 3 4 5 6 7 8; do echo line-$i; done; while [ ! -e more ]; do sleep 0.02; done; "
+			.. "echo line-9; while [ ! -e end ]; do sleep 0.02; done; echo "
+			.. ("w"):rep(150)
+			.. "; exit 3",
+	})
+	t:shows("1 process")
+	t:press("down")
+	t:press("enter")
+	t:shows({ "line-6", "line-8", "lines 6–8 of 8 · up/down scroll · x stop" }, "line-5")
+	t:press("up")
+	t:shows({ "line-5", "line-7", "lines 5–7 of 8" }, "line-8")
+	s:write_file("more", "")
+	t:shows({ "line-5", "line-7", "lines 5–7 of 9" }, "line-8")
+	t:press("pageup")
+	t:press("pageup")
+	t:press("pageup")
+	t:shows({ "line-1", "lines 1–3 of 9" }, "line-4")
+	t:press("pagedown")
+	t:shows("lines 3–5 of 9")
+	for _ = 1, 3 do
+		t:press("pagedown")
+	end
+	t:shows({ "line-9", "lines 7–9 of 9" })
+
+	s:expect_answers(1)
+	s:write_file("end", "")
+	-- A long line takes the rows it needs.
+	t:shows({ "job · failed with exit code 3 after", "line-9\n   www", "lines 9–10 of 10", "escape back" }, "x stop")
+	s:message("failed with exit code 3")
+	t:press("escape")
+	t:hides("line-9")
+	t:write("a draft")
+	t:shows("a draft")
 end)

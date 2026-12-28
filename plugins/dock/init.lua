@@ -14,9 +14,29 @@ local DEFAULTS = {
 	separator = " · ",
 	marker = "› ",
 	main = "main",
-	words = { to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open" },
+	output = { first = "  ", rest = "  " },
+	words = {
+		to_open = "to open",
+		open = "open",
+		look = "look",
+		stop = "stop",
+		back = "back",
+		shown = "open",
+		scroll = "scroll",
+		empty = "no output yet",
+		lines = "lines %d–%d of %d",
+	},
 	hints = true,
-	keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
+	keys = {
+		open = { "down" },
+		up = "up",
+		down = "down",
+		page_up = "pageup",
+		page_down = "pagedown",
+		inspect = "enter",
+		stop = "x",
+		close = "escape",
+	},
 	tokens = {
 		summary = "text.secondary",
 		hint = "text.muted",
@@ -25,6 +45,7 @@ local DEFAULTS = {
 		status = "text.secondary",
 		detail = "text.muted",
 		title = "accent",
+		facts = "text.muted",
 		output = "text.secondary",
 		error = "error",
 	},
@@ -39,8 +60,10 @@ return {
 			tokens, words, separator = opts.tokens, opts.words, opts.separator
 		end
 		refresh_options()
-		-- `selected` is the key of a row, `inspecting` whether it is open.
-		local selected, inspecting, failure = nil, false, nil
+		-- `selected` is the key of a row. `opened` is the one whose details are on
+		-- screen, which stays there when the row goes away: `skip` counts the
+		-- newest lines below what is shown, of `total`.
+		local selected, opened, failure = nil, nil, nil
 
 		local function refresh() mote.ui.request_refresh(VIEW) end
 
@@ -88,7 +111,6 @@ return {
 					return entry, index
 				end
 			end
-			inspecting = false
 			place = math.max(1, math.min(place, #rows))
 			selected = rows[place] and rows[place].key
 			return rows[place], place
@@ -170,18 +192,92 @@ return {
 			return lines
 		end
 
-		local function inspection(entry, width)
-			local ok, found = pcall(entry.row.inspect, opts.inspect_rows)
-			if not ok then found = { title = entry.row.label, lines = { tostring(found) } } end
-			local lines = { fitted({ { text = found.title or entry.row.label, token = tokens.title } }, width) }
-			for _, text in ipairs(found.lines or {}) do
-				lines[#lines + 1] =
-					fitted({ { text = "  " .. text, token = ok and tokens.output or tokens.error } }, width)
+		-- One line of output as rows that fit, and no more than there is room for.
+		local function wrapped(text, width)
+			local rows, row = {}, ""
+			if mote.ui.display_width(text) <= width then return { text } end
+			text = mote.ui.truncate_text(text, width * opts.inspect_rows)
+			if not utf8.len(text) then return { text } end
+			for _, code in utf8.codes(text) do
+				local char = utf8.char(code)
+				if row ~= "" and mote.ui.display_width(row .. char) > width then
+					rows[#rows + 1], row = row, ""
+				end
+				row = row .. char
 			end
-			local parts = { opts.keys.close .. " " .. words.back }
-			if entry.row.stop then table.insert(parts, 1, opts.keys.stop .. " " .. words.stop) end
+			rows[#rows + 1] = row
+			return rows
+		end
+
+		local function inspection(width)
+			local ok, found = pcall(opened.row.inspect, opts.inspect_rows, opened.skip)
+			if not ok then found = { lines = { tostring(found) } } end
+			local total = found.total or #found.lines
+			-- New output does not move what the user scrolled back to.
+			if opened.skip > 0 and opened.total and total > opened.total then
+				opened.skip = opened.skip + total - opened.total
+				ok, found = pcall(opened.row.inspect, opts.inspect_rows, opened.skip)
+				if not ok then found = { lines = { tostring(found) } } end
+			end
+			opened.total = total
+
+			local head = { { text = found.title or opened.row.label, token = tokens.title } }
+			if found.status then
+				head[2] = { text = separator .. found.status, token = found.token or tokens.status }
+			end
+			local lines = { fitted(head, width) }
+			local facts = {}
+			for _, fact in ipairs(found.facts or {}) do
+				facts[#facts + 1] = fact
+			end
+			if #facts > 0 then
+				lines[2] = fitted({ { text = table.concat(facts, separator), token = tokens.facts } }, width)
+			end
+
+			-- From the newest line up, until the rows are full.
+			local token, body, shown = ok and tokens.output or tokens.error, {}, 0
+			local first, rest = opts.output.first, opts.output.rest
+			local room = math.max(1, width - math.max(mote.ui.display_width(first), mote.ui.display_width(rest)))
+			for index = #found.lines, 1, -1 do
+				local rows = wrapped(found.lines[index], room)
+				if shown > 0 and #body + #rows > opts.inspect_rows then break end
+				for at = math.min(#rows, opts.inspect_rows), 1, -1 do
+					table.insert(body, 1, rows[at])
+				end
+				shown = shown + 1
+			end
+			opened.shown = shown
+			if #body == 0 then
+				body[1], token = words.empty, tokens.hint
+			end
+			for index, text in ipairs(body) do
+				lines[#lines + 1] = fitted({
+					{ text = index == 1 and first or rest, token = tokens.hint },
+					{ text = text, token = token },
+				}, width)
+			end
+
+			local parts, bottom = {}, total - opened.skip
+			if shown < total then
+				parts[1] = words.lines:format(bottom - shown + 1, bottom, total)
+				parts[2] = ("%s/%s %s"):format(opts.keys.up, opts.keys.down, words.scroll)
+			end
+			if opened.row.stop then parts[#parts + 1] = opts.keys.stop .. " " .. words.stop end
+			parts[#parts + 1] = opts.keys.close .. " " .. words.back
 			lines[#lines + 1] = hint(parts, width)
 			return lines
+		end
+
+		-- The open row as it is now. One that has gone keeps what it had, but
+		-- there is nothing left to stop.
+		local function follow(rows)
+			for _, entry in ipairs(rows) do
+				if entry.key == opened.key and entry.row.inspect then
+					opened.row = entry.row
+					return
+				end
+			end
+			opened.row = { label = opened.row.label, inspect = opened.row.inspect }
 		end
 
 		mote.ui.register_view({
@@ -193,19 +289,23 @@ return {
 				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 					failure = nil
 					local rows = collect()
+					if not ctx.focused then opened = nil end
+					if opened then
+						follow(rows)
+						mote.ui.request_refresh(VIEW, opts.refresh_ms)
+						local out = { lines = inspection(ctx.width), selected = opened.key }
+						if opts.render then out = opts.render(rows, ctx, out) end
+						return out
+					end
 					if #rows == 0 then
-						inspecting = false
 						if not failure then return nil end
 						return { lines = { fitted({ { text = failure, token = tokens.error } }, ctx.width) } }
 					end
 					mote.ui.request_refresh(VIEW, opts.refresh_ms)
-					if not ctx.focused then inspecting = false end
-					local entry = current(rows)
+					current(rows)
 					local lines
 					if not ctx.focused then
 						lines = { summary(rows) }
-					elseif inspecting and entry.row.inspect then
-						lines = inspection(entry, ctx.width)
 					else
 						lines = roster(rows, ctx.width)
 					end
@@ -216,11 +316,18 @@ return {
 			end,
 		})
 
+		-- Show output from `step` lines further down, or back up.
+		local function scroll(step)
+			local most = math.max(0, (opened.total or 0) - (opened.shown or 0))
+			opened.skip = math.max(0, math.min(most, opened.skip - step))
+			refresh()
+		end
+
 		local function move(step)
 			return function()
+				if opened then return scroll(step) end
 				local rows = collect()
 				local _, index = current(rows)
-				if inspecting then return end
 				if index + step < 1 then return { focus = "composer" } end
 				if rows[index + step] then selected = rows[index + step].key end
 				refresh()
@@ -231,7 +338,7 @@ return {
 		-- open one. If it has gone meanwhile there is none, and never the row
 		-- that took its place.
 		local function target(ctx)
-			local wanted = inspecting and selected or ctx.target_id
+			local wanted = opened and opened.key or ctx.target_id
 			for _, entry in ipairs(collect()) do
 				if entry.key == wanted then
 					selected = wanted
@@ -248,7 +355,14 @@ return {
 		local function bind(name, key, run) mote.ui.register_action(name, run, { view = VIEW, shortcut = key }) end
 		bind("up", opts.keys.up, move(-1))
 		bind("down", opts.keys.down, move(1))
+		bind("page-up", opts.keys.page_up, function()
+			if opened then scroll(-math.max(1, (opened.shown or 1) - 1)) end
+		end)
+		bind("page-down", opts.keys.page_down, function()
+			if opened then scroll(math.max(1, (opened.shown or 1) - 1)) end
+		end)
 		bind("inspect", opts.keys.inspect, function(ctx)
+			if opened then return end
 			local entry = target(ctx)
 			if entry and entry.row.open then
 				local ok, err = pcall(entry.row.open)
@@ -256,7 +370,7 @@ return {
 				mote.ui.notify(tostring(err):match("^[^\n]*"), { level = "error" })
 				return refresh()
 			end
-			inspecting = entry ~= nil and entry.row.inspect ~= nil
+			if entry and entry.row.inspect then opened = { key = entry.key, row = entry.row, skip = 0 } end
 			refresh()
 			return { focus = VIEW }
 		end)
@@ -270,9 +384,10 @@ return {
 			refresh()
 		end)
 		bind("close", opts.keys.close, function()
-			if inspecting then
-				inspecting = false
-				return refresh()
+			if opened then
+				opened = nil
+				refresh()
+				if #collect() > 0 then return end
 			end
 			return { focus = "composer" }
 		end)

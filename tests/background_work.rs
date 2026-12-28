@@ -236,12 +236,17 @@ async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
             end })
             out.empty = not pcall(mote.agent.send, " ")
             out.long = not pcall(mote.agent.send, ("x"):rep(33 * 1024))
+            out.refused = tostring(select(2, pcall(mote.agent.send, "x", { display = { status = "odd" } })))
+            out.shown_long = not pcall(mote.agent.send, "x", { display = { body = ("x"):rep(33 * 1024) } })
             "#,
         )
         .await;
     let out = session.until(|out| out["ended"] == "completed").await;
     assert_eq!(out["empty"], true);
     assert_eq!(out["long"], true);
+    assert_eq!(out["shown_long"], true);
+    let refused = out["refused"].as_str().unwrap();
+    assert!(refused.contains("display.status must be"), "{refused}");
     assert_eq!(out["started"]["text"], "quiet news");
     assert!(
         out["started"]["from"]

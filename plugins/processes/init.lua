@@ -16,7 +16,13 @@ local DEFAULTS = {
 	dock = {
 		singular = "process",
 		plural = "processes",
-		tokens = { running = "accent", stopping = "warning" },
+		tokens = {
+			running = "accent",
+			stopping = "warning",
+			succeeded = "success",
+			failed = "error",
+			stopped = "text.muted",
+		},
 		row = nil,
 	},
 }
@@ -34,6 +40,22 @@ end
 local function visible(line)
 	line = mote.ui.strip_ansi(line):gsub("\r+$", "")
 	return line:match("([^\r]*)$")
+end
+
+-- The last `count` lines, without the newest `skip`, and how many there are.
+-- Only the ones returned are cleaned, as this is called on every redraw.
+local function window(text, count, skip)
+	local starts, at = {}, 1
+	while at <= #text do
+		starts[#starts + 1] = at
+		at = (text:find("\n", at, true) or #text) + 1
+	end
+	local last = math.max(0, #starts - skip)
+	local out = {}
+	for index = math.max(1, last - count + 1), last do
+		out[#out + 1] = visible(text:sub(starts[index], (starts[index + 1] or #text + 2) - 2):gsub("\n$", ""))
+	end
+	return out, #starts
 end
 
 local function last_lines(text, wanted, containing)
@@ -141,18 +163,20 @@ return {
 		end
 
 		-- Tell the agent, unless `opts.notify` says otherwise.
-		local function tell(item, event, text)
+		local function tell(item, event, text, display)
 			local wake = event.kind ~= "stopped"
 			if opts.notify then
 				local answer = opts.notify(describe(item), event)
 				if answer == false then return end
 				if answer == "quiet" then wake = false end
 				if type(answer) == "table" then
-					text = answer.text or text
+					if answer.text then
+						text, display = answer.text, nil
+					end
 					if answer.wake ~= nil then wake = answer.wake end
 				end
 			end
-			mote.agent.send(text, { wake = wake })
+			mote.agent.send(text, { wake = wake, display = display })
 		end
 
 		local function label(item) return ("%s (%s)"):format(item.name, item.id) end
@@ -164,12 +188,14 @@ return {
 		end
 
 		local function on_lines(item, lines)
-			local found = {}
+			local found, texts, printed = {}, {}, {}
 			for _, line in ipairs(lines) do
 				local text = visible(line.text)
 				for index = #item.watch, 1, -1 do
 					if text:find(item.watch[index], 1, true) then
 						found[#found + 1] = ("%q: %s"):format(item.watch[index], text:sub(1, 500))
+						texts[#texts + 1] = ("%q"):format(item.watch[index])
+						if printed[#printed] ~= text then printed[#printed + 1] = text end
 						table.remove(item.watch, index)
 					end
 				end
@@ -181,7 +207,10 @@ return {
 				item.matched = text
 				return
 			end
-			tell(item, { kind = "matched", text = text }, ("Process %s printed\n%s"):format(label(item), text))
+			tell(item, { kind = "matched", text = text }, ("Process %s printed\n%s"):format(label(item), text), {
+				title = ("Process %s printed %s"):format(item.name, table.concat(texts, ", ")),
+				body = table.concat(printed, "\n"),
+			})
 		end
 
 		local function finish(item, exit)
@@ -207,7 +236,15 @@ return {
 					duration(item.ended - item.started),
 					tail(item, opts.tail_lines)
 				)
-			tell(item, { kind = kind, exit = exit }, text)
+			local ended = exit.code and exit.code ~= 0 and "exited with code " .. exit.code or status(item)
+			tell(item, { kind = kind, exit = exit }, text, {
+				title = kind == "stopped" and ("Process %s stopped"):format(item.name)
+					or ("Process %s %s after %s"):format(item.name, ended, duration(item.ended - item.started)),
+				status = ({ succeeded = "success", failed = "failed" })[kind],
+				body = kind == "stopped" and ""
+					or table.concat(last_lines(item.handle:output(), opts.tail_lines), "\n"),
+				tail = true,
+			})
 		end
 
 		local function on_exit(item, exit)
@@ -430,10 +467,24 @@ return {
 						status = about.status .. " " .. duration(about.seconds),
 						token = opts.dock.tokens[about.status],
 						detail = item.command:gsub("%s+", " "),
-						inspect = function(wanted)
+						-- Also called after the end, for as long as the user looks at it.
+						inspect = function(count, skip)
+							local now = describe(item)
+							local kind = item.exit and item.exit.stopped and "stopped"
+								or item.exit and (item.exit.code == 0 and "succeeded" or "failed")
+								or now.status
+							local lines, total = window(item.handle:output(), count, skip)
 							return {
-								title = ("%s · pid %d · %s"):format(item.name, item.handle.pid, status(item)),
-								lines = last_lines(item.handle:output(), wanted),
+								title = item.name,
+								status = ("%s %s %s"):format(
+									now.status,
+									item.exit and "after" or "for",
+									duration(now.seconds)
+								),
+								token = opts.dock.tokens[kind],
+								facts = { "pid " .. now.pid, (item.command:gsub("%s+", " ")), item.cwd },
+								lines = lines,
+								total = total,
 							}
 						end,
 						stop = function() stop(item, "user") end,

@@ -858,7 +858,11 @@ fn unresolved_call_positions(
 fn record_source_bytes(record: &Record) -> usize {
     match &record.entry {
         Entry::User(text) => text.len(),
-        Entry::Message(message) => message.from.len() + message.text.len(),
+        Entry::Message(message) => {
+            let shown = message.display.as_ref();
+            let shown = shown.and_then(|display| display.body.as_ref());
+            message.from.len() + message.text.len() + shown.map_or(0, String::len)
+        }
         Entry::Assistant(reply) => {
             reply.text.len()
                 + reply
@@ -915,6 +919,9 @@ fn fit_record(mut record: Record, budget: usize) -> Option<Record> {
         }
         Entry::Message(message) => {
             message.text = bounded_suffix(&message.text, budget);
+            if let Some(body) = message.display.as_mut().and_then(|d| d.body.as_mut()) {
+                *body = bounded_suffix(body, budget.saturating_sub(message.text.len()));
+            }
         }
         Entry::Assistant(reply) => {
             let calls_bytes: usize = reply

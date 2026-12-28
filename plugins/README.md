@@ -10,6 +10,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | --- | --- | --- |
 | `activity/` | `mote.activity` | A working row while a turn runs, then tokens, cache use and time. See [its README](activity/README.md) |
 | `ask/` | `mote.ask` | The model asks you something while it works. See [its README](ask/README.md) |
+| `dashboard/` | `mote.dashboard` | What a new session shows before the first message. See [its README](dashboard/README.md) |
 | `dock/` | `mote.dock` | Running work from any plugin below the composer, to look at or stop. See [its README](dock/README.md) |
 | `history/` | `mote.history` | Searches what you wrote before, from an empty composer. See [its README](history/README.md) |
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
@@ -47,7 +48,7 @@ Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins ch
 
 A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](presets/looks/quiet.lua), [`codex`](presets/looks/codex.lua) and [`claude-code`](presets/looks/claude-code.lua).
 
-A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
+A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.dashboard` nothing above the composer of a new session, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
 
 `init.lua` lives in `$XDG_CONFIG_HOME/mote` (or `~/.config/mote`), or wherever `--init PATH` points. Pick a look with `opts.preset`, as above.
 

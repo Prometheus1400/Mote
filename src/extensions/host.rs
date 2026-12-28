@@ -77,11 +77,11 @@ use crate::commands::{
     effort_choice_label, effort_status_report, parse_effort_choice,
 };
 use crate::contracts::{
-    ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
+    ActionCondition, ActionScope, AgentMessage, AutocompleteContributorRef, AutocompleteFilterRef,
     AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
-    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, NATIVE_OWNER,
-    Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf, TokenEstimator,
-    ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
+    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, MessageDisplay,
+    NATIVE_OWNER, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
+    TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -1202,9 +1202,10 @@ const SHOWN_REFRESH_TARGET: &str = "<shown>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 12] = [
+const UI_SURFACES: [&str; 13] = [
     "composer",
     "messages",
+    "agent_message",
     "tools",
     "tool_group",
     "startup",
@@ -2766,7 +2767,12 @@ impl PluginCtx {
         Ok(())
     }
 
-    fn send_to_agent(&self, text: String, wake: bool) -> mlua::Result<()> {
+    fn send_to_agent(
+        &self,
+        text: String,
+        wake: bool,
+        display: Option<MessageDisplay>,
+    ) -> mlua::Result<()> {
         if text.trim().is_empty() {
             return Err(runtime_err("mote.agent.send: the text is empty"));
         }
@@ -2775,10 +2781,21 @@ impl PluginCtx {
                 "mote.agent.send: the text is longer than {AGENT_MESSAGE_LIMIT} bytes"
             )));
         }
+        let shown = display.iter().flat_map(|d| [&d.title, &d.body]).flatten();
+        if shown.map(String::len).sum::<usize>() > AGENT_MESSAGE_LIMIT {
+            return Err(runtime_err(format!(
+                "mote.agent.send: `display` is longer than {AGENT_MESSAGE_LIMIT} bytes"
+            )));
+        }
         let link = self.shared.session_link.lock().unwrap().clone();
         let link = link.ok_or_else(|| runtime_err("mote.agent.send: no session is open"))?;
         let from = self.owner.clone();
-        (link.send)(crate::contracts::AgentMessage { from, text }, wake);
+        let message = AgentMessage {
+            from,
+            text,
+            display,
+        };
+        (link.send)(message, wake);
         Ok(())
     }
 
@@ -5991,7 +6008,7 @@ mote.extensions.export("probe", {
         -- Deny by default: a new one has to be added to REGISTRATIONS or named
         -- here as presentation.
         local presentation = {
-            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_agent_message"] = true, ["ui.register_tools"] = true,
             ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
             ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
             ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,
@@ -6063,7 +6080,7 @@ mote.extensions.export("probe", {
         -- Deny by default: a new one has to be setup only or named here as one
         -- that works at any time.
         local live = {
-            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_agent_message"] = true, ["ui.register_tools"] = true,
             ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
             ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
             ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,

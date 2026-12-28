@@ -1,0 +1,74 @@
+# mote.dashboard
+
+What a new session shows above the composer until you send the first message, with items from any plugin.
+
+```lua
+{ "Prometheus1400/Mote", plugins = { "mote.dashboard" } }
+```
+
+```text
+Mote 0.3.0
+cwd     ~/Projects/Mote
+branch  main
+model   gpt-5 · openai
+/model choose model   /help commands
+```
+
+A [look](../README.md#looks) can make it its own. This is `codex`; `claude-code` has a box too, and other words:
+
+```text
+╭──────────────────────────────────────────────╮
+│ >_ Mote (v0.3.0)                             │
+│                                              │
+│ model:     gpt-5 · openai   /model to change │
+│ directory: ~/Projects/Mote                   │
+╰──────────────────────────────────────────────╯
+```
+
+A session you resume or fork has none.
+
+## Options
+
+These are the defaults. Give only what you want to change; a list replaces the default list. The choices of a look, from [`ui.options`](../README.md#restyle-a-plugin-from-a-look), come between these and yours. [`types.lua`](types.lua) lists every field.
+
+```lua
+{ "mote.dashboard", opts = {
+    rows = { "logo", "title", "cwd", "branch", "model", "*", "hints" },
+    logo = nil,                    -- rows of your own, such as { "( o )", "/| |\\" }
+    mark = "", title = "Mote", version = " %s",
+    no_model = "none connected",
+    labels = { cwd = "cwd", branch = "branch", model = "model" },
+    gap = 2,                       -- blank columns after the labels
+    hints = {
+        { "/login", "connect a model", when = "no_model" },
+        { "/model", "choose model", when = "model" },
+        { "/help", "commands" },
+    },
+    stacked = false,               -- true: one hint on each row
+    separator = "   ",
+    frame = false,                 -- {} for a box, or { border = { "┌", "─", "┐", "│", "└", "┘" }, full = true }
+    margin = nil,                  -- blank columns, as in mote.widgets
+    items = {},                    -- by name: false hides one, or { label, token, render }
+    tokens = {
+        mark = "accent", title = "accent", version = "text.muted", logo = "accent",
+        label = "text.muted", value = "text.secondary", model = "text.primary", missing = "text.muted",
+        command = "accent", hint = "text.muted", frame = "text.muted", error = "error",
+    },
+} }
+```
+
+An entry of `rows` is one of the names above, `""` for a blank row, a function that returns a row, a plugin, one item of a plugin (`you.news/latest`), or `"*"` for the items of plugins that no entry names.
+
+`render(default, ctx)` draws it all yourself. `ctx` has `width`, `height`, `version`, `cwd`, `branch`, `provider` and `model`.
+
+## Show something from your plugin
+
+Export `dashboard_items`. You do not need to know whether the dashboard is there.
+
+```lua
+mote.extensions.export("dashboard_items", function(ctx)
+    return { { id = "latest", label = "news", text = "Version 2 is out", token = "text.primary" } }
+end)
+```
+
+Give `rows` in place of `text` for more than one row. The function is called when the dashboard is drawn: at the start, and after the size, the theme, the look, the model or the branch changes. It must not wait, so read what you need before.

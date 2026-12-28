@@ -1037,7 +1037,7 @@ impl Composer {
             return false;
         };
         if selected.insert_text != trimmed
-            || selected.label != name
+            || selected.label != trimmed
             || selected.source != format!("command:{name}")
         {
             return false;
@@ -2059,6 +2059,9 @@ pub struct ComposerTokens {
     pub menu_label: String,
     pub menu_detail: String,
     pub menu_source: String,
+    /// The selected row, where it differs from the others.
+    pub menu_selected_label: Option<String>,
+    pub menu_selected_detail: Option<String>,
 }
 
 impl Default for ComposerTokens {
@@ -2076,6 +2079,8 @@ impl Default for ComposerTokens {
             menu_label: "text.primary".to_string(),
             menu_detail: "text.muted".to_string(),
             menu_source: "text.secondary".to_string(),
+            menu_selected_label: None,
+            menu_selected_detail: None,
         }
     }
 }
@@ -2096,6 +2101,10 @@ pub struct ComposerPresentation {
     pub gap_above_from_transcript: bool,
     pub menu_selected: String,
     pub menu_unselected: String,
+    /// Name where each suggestion comes from.
+    pub menu_sources: bool,
+    /// Under the composer, and not inside its border and background.
+    pub menu_below: bool,
     pub background: Option<String>,
     pub padding: Padding,
     pub tokens: ComposerTokens,
@@ -2116,6 +2125,8 @@ impl Default for ComposerPresentation {
             gap_above_from_transcript: true,
             menu_selected: "▌".to_string(),
             menu_unselected: " ".to_string(),
+            menu_sources: false,
+            menu_below: false,
             background: None,
             padding: Padding::default(),
             tokens: ComposerTokens::default(),
@@ -2174,10 +2185,16 @@ impl ComposerPresentation {
                 .as_bool()
                 .context("composer field 'cursor_blink' must be a boolean")?;
         }
-        if let Some(value) = object.get("border") {
-            config.border = value
-                .as_bool()
-                .context("composer field 'border' must be a boolean")?;
+        for (field, target) in [
+            ("border", &mut config.border),
+            ("menu_sources", &mut config.menu_sources),
+            ("menu_below", &mut config.menu_below),
+        ] {
+            if let Some(value) = object.get(field) {
+                *target = value
+                    .as_bool()
+                    .with_context(|| format!("composer field '{field}' must be a boolean"))?;
+            }
         }
         if let Some(value) = object.get("background") {
             config.background = match value {
@@ -2259,6 +2276,14 @@ impl ComposerPresentation {
                     anyhow::bail!("composer token '{key}' references unknown token '{token}'");
                 }
                 let slot = match key.as_str() {
+                    "menu_selected_label" => config
+                        .tokens
+                        .menu_selected_label
+                        .get_or_insert_with(String::new),
+                    "menu_selected_detail" => config
+                        .tokens
+                        .menu_selected_detail
+                        .get_or_insert_with(String::new),
                     "prompt" => &mut config.tokens.prompt,
                     "text" => &mut config.tokens.text,
                     "placeholder" => &mut config.tokens.placeholder,
@@ -2292,6 +2317,7 @@ pub struct ComposerFrame {
     pub padding_top: Vec<StyledLine>,
     pub content_rows: Vec<StyledLine>,
     pub menu_rows: Vec<StyledLine>,
+    pub menu_below: bool,
     pub padding_bottom: Vec<StyledLine>,
     pub border_bottom: Option<StyledLine>,
     pub cursor: Option<ComposerCursor>,
@@ -2307,10 +2333,15 @@ impl ComposerFrame {
         }
         lines.extend(self.padding_top.iter().cloned());
         lines.extend(self.content_rows.iter().cloned());
-        lines.extend(self.menu_rows.iter().cloned());
+        if !self.menu_below {
+            lines.extend(self.menu_rows.iter().cloned());
+        }
         lines.extend(self.padding_bottom.iter().cloned());
         if let Some(line) = &self.border_bottom {
             lines.push(line.clone());
+        }
+        if self.menu_below {
+            lines.extend(self.menu_rows.iter().cloned());
         }
         lines
     }
@@ -2349,6 +2380,8 @@ pub fn parse_composer_style(value: &Value) -> anyhow::Result<ComposerStyle> {
                 "border_glyph",
                 "max_rows",
                 "menu_rows",
+                "menu_sources",
+                "menu_below",
                 "gap_above",
                 "markers",
                 "tokens",
@@ -3093,14 +3126,50 @@ impl Composer {
                 .unwrap_or(0)
                 .min(menu_total.saturating_sub(1));
             let menu_view = viewport_for(menu_total, selected, menu_budget);
-            if menu_view.show_above {
-                let hidden = menu_view.scroll;
+            let tokens = &presentation.tokens;
+            let menu_line = |line: StyledLine| {
+                let mut line = band_line(line);
+                if presentation.menu_below {
+                    line.background = None;
+                }
+                line
+            };
+            // An empty marker takes no column.
+            let marker = |selected: bool| {
+                let marker = super::styled::sanitize_text(if selected {
+                    &presentation.menu_selected
+                } else {
+                    &presentation.menu_unselected
+                });
+                match marker.as_str() {
+                    "" => marker,
+                    _ => format!("{marker} "),
+                }
+            };
+            let lead = " ".repeat(super::styled::display_width(&marker(false)));
+            let more = |arrow: &str, hidden: usize| {
                 let suffix = if hidden == 1 { "" } else { "s" };
-                menu_rows.push(band_line(indicator_line(
-                    format!("  ↑ {hidden} more suggestion{suffix}"),
-                    &presentation.tokens.menu_detail,
+                menu_line(indicator_line(
+                    format!("{lead}{arrow} {hidden} more suggestion{suffix}"),
+                    &tokens.menu_detail,
                     inner_width,
-                )));
+                ))
+            };
+            // Details line up over the whole list, so scrolling moves no
+            // column. A label wider than most of the row pushes its own.
+            let label_column = self
+                .menu
+                .suggestions
+                .iter()
+                .filter(|suggestion| suggestion.detail.is_some())
+                .map(|suggestion| {
+                    super::styled::display_width(&super::styled::sanitize_text(&suggestion.label))
+                })
+                .max()
+                .unwrap_or(0)
+                .min(inner_width / 2);
+            if menu_view.show_above {
+                menu_rows.push(more("↑", menu_view.scroll));
             }
             let menu_end = (menu_view.scroll + menu_view.capacity).min(menu_total);
             for (row_index, suggestion) in self
@@ -3112,46 +3181,40 @@ impl Composer {
                 .take(menu_end.saturating_sub(menu_view.scroll))
             {
                 let selected_row = row_index == selected;
-                let marker = if selected_row {
-                    &presentation.menu_selected
-                } else {
-                    &presentation.menu_unselected
+                let pick = |chosen: &Option<String>, other: &String| {
+                    let chosen = chosen.as_ref().filter(|_| selected_row);
+                    Token::new(chosen.unwrap_or(other).clone())
                 };
-                let mut spans = vec![Span::new(
-                    format!("{} ", super::styled::sanitize_text(marker)),
-                    Token::new(if selected_row {
-                        presentation.tokens.menu_marker.clone()
-                    } else {
-                        presentation.tokens.menu_detail.clone()
-                    }),
-                )];
-                spans.push(Span::new(
-                    super::styled::sanitize_text(&suggestion.label),
-                    Token::new(presentation.tokens.menu_label.clone()),
-                ));
+                let detail_token = pick(&tokens.menu_selected_detail, &tokens.menu_detail);
+                let marker_token = if selected_row {
+                    Token::new(tokens.menu_marker.clone())
+                } else {
+                    detail_token.clone()
+                };
+                let label = super::styled::sanitize_text(&suggestion.label);
+                let label_width = super::styled::display_width(&label);
+                let mut spans = vec![
+                    Span::new(marker(selected_row), marker_token),
+                    Span::new(label, pick(&tokens.menu_selected_label, &tokens.menu_label)),
+                ];
                 if let Some(detail) = &suggestion.detail {
+                    let gap = " ".repeat(label_column.saturating_sub(label_width) + 2);
+                    let detail = super::styled::sanitize_text(detail);
+                    spans.push(Span::new(format!("{gap}{detail}"), detail_token));
+                }
+                if presentation.menu_sources && !suggestion.source.is_empty() {
                     spans.push(Span::new(
-                        format!(" — {}", super::styled::sanitize_text(detail)),
-                        Token::new(presentation.tokens.menu_detail.clone()),
+                        format!("  {}", super::styled::sanitize_text(&suggestion.source)),
+                        Token::new(tokens.menu_source.clone()),
                     ));
                 }
-                if !suggestion.source.is_empty() {
-                    spans.push(Span::new(
-                        format!(" ({})", super::styled::sanitize_text(&suggestion.source)),
-                        Token::new(presentation.tokens.menu_source.clone()),
-                    ));
-                }
+                spans.retain(|span| !span.text.is_empty());
                 let line = StyledLine::new(spans).with_alignment(Alignment::Left);
-                menu_rows.push(band_line(clip_styled_line(&line, inner_width)));
+                menu_rows.push(menu_line(clip_styled_line(&line, inner_width)));
             }
             if menu_view.show_below {
-                let hidden = menu_total.saturating_sub(menu_view.scroll + menu_view.capacity);
-                let suffix = if hidden == 1 { "" } else { "s" };
-                menu_rows.push(band_line(indicator_line(
-                    format!("  ↓ {hidden} more suggestion{suffix}"),
-                    &presentation.tokens.menu_detail,
-                    inner_width,
-                )));
+                let shown = menu_view.scroll + menu_view.capacity;
+                menu_rows.push(more("↓", menu_total.saturating_sub(shown)));
             }
         }
 
@@ -3240,6 +3303,7 @@ impl Composer {
             padding_top,
             content_rows,
             menu_rows,
+            menu_below: presentation.menu_below,
             padding_bottom,
             border_bottom,
             cursor: Some(cursor),
@@ -3531,8 +3595,7 @@ pub fn command_name_suggestions(
         .iter()
         .filter(|d| d.name.starts_with(&ctx.prefix))
         .map(|d| {
-            let mut s = Suggestion::new(d.name.clone(), format!("command:{}", d.name))
-                .with_insert(format!("/{}", d.name))
+            let mut s = Suggestion::new(format!("/{}", d.name), format!("command:{}", d.name))
                 .with_range(ctx.token_range.0, ctx.token_range.1);
             if !d.description.is_empty() {
                 s.detail = Some(d.description.clone());
@@ -3913,7 +3976,7 @@ mod tests {
             .iter()
             .map(|s| s.label.clone())
             .collect();
-        assert_eq!(names, vec!["search".to_string(), "send".to_string()]);
+        assert_eq!(names, vec!["/search".to_string(), "/send".to_string()]);
         let ctx = command_completion_context("/model gpt-", 11).unwrap();
         let args: Vec<String> = command_argument_suggestions(&defs, &ctx)
             .iter()
@@ -4180,7 +4243,7 @@ end)
         c.load_draft("/s", 2);
         let outcome = c.refresh_suggestions_for(&loaded, Some(&defs)).await;
         assert!(outcome.warnings.is_empty());
-        assert_eq!(labels(&c), vec!["search".to_string(), "send".to_string()]);
+        assert_eq!(labels(&c), vec!["/search".to_string(), "/send".to_string()]);
         let accepted = c.menu_accept().expect("selected");
         assert_eq!(accepted.insert_text, "/search");
         assert_eq!(c.draft(), "/search");

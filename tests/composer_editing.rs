@@ -256,8 +256,8 @@ async fn enter_submits_exact_known_command_but_honors_selected_suggestion() {
     composer.load_draft("/model", 6);
     composer.set_suggestions(
         vec![
-            Suggestion::new("model", "command:model").with_insert("/model"),
-            Suggestion::new("models", "command:models").with_insert("/models"),
+            Suggestion::new("/model", "command:model"),
+            Suggestion::new("/models", "command:models"),
         ],
         true,
     );
@@ -273,10 +273,7 @@ async fn enter_submits_exact_known_command_but_honors_selected_suggestion() {
     assert!(!composer.menu().open);
 
     composer.load_draft("/help", 5);
-    composer.set_suggestions(
-        vec![Suggestion::new("help", "command:help").with_insert("/help")],
-        true,
-    );
+    composer.set_suggestions(vec![Suggestion::new("/help", "command:help")], true);
     assert_eq!(
         composer.route_key(&loaded, &enter, &ctx).await,
         RouteOutcome::Submit
@@ -302,7 +299,7 @@ async fn enter_accepts_an_active_argument_completion_instead_of_submitting() {
     composer
         .route_key(&loaded, &KeyStroke::named("down", None), &ctx)
         .await;
-    assert_eq!(composer.menu().selected_label().as_deref(), Some("models"));
+    assert_eq!(composer.menu().selected_label().as_deref(), Some("/models"));
     assert_eq!(
         composer.route_key(&loaded, &enter, &ctx).await,
         RouteOutcome::MenuHandled(MenuAction::Accept)

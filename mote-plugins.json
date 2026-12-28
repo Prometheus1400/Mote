@@ -9,6 +9,10 @@
       "path": "plugins/ask",
       "description": "The model asks you something while it works, and goes on with your answer"
     },
+    "mote.dashboard": {
+      "path": "plugins/dashboard",
+      "description": "What a new session shows before the first message, with items from any plugin"
+    },
     "mote.dock": {
       "path": "plugins/dock",
       "description": "Rows for running work from any plugin, with look and stop"

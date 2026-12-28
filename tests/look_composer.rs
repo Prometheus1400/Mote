@@ -227,17 +227,14 @@ fn default_ui_provides_structured_composer_and_picker_presentations() {
         );
         let picker_component = loaded.ui_component("picker").expect("bundled picker");
         let picker_value = loaded
-            .invoke_ui_component(
-                &picker_component,
-                vec![json!({"title": "Choose model"})],
-                None,
-            )
+            .invoke_ui_component(&picker_component, vec![json!({"surface": "picker"})], None)
             .await
             .unwrap();
         let PickerStyle::Structured(picker) = parse_picker_style(&picker_value).unwrap() else {
             panic!("default picker is structured");
         };
-        assert_eq!(picker.title, "Choose model");
+        assert_eq!(picker.title, "Select model");
+        assert_eq!(picker.marker_selected, "›");
         assert_eq!(picker.marker_current, "●");
         assert_eq!(picker.marker_default, "★");
     });

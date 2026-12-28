@@ -128,3 +128,26 @@ test("a process whose call was stopped still reports its end", function()
 	s:write_file("end", "")
 	has(s:message("Process job (p1) succeeded"), "Last output:\ndone")
 end)
+
+test("the user sees a short heading and the output, and the agent the whole text", function()
+	local s = start("{ grace_ms = 0 }")
+	local t = s:terminal()
+	s:call("process", {
+		action = "start",
+		name = "web",
+		watch = { "ready" },
+		command = ("%s; echo ready on 80; %s; echo port in use; exit 4"):format(until_made("ready"), until_made("end")),
+	})
+	s:expect_answers(1)
+	s:write_file("ready", "")
+	t:printed('◇ Process web printed "ready"\n  ready on 80')
+	s:message("ready")
+	s:expect_answers(1)
+	s:write_file("end", "")
+	-- It may have run for a second or two on a busy computer.
+	t:printed("s\n  ready on 80\n  port in use")
+	t:printed("◇ Process web exited with code 4 after ")
+	local told = s:message("exit code 4")
+	has(told, "Process web (p1) failed with exit code 4 after ")
+	has(told, ".\nLast output:\nready on 80")
+end)

@@ -1,6 +1,6 @@
 -- codex: after the Codex CLI. Copy this file to make a look of your own; see
 -- ../../README.md. Marks and wording come from codex-rs/tui (exec_cell,
--- diff_render, history_cell, status_indicator_widget), the rest is Mote's.
+-- diff_render, history_cell, status_indicator_widget, selection_popup_common), the rest is Mote's.
 
 -- `gpt-5 medium`
 local function model(_, ctx)
@@ -28,9 +28,18 @@ return function(mote)
 		gap_above = 1,
 		background = "message.userBackground",
 		padding = { top = 1, right = 1, bottom = 1, left = 1 },
+		menu_rows = 8,
+		menu_below = true,
+		menu_selected = " ",
+		tokens = { menu_selected_label = "accent", menu_selected_detail = "accent" },
+	})
+	mote.ui.register_picker({
+		markers = { selected = "›" },
+		tokens = { title = "text.primary", selected = "accent" },
 	})
 	mote.ui.register_messages(function(ctx)
 		if ctx.role == "assistant" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
+		if ctx.role == "message" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
 		return {
 			spans = { { text = "› ", token = "message.user", attributes = { bold = true } } },
 			background = "message.userBackground",
@@ -69,7 +78,30 @@ return function(mote)
 				tokens = { heading = "text.primary", mark = "text.muted", open = "text.primary" },
 			},
 		},
-		dock = { tokens = { selected = "text.primary", title = "text.primary" } },
+		dashboard = {
+			rows = { "logo", "title", "", "model", "cwd", "*" },
+			mark = ">_ ",
+			version = " (v%s)",
+			labels = { model = "model:", cwd = "directory:" },
+			gap = 1,
+			frame = {},
+			items = {
+				model = {
+					render = function(default, ctx)
+						local use = (ctx.model or "") == "" and { "/login", " to connect" }
+							or { "/model", " to change" }
+						default.spans[#default.spans + 1] = { text = "   " .. use[1], token = "accent" }
+						default.spans[#default.spans + 1] = { text = use[2], token = "text.muted" }
+						return default
+					end,
+				},
+			},
+			tokens = { mark = "text.muted", title = "text.primary", value = "text.primary" },
+		},
+		dock = {
+			output = { first = "  └ ", rest = "    " },
+			tokens = { selected = "text.primary", title = "text.primary" },
+		},
 		ask = {
 			widget = {
 				mark = "• ",

@@ -55,7 +55,7 @@ use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
 use crate::terminal::frontend::theme::{
     ColorCapability, ThemeSession, load_preference, save_preference,
 };
-use crate::terminal::frontend::tool_presentation::ToolHistorySummaryState;
+use crate::terminal::frontend::tool_presentation::{self, ToolHistorySummaryState};
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
@@ -249,6 +249,23 @@ async fn track_record(
         _ => Vec::new(),
     };
     (closing, bridge.feed_tool_record(record))
+}
+
+/// Draw a plugin's message with the look, before the core prints its record.
+async fn draw_agent_message(core: &mut TerminalCore, loaded: &Loaded, record: &Record) {
+    let Entry::Message(message) = &record.entry else {
+        return;
+    };
+    let prefixes = core.message_prefixes().clone();
+    let rows = tool_presentation::render_agent_message(
+        loaded,
+        message,
+        core.width(),
+        core.expanded(),
+        &prefixes,
+    )
+    .await;
+    core.set_buffered_rendered(vec![(record.pos, rows)]);
 }
 
 /// Calls from history that still run, as the record the tracker pairs their
@@ -1887,6 +1904,9 @@ where
                         } else {
                             false
                         };
+                        if let (Some(loaded), LiveEvent::Accepted { record, .. }) = (&loaded, &event) {
+                            draw_agent_message(&mut core, loaded, record).await;
+                        }
                         core.set_tracker_active(tracker_owns_record);
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
@@ -2041,6 +2061,7 @@ where
                                             .push(core.emit_block(BlockKind::ToolGroup, closing));
                                     }
                                     core.set_tracker_active(owned);
+                                    draw_agent_message(&mut core, &loaded, &record).await;
                                     // Turn 0: the turn may have ended since.
                                     pending_effects.extend(
                                         core.on_live(LiveEvent::Accepted { turn: 0, record }),

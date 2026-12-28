@@ -355,17 +355,6 @@ pub fn agent_message_prefix() -> Vec<StyledLine> {
     )])]
 }
 
-/// A plugin's message to the agent: muted, so it reads as neither the user
-/// nor the answer.
-fn render_agent_message(text: &str, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
-    let body = wrap_styled_text(
-        text,
-        message_body_width(width, prefix),
-        &Token::new(tokens::TEXT_MUTED),
-    );
-    apply_message_prefix(prefix, body, false)
-}
-
 /// Columns occupied by the inline prefix on the first message row.
 pub fn message_prefix_width(prefix: &[StyledLine]) -> usize {
     prefix
@@ -547,7 +536,9 @@ pub fn render_record_styled_with_style(
             lines
         }
         Entry::User(text) => render_user_message(text, width, &prefixes.user),
-        Entry::Message(message) => render_agent_message(&message.text, width, &prefixes.message),
+        Entry::Message(message) => {
+            super::native::agent_message_rows(message, width, &prefixes.message, false)
+        }
         _ => render_record_styled(record, width),
     }
 }
@@ -566,7 +557,12 @@ pub fn render_record_styled_with_markdown(
 pub fn render_record(record: &Record, width: usize) -> Vec<String> {
     match &record.entry {
         Entry::User(text) => wrap_prefixed("›", text, width),
-        Entry::Message(message) => wrap_prefixed("◇", &message.text, width),
+        Entry::Message(message) => {
+            super::native::agent_message_rows(message, width, &agent_message_prefix(), false)
+                .iter()
+                .map(|row| row.plain_text())
+                .collect()
+        }
         Entry::Assistant(reply) => {
             let mut lines = wrap_text(&reply.text, width);
             for call in &reply.calls {
@@ -663,7 +659,7 @@ pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
             wrap_styled_prefixed("›", text, width, tokens::MESSAGE_USER, tokens::MESSAGE_USER)
         }
         Entry::Message(message) => {
-            render_agent_message(&message.text, width, &agent_message_prefix())
+            super::native::agent_message_rows(message, width, &agent_message_prefix(), false)
         }
         Entry::Assistant(reply) => {
             let mut lines =

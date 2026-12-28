@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use mlua::{Function, Lua, Table, Value};
 
-use super::{PluginCtx, domain};
+use super::{PluginCtx, domain, runtime_err};
+use crate::contracts::{MessageDisplay, MessageStatus};
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "agent")?;
@@ -58,13 +59,38 @@ end"#,
         table.raw_set(
             "send",
             lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-                let wake = match opts {
-                    Some(opts) => opts.get::<Option<bool>>("wake")?.unwrap_or(true),
-                    None => true,
+                let Some(opts) = opts else {
+                    return c.send_to_agent(text, true, None);
                 };
-                c.send_to_agent(text, wake)
+                let wake = opts.get::<Option<bool>>("wake")?.unwrap_or(true);
+                let display = opts.get::<Option<Table>>("display")?;
+                let display = display.map(|table| message_display(&table)).transpose()?;
+                c.send_to_agent(text, wake, display)
             })?,
         )?;
     }
     Ok(())
+}
+
+fn message_display(table: &Table) -> mlua::Result<MessageDisplay> {
+    let status = match table.get::<Option<String>>("status")?.as_deref() {
+        None | Some("info") => MessageStatus::Info,
+        Some("success") => MessageStatus::Success,
+        Some("failed") => MessageStatus::Failed,
+        Some(other) => {
+            return Err(runtime_err(format!(
+                "mote.agent.send: display.status must be \"info\", \"success\" or \"failed\", not {other:?}"
+            )));
+        }
+    };
+    let title = table.get::<Option<String>>("title")?;
+    if title.as_ref().is_some_and(|title| title.trim().is_empty()) {
+        return Err(runtime_err("mote.agent.send: display.title is empty"));
+    }
+    Ok(MessageDisplay {
+        title,
+        status,
+        body: table.get("body")?,
+        tail: table.get::<Option<bool>>("tail")?.unwrap_or(false),
+    })
 }

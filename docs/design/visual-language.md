@@ -140,6 +140,13 @@ Argument values under names that look like credentials (`token`, `password`,
 `secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are
 shown as run.
 
+## Messages from plugins
+
+A plugin's message to the agent, such as the end of a process, is `◇` and a
+heading in secondary text, or in the error colour when something failed. Its
+text is muted below: the first 4 rows, or the last 5 when the plugin says that
+the end matters. `Ctrl+O` shows the rest.
+
 ## Expansion
 
 `Ctrl+O` (also `Ctrl+T` and `F2` by default) switches the transcript between

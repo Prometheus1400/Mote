@@ -131,6 +131,11 @@ return {
 			return drawing.single(ctx)
 		end)
 
+		mote.ui.register_agent_message(function(message, ctx)
+			local drawing = layout(style())
+			return drawing and drawing.message and drawing.message(message, ctx)
+		end)
+
 		mote.ui.register_notice(function(notice, ctx)
 			local look = style().notices
 			if not look then return nil end
