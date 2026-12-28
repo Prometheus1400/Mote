@@ -19,7 +19,12 @@ async fn open(opts: &str, more: &str) -> Session {
 
 /// Call the tool, which has to work.
 async fn todo(session: &Session, args: Value) -> String {
-    let (status, text) = session.call("todo", args).await;
+    todo_with(session, args, 1).await
+}
+
+/// The same, when a reminder makes the model answer more than once.
+async fn todo_with(session: &Session, args: Value, answers: usize) -> String {
+    let (status, text) = session.call_with("todo", args, answers).await;
     assert_eq!(status, Status::Succeeded, "{text}");
     text
 }
@@ -133,7 +138,7 @@ async fn the_list_is_above_the_composer_until_the_turn_after_the_last_one() {
         .await;
     todo(&session, json!({ "done": [6] })).await;
     terminal.shows("Todo 6/6").await;
-    session.headless.turn("next".into()).await.unwrap();
+    session.turn("next").await;
     terminal.hides("Todo").await;
     terminal.reload().await;
     terminal.hides("Todo").await;
@@ -153,7 +158,7 @@ async fn a_fork_starts_with_the_list_of_then() {
 #[tokio::test]
 async fn it_reminds_once_a_turn_and_only_when_asked_to() {
     let asked = |session: &Session| {
-        let requests = session.model.requests.lock().unwrap();
+        let requests = session.model.requests();
         let last = format!("{:?}", requests.last().unwrap());
         (requests.len(), last.matches("with todos left").count())
     };
@@ -162,18 +167,18 @@ async fn it_reminds_once_a_turn_and_only_when_asked_to() {
     assert_eq!(asked(&session), (2, 0));
 
     let session = open("{ remind = true }", "").await;
-    todo(&session, json!({ "add": ["Read it"] })).await;
+    todo_with(&session, json!({ "add": ["Read it"] }), 2).await;
     assert_eq!(asked(&session), (3, 1));
     // This turn has not touched the list.
-    session.headless.turn("a question".into()).await.unwrap();
+    session.turn("a question").await;
     assert_eq!(asked(&session).0, 4);
     todo(&session, json!({ "done": [1] })).await;
     assert_eq!(asked(&session).0, 6);
 
     let own = "{ remind = function(list) return 'LEFT ' .. list.total - list.done end }";
     let session = open(own, "").await;
-    todo(&session, json!({ "add": ["a", "b"] })).await;
-    let requests = format!("{:?}", session.model.requests.lock().unwrap());
+    todo_with(&session, json!({ "add": ["a", "b"] }), 2).await;
+    let requests = format!("{:?}", session.model.requests());
     assert!(requests.contains("LEFT 2"), "{requests}");
 }
 

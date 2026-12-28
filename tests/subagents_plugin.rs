@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::contracts::{Call, Fault, InvokeOutcome, Status};
+use mote::contracts::{Fault, InvokeOutcome, Status};
 use mote::remote::client::Program;
 use mote::terminal::{InputEvent, SessionPort};
 use serde_json::{Value, json};
@@ -226,6 +226,7 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     );
     let (_, listed) = session.call("agent", json!({ "action": "list" })).await;
     assert!(listed.starts_with("a1  general  running, "), "{listed}");
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("Agent general (a1) finished after").await;
     assert!(
@@ -307,10 +308,7 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
             .contains("Review only the diff.")
     );
 
-    let first = {
-        let requests = session.model.requests.lock().unwrap();
-        format!("{:?}", requests[0])
-    };
+    let first = format!("{:?}", session.model.requests()[0].input);
     assert!(
         first.contains("- reviewer: Finds bugs in a diff"),
         "{first}"
@@ -418,7 +416,7 @@ async fn a_running_agent_is_corrected_and_stopped() {
     let outcome = session.headless.invoke_command("agents", args).await;
     assert_eq!(outcome, Ok(InvokeOutcome::Handled));
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session.headless.turn("next".into()).await.unwrap();
+    session.turn("next").await;
     assert_eq!(
         session.messages(),
         ["The user stopped agent general (a2): Look around"]
@@ -434,11 +432,7 @@ async fn a_running_agent_is_corrected_and_stopped() {
 async fn stopping_the_turn_stops_the_agent_it_waits_for() {
     let endpoint = Endpoint::start();
     let session = open(&endpoint, "", &[]).await;
-    session.model.replies.lock().unwrap().push_back(vec![Call {
-        id: "held".into(),
-        name: "agent".into(),
-        args: waiting("HOLD here").to_string(),
-    }]);
+    session.expect_call("agent", waiting("HOLD here"));
     let stop = async {
         endpoint.until_asked("HOLD here").await;
         SessionPort::interrupt(&*session.headless, 1).await.unwrap();
@@ -499,6 +493,7 @@ async fn launch_prompt_and_notify_change_or_refuse_a_run() {
     assert_eq!(status, Status::Failed);
     assert!(text.contains("not today"), "{text}");
     session.call("agent", start("HOLD it")).await;
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("a1").await;
     assert_eq!(told, "a1 finished answer to HOLD it");
@@ -578,6 +573,8 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
             .await;
         assert_eq!(outcome, Ok(InvokeOutcome::Handled));
     };
+    // The report of its silence wakes the main agent.
+    session.expect_answers(1);
     command("ask", "HOLD the line").await;
     let row = shown().await;
     assert!(
@@ -599,6 +596,7 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
         "{told}"
     );
 
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("Agent secret (a1) finished").await;
     assert!(told.ends_with("answer to HOLD the line"), "{told}");
@@ -614,6 +612,7 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
         (&json!("started"), &json!("ended"))
     );
 
+    session.expect_answers(1);
     command("tell", "thanks").await;
     session.message("answer to thanks").await;
     assert!(
@@ -691,6 +690,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     terminal.send("also four");
     let (status, _) = session.call("agent", json!({ "action": "list" })).await;
     assert_eq!(status, Status::Succeeded);
+    session.expect_answers(1);
     endpoint.release();
     let (transcript, _) = terminal
         .until("showed the answer", |transcript, _| {
@@ -715,7 +715,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     for _ in 0.."/compact".len() {
         terminal.input.push(InputEvent::Backspace);
     }
-    let asked = session.model.requests.lock().unwrap().len();
+    let asked = session.model.attempts();
     terminal.send("and five");
     terminal
         .until("went on", |transcript, _| {
@@ -726,7 +726,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     terminal
         .until("took the draft", |_, live| live.contains("for the agent"))
         .await;
-    assert_eq!(session.model.requests.lock().unwrap().len(), asked);
+    assert_eq!(session.model.attempts(), asked);
 
     terminal.input.push(InputEvent::Escape);
     let (_, live) = terminal

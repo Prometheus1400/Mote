@@ -7,6 +7,10 @@ use mote::contracts::{
     CancelToken, Definition, Entry, Fault, Message, Model, Preview, Record, Reply, Request, Stop,
     Store,
 };
+#[path = "support/plugin_session.rs"]
+mod plugin_session;
+use plugin_session::Session;
+use plugin_session::scripted::{Attempt, Gate, QueueModel, Scripted};
 use support::store::ControlledStore;
 use support::{ExpectedAttempt, ScriptedModel, gate};
 
@@ -264,4 +268,98 @@ async fn store_reports_unused_expected_records() {
     let store = ControlledStore::new(vec![record(1, Entry::User("never".to_owned()))]);
     let err = store.check().unwrap_err();
     assert!(err.contains("never saved"), "{err}");
+}
+
+/// One attempt at the shared queue, answered or not.
+async fn ask(model: &Scripted, req: Request) -> Result<Reply, mote::contracts::ModelError> {
+    model
+        .attempt(Arc::new(req), CancelToken::new(), noop_emit())
+        .await
+}
+
+/// What ending the test says, which has to be a failure.
+fn ending(owner: impl Sized) -> String {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(owner)));
+    let panic = ended.expect_err("the test would have passed");
+    panic.downcast_ref::<String>().unwrap().clone()
+}
+
+#[tokio::test]
+async fn queue_fails_the_test_for_an_extra_or_an_unused_reply() {
+    let model = QueueModel::new();
+    model.reply("once", Vec::new());
+    assert_eq!(ask(&model, request("one")).await, Ok(reply("once")));
+    assert_eq!(model.check(), Ok(()));
+    assert_eq!(ask(&model, request("two")).await, Err(Stop::Failed.into()));
+    assert_eq!(model.attempts(), 2);
+    let problems = ending(model);
+    assert!(problems.contains("unexpected attempt 1"), "{problems}");
+    assert!(problems.contains("two"), "{problems}");
+
+    let model = QueueModel::new();
+    model.reply("never", Vec::new());
+    model.search(Attempt::reply(reply("never")));
+    let problems = ending(model);
+    assert!(problems.contains("1 scripted attempt(s)"), "{problems}");
+    assert!(problems.contains("1 scripted search(s)"), "{problems}");
+}
+
+#[tokio::test]
+async fn queue_answers_a_search_only_with_a_search() {
+    let search = Request {
+        web_search: true,
+        ..request("search")
+    };
+    let model = QueueModel::new();
+    model.reply("not a search", Vec::new());
+    assert_eq!(ask(&model, search).await, Err(Stop::Failed.into()));
+    let problems = ending(model);
+    assert!(problems.contains("unexpected attempt 0"), "{problems}");
+    assert!(problems.contains("1 scripted attempt(s)"), "{problems}");
+}
+
+#[tokio::test]
+async fn queue_fails_the_test_for_a_cancelled_attempt_it_did_not_expect() {
+    let gate = Gate::new();
+    let dropped = async |attempt: Attempt| {
+        let model = QueueModel::new();
+        model.attempt_with(attempt.hold(&gate));
+        tokio::select! {
+            biased;
+            result = ask(&model, request("held")) => panic!("not held: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        model
+    };
+    let problems = ending(dropped(Attempt::reply(reply("x"))).await);
+    assert!(problems.contains("attempt 0 was dropped"), "{problems}");
+    drop(dropped(Attempt::reply(reply("x")).cut_off()).await);
+
+    // Declared as cut off, but the turn went on.
+    gate.release();
+    let model = QueueModel::new();
+    model.attempt_with(Attempt::reply(reply("x")).cut_off());
+    ask(&model, request("free")).await.unwrap();
+    let problems = ending(model);
+    assert!(problems.contains("was to be cut off"), "{problems}");
+}
+
+#[tokio::test]
+async fn plugin_session_fails_the_test_for_a_turn_nobody_expected() {
+    // The turn reports its failure to nobody, as one a plugin starts does.
+    let session = Session::open("", |_, headless| headless).await;
+    session.expect_answers(1);
+    session.headless.turn("expected".into()).await.unwrap();
+    let headless = Arc::clone(&session.headless);
+    let background = tokio::spawn(async move {
+        let _ = headless.turn("nobody expects this".into()).await;
+    });
+    background.await.unwrap();
+    let problems = ending(session);
+    assert!(problems.contains("unexpected attempt 1"), "{problems}");
+    assert!(problems.contains("nobody expects this"), "{problems}");
+
+    let session = Session::open("", |_, headless| headless).await;
+    session.expect_answers(1);
+    assert!(ending(session).contains("never used"));
 }

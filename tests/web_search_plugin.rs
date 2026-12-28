@@ -5,7 +5,7 @@ use serde_json::json;
 
 #[path = "support/plugin_session.rs"]
 mod plugin_session;
-use plugin_session::Session;
+use plugin_session::{Session, scripted::Attempt};
 
 fn found(text: &str, pages: &[(&str, &str)]) -> Reply {
     Reply {
@@ -35,7 +35,7 @@ async fn the_provider_searches_and_the_model_gets_the_sources() {
             ("https://b.example/?a=1&utm_medium=x#top", ""),
         ],
     );
-    session.model.searches.lock().unwrap().push_back(Ok(reply));
+    session.model.search(Attempt::reply(reply));
     let query = json!({ "query": "newest stable Rust?", "urls": ["https://c.example/"] });
     let (status, text) = session.call("web_search", query).await;
     assert_eq!(status, Status::Succeeded, "{text}");
@@ -44,13 +44,13 @@ async fn the_provider_searches_and_the_model_gets_the_sources() {
         "It is 1.99.\n\nSources:\n1. Release notes: https://a.example/\n2. https://b.example/?a=1#top"
     );
     // The search has the question, and nothing of the conversation.
-    let requests = session.model.requests.lock().unwrap();
+    let requests = session.model.requests();
     let [
         Message::Instruction(_),
         Message::Conversation(Entry::User(asked)),
-    ] = &requests[1][..]
+    ] = &requests[1].input[..]
     else {
-        panic!("{:?}", requests[1]);
+        panic!("{:?}", requests[1].input);
     };
     let asked = format!("{asked:?}");
     assert!(asked.contains("newest stable Rust?") && asked.contains("https://c.example/"));
@@ -60,12 +60,7 @@ async fn the_provider_searches_and_the_model_gets_the_sources() {
 async fn a_connection_without_a_search_says_what_to_do() {
     let session = Session::open("'mote.web-search'", |_, headless| headless).await;
     let refused = ModelError::with_code(Stop::Failed, "web_search_unsupported", "no");
-    session
-        .model
-        .searches
-        .lock()
-        .unwrap()
-        .push_back(Err(refused));
+    session.model.search(Attempt::fail(refused));
     let (status, text) = session.call("web_search", json!({ "query": "x" })).await;
     assert_eq!(status, Status::Failed);
     assert!(text.contains("cannot search the web"), "{text}");

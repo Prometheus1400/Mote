@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use mote::contracts::{Call, Entry, Message};
+use mote::contracts::{Entry, Message};
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::composer::KeyStroke;
 use serde_json::json;
@@ -40,15 +40,7 @@ impl Run {
     async fn start(&self, text: &str) {
         let wait = "while [ ! -e done ]; do sleep 0.02; done; rm done";
         self.session
-            .model
-            .replies
-            .lock()
-            .unwrap()
-            .push_back(vec![Call {
-                id: format!("c-{text}"),
-                name: "shell".into(),
-                args: json!({ "command": wait }).to_string(),
-            }]);
+            .expect_call("shell", json!({ "command": wait }));
         let before = self.asked().len();
         self.terminal.send(text);
         self.until_asked(before + 1).await;
@@ -60,11 +52,12 @@ impl Run {
 
     /// The user messages that were new in each request.
     fn asked(&self) -> Vec<Vec<String>> {
-        let requests = self.session.model.requests.lock().unwrap();
+        let requests = self.session.model.requests();
         let mut seen = 0;
         let mut asked = Vec::new();
         for request in requests.iter() {
             let texts: Vec<String> = request
+                .input
                 .iter()
                 .filter_map(|message| match message {
                     Message::Conversation(Entry::User(text)) => Some(text.clone()),
@@ -86,6 +79,12 @@ impl Run {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("only {:?}\n{:?}", self.asked(), self.terminal.screen());
+    }
+
+    /// Wait for `count` requests, the last of which ends its turn.
+    async fn until_answered(&self, count: usize) -> Vec<Vec<String>> {
+        self.session.settled_after(count).await;
+        self.asked()
     }
 
     async fn idle(&self) {
@@ -139,8 +138,9 @@ async fn enter_queues_then_steers_then_stops_the_turn() {
     )
     .await;
     assert_eq!(run.asked().len(), 1, "the turn still runs");
+    run.session.expect_answers(1);
     run.press("enter");
-    let asked = run.until_asked(2).await;
+    let asked = run.until_answered(2).await;
     assert_eq!(asked, [vec!["go"], vec!["first\n\nsecond\nline"]]);
     run.shows(&[], &["queued", "steer"]).await;
 }
@@ -164,8 +164,9 @@ async fn a_steered_message_reaches_the_running_turn_and_a_queued_one_waits() {
     .await;
     run.press("escape");
     run.shows(&["steer sooner"], &["▸"]).await;
+    run.session.expect_answers(2);
     run.finish();
-    let asked = run.until_asked(3).await;
+    let asked = run.until_answered(3).await;
     assert_eq!(asked, [vec!["go"], vec!["sooner"], vec!["later"]]);
 }
 
@@ -191,8 +192,9 @@ async fn messages_are_selected_edited_and_removed() {
     // It is a draft now, and goes to the end when sent again.
     run.terminal.send(" more");
     run.shows(&["queue one more"], &[]).await;
+    run.session.expect_answers(3);
     run.finish();
-    let asked = run.until_asked(4).await;
+    let asked = run.until_answered(4).await;
     assert_eq!(asked[2..], [vec!["three"], vec!["one more"]]);
 }
 
@@ -210,9 +212,10 @@ async fn a_stopped_turn_leaves_the_queue_until_enter_sends_it() {
     assert_eq!(run.asked().len(), 1, "nothing is sent by itself");
 
     // One of them, before the rest, which then follows by itself.
+    run.session.expect_answers(2);
     run.press("up");
     run.press("enter");
-    let asked = run.until_asked(3).await;
+    let asked = run.until_answered(3).await;
     assert_eq!(asked[1..], [vec!["b"], vec!["a"]]);
 }
 
@@ -222,9 +225,9 @@ async fn commands_run_at_once_and_enter_can_go_on_steering() {
     run.start("go").await;
     run.terminal.send("steers");
     run.shows(&["steer steers"], &["enter to"]).await;
+    run.session.expect_answers(1);
     run.finish();
-    run.until_asked(2).await;
-    run.idle().await;
+    run.until_answered(2).await;
 
     let run = Run::open("{}", "").await;
     run.start("go").await;
@@ -281,6 +284,7 @@ async fn any_plugin_hears_of_the_queue_and_can_send_the_draft() {
     run.press("ctrl+x");
     run.shows(&["queue from a key"], &[]).await;
     run.press("ctrl+l");
+    run.session.expect_answers(2);
     run.finish();
     let all = [
         "waiting: follow_up from a key.",
@@ -289,6 +293,7 @@ async fn any_plugin_hears_of_the_queue_and_can_send_the_draft() {
     ];
     let heard = |transcript: &str, _: &str| all.iter().all(|text| transcript.contains(text));
     run.terminal.until("told of each change", heard).await;
+    run.until_answered(3).await;
 }
 
 /// The rows for work in progress come from one place, whatever is installed.

@@ -356,7 +356,7 @@ async fn run_history(entries: usize) {
     // Release the held reply; the turn lands exactly two entries.
     gate.release();
     wait_for(|| !hl.is_busy() && hl.confirmed_through() == (entries + 2) as u64).await;
-    assert_eq!(model.captured.lock().unwrap().len(), 1);
+    assert_eq!(model.attempts(), 1);
 
     // Quit on the idle, empty composer.
     input.push(InputEvent::InterruptKey);

@@ -45,8 +45,8 @@ async fn open(opts: &str, more: &str, repository: bool) -> (Session, Terminal) {
         headless
     })
     .await;
-    session.headless.turn("first here".into()).await.unwrap();
-    session.headless.turn("second here".into()).await.unwrap();
+    session.turn("first here").await;
+    session.turn("second here").await;
     let terminal = Terminal::open(&session);
     (session, terminal)
 }
@@ -115,12 +115,12 @@ async fn up_on_an_empty_composer_finds_a_prompt_by_any_word_in_it() {
     terminal
         .shows(&["fix the retry countdown", "two"], &["second here", "six"])
         .await;
-    let asked = session.model.requests.lock().unwrap().len();
+    let asked = session.model.attempts();
     terminal.input.push(InputEvent::Enter);
     terminal
         .shows(&["3 more draft lines", "six"], &["Prompt history"])
         .await;
-    assert_eq!(session.model.requests.lock().unwrap().len(), asked);
+    assert_eq!(session.model.attempts(), asked);
 
     // With text in the composer, Up is Up.
     terminal.press("up");
@@ -141,16 +141,8 @@ async fn it_works_outside_a_repository_and_beside_the_queue() {
     terminal.press("escape");
     terminal.shows(&[], &["Prompt history"]).await;
 
-    session
-        .model
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(vec![mote::contracts::Call {
-            id: "c1".into(),
-            name: "shell".into(),
-            args: json!({ "command": "while [ ! -e done ]; do sleep 0.02; done" }).to_string(),
-        }]);
+    let hold = "while [ ! -e done ]; do sleep 0.02; done";
+    session.expect_call("shell", json!({ "command": hold }));
     terminal.send("go");
     terminal.shows(&["sleep 0.02"], &[]).await;
     terminal.send("waits");
@@ -159,7 +151,10 @@ async fn it_works_outside_a_repository_and_beside_the_queue() {
     terminal
         .shows(&["▸ queue waits"], &["Prompt history"])
         .await;
+    // The rest of the turn, and then the queued message.
+    session.expect_answers(2);
     std::fs::write(session.work().join("done"), "").unwrap();
+    session.settled_after(5).await;
 }
 
 #[tokio::test]

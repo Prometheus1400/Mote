@@ -389,11 +389,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
             .any(|line| line.contains(FINAL_TEXT))
     })
     .await;
-    assert_eq!(
-        model.captured.lock().unwrap().len(),
-        2,
-        "exactly two attempts"
-    );
+    assert_eq!(model.attempts(), 2, "exactly two attempts");
 
     let committed = committed_lines(&trace);
     eprintln!("[group-trace] committed={committed:?}");
@@ -440,13 +436,11 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "group committed before final text: read@{read_at} edit@{edit_at} added@{added_at} final@{final_at}"
     );
 
-    let captured = model.captured.lock().unwrap();
-    let second = format!("{:?}", captured[1]);
+    let second = format!("{:?}", model.requests()[1]);
     assert!(
         second.contains("call-alpha") && second.contains("call-edit"),
         "second request carries both call identities: {second}"
     );
-    drop(captured);
 
     input.push(InputEvent::InterruptKey);
     within(async {

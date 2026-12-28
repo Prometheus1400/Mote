@@ -152,10 +152,12 @@ async fn tabs_ask_for_their_rows_and_keep_what_was_typed() {
     press(&terminal, "shift+tab");
     std::fs::write(session.work().join("go"), "").unwrap();
     shows(&terminal, &["two", "find o"], &["loading"]).await;
+    session.expect_answers(1);
     press(&terminal, "enter");
     terminal
         .until("sent it", |transcript, _| transcript.contains("two2"))
         .await;
+    session.settled_after(1).await;
 }
 
 #[tokio::test]

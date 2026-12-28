@@ -212,16 +212,7 @@ async fn escape_closes_it_and_the_turn_goes_on() {
 #[tokio::test]
 async fn stopping_the_turn_takes_the_question_away() {
     let (session, terminal) = open(QUICK).await;
-    session
-        .model
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(vec![mote::contracts::Call {
-            id: "c-stopped".into(),
-            name: "ask".into(),
-            args: questions(&[cache()]).to_string(),
-        }]);
+    session.expect_call("ask", questions(&[cache()]));
     terminal.send("go");
     terminal.shows(&["? Where should it"], &[]).await;
     terminal.input.push(InputEvent::InterruptKey);

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use mote::contracts::{Call, Fault, Status};
+use mote::contracts::{Fault, Status};
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::ui::UiBridge;
@@ -20,6 +20,17 @@ async fn open(processes: &str, dock: &str) -> Session {
     Session::open(&plugins, |_, headless| headless).await
 }
 
+/// A command that waits until the test creates `file` in the work folder. A
+/// process held like this cannot end while a turn still runs, so the number of
+/// requests does not depend on timing.
+fn until(file: &str) -> String {
+    format!("while [ ! -e {file} ]; do sleep 0.02; done")
+}
+
+fn create(session: &Session, file: &str) {
+    std::fs::write(session.work().join(file), "").unwrap();
+}
+
 #[tokio::test]
 async fn the_agent_is_told_when_a_process_prints_or_ends() {
     let session = open("{ grace_ms = 0 }", "{}").await;
@@ -27,7 +38,8 @@ async fn the_agent_is_told_when_a_process_prints_or_ends() {
         .call(
             "process",
             json!({ "action": "start", "name": "web", "input": true, "watch": ["ready"],
-                "command": "echo booting; sleep 0.2; printf '\\033[32mready\\033[0m on 80\\n'; read line; echo got $line; exit 4" }),
+                "command": format!("echo booting; {}; printf '\\033[32mready\\033[0m on 80\\n'; read line; {}; echo got $line; exit 4",
+                    until("ready"), until("end")) }),
         )
         .await;
     assert_eq!(status, Status::Succeeded, "{text}");
@@ -35,6 +47,8 @@ async fn the_agent_is_told_when_a_process_prints_or_ends() {
         text.starts_with("Process web (p1): running, pid "),
         "{text}"
     );
+    session.expect_answers(1);
+    create(&session, "ready");
     let told = session.message("ready").await;
     assert_eq!(told, "Process web (p1) printed\n\"ready\": ready on 80");
 
@@ -42,6 +56,8 @@ async fn the_agent_is_told_when_a_process_prints_or_ends() {
     assert!(listed.contains("p1  web  running"), "{listed}");
     let write = json!({ "action": "write", "id": "web", "text": "hi\n" });
     assert_eq!(session.call("process", write).await.0, Status::Succeeded);
+    session.expect_answers(1);
+    create(&session, "end");
     let told = session.message("exit code 4").await;
     assert!(told.starts_with("Process web (p1) failed with exit code 4 after "));
     assert!(
@@ -123,10 +139,21 @@ async fn notify_decides_what_the_agent_hears() {
     )
     .await;
     for name in ["silent", "calm", "loud"] {
-        let delay = if name == "loud" { 0.6 } else { 0.1 };
-        let start = json!({ "action": "start", "name": name, "command": format!("sleep {delay}") });
+        let command = until(if name == "loud" { "loud" } else { "others" });
+        let start = json!({ "action": "start", "name": name, "command": command });
         session.call("process", start).await;
     }
+    create(&session, "others");
+    for left in 0.. {
+        let (_, listed) = session.call("process", json!({ "action": "list" })).await;
+        if listed.matches("running").count() == 1 {
+            break;
+        }
+        assert!(left < 500, "still running: {listed}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    session.expect_answers(1);
+    create(&session, "loud");
     let told = session.message("loud").await;
     assert_eq!(told, "loud succeeded 0");
     let all = session.messages();
@@ -195,10 +222,10 @@ async fn the_dock_lists_opens_and_stops_a_process() {
     );
 
     // The agent hears of it with its next turn, and is not woken.
-    let turns = session.model.requests.lock().unwrap().len();
+    let turns = session.model.attempts();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(session.model.requests.lock().unwrap().len(), turns);
-    session.headless.turn("next".into()).await.unwrap();
+    assert_eq!(session.model.attempts(), turns);
+    session.turn("next").await;
     assert_eq!(
         session.messages(),
         [
@@ -211,18 +238,19 @@ async fn the_dock_lists_opens_and_stops_a_process() {
 #[tokio::test]
 async fn a_process_whose_call_was_stopped_still_reports_its_end() {
     let session = open("{}", "{}").await;
-    let args = json!({ "action": "start", "name": "job", "command": "sleep 0.6; echo done", "wait_seconds": 60 });
-    session.model.replies.lock().unwrap().push_back(vec![Call {
-        id: "held".into(),
-        name: "process".into(),
-        args: args.to_string(),
-    }]);
+    let args = json!({ "action": "start", "name": "job", "wait_seconds": 60,
+        "command": format!("touch started; {}; echo done", until("end")) });
+    session.expect_call("process", args);
     let stop = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        while !session.work().join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         SessionPort::interrupt(&*session.headless, 1).await.unwrap();
     };
     let (turn, ()) = tokio::join!(session.headless.turn("go".into()), stop);
     assert_eq!(turn, Err(Fault::Cancelled));
+    session.expect_answers(1);
+    create(&session, "end");
     let told = session.message("Process job (p1) succeeded").await;
     assert!(told.ends_with("Last output:\ndone"), "{told}");
 }

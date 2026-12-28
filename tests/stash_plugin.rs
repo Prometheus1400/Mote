@@ -116,8 +116,8 @@ async fn what_is_stashed_during_a_turn_is_there_after_a_reload() {
     terminal.reload().await;
     terminal.press(KEY);
     terminal.shows(&[], &["stash", "for later"]).await;
-    session.headless.turn("next".into()).await.unwrap();
-    let requests = format!("{:?}", session.model.requests.lock().unwrap());
+    session.turn("next").await;
+    let requests = format!("{:?}", session.model.requests());
     assert!(!requests.contains("for later"), "{requests}");
 }
 
