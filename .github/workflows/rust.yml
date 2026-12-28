@@ -56,6 +56,10 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: .github/offline.sh 'cargo clippy --locked --all-targets --features bench -- -D warnings'
 
+      - name: Check the API docs
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: .github/offline.sh "RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps"
+
       # Every target runs, also after one has failed.
       - name: Run the tests
         id: tests

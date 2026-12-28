@@ -17,13 +17,32 @@ Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offli
 
 `agent` and `ui` never load anything from `plugins/`, and `suite_layout` checks that. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
 
-The `plugins` suite runs the Lua tests. It also still has Rust tests of plugins, from before that rule; `suite_layout` lists them and fails when one is added. A change to a plugin should touch only its folder.
+The `plugins` suite runs the Lua tests and loads the [examples in the documentation](#examples-in-the-documentation). It also still has Rust tests of plugins, from before that rule; `suite_layout` lists them and fails when one is added. A change to a plugin should touch only its folder.
 
 Each suite is one binary, so few binaries are linked. Each `tests/*.rs` file belongs to one file in `tests/suites/`.
 
 ## The scripted model
 
 [`scripted.rs`](../../tests/support/scripted.rs) has a queue of replies. A request without a queued reply fails the test, and so does a reply that is never used or an attempt that is dropped unexpectedly. The check runs when the test ends, so an error that a background turn swallows still counts.
+
+## Examples in the documentation
+
+Lua and JSON examples are tested as they are written, so write them to load.
+
+| Where | Test |
+| --- | --- |
+| The root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
+| [Write an extension](../writing-extensions.md) | [`writing_extensions.rs`](../../tests/writing_extensions.rs), suite `ui` |
+
+In a README, how a Lua block starts decides how it is loaded: `-- path.lua` is that file, `{` an entry of the plugin list, `name =` options of that plugin, and anything else code of `init.lua`. The test file has the details. A JSON block is an `mcp.json` or a `connections.json`.
+
+Loading shows that an example parses, that the plugins and API functions it names exist, and that the options a plugin checks are accepted. It does not call the functions in an example, and a plugin ignores an option it does not know.
+
+Rust examples in doc comments are doctests, which `cargo test` runs. CI also builds the API docs with every rustdoc warning as an error:
+
+```sh
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+```
 
 ## Lua tests
 
@@ -97,7 +116,7 @@ This needs the `rex` command and a Rex server that it can reach or start, and fa
 
 ## On GitHub
 
-[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each pull request and each push to `main`. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy and builds the API docs with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each pull request and each push to `main`. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
 
 The `macos` job runs the same tests on macOS, every night and when somebody starts it with `gh workflow run rust.yml --ref BRANCH`. The [release workflow](releasing.md) runs them too. There is no container there, so [`offline_macos.sh`](../../.github/offline_macos.sh) lets the tests reach only the machine itself. It also works on your own Mac:
 

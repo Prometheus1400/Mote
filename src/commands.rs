@@ -1,8 +1,8 @@
 //! Shared command registry: one definition set drives discovery,
 //! argument completion and invocation for every client (terminal,
 //! headless, frontend). Phase 3B; the invocation contract lives in
-//! [`crate::contracts`] ([`CommandHandler`](crate::contracts::CommandHandler),
-//! [`InvokeOutcome`](crate::contracts::InvokeOutcome)) and the attach
+//! [`crate::contracts`] ([`CommandHandler`],
+//! [`InvokeOutcome`]) and the attach
 //! point is `Session::set_command_handler` in `crate::session`.
 //!
 //! Resolution follows decisions 0068/0069/0042 via the shared pure

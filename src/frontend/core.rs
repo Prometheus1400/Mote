@@ -921,7 +921,7 @@ impl TerminalCore {
 
     /// A submitted prompt has left the composer and is not in the transcript
     /// yet, so a frame drawn now would show it in neither. The loop keeps the
-    /// last frame meanwhile, for at most [`PROMPT_HANDOVER`].
+    /// last frame meanwhile, for at most `PROMPT_HANDOVER`.
     pub fn prompt_in_flight(&self) -> bool {
         self.prompt_sent
             .is_some_and(|sent| self.clock.now().duration_since(sent) < PROMPT_HANDOVER)

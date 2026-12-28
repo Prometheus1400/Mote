@@ -148,7 +148,7 @@ fn core_suites_do_not_use_first_party_plugins() {
 
 /// Rust in the `plugins` suite that names no plugin: it runs what the plugins
 /// bring, whatever that is.
-const HARNESS: &[&str] = &["plugin_manifest", "plugin_tests"];
+const HARNESS: &[&str] = &["doc_examples", "plugin_manifest", "plugin_tests"];
 
 /// Rust tests of first-party plugins that are still to move to Lua or into the
 /// core, each with its number of tests. A plugin's own tests are in

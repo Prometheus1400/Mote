@@ -93,6 +93,7 @@ The presets plugin exports both for the look that is on, so a look returns `["yo
 To make your own plugin follow looks, use [`bundled.look`](../bundled/look.lua), which comes with Mote:
 
 ```lua
+-- clock.lua, enabled with { "./clock.lua" }
 local restyle = require("bundled.look")
 local DEFAULTS = { mark = "*", margin = nil }
 

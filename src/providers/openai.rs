@@ -47,7 +47,7 @@
 //!   only identified transient failures are retried, ADR 0037).
 //!   Provider message text is never copied into
 //!   errors. Subscription codes are the exact siwc 0.1.0
-//!   `plan::Refusal` codes (see [`classify_code`]).
+//!   `plan::Refusal` codes (see `classify_code`).
 //!
 //! Extension history entries are bookkeeping owned by their writers,
 //! not conversation items; they are not sent to the provider (the

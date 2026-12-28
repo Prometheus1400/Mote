@@ -59,6 +59,8 @@ mod support;
 #[allow(dead_code)]
 mod wait;
 
+#[path = "../doc_examples.rs"]
+mod doc_examples;
 #[path = "../editor_plugins.rs"]
 mod editor_plugins;
 #[path = "../infinite_context.rs"]

@@ -20,7 +20,7 @@
 //! whole process group (Unix) and reap the leader: cancellation aborts
 //! and awaits the drain tasks before returning, while a drop closes the
 //! stream gate, aborts the drains, kills synchronously, and reaps from
-//! a spawned task (signalled through [`ShellProcess::reaped`]). Once a
+//! a spawned task (signalled through `ShellProcess::reaped`). Once a
 //! call ends, its gate is closed, so no detached drain task can deliver
 //! stale chunks into a later call.
 //!
