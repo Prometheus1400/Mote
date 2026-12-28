@@ -2,7 +2,19 @@
 
 **Updated 2026-12-28.** What is left to do or check. Remove an item when it is done.
 
-## Next: terminal features
+## Next: beta releases
+
+Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag and one set of notes.
+
+- **Repository settings**, once the `ci` check is on `main`: squash merges only, with the title and description of the pull request as the commit; delete merged branches; require a pull request, `ci` and `title` for `main`, with no approvals; refuse force pushes.
+- **Plugin pin.** A plugin repository without a pin follows the newest commit on `main`, which may need a newer Mote. It should follow the newest release whose manifest has this Mote's API number. This changes [0098](decisions/0098-git-plugin-manager.md), so it needs a decision record.
+- **API number.** It is still 1 after many changes to `types/mote.lua`. Raise it once per release in which the API changed, and check that in CI.
+- **`mote --version`** is an error today.
+- **Licence.** Add Apache-2.0 for Mote. Binaries also have to carry the notices in `third_party/`.
+- **Release workflow.** A pull request raises the version and adds notes made with `git-cliff`. Merging it tests, builds for macOS and Linux, tags and publishes with checksums. Use `v0.1.0`, not `v0.1.0-beta.1`: a pin such as `v0.*` skips pre-releases. Then a Homebrew tap.
+- **Before `v0.1.0`:** try every provider by hand, as [below](#unverified-against-real-services), and write the first notes by hand, because earlier commits have no types.
+
+## Then: terminal features
 
 [The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue is partly built, and Lua cannot name composer edits yet.
 
@@ -55,7 +67,7 @@
 - Windows has never been tried.
 - The Vim plugin has not been checked in every common terminal, or with typing during a busy Lua tool.
 - CI build times with a cold and a warm cache have not been compared for one revision. Do that before splitting the job or changing its setup.
-- Not yet seen on GitHub: a new push to a pull request ending its older run. Pushes to a branch run beside its pull request.
+- Not yet seen on GitHub: a new push to a pull request ending its older run.
 - Benchmarks on GitHub: a comparison with an earlier run has not been checked, and there is no regression threshold. Kaleb sets one once repeated runs show the variance.
 
 ## Open questions
@@ -64,8 +76,6 @@
 - A TLS certificate failure looks like any other transport failure, so it is retried.
 - Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
-- Should `main` require a green check and pull requests? Settle the merge workflow and a stable check name before changing the repository settings.
-- Should CI also run on macOS, for the native tests?
 - In the quiet and codex looks the composer moves up a row when a turn ends without reply text. Should it, or should two blank rows stay? The composer test skips this case.
 
 ## Upgrading a session database

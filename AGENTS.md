@@ -20,7 +20,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `types/mote.lua` | The public Lua API. Update it with every API change |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
-| `.github/` | CI: the offline test and benchmark workflows, and their scripts |
+| `.github/` | CI: the offline test and benchmark workflows, the check of pull request titles, and their scripts |
 
 ## Commands
 
@@ -40,7 +40,7 @@ Test files compile into four suites, so few binaries are linked: `agent` and `ui
 ## Rules
 
 - **Never call a real model in a test**, even when credentials or a local server are available. Use scripted replies or a fixture transport. A missing fixture must fail the test. ([0080](docs/decisions/0080-offline-model-tests.md))
-- **No backward compatibility.** Mote is in active development: no aliases, no migrations, no readers for old data. Change the contract, update every caller and delete the old path.
+- **No backward compatibility.** This holds through the beta, for saved sessions too: no aliases, no migrations, no readers for old data. Change the contract, update every caller and delete the old path.
 - **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do.
 - **Rust provides capabilities and enforces invariants. Lua decides how those capabilities become features.** Rust owns execution, cancellation and the terminal. You should be able to explain a new extension API in terms of Mote even if you delete the plugin that motivated it.
 - **Errors are `anyhow::Error`, or a `thiserror` type where code tells them apart.** Do not return a `String` as an error. Print an `anyhow::Error` with `{error:#}`, because `{error}` leaves out its causes. A library error whose text already has its cause, such as one from `mlua` or `image`, goes in as text, or the cause shows twice.
@@ -53,7 +53,28 @@ Test files compile into four suites, so few binaries are linked: `agent` and `ui
 
 ## Worktrees
 
-Keep the main checkout (`~/Projects/Mote`) on `main`. Work in a separate worktree on its own branch: `git worktree add .worktrees/<topic> -b <branch>`.
+Keep the main checkout (`~/Projects/Mote`) on `main`. Work in a separate worktree on its own branch: `git worktree add .worktrees/<topic> -b <branch> origin/main`, after `git fetch`.
+
+## Pull requests
+
+Every change reaches `main` through a pull request that is squashed into one commit. Never push to `main` or merge into it locally.
+
+1. Push the branch and open the pull request with `gh pr create`.
+2. Wait for the `ci` and `title` checks: `gh pr checks --watch`. Fix what fails. Never weaken a test or a check to get past it.
+3. Merge only when Kaleb asks: `gh pr merge --squash`. Then update the main checkout with `git pull --ff-only`, and remove the worktree and the branch. Git does not see a squashed branch as merged, so this takes `git branch -D`; first check that the pull request is merged and the branch has nothing newer.
+
+**The title becomes the commit on `main`, and release notes will be made from those.** Write `type: What changed`, or `type(scope): What changed`, for someone who uses Mote:
+
+| Type | For | In release notes |
+| --- | --- | --- |
+| `feat`, `fix`, `perf` | Something new, a repair, or a speedup that users notice | Yes |
+| `refactor`, `docs`, `test`, `ci`, `build`, `chore`, `revert` | Everything else | No |
+
+- For a change to one plugin, the scope is its folder in `plugins/`: `feat(vim): Add text objects`.
+- `!` before the colon marks a change that breaks a plugin, a configuration, a command or saved sessions: `feat!: Rename mote.ui.row`. It is always in the notes. Say in the description what the user has to do.
+- Commits on the branch can have any message.
+
+Never change the repository's settings, rules or secrets, or publish a release, unless Kaleb asks for that. You use Kaleb's GitHub login, so GitHub will not stop you.
 
 ## Documentation
 
