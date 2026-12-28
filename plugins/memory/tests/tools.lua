@@ -97,3 +97,19 @@ test("guidance goes to the model, and only with the plugin", function()
 	without:turn("Hello")
 	lacks(without:requests()[1], "Reversible memory:")
 end)
+
+test("a fold that is made is reported although noting its savings fails", function()
+	local tools, compress = require("../tools.lua"), nil
+	local mote = {
+		tools = { register = function(tool) if tool.name == "memory_compress" then compress = tool.execute end end },
+		commands = { register = function() end },
+		prompt = { register_contributor = function() end },
+		json = { array = function(value) return value or {} end },
+	}
+	local asked = 0
+	tools.setup(mote, {}, {
+		compress = function() return { blocks = { { id = "b1", first = 1, last = 2, topic = "code" } } } end,
+	}, { record_fold = function() asked = asked + 1; error("the store is gone") end })
+	eq(compress({ id = "c1", args = {} }), "Compressed blocks:\nb1 [1–2] code")
+	eq(asked, 1)
+end)
