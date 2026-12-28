@@ -729,8 +729,9 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             ),
             HelpControl::new(
                 "ctrl+o",
-                "expand or collapse tool output in the transcript (also ctrl+t, f2)",
+                "expand or collapse tool output in the transcript (also f2)",
             ),
+            HelpControl::new("ctrl+t", "show or hide provider thinking in the transcript"),
             HelpControl::new("backspace", "delete before the cursor"),
             HelpControl::new("delete", "delete at the cursor"),
             HelpControl::new(

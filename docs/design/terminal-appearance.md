@@ -61,7 +61,7 @@ Moving through `/theme` previews a palette on live surfaces only. Confirming one
 | Surface | UI hooks decide | Theme decides |
 | --- | --- | --- |
 | Composer | Borders, padding, prompt marker | Border, prompt and placeholder colors |
-| Messages | Labels, spacing, emphasis placement | User and assistant text treatment |
+| Messages | Labels, spacing, emphasis placement | User, assistant and thinking text treatment |
 | Tools | Grouping, summary and detail level | Running, success and failure colors |
 | Markdown | Heading treatment, indentation, code layout | Heading, link, code and syntax colors |
 | Diffs | Line numbers, gutter, context | Added and removed foregrounds and backgrounds |
@@ -125,7 +125,9 @@ An unselected tool implementation cannot supply the selected implementation's de
 
 ### Expansion controls
 
-**Ctrl+O**, **Ctrl+T** and **F2** switch the transcript between collapsed and expanded, in place ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers `toggle-expanded` replaces those keys. There is no separate viewer, and single calls cannot be expanded on their own.
+**Ctrl+O** and **F2** switch tools between collapsed and expanded in the transcript ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers the global action `toggle-expanded` replaces those keys. There is no separate viewer, and single calls cannot be expanded on their own.
+
+**Ctrl+T** toggles [readable thinking](frontend.md#streaming-replies) separately. Rebind it with the global action `toggle-thinking`. The status hook gets `ctx.thinking_visible`; the tool hooks keep the same `ctx.expanded` flag.
 
 ## Configuring a look
 
@@ -169,7 +171,7 @@ Extensions can use the same tokens as bundled components. For example, a success
 text.primary   text.secondary   text.muted
 accent         success          warning           error
 composer.border    composer.prompt    composer.placeholder
-message.user       message.assistant  message.userBackground
+message.user       message.assistant  message.thinking  message.userBackground
 tool.pendingBackground    tool.successBackground    tool.errorBackground
 tool.name          tool.argument      tool.running    tool.success    tool.error
 tool.read          tool.shell         tool.edit       tool.write      tool.codemode
@@ -179,9 +181,9 @@ markdown.heading   markdown.link      markdown.code   markdown.inlineCode
 syntax.keyword     syntax.string      syntax.comment   syntax.function   syntax.type
 ```
 
-`markdown.inlineCode` colors backtick spans inside prose; `markdown.code` supplies the code-block base color beneath syntax highlighting. Themes without `markdown.inlineCode` fall back to `markdown.code`.
+`markdown.inlineCode` colors backtick spans inside prose; `markdown.code` supplies the code-block base color beneath syntax highlighting. Themes without `markdown.inlineCode` fall back to `markdown.code`. `message.thinking` defaults to the muted color.
 
-`mote.ui.register_transcript({ gap = 1, gutter = 1 })` sets transcript spacing. Rust owns the blank rows between blocks: `gap` rows (0-3) separate a user message, a run of assistant prose, a tool group, a notice (adjacent notices are one block) and an extension row. Live commits, replay and resume share one placement rule in `src/frontend/spacing.rs`. Blank rows a hook returns at the start or end of a block are trimmed; tinted rows stay. `gutter` (0-8) indents Rust-drawn prose and notice rows. Prose is not indented again when the `messages` hook already supplies an assistant prefix. Activity, queue and status rows are not yet covered by the gutter.
+`mote.ui.register_transcript({ gap = 1, gutter = 1 })` sets transcript spacing. Rust owns the blank rows between blocks: `gap` rows (0-3) separate a user message, a thinking block, a run of assistant prose, a tool group, a notice (adjacent notices are one block) and an extension row. Live commits, replay and resume share one placement rule in `src/frontend/spacing.rs`. Blank rows a hook returns at the start or end of a block are trimmed; tinted rows stay. `gutter` (0-8) indents Rust-drawn prose and notice rows. Prose is not indented again when the `messages` hook already supplies an assistant prefix. Activity, queue and status rows are not yet covered by the gutter.
 
 The structured composer accepts `gap_above` for unpainted separation after visible transcript or before running activity, and `cursor_blink` for a blinking themed caret. Both default to off/zero for custom components; the bundled composer enables one separator row and a 500ms blink half-period. The native default composer uses the same thin `▏` caret and blink. An empty transcript has no leading separator.
 
@@ -218,6 +220,8 @@ return {
 ```
 
 Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
+
+The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The body is wrapped text in `message.thinking`; a look does not receive the thinking text through this hook.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 

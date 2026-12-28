@@ -71,6 +71,7 @@ fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -107,6 +108,7 @@ fn snapshot(through: Pos) -> Snapshot {
         confirmed_through: through,
         pending_input: Vec::new(),
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),
@@ -601,7 +603,7 @@ async fn retry_stream_and_notice_are_retained_once_after_replay() {
         turn: 7,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("abandoned prefix\n\nscratch tail".to_string()),
+        preview: Preview::Text("abandoned prefix\n\nscratch tail".to_string()).into(),
     });
     let _ = core.take_styled_commit();
     let _ = core.on_live(LiveEvent::Retrying {
@@ -661,7 +663,7 @@ async fn interrupted_preview_source_is_not_double_rendered() {
         turn: 4,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("interrupted block\n\npartial".to_string()),
+        preview: Preview::Text("interrupted block\n\npartial".to_string()).into(),
     });
     let _ = core.take_styled_commit();
     let _ = core.on_live(LiveEvent::Interrupted {
@@ -690,7 +692,7 @@ async fn repeated_retries_bound_notices_and_stream_bytes() {
             turn: 9,
             step: 1,
             attempt,
-            preview: Preview::Text(format!("attempt block {attempt}\n\nstill streaming")),
+            preview: Preview::Text(format!("attempt block {attempt}\n\nstill streaming")).into(),
         });
         let _ = core.take_styled_commit();
         let _ = core.on_live(LiveEvent::Retrying {

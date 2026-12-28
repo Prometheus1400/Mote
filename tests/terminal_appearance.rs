@@ -103,6 +103,7 @@ impl SessionPort for ScriptPort {
             confirmed_through: through,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),
@@ -294,6 +295,7 @@ fn sample_records() -> Vec<Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -545,13 +547,14 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text("live answer tail".to_string()),
+                preview: Preview::Text("live answer tail".to_string()).into(),
             },
             LiveEvent::Accepted {
                 turn: 1,
                 record: Record {
                     pos: 4,
                     entry: Entry::Assistant(Reply {
+                        thinking: String::new(),
                         sources: Vec::new(),
                         effort: None,
                         replay: None,
@@ -827,6 +830,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -842,7 +846,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
             turn: 1,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(malicious.to_string()),
+            preview: Preview::Text(malicious.to_string()).into(),
         },
         LiveEvent::Completed {
             turn: 1,
@@ -997,7 +1001,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
                     turn: 1,
                     step: 1,
                     attempt: 1,
-                    preview: Preview::Text(malicious.to_string()),
+                    preview: Preview::Text(malicious.to_string()).into(),
                 },
                 LiveEvent::Completed {
                     turn: 1,

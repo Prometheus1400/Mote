@@ -38,6 +38,7 @@ return function(mote)
 		tokens = { title = "text.primary", selected = "accent" },
 	})
 	mote.ui.register_messages(function(ctx)
+		if ctx.role == "thinking" then return nil end
 		if ctx.role == "assistant" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
 		if ctx.role == "message" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
 		return {

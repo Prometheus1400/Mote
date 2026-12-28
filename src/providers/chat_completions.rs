@@ -545,6 +545,7 @@ pub struct ChatSession {
     text: String,
     reasoning: String,
     reasoning_field: &'static str,
+    thinking: String,
     fragments: BTreeMap<u64, Fragment>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
@@ -566,6 +567,7 @@ impl ChatSession {
             text: String::new(),
             reasoning: String::new(),
             reasoning_field: REASONING_FIELDS[0],
+            thinking: String::new(),
             fragments: BTreeMap::new(),
             finish_reason: None,
             usage: None,
@@ -884,12 +886,20 @@ impl ChatSession {
                         "provider delta reasoning_content is not a string",
                     )));
                 };
-                // Continuation material only: never previewed as answer text.
                 if self.reasoning.is_empty() {
                     self.reasoning_field = field;
                 }
                 self.reasoning.push_str(reasoning);
             }
+        }
+        // Display either readable alias, even on routes with stricter replay
+        // rules. When both are sent, prefer reasoning_content.
+        if let Some(text) = REASONING_FIELDS
+            .iter()
+            .find_map(|field| delta.get(*field)?.as_str().filter(|text| !text.is_empty()))
+        {
+            self.thinking.push_str(text);
+            emit(Preview::Thinking(self.thinking.clone()));
         }
         if let Some(tool_calls) = delta.get("tool_calls")
             && !tool_calls.is_null()
@@ -982,6 +992,7 @@ impl ChatSession {
             })],
         });
         let reply = Reply {
+            thinking: std::mem::take(&mut self.thinking),
             sources: Vec::new(),
             effort: None,
             replay: replay.map(Box::new),
@@ -1498,6 +1509,7 @@ mod tests {
                 finish("tool_calls"),
             ]);
             assert_eq!(first.text, "");
+            assert_eq!(first.thinking, "thinking");
             let request = Request {
                 web_search: false,
                 effort: Default::default(),

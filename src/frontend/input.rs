@@ -21,9 +21,10 @@ pub const NEWLINE_KEY: &str = "ctrl+j";
 /// default behavior, so an editor or global shortcut can take it.
 pub const EXTERNAL_EDITOR_KEY: &str = "ctrl+g";
 /// Default keys for the `toggle-expanded` action (collapsed/expanded
-/// transcript). Ctrl+T and F2 are alternatives to Ctrl+O. Registering the
-/// action replaces all of them, like any other default binding.
-pub const TOGGLE_EXPANDED_KEYS: [&str; 3] = ["ctrl+o", "ctrl+t", "f2"];
+/// transcript). Registering the action replaces both keys.
+pub const TOGGLE_EXPANDED_KEYS: [&str; 2] = ["ctrl+o", "f2"];
+/// Default key for `toggle-thinking`, independent of tool expansion.
+pub const TOGGLE_THINKING_KEY: &str = "ctrl+t";
 /// Default key for the `search-history` action, which searches earlier
 /// prompts. Registering the action replaces it.
 pub const PROMPT_SEARCH_KEY: &str = "ctrl+r";

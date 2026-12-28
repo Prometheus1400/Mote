@@ -241,6 +241,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         confirmed_through: 0,
         pending_input: Vec::new(),
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),
@@ -265,7 +266,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("First\n\nSecond".to_string()),
+        preview: Preview::Text("First\n\nSecond".to_string()).into(),
     });
     let first = core.take_styled_commit().expect("first block committed");
     assert_eq!(plain(&first), ["", " First"]);
@@ -290,7 +291,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("First\n\nSecond more\n\nThird".to_string()),
+        preview: Preview::Text("First\n\nSecond more\n\nThird".to_string()).into(),
     });
     let second = core.take_styled_commit().expect("second block committed");
     assert_eq!(plain(&second), ["", " Second more"]);
@@ -313,6 +314,7 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

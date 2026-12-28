@@ -31,6 +31,7 @@ fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     let input = vec![
         Message::Conversation(Entry::User("first user entry".into())),
         Message::Conversation(Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

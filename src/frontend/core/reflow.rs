@@ -32,7 +32,7 @@ use crate::extensions::host::Loaded;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, message_body_width, render_record_styled_with_style,
-    wrap_line,
+    render_thinking, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
 use crate::terminal::frontend::shell_view;
@@ -72,6 +72,7 @@ pub(super) struct ReplaySnapshot {
     pub markdown_style: MarkdownStyle,
     pub prefixes: MessagePrefixes,
     pub transcript: TranscriptStyle,
+    pub thinking_prefix: Vec<StyledLine>,
     pub committed_preview_source: String,
     pub notices: Vec<ReplayNotice>,
     pub streams: Vec<ReplayStream>,
@@ -188,6 +189,7 @@ async fn replay_inner<P: SessionPort + 'static>(
         let mut summary = ToolHistorySummaryState::new()
             .with_gap(snapshot.transcript.gap)
             .with_expanded(snapshot.view.expanded);
+        summary.set_thinking_visible(snapshot.view.thinking_visible);
         summary.preserve_header_cache();
         summary
     });
@@ -216,7 +218,7 @@ async fn replay_inner<P: SessionPort + 'static>(
                     stop = true;
                     break;
                 }
-                for record in fetched.records.into_iter().rev() {
+                for mut record in fetched.records.into_iter().rev() {
                     if record.pos == 0
                         || record.pos > boundary.through
                         || record.pos > cursor
@@ -230,6 +232,11 @@ async fn replay_inner<P: SessionPort + 'static>(
                         history_truncated = true;
                         stop = true;
                         break;
+                    }
+                    if !snapshot.view.thinking_visible
+                        && let Entry::Assistant(reply) = &mut record.entry
+                    {
+                        reply.thinking = String::new();
                     }
                     let bytes = record_source_bytes(&record);
                     if bytes > remaining {
@@ -590,6 +597,13 @@ async fn render_replay_rows(
     let last_pos = records.last().map(|record| record.pos).unwrap_or(0);
     let mut events: Vec<KeyedRows> = Vec::new();
     for record in records {
+        if snapshot.view.thinking_visible
+            && let Entry::Assistant(reply) = &record.entry
+            && !reply.thinking.trim().is_empty()
+        {
+            let rows = render_thinking(&reply.thinking, width, &snapshot.thinking_prefix);
+            events.push((record.pos, 0, record.pos, BlockKind::Thinking, rows));
+        }
         let rows = rows_by_pos.remove(&record.pos).unwrap_or_default();
         // An assistant record with text and calls is two blocks: its prose
         // rows come first, then the call rows that the summary appends.
@@ -865,6 +879,7 @@ fn record_source_bytes(record: &Record) -> usize {
         }
         Entry::Assistant(reply) => {
             reply.text.len()
+                + reply.thinking.len()
                 + reply
                     .calls
                     .iter()
@@ -935,6 +950,8 @@ fn fit_record(mut record: Record, budget: usize) -> Option<Record> {
             } else {
                 reply.text = bounded_suffix(&reply.text, budget - calls_bytes);
             }
+            let remaining = budget.saturating_sub(calls_bytes + reply.text.len());
+            reply.thinking = bounded_suffix(&reply.thinking, remaining);
         }
         Entry::Tool(outcome) => {
             let children_bytes: usize = outcome

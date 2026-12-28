@@ -9,6 +9,7 @@ return {
 				["text.primary"] = "#1f2328",
 				["text.secondary"] = "#57606a",
 				["text.muted"] = "#6e7781",
+				["message.thinking"] = "#6e7781",
 				accent = "#0969da",
 				success = "#1a7f37",
 				warning = "#9a6700",

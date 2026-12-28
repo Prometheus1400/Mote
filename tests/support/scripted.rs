@@ -68,6 +68,7 @@ impl Gate {
 /// A reply with text and calls, and nothing else.
 pub fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

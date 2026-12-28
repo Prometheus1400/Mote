@@ -47,6 +47,7 @@ fn history_turn(prior_pairs: usize, start: Pos) -> Vec<Record> {
         records.push(Record {
             pos: pos + 1,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -74,6 +75,7 @@ fn tool_group(start: Pos) -> Vec<Record> {
         Record {
             pos: start + 1,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -174,7 +176,7 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
         turn: current_turn,
         step: 3,
         attempt: 1,
-        preview: Preview::Text(preview.clone()),
+        preview: Preview::Text(preview.clone()).into(),
     })
     .unwrap();
 
@@ -187,6 +189,7 @@ async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
         record: Record {
             pos: final_pos,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

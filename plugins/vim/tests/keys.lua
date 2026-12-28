@@ -131,6 +131,8 @@ normal("|ab", "d<submit>w", "w|", INSERT)
 normal("|ab", "yw<submit>x<Esc>p", "xa|b")
 
 -- Keys left to Mote, and keys that must not type.
+add("Ctrl+T goes to the terminal in Insert", "a|b", "<ctrl+t>", "a|b", { want = { last = "unhandled", label = false } })
+normal("|ab", "<ctrl+t>", "|ab", { want = { last = "unhandled", label = "NORMAL" } })
 normal("|ab", "<ctrl+g>", "|ab", { want = { last = "unhandled", label = "NORMAL" } })
 normal("|ab", "<shift+tab>", "|ab", { want = { last = "unhandled" } })
 normal("|ab", "<ctrl+c>", "|ab", { want = { last = "unhandled" } })

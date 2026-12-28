@@ -53,6 +53,7 @@ async fn run_policy(backend_name: &str, indexed_latest: bool) -> Vec<Record> {
         .append(Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -300,6 +301,55 @@ async fn second_process_cannot_overwrite_or_duplicate_a_record() {
     }
 }
 
+#[tokio::test]
+async fn both_stores_keep_thinking_separate_from_the_answer_on_reopen_and_fork() {
+    for backend_name in ["sqlite", "jsonl"] {
+        let temp = TempDir::new().unwrap();
+        let first = process(temp.path(), backend_name).await;
+        first
+            .backend
+            .create("s1", Path::new("/work/project"))
+            .await
+            .unwrap();
+        first.backend.append(user(1, "question")).await.unwrap();
+        let answer = Record {
+            pos: 2,
+            entry: Entry::Assistant(Reply {
+                text: "answer".into(),
+                thinking: "provider thought".into(),
+                sources: vec![],
+                calls: vec![],
+                usage: None,
+                effort: None,
+                replay: None,
+                metadata: None,
+            }),
+        };
+        first.backend.append(answer.clone()).await.unwrap();
+        drop(first);
+        let fresh = process(temp.path(), backend_name).await;
+        fresh.backend.open("s1").await.unwrap();
+        assert_eq!(
+            fresh.backend.read("s1", 2, 2).await.unwrap().records,
+            std::slice::from_ref(&answer)
+        );
+        let child = fresh
+            .backend
+            .fork(ForkRequest {
+                id: None,
+                parent: "s1".into(),
+                through: 2,
+                directory_override: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh.backend.read(&child.id, 2, 2).await.unwrap().records,
+            [answer]
+        );
+    }
+}
+
 /// Two first launches both see an empty database. Resetting `user_version`
 /// replays what the slower one does after the faster one made the tables.
 #[tokio::test]
@@ -454,6 +504,7 @@ async fn sqlite_lists_names_previews_and_last_use() {
 
     // A fork takes the name along, with times of its own.
     let answer = Entry::Assistant(Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

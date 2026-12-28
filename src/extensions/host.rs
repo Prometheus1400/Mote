@@ -5838,6 +5838,7 @@ mote.extensions.export("api_probe", {
             );
             Box::pin(async move {
                 Ok(crate::contracts::Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,

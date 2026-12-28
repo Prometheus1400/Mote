@@ -20,6 +20,30 @@ end
 
 local function fold(last) return { { id = "b1", first = 1, last = last, topic = "topic", summary = "summary" } } end
 
+test("search matches the answer but not provider thinking", function()
+	local mote = {
+		history = {
+			read = function()
+				return {
+					{
+						pos = 1,
+						entry = {
+							kind = "assistant",
+							reply = {
+								text = "found in the answer",
+								thinking = "reasoning-only needle",
+								calls = {},
+							},
+						},
+					},
+				}
+			end,
+		},
+	}
+	has(search.run(mote, "needle", 5, fold(1)), "No matches.")
+	has(search.run(mote, "answer", 5, fold(1)), "position 1, block b1")
+end)
+
 test("a search reads 2,000 records at most and continues where it stopped", function()
 	local mote, reads = session(2500, { [2400] = true })
 	local text = search.run(mote, "needle", 5, fold(2500))

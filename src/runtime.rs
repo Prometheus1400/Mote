@@ -421,7 +421,7 @@ impl DirectModel for InjectedDirectModel {
                 Ok(mut reply) => {
                     cancel.check()?;
                     if reply.effort.is_none() && resolved != Default::default() {
-                        reply.effort = Some(resolved);
+                        reply.effort = Some(Box::new(resolved));
                     }
                     Ok(reply)
                 }
@@ -522,6 +522,7 @@ mod tests {
     async fn direct_model_uses_injected_model_and_alias_rules() {
         let model = Arc::new(ScriptedModel {
             replies: Mutex::new(VecDeque::from([Ok(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -866,6 +867,7 @@ mod tests {
                     Some(rx) => {
                         let _ = rx.await;
                         Ok(Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,
@@ -877,6 +879,7 @@ mod tests {
                         })
                     }
                     None => Ok(Reply {
+                        thinking: String::new(),
                         sources: Vec::new(),
                         effort: None,
                         replay: None,

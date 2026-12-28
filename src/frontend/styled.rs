@@ -29,6 +29,7 @@ pub mod tokens {
     pub const COMPOSER_PLACEHOLDER: &str = "composer.placeholder";
     pub const MESSAGE_USER: &str = "message.user";
     pub const MESSAGE_ASSISTANT: &str = "message.assistant";
+    pub const MESSAGE_THINKING: &str = "message.thinking";
     pub const TOOL_NAME: &str = "tool.name";
     pub const TOOL_ARGUMENT: &str = "tool.argument";
     pub const TOOL_RUNNING: &str = "tool.running";
@@ -216,8 +217,15 @@ pub trait Palette: Send + Sync {
 pub struct DefaultPalette;
 
 impl Palette for DefaultPalette {
-    fn resolve(&self, _token: &Token) -> ResolvedStyle {
-        ResolvedStyle::default()
+    fn resolve(&self, token: &Token) -> ResolvedStyle {
+        ResolvedStyle {
+            attributes: if token.as_str() == tokens::MESSAGE_THINKING {
+                Attributes::dim()
+            } else {
+                Attributes::default()
+            },
+            ..ResolvedStyle::default()
+        }
     }
 }
 

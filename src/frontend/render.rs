@@ -355,6 +355,27 @@ pub fn agent_message_prefix() -> Vec<StyledLine> {
     )])]
 }
 
+/// Native label, with the body on its own indented rows.
+pub fn thinking_prefix() -> Vec<StyledLine> {
+    let token = Token::new(tokens::MESSAGE_THINKING);
+    vec![
+        StyledLine::new(vec![Span::new("Thinking", token.clone())]),
+        StyledLine::new(vec![Span::new("  ", token)]),
+    ]
+}
+
+pub fn render_thinking(text: &str, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let body = wrap_styled_text(
+        text.trim_matches('\n'),
+        message_body_width(width, prefix),
+        &Token::new(tokens::MESSAGE_THINKING),
+    );
+    apply_message_prefix(prefix, body, true)
+}
+
 /// Columns occupied by the inline prefix on the first message row.
 pub fn message_prefix_width(prefix: &[StyledLine]) -> usize {
     prefix

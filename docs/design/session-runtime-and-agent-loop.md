@@ -48,7 +48,7 @@ A client attaches by getting [the current state and a subscription together](../
 | `change_queue` | `change` | The texts that a `take` removed, else `[]`. Refused as a whole if a message is no longer there. `change` is one of `{"kind": "take", "ids": [1]}`, `steer` and `send` with the same field, and `{"kind": "move", "id": 1, "to": 0}` |
 
 - **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
-- **Events** are the ones the terminal draws. `preview` holds the whole reply so far, and a slow reader gets only the newest. After `overflow`, attach again. Records have the [Lua shape](../../types/mote.lua), without data that only the provider can read.
+- **Events** are the ones the terminal draws. Each `preview` holds the attempt's cumulative `text`, `thinking` and latest provisional `tool`, when present. A slow reader gets only the newest preview, without losing one field when another changes. After `overflow`, attach again: the snapshot includes `partial_reply`, `partial_thinking` and `provisional_tool`. Records have the [Lua shape](../../types/mote.lua), without provider-only replay data.
 - **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
@@ -57,7 +57,7 @@ A client attaches by getting [the current state and a subscription together](../
 ## A step
 
 1. **Prepare.** Rust [works out the budget](../decisions/0078-request-budget.md): the model's window, minus tools, formatting and room for the reply. Extensions [contribute guidance once](../decisions/0079-prompt-timing.md). The context manager returns the input.
-2. **Stream.** Text and tool previews go to the client as they arrive. Previews are never executed. [Reply filters](../decisions/0091-reply-filters-and-prefixes.md) see the text before it is shown or saved.
+2. **Stream.** Answer text, readable thinking and tool previews go to the client as they arrive. Previews are never executed. [Reply filters](../decisions/0091-reply-filters-and-prefixes.md) see only the answer text before it is shown or saved.
 3. **Record.** When the whole reply has succeeded, the session accepts it, then the loop runs its calls [one at a time, in order](../decisions/0009-code-mode-and-sequential-calls.md). Every call gets exactly one outcome.
 4. **End the step.** The loop reports what happened. The session decides, in one operation, whether to continue or finish.
 

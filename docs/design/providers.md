@@ -35,7 +35,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Mote does not know what these models support, so only the provider's default is available.
 
-Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Reasoning goes back to the server under the field name it arrived in. Thinking from an Anthropic-compatible server that did not sign it is dropped, because it cannot be sent back.
+Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
 
 ## Context windows
 
@@ -77,7 +77,19 @@ Rust holds them. Keys and accounts live in the data directory, apart from settin
 - Asking for an unsupported level is an error. After a model switch or a resume, a saved level is mapped to the nearest supported one, and the footer shows both.
 - Effort counts against the reply's token reserve, so it is settled before the context budget.
 
-Two behaviours to know about. OpenAI returns replayable reasoning only when an effort is set explicitly. OpenCode Go gets an empty `reasoning_content` for earlier turns that have none, which follows Pi and is unverified.
+Two behaviours to know about. Mote requests encrypted OpenAI continuation items only when effort is set explicitly. OpenCode Go gets an empty `reasoning_content` for earlier turns that have none, which follows Pi and is unverified.
+
+### Readable thinking
+
+When the provider supplies readable thinking, the adapter collects it apart from the answer and continuation data:
+
+| Adapter | Display source |
+| --- | --- |
+| Anthropic | Readable thinking chunks, never signatures or redacted blocks |
+| Chat Completions, including OpenCode Go | Text in `reasoning_content` or `reasoning`, not tags in answer prose |
+| OpenAI Responses and ChatGPT | Streamed and completed reasoning summaries, never raw reasoning or encrypted content |
+
+Mote requests automatic Responses summaries on known reasoning routes or when a non-off effort is explicitly set. It does not set an effort just to ask for a summary. Configured endpoints use their own defaults. A provider that returns no readable thinking leaves nothing to display.
 
 ## Requests from extensions
 
