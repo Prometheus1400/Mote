@@ -60,6 +60,7 @@ local DEFAULTS = {
 	dock = {
 		singular = "agent",
 		plural = "agents",
+		icon = nil,
 		tokens = { starting = "accent", running = "accent", stopping = "warning" },
 		row = nil,
 	},
@@ -925,23 +926,27 @@ return {
 		-- Rows for whichever plugin collects them, such as mote.dock.
 		mote.extensions.export("dock_rows", function()
 			local rows = {}
+			-- With what the look that is on now wants.
+			local dock = restyle.options(mote, "mote.subagents", DEFAULTS, given).dock
 			for _, run in ipairs(runs) do
 				if live(run) then
 					local about = describe(run)
 					local row = {
 						id = run.id,
-						singular = opts.dock.singular,
-						plural = opts.dock.plural,
+						singular = dock.singular,
+						plural = dock.plural,
+						icon = dock.icon,
+						state = run.status,
 						label = run.agent,
 						label_token = color(run),
 						status = numbers(run),
-						token = opts.dock.tokens[run.status],
+						token = dock.tokens[run.status],
 						detail = about.activity and run.title .. " · " .. about.activity or run.title,
 						open = function() show(run) end,
 						session = run.session,
 						stop = function() stop(run, "user") end,
 					}
-					if opts.dock.row then row = opts.dock.row(about, row) end
+					if dock.row then row = dock.row(about, row) end
 					if row then rows[#rows + 1] = row end
 				end
 			end

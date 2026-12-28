@@ -9,19 +9,19 @@ test("the dock lists, opens and stops a process", function()
 	for _, name in ipairs({ "one", "two" }) do
 		s:call("process", { action = "start", name = name, command = ("echo from %s; sleep 60"):format(name) })
 	end
-	t:shows("2 processes · down to open")
+	t:shows("• 2 processes · down to open")
 	t:press("down")
-	t:shows({ "> one · running", "enter look · x stop · escape back" })
+	t:shows({ "> • one · running", "enter look · x stop · escape back" })
 	t:press("down")
-	t:shows("> two · running")
+	t:shows("> • two · running")
 	t:press("enter")
-	t:shows({ "two · running for ", "pid ", " · echo from two; sleep 60", "  from two" }, "> one")
+	t:shows({ "two · running for ", "pid ", " · echo from two; sleep 60", "  from two" }, "> • one")
 	t:press("escape")
-	t:shows("> two · running")
+	t:shows("> • two · running")
 	t:press("x")
-	t:shows("> one", "two ·")
+	t:shows("> • one", "two ·")
 	t:press("x")
-	t:hides("> one")
+	t:hides("> • one")
 	-- An empty dock gives the keys back.
 	t:write("a draft")
 	t:shows("a draft")
@@ -74,4 +74,58 @@ test("the open process scrolls, keeps its place, and stays to show how it ended"
 	t:hides("line-9")
 	t:write("a draft")
 	t:shows("a draft")
+end)
+
+test("icons follow the state and move, and the look of the list can be changed", function()
+	local s = open({
+		plugins = "{ 'mote.dock', opts = { marker = '> ', heading = 'Jobs', rail = { row = '| ', last = '` ' }, "
+			.. "parts = { 'status', 'label' }, icons = { running = { 'A', 'B' } }, interval_ms = 20 } }",
+		entries = [[{ name = "me.jobs", setup = function()
+			mote.extensions.export("dock_rows", function()
+				return {
+					{ id = "one", label = "one", status = "busy", detail = "hidden", singular = "job" },
+					{ id = "two", label = "two", state = "waiting", singular = "job" },
+					{ id = "three", label = "three", icon = "K", singular = "key" },
+				}
+			end)
+		end },]],
+	})
+	local t = s:terminal()
+	-- The one that is not just running speaks for its kind.
+	t:shows("? 2 jobs · K 1 key · down to open")
+	t:press("down")
+	t:shows({ "Jobs", "> | A busy · one", "  | ? two", "  ` K three" }, "hidden")
+	t:shows("> | B busy · one")
+end)
+
+test("icons can be turned off", function()
+	local s = open({
+		plugins = "{ 'mote.dock', opts = { icons = false } }",
+		entries = [[{ name = "me.jobs", setup = function()
+			mote.extensions.export("dock_rows", function() return { { id = "one", label = "one", icon = "K" } } end)
+		end },]],
+	})
+	local t = s:terminal()
+	t:shows("1 task · down to open", "K")
+	t:press("down")
+	t:shows("› one", "K")
+end)
+
+test("a look gives a kind of row its own icon", function()
+	local s = open({
+		plugins = "{ 'mote.processes', opts = { grace_ms = 0 } }, 'mote.dock'",
+		entries = [[{ name = "me.look", setup = function()
+			mote.extensions.export("ui.options", function(owner)
+				if owner == "mote.processes" then return { dock = { icon = "T" } } end
+			end)
+		end },]],
+	})
+	local t = s:terminal()
+	t:handled()
+	s:call("process", { action = "start", name = "one", command = "sleep 60" })
+	t:shows("T 1 process")
+	t:press("down")
+	t:shows("› T one · running")
+	t:press("x")
+	t:hides("› T one")
 end)

@@ -30,6 +30,12 @@ return function(mote)
 	return {
 		tools = { layout = "summary" },
 		activity = { working = { call = true } },
+		dock = {
+			parts = { "label", "status", "shown" },
+			-- Only a state that needs a look has an icon.
+			icons = { running = "", starting = "" },
+			tokens = { summary = "text.muted" },
+		},
 		line = {
 			lines = {
 				{

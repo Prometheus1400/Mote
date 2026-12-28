@@ -24,6 +24,7 @@ These are the defaults. Give only what you want to change.
     block_background = true,  -- refuse & and nohup in the shell tool, and say what to do instead
     dock = {
         singular = "process", plural = "processes",
+        icon = nil,           -- instead of the state's icon in the dock
         tokens = {
             running = "accent", stopping = "warning",
             succeeded = "success", failed = "error", stopped = "text.muted",

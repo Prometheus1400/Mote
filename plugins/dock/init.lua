@@ -14,6 +14,19 @@ local DEFAULTS = {
 	separator = " · ",
 	marker = "› ",
 	main = "main",
+	heading = "",
+	rail = { row = "", last = "" },
+	parts = { "label", "status", "shown", "detail" },
+	icons = {
+		running = "•",
+		starting = "·",
+		stopping = "◌",
+		waiting = "?",
+		succeeded = "✓",
+		failed = "×",
+		stopped = "■",
+	},
+	interval_ms = 100,
 	output = { first = "  ", rest = "  " },
 	words = {
 		to_open = "to open",
@@ -39,6 +52,17 @@ local DEFAULTS = {
 	},
 	tokens = {
 		summary = "text.secondary",
+		heading = "accent",
+		rail = "text.muted",
+		icons = {
+			running = "success",
+			starting = "text.muted",
+			stopping = "warning",
+			waiting = "warning",
+			succeeded = "success",
+			failed = "error",
+			stopped = "text.muted",
+		},
 		hint = "text.muted",
 		label = "text.primary",
 		selected = "accent",
@@ -66,6 +90,29 @@ return {
 		local selected, opened, failure = nil, nil, nil
 
 		local function refresh() mote.ui.request_refresh(VIEW) end
+
+		-- The time of this redraw, and whether an icon on it moves.
+		local now, animated = 0, false
+
+		-- The icon of a row in `state`, as a span. Nil for none.
+		local function icon_of(row, state)
+			if not opts.icons then return nil end
+			state = state or row.state or "running"
+			local icon = row.icon or opts.icons[state] or opts.icons.running
+			if type(icon) == "table" then
+				if #icon > 1 then animated = true end
+				icon = icon[now // opts.interval_ms % math.max(#icon, 1) + 1]
+			end
+			if not icon or icon == "" then return nil end
+			return { text = icon, token = (tokens.icons or {})[state] or row.token or tokens.status }
+		end
+
+		-- Ask for the next redraw: soon while an icon moves.
+		local function tick()
+			local wait = opts.refresh_ms
+			if animated then wait = math.min(wait, opts.interval_ms - now % opts.interval_ms) end
+			mote.ui.request_refresh(VIEW, wait)
+		end
 
 		-- Every plugin's rows, parents before their children. While another
 		-- session is on screen, the way back comes first.
@@ -120,43 +167,68 @@ return {
 			local counts, order = {}, {}
 			for _, entry in ipairs(rows) do
 				local one = entry.row.singular or "task"
-				if not counts[one] then
-					counts[one] = { 0, entry.row.plural or one .. "s" }
+				local count = counts[one]
+				if not count then
+					count = { n = 0, plural = entry.row.plural or one .. "s", entry = entry }
+					counts[one] = count
 					order[#order + 1] = one
 				end
-				counts[one][1] = counts[one][1] + 1
+				count.n = count.n + 1
+				-- One that is not just running speaks for its kind.
+				if (count.entry.row.state or "running") == "running" then count.entry = entry end
 			end
-			local parts = {}
+			local spans = {}
 			for _, one in ipairs(order) do
 				local count = counts[one]
-				parts[#parts + 1] = count[1] .. " " .. (count[1] == 1 and one or count[2])
+				if #spans > 0 then spans[#spans + 1] = { text = separator, token = tokens.summary } end
+				local icon = count.entry.key ~= "main" and icon_of(count.entry.row)
+				if icon then
+					icon.text = icon.text .. " "
+					spans[#spans + 1] = icon
+				end
+				spans[#spans + 1] = {
+					text = count.n .. " " .. (count.n == 1 and one or count.plural),
+					token = tokens.summary,
+				}
 			end
-			local spans = { { text = table.concat(parts, separator), token = tokens.summary } }
 			if opts.hints and opts.keys.open[1] then
-				spans[2] = { text = separator .. opts.keys.open[1] .. " " .. words.to_open, token = tokens.hint }
+				spans[#spans + 1] =
+					{ text = separator .. opts.keys.open[1] .. " " .. words.to_open, token = tokens.hint }
 			end
 			return { spans = spans }
 		end
 
-		local function line(entry, chosen)
+		-- One row of the list. `icon` is its own, padded to `cells`.
+		local function line(entry, chosen, rail, icon, cells)
 			local row = entry.row
 			local spans = {
 				{
 					text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)),
 					token = tokens.selected,
 				},
-				{
-					text = ("  "):rep(entry.depth) .. row.label,
-					token = row.label_token or chosen and tokens.selected or tokens.label,
-				},
 			}
-			if row.status then
-				spans[#spans + 1] = { text = separator .. row.status, token = row.token or tokens.status }
+			local function add(text, token)
+				if text ~= "" then spans[#spans + 1] = { text = text, token = token } end
 			end
-			if row.session and row.session == mote.session.shown() then
-				spans[#spans + 1] = { text = separator .. words.shown, token = tokens.selected }
+			add(rail, tokens.rail)
+			add(("  "):rep(entry.depth), tokens.label)
+			if cells > 0 then
+				local text = icon and icon.text or ""
+				add(text .. (" "):rep(cells - mote.ui.display_width(text) + 1), icon and icon.token or tokens.label)
 			end
-			if row.detail then spans[#spans + 1] = { text = separator .. row.detail, token = tokens.detail } end
+			local parts = {
+				label = { row.label, row.label_token or chosen and tokens.selected or tokens.label },
+				status = row.status and { row.status, row.token or tokens.status },
+				shown = row.session and row.session == mote.session.shown() and { words.shown, tokens.selected },
+				detail = row.detail and { row.detail, tokens.detail },
+			}
+			local first = true
+			for _, name in ipairs(opts.parts) do
+				if parts[name] then
+					add((first and "" or separator) .. parts[name][1], parts[name][2])
+					first = false
+				end
+			end
 			return spans
 		end
 
@@ -170,9 +242,17 @@ return {
 		local function roster(rows, width)
 			local entry, index = current(rows)
 			local first = math.max(1, math.min(index - opts.max_rows // 2, #rows - opts.max_rows + 1))
+			local last = math.min(#rows, first + opts.max_rows - 1)
+			local icons, cells = {}, 0
+			for i = first, last do
+				if rows[i].key ~= "main" then icons[i] = icon_of(rows[i].row) end
+				if icons[i] then cells = math.max(cells, mote.ui.display_width(icons[i].text)) end
+			end
 			local lines = {}
-			for i = first, math.min(#rows, first + opts.max_rows - 1) do
-				local node = fitted(line(rows[i], i == index), width)
+			if opts.heading ~= "" then lines[1] = fitted({ { text = opts.heading, token = tokens.heading } }, width) end
+			for i = first, last do
+				local rail = i == #rows and opts.rail.last or opts.rail.row
+				local node = fitted(line(rows[i], i == index, rail, icons[i], cells), width)
 				node.key, node.action = rows[i].key, "inspect"
 				lines[#lines + 1] = node
 			end
@@ -219,8 +299,13 @@ return {
 			opened.total = total
 
 			local head = { { text = found.title or opened.row.label, token = tokens.title } }
+			local icon = icon_of(opened.row, found.state)
+			if icon then
+				icon.text = icon.text .. " "
+				table.insert(head, 1, icon)
+			end
 			if found.status then
-				head[2] = { text = separator .. found.status, token = found.token or tokens.status }
+				head[#head + 1] = { text = separator .. found.status, token = found.token or tokens.status }
 			end
 			local lines = { fitted(head, width) }
 			local facts = {}
@@ -274,7 +359,12 @@ return {
 					return
 				end
 			end
-			opened.row = { label = opened.row.label, inspect = opened.row.inspect }
+			opened.row = {
+				label = opened.row.label,
+				inspect = opened.row.inspect,
+				icon = opened.row.icon,
+				state = opened.row.state,
+			}
 		end
 
 		mote.ui.register_view({
@@ -285,7 +375,7 @@ return {
 			render = function(outer)
 				refresh_options()
 				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
-					failure = nil
+					failure, now, animated = nil, ctx.now_ms, false
 					local rows = collect()
 					if not ctx.focused then opened = nil end
 					-- It is about the open session. Its key still opens it, for the way
@@ -293,8 +383,8 @@ return {
 					if ctx.shown and not ctx.focused then return nil end
 					if opened then
 						follow(rows)
-						mote.ui.request_refresh(VIEW, opts.refresh_ms)
 						local out = { lines = inspection(ctx.width), selected = opened.key }
+						tick()
 						if opts.render then out = opts.render(rows, ctx, out) end
 						return out
 					end
@@ -302,7 +392,6 @@ return {
 						if not failure then return nil end
 						return { lines = { fitted({ { text = failure, token = tokens.error } }, ctx.width) } }
 					end
-					mote.ui.request_refresh(VIEW, opts.refresh_ms)
 					current(rows)
 					local lines
 					if not ctx.focused then
@@ -310,6 +399,7 @@ return {
 					else
 						lines = roster(rows, ctx.width)
 					end
+					tick()
 					local out = { lines = lines, selected = selected }
 					if opts.render then out = opts.render(rows, ctx, out) end
 					return out
