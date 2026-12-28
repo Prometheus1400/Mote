@@ -1615,6 +1615,15 @@ function mote.queue.move(id, place) end
 ---@class MoteAgentSendOptions
 ---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
 
+---@class MoteCommandsApi
+mote.commands = {}
+
+---@class MoteContextApi
+mote.context = {}
+
+---@class MotePromptApi
+mote.prompt = {}
+
 ---@class MoteAgentApi
 mote.agent = {}
 ---Give the agent a message. The model is told which plugin it came from, and
@@ -1969,7 +1978,7 @@ function mote.commands.register(name, handler) end
 ---Only during setup; raises later.
 ---@param spec MoteContextSpec
 ---@return nil
-function mote.register_context(spec) end
+function mote.context.register(spec) end
 
 ---Only during setup; raises later.
 ---@param spec MoteStoreSpec

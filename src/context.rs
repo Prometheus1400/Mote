@@ -2,7 +2,7 @@
 //! file and skill primitives for guidance contributors, validation
 //! of manager-selected items, and the [`LuaContextManager`] adapter.
 //!
-//! Lua contract: `mote.register_context({select, compact})` (role
+//! Lua contract: `mote.context.register({select, compact})` (role
 //! `context.manager`, exports `context.select`/`context.compact`),
 //! `mote.register_prompt_builder(fn)` (role `prompt.builder`, export
 //! `prompt.build`), `mote.register_prompt_contributor(fn)` (export
@@ -946,19 +946,21 @@ mod tests {
             .unwrap();
         mote.set("json", json_table).unwrap();
 
-        mote.set(
-            "register_context",
-            lua.create_function(move |lua, table: mlua::Table| {
-                let select: mlua::Function = table.get("select")?;
-                lua.set_named_registry_value("bundled_select", select)?;
-                if let Ok(compact) = table.get::<mlua::Function>("compact") {
-                    lua.set_named_registry_value("bundled_compact", compact)?;
-                }
-                Ok(())
-            })
-            .unwrap(),
-        )
-        .unwrap();
+        crate::extensions::host::domain(&lua, &mote, "context")
+            .unwrap()
+            .set(
+                "register",
+                lua.create_function(move |lua, table: mlua::Table| {
+                    let select: mlua::Function = table.get("select")?;
+                    lua.set_named_registry_value("bundled_select", select)?;
+                    if let Ok(compact) = table.get::<mlua::Function>("compact") {
+                        lua.set_named_registry_value("bundled_compact", compact)?;
+                    }
+                    Ok(())
+                })
+                .unwrap(),
+            )
+            .unwrap();
         mote.set(
             "register_prompt_builder",
             lua.create_function(move |lua, f: mlua::Function| {

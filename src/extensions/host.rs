@@ -60,6 +60,7 @@ use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
 mod commands;
+mod context;
 mod extensions;
 mod failure;
 mod files;
@@ -1168,7 +1169,7 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "register_reply_filter", When::Setup),
     ("tools", "register", When::Setup),
     ("commands", "register", When::Setup),
-    ("", "register_context", When::Setup),
+    ("context", "register", When::Setup),
     ("", "register_store", When::Setup),
     ("", "register_prompt_builder", When::Setup),
     ("", "register_prompt_contributor", When::Setup),
@@ -3280,7 +3281,7 @@ fn install_settings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
 }
 
 /// The table `mote.<name>`, made the first time it is asked for.
-fn domain(lua: &Lua, mote: &Table, name: &str) -> mlua::Result<Table> {
+pub(crate) fn domain(lua: &Lua, mote: &Table, name: &str) -> mlua::Result<Table> {
     if let Some(table) = mote.raw_get::<Option<Table>>(name)? {
         return Ok(table);
     }
@@ -3429,33 +3430,6 @@ end"#,
                 }
                 let display = tool_display_from_value(&value, "register_tool_display")?;
                 c.add_tool_display(name, display, true);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_context",
-            lua.create_function(move |_lua, value: Value| {
-                let table = value.as_table().ok_or_else(|| {
-                    runtime_err("mote.register_context expects {select=fn, compact=fn}")
-                })?;
-                let mut registered = false;
-                if let Ok(Some(func)) = table.get::<Option<Function>>("select") {
-                    c.add_callback("context.select".to_string(), Value::Function(func));
-                    registered = true;
-                }
-                if let Ok(Some(func)) = table.get::<Option<Function>>("compact") {
-                    c.add_callback("context.compact".to_string(), Value::Function(func));
-                    registered = true;
-                }
-                if !registered {
-                    return Err(runtime_err(
-                        "mote.register_context needs a select and/or compact function",
-                    ));
-                }
-                c.add_candidate(ROLE_CONTEXT_MANAGER.to_string());
                 Ok(())
             })?,
         )?;
@@ -4770,6 +4744,7 @@ end"#,
     };
     files::install(lua, &mote, ctx, home)?;
     suggestions::install(lua, &mote, ctx)?;
+    context::install(lua, &mote, ctx)?;
     commands::install(lua, &mote, ctx)?;
     tools::install(lua, &mote, ctx)?;
     extensions::install(lua, &mote, ctx)?;
@@ -6674,7 +6649,8 @@ mote.extensions.export("api_probe", {
            and mote.register_prompt == nil and mote.registerCommand == nil
            and mote.register_composer_editor == nil
            and mote.autocomplete_filter == nil and mote.autocomplete_ranker == nil
-           and mote.set_autocomplete_ranker == nil and mote.context == nil
+           and mote.set_autocomplete_ranker == nil
+           and has(mote.context.register)
     end,
 })
 "#,
@@ -8378,7 +8354,7 @@ return {{
     const CONTEXT_PLUGIN: &str = r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function()
                 return { { kind = "new", message = { kind = "instruction", text = "SELTAG" } } }
             end,
@@ -9313,7 +9289,7 @@ return {
                         mote.register_check("foo", function() end)
                         mote.tools.register_check("*", function() end)
                         mote.tools.register_filter(function() return true end)
-                        mote.register_context({ select = function() end, compact = function() end })
+                        mote.context.register({ select = function() end, compact = function() end })
                         mote.register_store({ list = function() end, latest = function() end })
                         mote.register_prompt_builder(function() end)
                         mote.register_prompt_contributor(function() end)
@@ -9913,7 +9889,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function() return mote.json.array() end,
             compact = function() return nil end,
         })

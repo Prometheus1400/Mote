@@ -118,7 +118,7 @@ impl ManagerFixture {
             package.preload['./policy.lua']=function() return assert(load(policy_source))() end
             package.preload['./ledger.lua']=function() return assert(load(ledger_source))() end
             local registered={}; local runtime={snapshot=nil,report=nil,session_id=nil}
-            mote.register_context=function(spec) registered=spec end
+            mote.context={register=function(spec) registered=spec end}
             assert(load(manager_source))().setup(mote,{preserve_recent_tokens=0},blocks,runtime)
             manager_select=registered.select; manager_runtime=runtime
         "#).exec().unwrap();

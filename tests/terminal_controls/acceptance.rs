@@ -427,7 +427,7 @@ async fn terminal_runs_phase2_context_manager_swap_in_parity_with_headless() {
         fx.write(
             "plugins/manager.lua",
             r#"return { setup = function()
-    mote.register_context({
+    mote.context.register({
         select = function(ctx)
             local items = {}
             items[#items + 1] = { kind = "new", message = { kind = "instruction", text = "custom-manager-guidance" } }

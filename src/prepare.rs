@@ -1710,7 +1710,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function(_ctx)
                 local group = mote.history.read(2, 3)
                 if #group ~= 2 or group[1].entry.kind ~= "assistant"
@@ -1809,7 +1809,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function(_ctx)
                 return { { kind = "history", first = 1, last = 99 } }
             end,

@@ -631,6 +631,6 @@ local function setup(mote, opts, blocks, runtime)
 		end
 		return { owner = "mote.memory", covered_through = cutoff, payload = text }
 	end
-	mote.register_context({ select = select, compact = compact })
+	mote.context.register({ select = select, compact = compact })
 end
 return { setup = setup }

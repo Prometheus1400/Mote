@@ -88,7 +88,7 @@ async fn replacement_manager_sees_limits_clock_and_real_json_tier_roundtrip() {
 __POLICY_SOURCE__
 ]==]))()
 return { setup = function()
-    mote.register_context({
+    mote.context.register({
         select = function(ctx)
             assert(type(os.time()) == "number", "safe Lua os.time unavailable")
             local limits = assert(ctx.model and ctx.model.limits, "model limits unavailable")

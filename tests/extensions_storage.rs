@@ -747,7 +747,7 @@ async fn custom_context_manager_swap_via_real_init() {
     fx.write(
         "plugins/manager.lua",
         r#"return { setup = function()
-    mote.register_context({
+    mote.context.register({
         select = function(ctx)
             local items = {}
             items[#items + 1] = { kind = "new", message = { kind = "instruction", text = "custom-manager-guidance" } }
