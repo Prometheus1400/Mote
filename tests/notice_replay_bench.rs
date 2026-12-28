@@ -7,8 +7,8 @@ use std::sync::Arc;
 use mote::terminal::{SessionPort as _, TerminalCore};
 use serde_json::json;
 
-use crate::plugin_session;
-use plugin_session::Session;
+use crate::measure;
+use crate::plugin_session::Session;
 
 const NOTICES: usize = 512;
 const RUNS: usize = 21;
@@ -47,13 +47,7 @@ async fn notice_replay_cost() {
                 .filter(|row| row.plain_text().contains("saved notice number"));
             assert_eq!(shown.count(), NOTICES, "{name}");
         }
-        millis.sort_by(f64::total_cmp);
-        eprintln!(
-            "{name}: median {:.2} ms, min {:.2} ms, max {:.2} ms over {RUNS} runs",
-            millis[RUNS / 2],
-            millis[0],
-            millis[RUNS - 1]
-        );
+        measure::millis(&format!("replay of {NOTICES} notices: {name}"), &millis);
         hl.shutdown().await;
     }
 }

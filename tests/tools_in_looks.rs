@@ -534,11 +534,13 @@ async fn cost_of_a_redraw() {
             let calls: Vec<Case> = (0..10)
                 .map(|_| (tool, args.clone(), Some((Status::Succeeded, output))))
                 .collect();
-            let started = std::time::Instant::now();
+            let mut times = Vec::new();
             for _ in 0..50 {
+                let started = std::time::Instant::now();
                 draw(&loaded, 100, false, &calls).await;
+                times.push(started.elapsed());
             }
-            println!("{name} {tool}: {:?} for 10 calls", started.elapsed() / 50);
+            crate::measure::times(&format!("redraw of 10 calls: {name}, {tool}"), &times);
         }
     }
 }

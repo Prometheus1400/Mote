@@ -22,6 +22,9 @@ mod lua_driver;
 #[path = "../support/lua_program.rs"]
 #[allow(dead_code)]
 mod lua_program;
+#[path = "../support/measure.rs"]
+#[allow(dead_code)]
+mod measure;
 #[path = "../support/plugin_session.rs"]
 #[allow(dead_code)]
 mod plugin_session;

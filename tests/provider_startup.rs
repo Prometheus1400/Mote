@@ -33,8 +33,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use launcher::ClientDeps;
 use launcher::runtime::{AnthropicHttpFactory, BrowserLogin, Runtime, RuntimeDeps};
 use mote::contracts::{
-    CancelToken, DirectModel, DirectRequest, Entry, Limits, Message, Model, ModelAddress,
-    ModelError, ModelResolver, Pending, Preview, Reply, Request, ResultOf, Stop,
+    CancelToken, DirectModel, DirectRequest, Limits, Model, ModelAddress, ModelError,
+    ModelResolver, Pending, Preview, Reply, Request, ResultOf, Stop,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::providers::auth::{
@@ -231,57 +231,23 @@ impl BrowserLogin for StrictBrowserLogin {
     }
 }
 
-fn scripted_reply(input: &[Message]) -> Reply {
-    let mut last_user: Option<String> = None;
-    let mut summarize = false;
-    for message in input {
-        match message {
-            Message::Instruction(text) if text.contains("Summarize") => summarize = true,
-            Message::Conversation(Entry::User(text)) => last_user = Some(text.clone()),
-            _ => {}
-        }
-    }
-    let text = if summarize {
-        "(scripted) summary of the earlier conversation".to_string()
-    } else {
-        match last_user {
-            Some(text) => format!("(scripted) {text}"),
-            None => "(scripted) ready".to_string(),
-        }
-    };
-    Reply {
-        sources: Vec::new(),
-        effort: None,
-        replay: None,
-        usage: None,
-        metadata: None,
-        text,
-        calls: Vec::new(),
-    }
-}
+/// Nothing is sent to the model: the driver only opens a session and types.
+struct NoModel;
 
-struct ScriptedModel;
-
-impl Model for ScriptedModel {
+impl Model for NoModel {
     fn attempt(
         &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+        _: Arc<Request>,
+        _: CancelToken,
+        _: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
-        let reply = scripted_reply(&req.input);
-        emit(Preview::Text(reply.text.clone()));
-        Box::pin(async move { Ok(reply) })
+        panic!("a request that no fixture answers");
     }
 }
 
-impl DirectModel for ScriptedModel {
-    fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
-        let reply = scripted_reply(&req.input);
-        Box::pin(async move {
-            cancel.check()?;
-            Ok(reply)
-        })
+impl DirectModel for NoModel {
+    fn request(&self, _: DirectRequest, _: CancelToken) -> Pending<'_, ResultOf<Reply>> {
+        panic!("a request that no fixture answers");
     }
 }
 
@@ -360,7 +326,7 @@ async fn provider_startup_probe() {
     let store_root = root.join("store");
     let work_dir = root.join("work");
     assert!(
-        store_root.join("s1.jsonl").is_file(),
+        store_root.join("sessions.sqlite3").is_file(),
         "missing seeded session fixture"
     );
     assert!(work_dir.is_dir(), "missing probe work directory");
@@ -456,7 +422,7 @@ async fn provider_startup_probe() {
             )
         }
         None => {
-            let model: Arc<dyn Model> = Arc::new(ScriptedModel);
+            let model: Arc<dyn Model> = Arc::new(NoModel);
             let resolver: Arc<dyn ModelResolver> = Arc::new(ScriptedResolver);
             ready.mark();
             (model, resolver, None, SCRIPTED_LIMITS)

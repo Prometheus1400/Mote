@@ -12,6 +12,9 @@ mod escapes;
 #[path = "../support/jsonl.rs"]
 #[allow(dead_code)]
 mod jsonl;
+#[path = "../support/measure.rs"]
+#[allow(dead_code)]
+mod measure;
 #[path = "../support/plugin_session.rs"]
 #[allow(dead_code)]
 mod plugin_session;

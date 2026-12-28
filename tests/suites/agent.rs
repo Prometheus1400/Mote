@@ -39,6 +39,9 @@ mod runner;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
+#[path = "../support/seeded_store.rs"]
+#[allow(dead_code)]
+mod seeded_store;
 #[path = "../support/transport.rs"]
 #[allow(dead_code)]
 mod transport;
@@ -48,6 +51,8 @@ mod wait;
 
 #[path = "../background_work.rs"]
 mod background_work;
+#[path = "../bench_fixtures.rs"]
+mod bench_fixtures;
 #[path = "../context_usage.rs"]
 mod context_usage;
 #[path = "../custom_endpoints.rs"]

@@ -11,45 +11,23 @@ use mote::contracts::{
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{LoopConfig, run_real_with_startup_lines};
 
-struct ScriptedModel;
+/// Nothing is sent to the model: the driver only opens a session and types.
+struct NoModel;
 
-impl Model for ScriptedModel {
+impl Model for NoModel {
     fn attempt(
         &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+        _: Arc<Request>,
+        _: CancelToken,
+        _: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
-        let reply = Reply {
-            sources: Vec::new(),
-            effort: None,
-            replay: None,
-            text: "offline scripted response".into(),
-            calls: Vec::new(),
-            usage: None,
-            metadata: None,
-        };
-        let _ = req;
-        emit(Preview::Text(reply.text.clone()));
-        Box::pin(async move { Ok(reply) })
+        panic!("a request that no fixture answers");
     }
 }
 
-impl DirectModel for ScriptedModel {
-    fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
-        let _ = req;
-        Box::pin(async move {
-            cancel.check()?;
-            Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                text: "offline scripted response".into(),
-                calls: Vec::new(),
-                usage: None,
-                metadata: None,
-            })
-        })
+impl DirectModel for NoModel {
+    fn request(&self, _: DirectRequest, _: CancelToken) -> Pending<'_, ResultOf<Reply>> {
+        panic!("a request that no fixture answers");
     }
 }
 
@@ -96,7 +74,7 @@ async fn interactive_resume_probe() {
         store_root,
         directory: work,
         route: Some(PreparedRoute {
-            model: Arc::new(ScriptedModel),
+            model: Arc::new(NoModel),
             resolver: Arc::new(ScriptedResolver),
             limits: Limits {
                 window: 100_000,

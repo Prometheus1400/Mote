@@ -780,13 +780,8 @@ end }
         rows = committed(&terminal.typed.lock().unwrap()).len();
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    times.sort_by(f64::total_cmp);
-    println!(
-        "look switch: {TURNS} turns, {rows} replayed rows, {SWITCHES} switches: median {:.1} ms, min {:.1} ms, max {:.1} ms",
-        times[SWITCHES / 2],
-        times[0],
-        times[SWITCHES - 1],
-    );
+    println!("{rows} replayed rows");
+    crate::measure::millis(&format!("look switch after {TURNS} turns"), &times);
     terminal.stop().await;
     hl.shutdown().await;
 }

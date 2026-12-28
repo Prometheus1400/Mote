@@ -7,12 +7,18 @@
 #[path = "../support/jsonl.rs"]
 #[allow(dead_code)]
 mod jsonl;
+#[path = "../support/measure.rs"]
+#[allow(dead_code)]
+mod measure;
 #[path = "../support/plugin_session.rs"]
 #[allow(dead_code)]
 mod plugin_session;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
+#[path = "../support/seeded_store.rs"]
+#[allow(dead_code)]
+mod seeded_store;
 
 #[path = "../file_mentions_bench.rs"]
 mod file_mentions_bench;
@@ -26,5 +32,7 @@ mod memory_window_bench;
 mod notice_replay_bench;
 #[path = "../provider_startup.rs"]
 mod provider_startup;
+#[path = "../seed_session.rs"]
+mod seed_session;
 #[path = "../session_resume_bench.rs"]
 mod session_resume_bench;

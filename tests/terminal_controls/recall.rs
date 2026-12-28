@@ -243,11 +243,9 @@ async fn time_reading_saved_prompts() {
             let hl = open(&fx, store, &fx.work, no_model.clone()).await;
             let start = std::time::Instant::now();
             let prompts = hl.saved_prompts(false).await.unwrap();
-            println!(
-                "{store}: {sessions} sessions of {records}: {} prompts in {:?}",
-                prompts.len(),
-                start.elapsed()
-            );
+            let name = format!("saved prompts of {sessions} sessions of {records}: {store}");
+            crate::measure::times(&name, &[start.elapsed()]);
+            assert!(!prompts.is_empty());
             hl.shutdown().await;
         }
     }

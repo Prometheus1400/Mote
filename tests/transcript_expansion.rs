@@ -161,22 +161,18 @@ async fn bench_toggle_to_finished_replay() {
         let (port, _pages) = ReplayPort::new(records);
         let mut core = TerminalCore::new(100, 40);
         let _ = core.on_attached_replaying(snapshot(records_count as Pos));
-        for round in 0..3 {
+        let mut times = Vec::new();
+        for _ in 0..3 {
             let started = std::time::Instant::now();
             let _ = core.toggle_expanded();
             let replay = core
                 .prepare_replay(Arc::clone(&port), None)
                 .await
                 .expect("replay");
-            let elapsed = started.elapsed();
-            println!(
-                "bench records={records_count} round={round} expanded={} rows={} retained={} elapsed_ms={:.2}",
-                core.expanded(),
-                replay.rows.len(),
-                replay.stats.retained_records,
-                elapsed.as_secs_f64() * 1000.0
-            );
+            times.push(started.elapsed());
+            assert!(!replay.rows.is_empty());
         }
+        crate::measure::times(&format!("Ctrl+O with {records_count} records"), &times);
     }
 }
 

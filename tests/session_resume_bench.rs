@@ -14,6 +14,9 @@ use mote::{
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::measure::millis;
+use crate::seeded_store::seed;
+
 fn make_records(target_bytes: usize) -> Vec<Record> {
     let sizes = [1024usize, 2048, 10240, 32768];
     let mut records = Vec::new();
@@ -140,17 +143,6 @@ async fn open_jsonl(root: &Path) -> (mote::extensions::host::Loaded, LuaSessionB
     (loaded, backend)
 }
 
-async fn open_bundled_sqlite(root: &Path) -> (mote::extensions::host::Loaded, LuaSessionBackend) {
-    std::fs::create_dir_all(root).unwrap();
-    let loaded = load_host(None, bundled()).await.unwrap();
-    assert_eq!(loaded.selected(ROLE_SESSION_STORE), Some(BUNDLED_OWNER));
-    let store = Arc::new(FileByteStore::new(root).unwrap());
-    let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER)
-        .with_store_io(store)
-        .with_latest(true);
-    (loaded, backend)
-}
-
 async fn open_sqlite(
     root: &Path,
     module_dir: &Path,
@@ -225,7 +217,7 @@ async fn backend_for(
 ) -> (mote::extensions::host::Loaded, LuaSessionBackend) {
     match name {
         "jsonl" => open_jsonl(root).await,
-        "bundled" => open_bundled_sqlite(root).await,
+        "bundled" => crate::seeded_store::open(root).await,
         "sqlite" => open_sqlite(root, modules, "sqlite-store").await,
         "indexed" => open_sqlite(root, modules, "indexed-sqlite-store").await,
         _ => unreachable!(),
@@ -260,25 +252,6 @@ fn seed_sqlite(db: &Path, session_id: &str, directory: &Path, fixture: &Path, mo
         .arg(directory)
         .arg(fixture)
         .arg(mode)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
-}
-
-fn seed_bundled_sqlite(db: &Path, session_id: &str, directory: &Path, fixture: &Path) -> u64 {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("experiments/06-session-resume/seed_bundled_sqlite.py");
-    let out = Command::new("python3")
-        .arg(script)
-        .arg(db)
-        .arg(session_id)
-        .arg(directory)
-        .arg(fixture)
         .output()
         .unwrap();
     assert!(
@@ -415,14 +388,17 @@ async fn benchmark_session_resume_storage() {
 }
 
 #[tokio::test]
-#[ignore = "10/100/1000 MiB storage-only benchmark; run explicitly after smoke"]
+#[ignore = "storage benchmark; MOTE_RESUME_MIB has the sizes, such as 10,100"]
 async fn benchmark_session_resume_sizes() {
     let root = TempDir::new().unwrap();
     let modules = root.path().join("modules");
     std::fs::create_dir_all(&modules).unwrap();
     compile_sqlite(&modules);
-    for target in [10usize, 100, 1000].map(|mib| mib * 1024 * 1024) {
-        let mib = target / (1024 * 1024);
+    // 1000 MiB needs several times that on the disk of `TMPDIR`.
+    let sizes = std::env::var("MOTE_RESUME_MIB").unwrap_or_else(|_| "10".into());
+    let sizes = sizes.split(',').map(|size| size.parse::<usize>().unwrap());
+    for mib in sizes {
+        let target = mib * 1024 * 1024;
         let case = root.path().join(format!("{mib}m"));
         std::fs::create_dir_all(&case).unwrap();
         let fixture = case.join("transcript.jsonl");
@@ -438,12 +414,8 @@ async fn benchmark_session_resume_sizes() {
             if name == "jsonl" {
                 std::fs::copy(&fixture, backend_root.join("bench.jsonl")).unwrap();
             } else if name == "bundled" {
-                let seeded = seed_bundled_sqlite(
-                    &backend_root.join("sessions.sqlite3"),
-                    "bench",
-                    Path::new("/synthetic/work"),
-                    &fixture,
-                );
+                let work = Path::new("/synthetic/work");
+                let seeded = seed(&backend_root, "bench", work, &fixture).await;
                 assert_eq!(seeded, count);
             } else {
                 let seeded = seed_sqlite(
@@ -506,9 +478,20 @@ async fn benchmark_session_resume_sizes() {
                 );
                 absent.push(start.elapsed().as_nanos());
             }
-            eprintln!(
-                "  {name}: open_ns={opens:?} page10_ns={pages:?} latest_recent_ns={recent:?} latest_old_ns={old:?} absent_ns={absent:?} latest_api_indexed_ns={latest_indexed:?}"
-            );
+            for (what, nanos) in [
+                ("open", &opens),
+                ("newest 10 records", &pages),
+                ("scan for the newest model", &recent),
+                ("scan for the first model", &old),
+                ("scan for no model", &absent),
+                ("look up the newest model", &latest_indexed),
+            ] {
+                if nanos.is_empty() {
+                    continue;
+                }
+                let samples: Vec<f64> = nanos.iter().map(|nanos| *nanos as f64 / 1e6).collect();
+                millis(&format!("store {name} {mib} MiB: {what}"), &samples);
+            }
             let (_loaded, backend) = backend_for(name, &backend_root, &modules).await;
             backend.open("bench").await.unwrap();
             let fork_start = Instant::now();
@@ -537,7 +520,12 @@ async fn benchmark_session_resume_sizes() {
             let append_ns = append_start.elapsed().as_nanos();
             assert_eq!(position, confirmed + 1);
             assert_eq!(child.confirmed, confirmed);
-            eprintln!("    confirmed_append_ns={append_ns} fork_ns={fork_ns} position={position}");
+            for (what, nanos) in [("append", append_ns), ("fork", fork_ns)] {
+                millis(
+                    &format!("store {name} {mib} MiB: {what}"),
+                    &[nanos as f64 / 1e6],
+                );
+            }
         }
         let indexed_db = case.join("indexed/sessions.sqlite3");
         let query = Command::new("python3")

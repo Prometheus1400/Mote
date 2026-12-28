@@ -11,13 +11,17 @@ import select
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "experiments"))
+from bench_binary import build, measure as report, seed_session  # noqa: E402
+
 TEST = ROOT / "tests/sqlite_native/lsqlite3.c"
-BUNDLED = ROOT / "bundled/store"
+SQLITE_INIT = "return {{name='bundled.store',opts={backend='sqlite'}}}\n"
 TOKEN = "Q7"
 MARKER = "RECENT_TRANSCRIPT_BENCH_MARKER"
 KINDS = ("user", "tool_call", "tool", "assistant", "user", "assistant")
@@ -46,38 +50,24 @@ def entry(pos, kind, size, exchange, marker=False):
     return {"pos": pos, "entry": value}
 
 
-def schema(db):
-    source = (BUNDLED / "sqlite.lua").read_text()
-    statements = re.findall(r"\{sql=\[\[(.*?)\]\]\}", source, re.DOTALL)
-    statements += [s.replace("\\'", "'") for s in re.findall(r"\{sql='(.*?)'\}", source, re.DOTALL)]
-    if not statements:
-        raise RuntimeError("could not extract bundled SQLite schema")
-    for statement in statements:
-        db.execute(statement)
-
-
-def seed(root, backend, target):
+def seed(binary, root, backend, target):
     (root / "store").mkdir()
     (root / "work").mkdir()
     (root / "home").mkdir()
     target_bytes = target * 1024 * 1024
     exchanges = max(1, (target_bytes + 6 * 4761 - 1) // (6 * 4761))
     directory = str((root / "work").resolve())
-    jsonpath = root / "store/bench.jsonl"
+    # The bundled store gets its session from this file, see `seed_session`.
+    jsonpath = root / ("store/bench.jsonl" if backend == "jsonl" else "bench.jsonl")
     dbpath = root / "store/sessions.sqlite3"
     stream = None
     db = None
-    if backend == "jsonl":
+    if backend == "sqlite-example":
+        db = sqlite3.connect(dbpath)
+        db.executescript("CREATE TABLE mote_sessions(id TEXT PRIMARY KEY NOT NULL,directory TEXT NOT NULL,parent TEXT,forked_through INTEGER,confirmed INTEGER NOT NULL); CREATE TABLE mote_records(session_id TEXT NOT NULL REFERENCES mote_sessions(id),pos INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(session_id,pos));")
+    else:
         stream = jsonpath.open("wb")
         stream.write((json.dumps({"mote_header": 1, "id": "bench", "directory": directory}, separators=(",", ":")) + "\n").encode())
-        init = root / "init.lua"
-        init.write_text("return {{name='bundled.store',opts={backend='jsonl'}}}\n")
-    else:
-        db = sqlite3.connect(dbpath)
-        if backend == "sqlite-example":
-            db.executescript("CREATE TABLE mote_sessions(id TEXT PRIMARY KEY NOT NULL,directory TEXT NOT NULL,parent TEXT,forked_through INTEGER,confirmed INTEGER NOT NULL); CREATE TABLE mote_records(session_id TEXT NOT NULL REFERENCES mote_sessions(id),pos INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(session_id,pos));")
-        else:
-            schema(db)
     count = 0
     batch = []
     n = 0
@@ -99,53 +89,32 @@ def seed(root, backend, target):
             else:
                 batch.append((row, encoded))
             count += 1
-    if stream:
+    init = root / "init.lua"
+    if backend == "jsonl":
         stream.close()
+        init.write_text("return {{name='bundled.store',opts={backend='jsonl'}}}\n")
         actual = jsonpath.stat().st_size
+    elif backend == "sqlite":
+        stream.close()
+        seed_session(binary, root / "store", "bench", directory, jsonpath)
+        jsonpath.unlink()
+        init.write_text(SQLITE_INIT)
+        actual = dbpath.stat().st_size
     else:
-        if backend == "sqlite-example":
-            db.execute("INSERT INTO mote_sessions VALUES(?,?,?,?,?)", ("bench", directory, None, None, count))
-            db.executemany("INSERT INTO mote_records VALUES(?,?,?)", [("bench", row["pos"], encoded) for row, encoded in batch])
-        else:
-            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)", ("bench", directory, None, None, count))
-        rows = []
-        exts = []
-        keys = []
-        for row, encoded in batch:
-            e = row["entry"]
-            kind = e["kind"]
-            if kind == "assistant":
-                calls = [call["id"] for call in e.get("reply", {}).get("calls", [])]
-                metadata = {"kind": "assistant", "calls": calls}
-            elif kind == "tool":
-                metadata = {"kind": "tool"}
-                if e.get("outcome", {}).get("id") is not None:
-                    metadata["outcome_id"] = e["outcome"]["id"]
-            else:
-                metadata = {"kind": kind}
-            rows.append(("bench", row["pos"], encoded, json.dumps(metadata, separators=(",", ":"))))
-            if kind == "extension":
-                for key in e["payload"]:
-                    keys.append(("bench", row["pos"], e["owner"], key))
-        if backend != "sqlite-example":
-            db.executemany("INSERT INTO records VALUES(?,?,?,?)", rows)
-            db.executemany("INSERT INTO extension_keys VALUES(?,?,?,?)", keys)
+        db.execute("INSERT INTO mote_sessions VALUES(?,?,?,?,?)", ("bench", directory, None, None, count))
+        db.executemany("INSERT INTO mote_records VALUES(?,?,?)", [("bench", row["pos"], encoded) for row, encoded in batch])
         db.commit()
         db.close()
-        init = root / "init.lua"
-        if backend == "sqlite-example":
-            module = root / "modules"
-            module.mkdir()
-            out = module / "lsqlite3.so"
-            if os.uname().sysname == "Darwin":
-                cmd = ["cc", "-fPIC", "-bundle", "-undefined", "dynamic_lookup", "-o", str(out), str(TEST), "-lsqlite3"]
-            else:
-                cmd = ["cc", "-fPIC", "-shared", "-o", str(out), str(TEST), "-lsqlite3"]
-            subprocess.run(cmd, check=True, capture_output=True)
-            example = ROOT / "examples/sqlite-store"
-            init.write_text(f"package.path={json.dumps(str(example) + '/?.lua;')} .. package.path\npackage.cpath={json.dumps(str(module) + '/?.so;')} .. package.cpath\nlocal store=require('sqlite-store')\nreturn {{{{name='interactive-resume-example',opts={{path={json.dumps(str(dbpath))}}},setup=function(opts) store.install(mote,opts) end}}}}\n")
+        module = root / "modules"
+        module.mkdir()
+        out = module / "lsqlite3.so"
+        if os.uname().sysname == "Darwin":
+            cmd = ["cc", "-fPIC", "-bundle", "-undefined", "dynamic_lookup", "-o", str(out), str(TEST), "-lsqlite3"]
         else:
-            init.write_text(f"package.path={json.dumps(str(BUNDLED) + '/?.lua;')} .. package.path\nreturn {{{{name='bundled.store',opts={{backend='sqlite'}}}}}}\n")
+            cmd = ["cc", "-fPIC", "-shared", "-o", str(out), str(TEST), "-lsqlite3"]
+        subprocess.run(cmd, check=True, capture_output=True)
+        example = ROOT / "examples/sqlite-store"
+        init.write_text(f"package.path={json.dumps(str(example) + '/?.lua;')} .. package.path\npackage.cpath={json.dumps(str(module) + '/?.so;')} .. package.cpath\nlocal store=require('sqlite-store')\nreturn {{{{name='interactive-resume-example',opts={{path={json.dumps(str(dbpath))}}},setup=function(opts) store.install(mote,opts) end}}}}\n")
         actual = dbpath.stat().st_size
     (root / "ready").write_text("ready\n")
     return actual, count, exchanges
@@ -159,9 +128,8 @@ def seed_fresh(root):
     (root / "store").mkdir(parents=True)
     (root / "work").mkdir()
     (root / "home").mkdir()
-    init = root / "init.lua"
-    init.write_text(f"package.path={json.dumps(str(BUNDLED) + '/?.lua;')} .. package.path\nreturn {{{{name='bundled.store',opts={{backend='sqlite'}}}}}}\n")
-    (root / "ready").write_text("ready\\n")
+    (root / "init.lua").write_text(SQLITE_INIT)
+    (root / "ready").write_text("ready\n")
 
 
 def measure(binary, root, backend, mode, timeout):
@@ -245,30 +213,41 @@ def measure(binary, root, backend, mode, timeout):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sizes", nargs="+", type=int, default=[10, 100, 1000])
+    ap.add_argument("--binary", help="the bench binary; built when left out")
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--backends", nargs="+", choices=("jsonl", "sqlite-example", "sqlite"), default=("jsonl", "sqlite-example", "sqlite"))
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--fresh-repeat", type=int, default=3)
     a = ap.parse_args()
-    flag = "-Wl,-export_dynamic" if os.uname().sysname == "Darwin" else "-Wl,--export-dynamic"
-    subprocess.run(["cargo", "rustc", "--release", "--test", "bench", "--", "-C", f"link-arg={flag}"], cwd=ROOT, check=True)
-    binaries = sorted((ROOT / "target/release/deps").glob("bench-*"), key=lambda p: p.stat().st_mtime)
-    binary = next(p for p in reversed(binaries) if p.is_file() and os.access(p, os.X_OK))
+    binary = a.binary or build()
     print(f"binary={binary}; {subprocess.check_output(['rustc', '--version'], text=True).strip()}", flush=True)
     for size in a.sizes:
         for backend in a.backends:
+            prompts, echoes, transcripts = [], [], []
             for trial in range(1, a.repeat + 1):
                 with tempfile.TemporaryDirectory(prefix="mote-resume-bench-") as tmp:
                     root = pathlib.Path(tmp)
-                    actual, count, exchanges = seed(root, backend, size)
+                    actual, count, exchanges = seed(binary, root, backend, size)
                     prompt, echo, visible, nbytes = measure(binary, root, backend, "resume", a.timeout)
-                    print(f"{size} MiB {backend} resume trial={trial}/{a.repeat}: bytes={actual} records={count} exchanges={exchanges} resume_prompt_ms={prompt*1000:.2f} early_input_echo_ms={echo*1000:.2f} transcript_visible_ms={visible*1000:.2f} pty_bytes={nbytes}", flush=True)
+                    print(f"{size} MiB {backend} trial={trial}/{a.repeat}: bytes={actual} records={count} exchanges={exchanges} pty_bytes={nbytes}", flush=True)
+                    prompts.append(prompt * 1000)
+                    echoes.append(echo * 1000)
+                    transcripts.append(visible * 1000)
+            name = f"terminal resume {backend} {size} MiB"
+            report(f"{name}: prompt", prompts)
+            report(f"{name}: typed text", echoes)
+            report(f"{name}: newest reply", transcripts)
+    prompts, echoes = [], []
     for trial in range(1, a.fresh_repeat + 1):
         with tempfile.TemporaryDirectory(prefix="mote-fresh-bench-") as tmp:
             root = pathlib.Path(tmp)
             seed_fresh(root)
-            prompt, echo, _, nbytes = measure(binary, root, "sqlite", "fresh", a.timeout)
-            print(f"fresh create trial={trial}/{a.fresh_repeat}: prompt_ms={prompt*1000:.2f} early_input_echo_ms={echo*1000:.2f} pty_bytes={nbytes}", flush=True)
+            prompt, echo, _, _ = measure(binary, root, "sqlite", "fresh", a.timeout)
+            prompts.append(prompt * 1000)
+            echoes.append(echo * 1000)
+    if a.fresh_repeat:
+        report("terminal, new session: prompt", prompts)
+        report("terminal, new session: typed text", echoes)
 
 
 if __name__ == "__main__":
