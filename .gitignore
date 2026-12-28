@@ -3,7 +3,6 @@ dist/
 /target/
 /.worktrees/
 
-# Local reviewer notes
 .mote/
 .zed/
 .DS_Store
