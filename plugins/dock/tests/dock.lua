@@ -11,13 +11,17 @@ test("the dock lists, opens and stops a process", function()
 	end
 	t:shows("• 2 processes · down to open")
 	t:press("down")
-	t:shows({ "> • one · running", "enter look · x stop · escape back" })
+	t:shows({ "> • one · running", "enter details · x stop · escape back" })
 	t:press("down")
 	t:shows("> • two · running")
 	t:press("enter")
-	t:shows({ "two · running for ", "pid ", " · echo from two; sleep 60", "  from two" }, "> • one")
+	-- It takes the place of the composer, and the list makes room.
+	t:shows(
+		{ "Status:  running", "Command: echo from two; sleep 60", "PID:     ", "Output:", "│ from two" },
+		{ "> • one", "Write a message" }
+	)
 	t:press("escape")
-	t:shows("> • two · running")
+	t:shows({ "> • two · running", "Write a message" }, "Output:")
 	t:press("x")
 	t:shows("> • one", "two ·")
 	t:press("x")
@@ -68,7 +72,7 @@ test("the open process scrolls, keeps its place, and stays to show how it ended"
 	s:expect_answers(1)
 	s:write_file("end", "")
 	-- A long line takes the rows it needs.
-	t:shows({ "job · failed with exit code 3 after", "line-9\n  www", "lines 9–10 of 10", "escape back" }, "x stop")
+	t:shows({ "Status:  failed with exit code 3", "line-9", "│ www", "lines 9–10 of 10", "escape back" }, "x stop")
 	s:message("failed with exit code 3")
 	t:press("escape")
 	t:hides("line-9")

@@ -5,6 +5,8 @@
 local restyle = require("bundled.look")
 
 local VIEW = "dock"
+-- What Enter shows, in place of the composer.
+local DETAILS = "dock-details"
 
 local DEFAULTS = {
 	area = "below-composer",
@@ -27,15 +29,18 @@ local DEFAULTS = {
 		stopped = "■",
 	},
 	interval_ms = 100,
-	output = { first = "  ", rest = "  " },
+	rule = "─",
+	border = { "╭", "─", "╮", "│", "╰", "╯" },
 	words = {
 		to_open = "to open",
 		open = "open",
-		look = "look",
+		look = "details",
 		stop = "stop",
 		back = "back",
 		shown = "open",
 		scroll = "scroll",
+		status = "Status",
+		output = "Output",
 		empty = "no output yet",
 		lines = "lines %d–%d of %d",
 	},
@@ -69,7 +74,10 @@ local DEFAULTS = {
 		status = "text.secondary",
 		detail = "text.muted",
 		title = "accent",
-		facts = "text.muted",
+		rule = "composer.border",
+		border = "text.muted",
+		field = "text.muted",
+		value = "text.primary",
 		output = "text.secondary",
 		error = "error",
 	},
@@ -86,10 +94,14 @@ return {
 		refresh_options()
 		-- `selected` is the key of a row. `opened` is the one whose details are on
 		-- screen, which stays there when the row goes away: `skip` counts the
-		-- newest lines below what is shown, of `total`.
+		-- newest lines below what is shown, of `total`, and `tall` is the most
+		-- rows of output it has had, so that it never shrinks.
 		local selected, opened, failure = nil, nil, nil
 
-		local function refresh() mote.ui.request_refresh(VIEW) end
+		local function refresh()
+			mote.ui.request_refresh(VIEW)
+			mote.ui.request_refresh(DETAILS)
+		end
 
 		-- The time of this redraw, and whether an icon on it moves.
 		local now, animated = 0, false
@@ -108,10 +120,10 @@ return {
 		end
 
 		-- Ask for the next redraw: soon while an icon moves.
-		local function tick()
+		local function tick(view)
 			local wait = opts.refresh_ms
 			if animated then wait = math.min(wait, opts.interval_ms - now % opts.interval_ms) end
-			mote.ui.request_refresh(VIEW, wait)
+			mote.ui.request_refresh(view, wait)
 		end
 
 		-- Every plugin's rows, parents before their children. While another
@@ -269,12 +281,13 @@ return {
 			return lines
 		end
 
-		-- One line of output as rows that fit, and no more than there is room for.
-		local function wrapped(text, width)
-			local rows, row = {}, ""
+		-- `text` as at most `most` rows that fit.
+		local function wrapped(text, width, most)
+			text = text:gsub("\t", "    "):gsub("%c", "")
 			if mote.ui.display_width(text) <= width then return { text } end
-			text = mote.ui.truncate_text(text, width * opts.inspect_rows)
+			text = mote.ui.truncate_text(text, width * most)
 			if not utf8.len(text) then return { text } end
+			local rows, row = {}, ""
 			for _, code in utf8.codes(text) do
 				local char = utf8.char(code)
 				if row ~= "" and mote.ui.display_width(row .. char) > width then
@@ -286,7 +299,7 @@ return {
 			return rows
 		end
 
-		local function inspection(width)
+		local function details()
 			local ok, found = pcall(opened.row.inspect, opts.inspect_rows, opened.skip)
 			if not ok then found = { lines = { tostring(found) } } end
 			local total = found.total or #found.lines
@@ -297,33 +310,93 @@ return {
 				if not ok then found = { lines = { tostring(found) } } end
 			end
 			opened.total = total
+			return ok, found, total
+		end
 
-			local head = { { text = found.title or opened.row.label, token = tokens.title } }
+		-- The status and the fields, their values in one column.
+		local function field_rows(found, width)
+			local fields = {}
+			if found.status then
+				fields[1] = { label = words.status, value = found.status, token = found.token or tokens.status }
+			end
+			for _, field in ipairs(found.fields or {}) do
+				fields[#fields + 1] = field
+			end
+			local column = 0
+			for _, field in ipairs(fields) do
+				column = math.max(column, mote.ui.display_width(field.label) + 2)
+			end
+			local lines = {}
+			for _, field in ipairs(fields) do
+				local label = field.label .. ":"
+				label = label .. (" "):rep(column - mote.ui.display_width(label))
+				for index, text in ipairs(wrapped(field.value, math.max(width - column, 1), 3)) do
+					lines[#lines + 1] = fitted({
+						{ text = index == 1 and label or (" "):rep(column), token = tokens.field },
+						{ text = text, token = field.token or tokens.value },
+					}, width)
+				end
+			end
+			return lines
+		end
+
+		-- One row of output, inside the sides of the box.
+		local function boxed(border, text, token, width)
+			if not border then return fitted({ { text = "  " }, { text = text, token = token } }, width) end
+			local cells =
+				mote.ui.pad_spans(mote.ui.truncate_spans({ { text = text, token = token } }, width - 4), width - 4)
+			local spans = { { text = border[4] .. " ", token = tokens.border } }
+			for _, span in ipairs(cells) do
+				spans[#spans + 1] = span
+			end
+			spans[#spans + 1] = { text = " " .. border[4], token = tokens.border }
+			return { spans = spans }
+		end
+
+		local function inspection(width, height)
+			local ok, found, total = details()
+			height = height > 0 and height or math.huge
+			local fields = field_rows(found, width)
+			local border = width >= 8 and opts.border or nil
+			local rule = opts.rule and opts.rule ~= ""
+			local hints = opts.hints and 1 or 0
+
+			-- In a low terminal the frame goes first, then the last fields.
+			local function around() return (rule and 1 or 0) + 1 + #fields + (border and 2 or 0) + hints end
+			local roomy = around() + (#fields > 0 and 1 or 0) + 2 + 3 <= height
+			if not roomy then
+				border, rule = nil, false
+				while #fields > 0 and around() + 1 > height do
+					table.remove(fields)
+				end
+			end
+			local spacing = roomy and (#fields > 0 and 1 or 0) + 2 or 0
+			local most = math.max(1, math.min(opts.inspect_rows, height - around() - spacing))
+
+			local lines = {}
+			local function add(line) lines[#lines + 1] = line end
+			if rule then add(fitted({ { text = opts.rule:rep(width), token = tokens.rule } }, width)) end
+			local head = { { text = found.title or opened.row.label, token = tokens.title, bold = true } }
 			local icon = icon_of(opened.row, found.state)
 			if icon then
 				icon.text = icon.text .. " "
 				table.insert(head, 1, icon)
 			end
-			if found.status then
-				head[#head + 1] = { text = separator .. found.status, token = found.token or tokens.status }
-			end
-			local lines = { fitted(head, width) }
-			local facts = {}
-			for _, fact in ipairs(found.facts or {}) do
-				facts[#facts + 1] = fact
-			end
-			if #facts > 0 then
-				lines[2] = fitted({ { text = table.concat(facts, separator), token = tokens.facts } }, width)
+			add(fitted(head, width))
+			if roomy and #fields > 0 then add({ text = "" }) end
+			table.move(fields, 1, #fields, #lines + 1, lines)
+			if roomy then
+				add({ text = "" })
+				add(fitted({ { text = words.output .. ":", token = tokens.field } }, width))
 			end
 
 			-- From the newest line up, until the rows are full.
 			local token, body, shown = ok and tokens.output or tokens.error, {}, 0
-			local first, rest = opts.output.first, opts.output.rest
-			local room = math.max(1, width - math.max(mote.ui.display_width(first), mote.ui.display_width(rest)))
+			local room = math.max(1, width - (border and 4 or 2))
 			for index = #found.lines, 1, -1 do
-				local rows = wrapped(found.lines[index], room)
-				if shown > 0 and #body + #rows > opts.inspect_rows then break end
-				for at = math.min(#rows, opts.inspect_rows), 1, -1 do
+				local rows = wrapped(found.lines[index], room, most)
+				if shown > 0 and #body + #rows > most then break end
+				for at = math.min(#rows, most), 1, -1 do
 					table.insert(body, 1, rows[at])
 				end
 				shown = shown + 1
@@ -332,12 +405,15 @@ return {
 			if #body == 0 then
 				body[1], token = words.empty, tokens.hint
 			end
-			for index, text in ipairs(body) do
-				lines[#lines + 1] = fitted({
-					{ text = index == 1 and first or rest, token = tokens.hint },
-					{ text = text, token = token },
-				}, width)
+			opened.tall = math.min(most, math.max(opened.tall or 0, #body))
+			local function edge(left, right)
+				add(fitted({ { text = left .. border[2]:rep(width - 2) .. right, token = tokens.border } }, width))
 			end
+			if border then edge(border[1], border[3]) end
+			for index = 1, math.max(opened.tall, #body) do
+				add(boxed(border, body[index] or "", token, width))
+			end
+			if border then edge(border[5], border[6]) end
 
 			local parts, bottom = {}, total - opened.skip
 			if shown < total then
@@ -346,7 +422,7 @@ return {
 			end
 			if opened.row.stop then parts[#parts + 1] = opts.keys.stop .. " " .. words.stop end
 			parts[#parts + 1] = opts.keys.close .. " " .. words.back
-			lines[#lines + 1] = hint(parts, width)
+			add(hint(parts, width))
 			return lines
 		end
 
@@ -377,17 +453,12 @@ return {
 				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 					failure, now, animated = nil, ctx.now_ms, false
 					local rows = collect()
-					if not ctx.focused then opened = nil end
+					if ctx.focused then opened = nil end
+					-- The open row has the whole of the composer's place.
+					if opened then return nil end
 					-- It is about the open session. Its key still opens it, for the way
 					-- back or to another one.
 					if ctx.shown and not ctx.focused then return nil end
-					if opened then
-						follow(rows)
-						local out = { lines = inspection(ctx.width), selected = opened.key }
-						tick()
-						if opts.render then out = opts.render(rows, ctx, out) end
-						return out
-					end
 					if #rows == 0 then
 						if not failure then return nil end
 						return { lines = { fitted({ { text = failure, token = tokens.error } }, ctx.width) } }
@@ -399,8 +470,34 @@ return {
 					else
 						lines = roster(rows, ctx.width)
 					end
-					tick()
+					tick(VIEW)
 					local out = { lines = lines, selected = selected }
+					if opts.render then out = opts.render(rows, ctx, out) end
+					return out
+				end)
+			end,
+		})
+
+		mote.ui.register_view({
+			id = DETAILS,
+			area = "composer",
+			focusable = true,
+			when = "always",
+			render = function(outer)
+				if not opened then return nil end
+				-- Something else has the keys, so it gives the composer back.
+				if not outer.focused then
+					opened = nil
+					mote.ui.request_refresh(VIEW)
+					return nil
+				end
+				refresh_options()
+				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
+					now, animated = ctx.now_ms, false
+					local rows = collect()
+					follow(rows)
+					local out = { lines = inspection(ctx.width, ctx.height), selected = opened.key }
+					tick(DETAILS)
 					if opts.render then out = opts.render(rows, ctx, out) end
 					return out
 				end)
@@ -416,7 +513,6 @@ return {
 
 		local function move(step)
 			return function()
-				if opened then return scroll(step) end
 				local rows = collect()
 				local _, index = current(rows)
 				if index + step < 1 then return { focus = "composer" } end
@@ -443,29 +539,8 @@ return {
 				if #collect() > 0 then return { focus = VIEW } end
 			end, { scope = "global", shortcut = key, when = { "draft_empty" } })
 		end
-		local function bind(name, key, run) mote.ui.register_action(name, run, { view = VIEW, shortcut = key }) end
-		bind("up", opts.keys.up, move(-1))
-		bind("down", opts.keys.down, move(1))
-		bind("page-up", opts.keys.page_up, function()
-			if opened then scroll(-math.max(1, (opened.shown or 1) - 1)) end
-		end)
-		bind("page-down", opts.keys.page_down, function()
-			if opened then scroll(math.max(1, (opened.shown or 1) - 1)) end
-		end)
-		bind("inspect", opts.keys.inspect, function(ctx)
-			if opened then return end
-			local entry = target(ctx)
-			if entry and entry.row.open then
-				local ok, err = pcall(entry.row.open)
-				if ok then return { focus = "composer" } end
-				mote.ui.notify(tostring(err):match("^[^\n]*"), { level = "error" })
-				return refresh()
-			end
-			if entry and entry.row.inspect then opened = { key = entry.key, row = entry.row, skip = 0 } end
-			refresh()
-			return { focus = VIEW }
-		end)
-		bind("stop", opts.keys.stop, function(ctx)
+		local function bind(view, name, key, run) mote.ui.register_action(name, run, { view = view, shortcut = key }) end
+		local function stop(ctx)
 			local entry = target(ctx)
 			if entry and entry.row.stop then
 				entry.row.stop()
@@ -473,14 +548,44 @@ return {
 				mote.ui.notify(entry.row.label .. " cannot be stopped from here.", { level = "warning" })
 			end
 			refresh()
-		end)
-		bind("close", opts.keys.close, function()
-			if opened then
-				opened = nil
-				refresh()
-				if #collect() > 0 then return end
+		end
+
+		bind(VIEW, "up", opts.keys.up, move(-1))
+		bind(VIEW, "down", opts.keys.down, move(1))
+		bind(VIEW, "inspect", opts.keys.inspect, function(ctx)
+			local entry = target(ctx)
+			if entry and entry.row.open then
+				local ok, err = pcall(entry.row.open)
+				if ok then return { focus = "composer" } end
+				mote.ui.notify(tostring(err):match("^[^\n]*"), { level = "error" })
+				return refresh()
 			end
-			return { focus = "composer" }
+			refresh()
+			if not (entry and entry.row.inspect) then return { focus = VIEW } end
+			opened = { key = entry.key, row = entry.row, skip = 0 }
+			return { focus = DETAILS }
+		end)
+		bind(VIEW, "stop", opts.keys.stop, stop)
+		bind(VIEW, "close", opts.keys.close, function() return { focus = "composer" } end)
+
+		local function page(direction)
+			return function()
+				if opened then scroll(direction * math.max(1, (opened.shown or 1) - 1)) end
+			end
+		end
+		bind(DETAILS, "details-up", opts.keys.up, function()
+			if opened then scroll(-1) end
+		end)
+		bind(DETAILS, "details-down", opts.keys.down, function()
+			if opened then scroll(1) end
+		end)
+		bind(DETAILS, "page-up", opts.keys.page_up, page(-1))
+		bind(DETAILS, "page-down", opts.keys.page_down, page(1))
+		bind(DETAILS, "details-stop", opts.keys.stop, stop)
+		bind(DETAILS, "details-close", opts.keys.close, function()
+			opened = nil
+			refresh()
+			return { focus = #collect() > 0 and VIEW or "composer" }
 		end)
 
 		mote.on("dock.changed", refresh)

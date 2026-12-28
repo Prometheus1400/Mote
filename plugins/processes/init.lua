@@ -469,16 +469,18 @@ return {
 								or item.exit and (item.exit.code == 0 and "succeeded" or "failed")
 								or now.status
 							local lines, total = window(item.handle:output(), count, skip)
+							local fields = {
+								{ label = "Runtime", value = duration(now.seconds) },
+								{ label = "Command", value = (item.command:gsub("%s+", " ")) },
+							}
+							if item.cwd then fields[#fields + 1] = { label = "Directory", value = item.cwd } end
+							fields[#fields + 1] = { label = "PID", value = tostring(now.pid) }
 							return {
 								title = item.name,
-								status = ("%s %s %s"):format(
-									now.status,
-									item.exit and "after" or "for",
-									duration(now.seconds)
-								),
+								status = now.status,
 								state = kind,
 								token = dock.tokens[kind],
-								facts = { "pid " .. now.pid, (item.command:gsub("%s+", " ")), item.cwd },
+								fields = fields,
 								lines = lines,
 								total = total,
 							}

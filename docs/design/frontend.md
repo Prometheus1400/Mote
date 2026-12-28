@@ -263,7 +263,7 @@ A view is above the composer, or with `area = "below-composer"` between the comp
 
 A plugin that shows what another view shows can suggest to hide that one, with `mote.ui.register_hidden_view("mote/queue")`. It claims nothing ([0113](../decisions/0113-one-widget-model.md)): several plugins can suggest the same, the layout sees it as `hidden` and has the last word, and it ends with the plugin or look that made it. Without a layout, or when the hook fails, all views are drawn but those.
 
-With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so.
+With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so, and [`mote.dock`](../../plugins/dock/README.md) the details of a row.
 
 - The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view can ask for `data = { "composer" }`, and Rust draws the text without asking the view again.
 - The draft from before is set aside with its session, and comes back with its cursor when the view has no rows. What was typed meanwhile is dropped, so take it with an action first.

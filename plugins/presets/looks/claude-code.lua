@@ -118,7 +118,6 @@ return function(mote)
 			marker = "❯ ",
 			heading = "Background tasks",
 			icons = { running = "⏺" },
-			output = { first = "  ⎿  ", rest = "     " },
 			tokens = { heading = "text.primary", selected = "text.primary", title = "text.primary" },
 		},
 		ask = {

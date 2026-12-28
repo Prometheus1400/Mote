@@ -106,7 +106,7 @@ return function(mote)
 		dock = {
 			heading = "Background tasks",
 			icons = { running = "•" },
-			output = { first = "  └ ", rest = "    " },
+			border = { "┌", "─", "┐", "│", "└", "┘" },
 			tokens = {
 				heading = "text.primary",
 				selected = "text.primary",
