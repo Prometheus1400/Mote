@@ -9,7 +9,7 @@ local STATUS = "<status>"
 local SHORTEST = 12
 
 local DEFAULTS = {
-	lines = { { left = { "cwd", "branch", "*" }, right = { "model", "effort", "context" } } },
+	lines = { { left = { "cwd", "branch", "*" }, right = { "model", "effort", "thinking", "context" } } },
 	separator = " · ",
 	tokens = { separator = "text.muted", error = "error" },
 	items = {
@@ -18,6 +18,7 @@ local DEFAULTS = {
 		provider = { token = "text.muted" },
 		model = { token = "text.secondary" },
 		effort = { token = "accent" },
+		thinking = { token = "message.thinking" },
 		context = {},
 		queued = { token = "warning" },
 		phase = { token = "text.secondary" },
@@ -46,6 +47,7 @@ local BUILT_IN = {
 	provider = function(ctx) return text(ctx.provider) end,
 	model = function(ctx) return text(ctx.model) end,
 	effort = function(ctx) return text(ctx.effort) end,
+	thinking = function(ctx) return ctx.thinking_visible and "thinking visible" end,
 	phase = function(ctx) return ctx.active and text(ctx.phase) end,
 	queued = function(ctx) return (ctx.queued_count or 0) > 0 and ("%d queued"):format(ctx.queued_count) end,
 	context = function(ctx)

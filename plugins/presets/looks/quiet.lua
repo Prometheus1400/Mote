@@ -34,7 +34,7 @@ return function(mote)
 			lines = {
 				{
 					left = { "cwd", "branch", "*" },
-					right = { "provider", "model", "effort", "context", "elapsed", "queued" },
+					right = { "provider", "model", "effort", "thinking", "context", "elapsed", "queued" },
 				},
 			},
 		},

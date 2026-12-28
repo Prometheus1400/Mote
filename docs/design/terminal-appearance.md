@@ -127,7 +127,7 @@ An unselected tool implementation cannot supply the selected implementation's de
 
 **Ctrl+O** and **F2** switch tools between collapsed and expanded in the transcript ([decision 0088](../decisions/0088-in-place-expansion.md)). A plugin that registers the global action `toggle-expanded` replaces those keys. There is no separate viewer, and single calls cannot be expanded on their own.
 
-**Ctrl+T** toggles [readable thinking](frontend.md#streaming-replies) separately. Rebind it with the global action `toggle-thinking`. The status hook gets `ctx.thinking_visible`; the tool hooks keep the same `ctx.expanded` flag.
+**Ctrl+T** toggles [readable thinking](frontend.md#streaming-replies) separately. Rebind it with the global action `toggle-thinking`. The status hook gets `ctx.thinking_visible`. When it is true, [`mote.line`](../../plugins/line/README.md) shows `thinking visible` beside model effort, even before the provider sends any thinking. The tool hooks keep the same `ctx.expanded` flag.
 
 ## Configuring a look
 

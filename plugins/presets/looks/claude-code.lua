@@ -140,7 +140,7 @@ return function(mote)
 			tokens = { marker = "text.primary", selected = "text.primary" },
 		},
 		line = {
-			lines = { { left = { "model", "cwd", "context", "*" } } },
+			lines = { { left = { "model", "thinking", "cwd", "context", "*" } } },
 			items = {
 				model = { token = "text.muted", render = model },
 				cwd = { token = "text.muted" },
