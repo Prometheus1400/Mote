@@ -49,7 +49,7 @@ return function(mote)
 		return {
 			spans = { { text = "> ", token = "message.user", attributes = { bold = true } } },
 			background = "message.userBackground",
-			padding = { top = 1, right = 1, bottom = 1, left = 1 },
+			padding = { top = 0, right = 1, bottom = 0, left = 0 },
 		}
 	end)
 

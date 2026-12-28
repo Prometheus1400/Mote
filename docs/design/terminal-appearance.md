@@ -10,7 +10,7 @@ This is the design of [`quiet`](../../plugins/presets/looks/quiet.lua), a look o
 
 Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
 
-User messages and the editor share a padded, borderless band. Assistant prose stays on the terminal background, with one blank row before each reply. The preset supplies that space once per message, not once per streaming update. Tool summaries use muted labels and a red failure mark. Inline diffs keep their own addition and removal highlights.
+In Mote's own look and `quiet`, user messages and the editor share a padded, borderless band. In `codex` the marker of both is at the left edge of that band. `claude-code` draws a message as one shaded row and the editor between two rules. A switch redraws the messages already sent. Assistant prose stays on the terminal background, with one blank row before each reply. The preset supplies that space once per message, not once per streaming update. Tool summaries use muted labels and a red failure mark. Inline diffs keep their own addition and removal highlights.
 
 The editor follows the transcript. When a picker closes or a draft shrinks, unused rows belong below the footer. Only content that runs out of room pushes earlier rows into native scrollback.
 

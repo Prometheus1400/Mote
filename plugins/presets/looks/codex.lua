@@ -27,7 +27,7 @@ return function(mote)
 		border = false,
 		gap_above = 1,
 		background = "message.userBackground",
-		padding = { top = 1, right = 1, bottom = 1, left = 1 },
+		padding = { top = 1, right = 1, bottom = 1, left = 0 },
 		menu_rows = 8,
 		menu_below = true,
 		menu_selected = " ",
@@ -47,9 +47,9 @@ return function(mote)
 		if ctx.role == "assistant" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
 		if ctx.role == "message" then return { { spans = { { text = "• ", token = "text.muted" } } } } end
 		return {
-			spans = { { text = "› ", token = "message.user", attributes = { bold = true } } },
+			spans = { { text = "› ", token = "message.user", attributes = { bold = true, dim = true } } },
 			background = "message.userBackground",
-			padding = { top = 1, right = 1, bottom = 1, left = 1 },
+			padding = { top = 1, right = 1, bottom = 1, left = 0 },
 		}
 	end)
 
