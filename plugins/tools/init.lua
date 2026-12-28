@@ -63,8 +63,6 @@ local DEFAULTS = {
 	render = nil,
 }
 
-local KINDS = { shell = true, read = true, edit = true, write = true, codemode = true }
-
 -- The user's options over the defaults, one table level at a time.
 local function with_defaults(defaults, given)
 	if type(defaults) ~= "table" or type(given) ~= "table" then
@@ -112,12 +110,9 @@ return {
 		mote.register_ui_tools(function(ctx)
 			local drawing = layout(style())
 			if not drawing then return nil end
-			local call = { status = ctx.status, argument = ctx.argument, summary = ctx.summary, nested = ctx.nested, exit = ctx.exit }
-			call.name, call.kind = ctx.name or "", KINDS[ctx.name] and ctx.name or "generic"
-			call.label = ctx.label or call.name
 			-- A tool that describes its calls gives the rest as `summary`.
-			if type(ctx.verb) == "string" and ctx.verb ~= "" then call.verb, call.arguments = ctx.verb, ctx.summary end
-			return drawing.single(call)
+			if (ctx.verb or "") ~= "" then ctx.arguments = ctx.summary end
+			return drawing.single(ctx)
 		end)
 
 		mote.register_ui_notice(function(notice, ctx)

@@ -341,9 +341,9 @@ return function(mote, kit, options)
     }
     local function single(call)
         local state = STATES[call.status] or STATES.success
-        local spans = { sp(state[1] .. " ", state[2]), sp((call.verb or "") ~= "" and call.verb or call.name, "tool.name") }
+        local spans = { sp(state[1] .. " ", state[2]), sp((call.verb or "") ~= "" and call.verb or call.label, "tool.name") }
         if (call.argument or "") ~= "" then append_spans(spans, { sp(" ", "text.muted"), sp(call.argument, "tool.argument") }) end
-        local summary = call.name == "shell" and call.exit or call.name ~= "shell" and call.summary or ""
+        local summary = call.kind == "shell" and call.exit or call.kind ~= "shell" and call.summary or ""
         if summary ~= "" then append_spans(spans, { sp(" · ", "text.muted"), sp(summary, "text.muted") }) end
         if call.nested then spans[#spans + 1] = sp(" ⋯", "text.muted") end
         return { line_obj(spans) }

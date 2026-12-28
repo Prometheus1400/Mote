@@ -229,3 +229,53 @@ async fn invalid_display_hints_report_an_error_naming_the_field() {
         assert!(text.contains(field), "no error naming {field:?}: {text}");
     }
 }
+
+/// A call that stands alone gets the same facts as one in a group.
+#[tokio::test]
+async fn one_call_has_the_same_facts_alone_and_in_a_group() {
+    let load = async |hook: &str| {
+        load_plugin(&format!(
+            r#"return {{ setup = function()
+    for _, name in ipairs({{ "peek", "wrong" }}) do mote.register_tool(name, function() return "ok" end) end
+    mote.register_tool_display("peek", {{ label = "Peek", kind = "read" }})
+    mote.register_tool_display("wrong", {{ kind = "shell" }})
+    local function facts(call)
+        return table.concat({{ call.name, call.label, call.kind, call.server, call.argument, call.status }}, "|")
+    end
+    {hook}
+end }}"#
+        ))
+        .await
+    };
+    let (alone, _dir) = load("mote.register_ui_tools(facts)").await;
+    let grouped = "mote.register_ui_tool_group(function(ctx) return { facts(ctx.calls[1]) } end)";
+    let (grouped, _dir2) = load(grouped).await;
+    for (name, args, wanted) in [
+        (
+            "peek",
+            json!({ "path": "a.rs" }),
+            "peek|Peek|read||a.rs|success",
+        ),
+        // The hint does not fit the arguments.
+        (
+            "wrong",
+            json!({ "query": "x" }),
+            "wrong|wrong|generic||x|success",
+        ),
+        (
+            "docs__find",
+            json!({ "query": "x" }),
+            "docs__find|find|mcp|docs|x|success",
+        ),
+        (
+            "shell",
+            json!({ "command": "ls" }),
+            "shell|shell|shell||ls|success",
+        ),
+    ] {
+        let made = || vec![call("c1", name, args.clone())];
+        let one = group_rows(&alone, made()).await;
+        assert!(one.contains(&wanted.to_string()), "{name}: {one:?}");
+        assert_eq!(group_rows(&grouped, made()).await, [wanted]);
+    }
+}

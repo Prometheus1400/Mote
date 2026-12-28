@@ -905,15 +905,20 @@
 ---@alias MoteMessagesHandler fun(ctx: MoteMessagesContext): MoteUiReturn
 ---@alias MoteMessagesRegistration MoteMessagesHandler|MoteUiValue
 
----@class MoteToolsContext
----@field name string
----@field label string Name to show: the declared label, else as for `MoteToolGroupCall`.
+---What every drawing of a call gets, whether the call stands alone or in a group.
+---@class MoteToolHeader
+---@field name string Registered tool name (the raw name, e.g. an MCP `server__tool`).
+---@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
+---@field kind MoteToolKind The declared kind when the arguments fit it, else what the name says.
+---@field server string MCP server name; empty for every other tool.
 ---@field status MoteToolStatus
----@field verb? string What the call does, when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
----@field argument string
+---@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
+---@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
 ---@field summary string
 ---@field nested boolean
 ---@field exit? string
+
+---@class MoteToolsContext: MoteToolHeader
 
 --- `nil` leaves the call to the native look.
 ---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn|nil
@@ -928,17 +933,8 @@
 ---@field name string Child tool name, bounded to 512 bytes.
 ---@field status MoteToolStatus
 
----@class MoteToolGroupCall
----@field name string Registered tool name (the raw name, e.g. an MCP `mcp__server__tool`).
----@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
----@field server string MCP server name; empty for every other tool.
----@field status MoteToolStatus
----@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `arguments` are then the tool's own words. Empty otherwise.
----@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
----@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise.
----@field summary string
----@field nested boolean
----@field kind MoteToolKind
+---@class MoteToolGroupCall: MoteToolHeader
+---@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise. The tool's detail when it describes the call.
 ---@field body "diff"|"code"|"text"|"none" Which body the call has: `diff` rows, `code` (shell/codemode), `text` output, or `none`.
 ---@field path string
 ---@field command string
@@ -963,7 +959,6 @@
 ---@field code_lines integer Exact line count of the whole written or executed code; `code` may be cut.
 ---@field command_spans MoteGroupSpan[]
 ---@field code_spans MoteGroupSpan[]
----@field exit? string
 ---@field elapsed_ms? number
 ---@field detail? MoteUiValue Expanded-only rows from a registered `tool_detail` renderer; absent when collapsed.
 
@@ -1847,14 +1842,6 @@ function mote.ui.split_span_lines(spans) end
 ---@field turn_usage? MoteUsage  the turn so far
 ---@field model? string
 
----The turn waits for the listeners of this one. They may read the history up to
----`pos`, record in it and call tools.
----@class MoteToolResultAccepted
----@field name string  the tool that was called
----@field outcome MoteOutcomeData
----@field status MoteOutcomeStatus  the same as `outcome.status`
----@field pos integer
-
 ---@class MoteStepRetrying
 ---@field turn integer
 ---@field step integer
@@ -1862,6 +1849,14 @@ function mote.ui.split_span_lines(spans) end
 ---@field reason? string  why, such as `openai overloaded`; missing with the two below when Mote does not wait
 ---@field max_attempts? integer
 ---@field delay_ms? integer  how long Mote waits before sending it
+
+---The turn waits for the listeners of this one. They may read the history up to
+---`pos`, record in it and call tools.
+---@class MoteToolResultAccepted
+---@field name string  the tool that was called
+---@field outcome MoteOutcomeData
+---@field status MoteOutcomeStatus  the same as `outcome.status`
+---@field pos integer
 
 ---@class MoteTurnEnded
 ---@field turn integer
@@ -1875,7 +1870,6 @@ function mote.ui.split_span_lines(spans) end
 ---The queue of the open session, also while another one is on screen.
 ---@class MoteQueueChanged
 ---@field items MoteQueued[]
----@overload fun(event: "tool_result_accepted", listener: fun(payload: MoteToolResultAccepted): nil)
 
 ---Listen for an event sent with `mote.emit`, or a session event.
 ---@param event string
@@ -1884,6 +1878,7 @@ function mote.ui.split_span_lines(spans) end
 ---@overload fun(event: "turn_started", listener: fun(payload: MoteTurnStarted): nil)
 ---@overload fun(event: "reply_accepted", listener: fun(payload: MoteReplyAccepted): nil)
 ---@overload fun(event: "step_retrying", listener: fun(payload: MoteStepRetrying): nil)
+---@overload fun(event: "tool_result_accepted", listener: fun(payload: MoteToolResultAccepted): nil)
 ---@overload fun(event: "turn_ended", listener: fun(payload: MoteTurnEnded): nil)
 ---@overload fun(event: "queue_changed", listener: fun(payload: MoteQueueChanged): nil)
 function mote.on(event, listener) end

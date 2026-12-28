@@ -1032,7 +1032,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
 }
 
 #[test]
-fn header_context_contains_exactly_six_bounded_display_fields() {
+fn header_context_contains_exactly_the_bounded_display_fields() {
     let long_path = format!("src/{}/file.rs", "segment".repeat(30));
     let call = Call {
         id: "ctx-1".into(),
@@ -1050,19 +1050,15 @@ fn header_context_contains_exactly_six_bounded_display_fields() {
         json!({
             "name": "read",
             "label": "read",
+            "kind": "read",
+            "server": "",
             "status": "running",
             "argument": "src/segme…",
             "summary": "",
             "nested": false
         })
     );
-    let object = header_json(&context);
-    let keys: Vec<_> = object.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys.len(), 6);
-    for key in ["name", "label", "status", "argument", "summary", "nested"] {
-        assert!(object.get(key).is_some(), "missing {key}");
-    }
-    assert!(!object.to_string().contains("not-for-context"));
+    assert!(!header_json(&context).to_string().contains("not-for-context"));
 }
 
 #[test]
