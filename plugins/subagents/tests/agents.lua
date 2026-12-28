@@ -26,6 +26,7 @@ hidden: false
 tools:
   - read
   - "shell"
+hide: edit, mcp__github__*
 ---
 
 Review only the diff.
@@ -38,6 +39,7 @@ Review only the diff.
 		{ "Finds: bugs # in it", "small", "high", "warning", false }
 	)
 	eq({ agent.tools, agent.prompt }, { { "read", "shell" }, "Review only the diff." })
+	eq(agent.hide, { "edit", "mcp__github__*" })
 end)
 
 test("long descriptions, lists on one line and Windows line ends", function()
@@ -67,6 +69,7 @@ test("a broken file is named with what is wrong, and the others are there", func
 		["agents/effort.md"] = "---\ndescription: x\neffort: extreme\n---\nHi",
 		["agents/empty.md"] = "---\ndescription:\n---\nHi",
 		["agents/field.md"] = "---\ndescription: x\npermissionMode: plan\n---\n",
+		["agents/hide.md"] = "---\ndescription: x\nhide: []\n---\nHi",
 		["agents/none.md"] = "---\nname: none\n---\nHi",
 		["agents/twice.md"] = "---\ndescription: x\ndescription: y\n---\nHi",
 		["agents/two words.md"] = "---\ndescription: x\n---\nHi",
@@ -80,6 +83,7 @@ test("a broken file is named with what is wrong, and the others are there", func
 		"effort.md: `effort` must be an effort level, such as `high`",
 		"empty.md: `description` is empty",
 		"field.md: there is no field `permissionMode`",
+		"hide.md: `hide` must name at least one tool",
 		"none.md: it needs a `description`, which says when to use it",
 		"twice.md: `description` is there twice",
 		"two words.md: its file name is not one word, so it needs a `name`",

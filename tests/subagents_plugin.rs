@@ -457,6 +457,106 @@ async fn stopping_the_turn_stops_the_agent_it_waits_for() {
 }
 
 #[tokio::test]
+async fn hidden_tools_are_gone_also_for_the_agents_an_agent_starts_and_after_a_reload() {
+    let endpoint = Endpoint::start();
+    let files = [
+        (
+            "careful.md",
+            "---\ndescription: x\nhide: write, ed*, teleport\n---\nHi",
+        ),
+        (
+            "both.md",
+            "---\ndescription: x\ntools: read, edit\nhide: edit\n---\nHi",
+        ),
+    ];
+    let session = open(&endpoint, "", &files).await;
+    let nested = json!({ "action": "start", "task": "deep down", "title": "Deep", "model": "m" });
+    let mut careful = waiting(&format!("CALL {nested}"));
+    careful["agent"] = json!("careful");
+    let (status, text) = session.call("agent", careful).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    let deep = endpoint.asked("deep down");
+    let deep = deep.iter().find(|body| newest(body).1 == "deep down");
+    let upper = &endpoint.asked("CALL ")[0];
+    for asked in [upper, deep.unwrap()] {
+        let names = tools(asked);
+        assert!(
+            names.contains(&"read") && names.contains(&"shell"),
+            "{names:?}"
+        );
+        for hidden in ["write", "edit", "process"] {
+            assert!(!names.contains(&hidden), "{hidden} in {names:?}");
+        }
+    }
+
+    session.headless.reload().await.unwrap();
+    let more = json!({ "action": "message", "id": "a1", "text": "go on", "wait": true });
+    let (status, text) = session.call("agent", more).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    let names = &endpoint.asked("go on")[0];
+    assert!(!tools(names).contains(&"write"), "{:?}", tools(names));
+
+    let mut both = waiting("check");
+    both["agent"] = json!("both");
+    assert_eq!(session.call("agent", both).await.0, Status::Succeeded);
+    assert_eq!(
+        tools(&endpoint.asked("check")[0]),
+        ["read"],
+        "`hide` wins over `tools`"
+    );
+    // Only an agent that has the tool hears about starting agents.
+    let about = ["Agents you can start", "Start another agent"];
+    for (task, told) in [("CALL ", true), ("check", false)] {
+        let prompt = endpoint.asked(task)[0]["messages"][0]["content"].to_string();
+        for text in about {
+            assert_eq!(prompt.contains(text), told, "{task}: {text:?} in {prompt}");
+        }
+    }
+    // What one agent may not use, the main one still can.
+    let main = session.call("write", json!({ "path": "a", "content": "b" }));
+    assert_eq!(main.await.0, Status::Succeeded);
+}
+
+#[tokio::test]
+async fn the_readme_leaves_a_plugin_out_of_agents() {
+    let readme = include_str!("../plugins/subagents/README.md");
+    let part = |from: &str, to: &str| {
+        let start = readme.find(from).unwrap();
+        &readme[start..start + readme[start..].find(to).unwrap()]
+    };
+    let top = part("local text = os.getenv", "```");
+    let every = part("{ \"mote.todo\", enabled = os.getenv", "\n");
+    let named = part("{ \"mote.todo\", enabled = agent", "\n");
+    let reviewer = "---\ndescription: x\n---\nHi";
+    for (entry, general_has_it) in [(every, false), (named, true)] {
+        let endpoint = Endpoint::start();
+        let plugins = format!(
+            "{entry} {{ 'mote.subagents', opts = {{ models = {{ \
+             {{ name = 'm', connection = 'box', model = 'm' }} }} }} }}"
+        );
+        let session = Session::open_with(top, &plugins, |root, headless| {
+            let folder = root.join("work/.agents/agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("reviewer.md"), reviewer).unwrap();
+            headless.with_program(mote(root, &endpoint))
+        })
+        .await;
+        for (agent, has_it) in [("general", general_has_it), ("reviewer", false)] {
+            let mut args = waiting(&format!("ask {agent}"));
+            args["agent"] = json!(agent);
+            let (status, text) = session.call("agent", args).await;
+            assert_eq!(status, Status::Succeeded, "{text}");
+            let asked = &endpoint.asked(&format!("ask {agent}"))[0];
+            let names = tools(asked);
+            assert!(names.contains(&"read"), "{names:?}");
+            assert_eq!(names.contains(&"todo"), has_it, "{agent}: {names:?}");
+        }
+        let main = format!("{:?}", session.model.requests()[0].tools);
+        assert!(main.contains("\"todo\""), "{main}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_from_before_a_reload_still_answers_and_goes_on() {
     let endpoint = Endpoint::start();
     let session = open(&endpoint, "", &[]).await;
