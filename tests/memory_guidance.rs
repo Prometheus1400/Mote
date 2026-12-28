@@ -2,6 +2,10 @@
 
 use mlua::{Function, Lua, Table};
 
+#[path = "support/lua_api.rs"]
+mod lua_api;
+use lua_api::api_table;
+
 const GUIDANCE: &str = include_str!("../plugins/memory/guidance.lua");
 
 fn registered_contributor(usage: i64) -> (Lua, Function) {
@@ -9,14 +13,15 @@ fn registered_contributor(usage: i64) -> (Lua, Function) {
     let mote = lua.create_table().unwrap();
     let contributors = lua.create_table().unwrap();
     let registered = contributors.clone();
-    mote.set(
-        "register_prompt_contributor",
-        lua.create_function(move |_, contributor: Function| {
-            registered.raw_set(registered.raw_len() + 1, contributor)
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "prompt")
+        .set(
+            "register_contributor",
+            lua.create_function(move |_, contributor: Function| {
+                registered.raw_set(registered.raw_len() + 1, contributor)
+            })
+            .unwrap(),
+        )
+        .unwrap();
     let module: Table = lua.load(GUIDANCE).eval().unwrap();
     let opts = lua.create_table().unwrap();
     opts.set("usage", usage).unwrap();
@@ -35,14 +40,15 @@ fn guidance_is_static_and_covers_selective_evidence_and_tiered_recall() {
         let mote = lua.create_table().unwrap();
         let contributors = lua.create_table().unwrap();
         let registered = contributors.clone();
-        mote.set(
-            "register_prompt_contributor",
-            lua.create_function(move |_, contributor: Function| {
-                registered.raw_set(registered.raw_len() + 1, contributor)
-            })
-            .unwrap(),
-        )
-        .unwrap();
+        api_table(&lua, &mote, "prompt")
+            .set(
+                "register_contributor",
+                lua.create_function(move |_, contributor: Function| {
+                    registered.raw_set(registered.raw_len() + 1, contributor)
+                })
+                .unwrap(),
+            )
+            .unwrap();
         let opts = lua.create_table().unwrap();
         opts.set("usage", 90).unwrap();
         let setup: Function = module.get("setup").unwrap();

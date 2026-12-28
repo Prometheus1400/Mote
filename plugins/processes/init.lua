@@ -350,7 +350,7 @@ return {
 		if opts.block_background then
 			-- The tool may be hidden here, as it is from the agents of mote.subagents.
 			local offered = true
-			mote.register_prompt_contributor(function(ctx)
+			mote.prompt.register_contributor(function(ctx)
 				offered = false
 				for _, tool in ipairs(ctx.tools or {}) do offered = offered or tool.name == "process" end
 			end)

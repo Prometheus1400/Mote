@@ -155,7 +155,7 @@ return {
 			return out
 		end
 
-		mote.register_prompt_contributor(function()
+		mote.prompt.register_contributor(function()
 			local lines = { "Agents you can start with the `agent` tool:" }
 			for _, name in ipairs(visible_names()) do
 				lines[#lines + 1] = ("- %s: %s"):format(name, text.one_line(agents().by_name[name].description))

@@ -27,7 +27,7 @@ end
 ---@param run table
 ---@param hide string[] tools no agent gets
 function M.setup(mote, run, hide)
-	mote.register_prompt_contributor(function() return run.prompt end)
+	mote.prompt.register_contributor(function() return run.prompt end)
 	mote.tools.register_filter(function(info)
 		if any(hide, info.name) then return false end
 		return run.tools == nil or any(run.tools, info.name)

@@ -1588,7 +1588,7 @@ mod tests {
         let source = r#"
 return {
     setup = function()
-        mote.register_prompt_contributor(function(_ctx)
+        mote.prompt.register_contributor(function(_ctx)
             local reply = mote.model.request({
                 input = { { kind = "instruction", text = "draft guidance" } },
             })

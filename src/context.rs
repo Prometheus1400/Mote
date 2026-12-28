@@ -4,8 +4,8 @@
 //!
 //! Lua contract: `mote.context.register({select, compact})` (role
 //! `context.manager`, exports `context.select`/`context.compact`),
-//! `mote.register_prompt_builder(fn)` (role `prompt.builder`, export
-//! `prompt.build`), `mote.register_prompt_contributor(fn)` (export
+//! `mote.prompt.register_builder(fn)` (role `prompt.builder`, export
+//! `prompt.build`), `mote.prompt.register_contributor(fn)` (export
 //! `prompt.contribute`), host services
 //! `mote.history.bound/read/latest/boundaries/record_extension`,
 //! `mote.tokens.estimate/estimate_message`, `mote.model.request({model?, input})`,
@@ -961,32 +961,37 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        mote.set(
-            "register_prompt_builder",
-            lua.create_function(move |lua, f: mlua::Function| {
-                lua.set_named_registry_value("bundled_prompt_fn", f)
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        mote.set(
-            "register_prompt_contributor",
-            lua.create_function(move |lua, f: mlua::Function| {
-                let table: mlua::Result<mlua::Table> = lua.named_registry_value("bundled_contribs");
-                let table = match table {
-                    Ok(table) => table,
-                    Err(_) => {
-                        let table = lua.create_table()?;
-                        lua.set_named_registry_value("bundled_contribs", table.clone())?;
-                        table
-                    }
-                };
-                let len: i64 = table.len()?;
-                table.raw_set(len + 1, f)
-            })
-            .unwrap(),
-        )
-        .unwrap();
+        crate::extensions::host::domain(&lua, &mote, "prompt")
+            .unwrap()
+            .set(
+                "register_builder",
+                lua.create_function(move |lua, f: mlua::Function| {
+                    lua.set_named_registry_value("bundled_prompt_fn", f)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        crate::extensions::host::domain(&lua, &mote, "prompt")
+            .unwrap()
+            .set(
+                "register_contributor",
+                lua.create_function(move |lua, f: mlua::Function| {
+                    let table: mlua::Result<mlua::Table> =
+                        lua.named_registry_value("bundled_contribs");
+                    let table = match table {
+                        Ok(table) => table,
+                        Err(_) => {
+                            let table = lua.create_table()?;
+                            lua.set_named_registry_value("bundled_contribs", table.clone())?;
+                            table
+                        }
+                    };
+                    let len: i64 = table.len()?;
+                    table.raw_set(len + 1, f)
+                })
+                .unwrap(),
+            )
+            .unwrap();
 
         lua.globals().set("mote", mote).unwrap();
         Harness {
@@ -1821,7 +1826,7 @@ mod tests {
             r#"return {{
                 {{ name = "{BUNDLED_SKILL_GUIDANCE_OWNER}", enabled = false }},
                 function()
-                    mote.register_prompt_contributor(function()
+                    mote.prompt.register_contributor(function()
                         local names = {{}}
                         for i, skill in ipairs(mote.discovery.list_skills("{team}")) do
                             names[i] = skill.name .. "=" .. skill.description

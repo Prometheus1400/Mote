@@ -52,7 +52,7 @@ return {
 		local cache = {}
 		---@param ctx BundledSkillGuidanceContext?
 		---@return string?
-		mote.register_prompt_contributor(function(ctx)
+		mote.prompt.register_contributor(function(ctx)
 			local directory = ctx and ctx.directory
 			local key = directory or ""
 			if cache[key] == nil then

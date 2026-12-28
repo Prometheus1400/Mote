@@ -1920,7 +1920,7 @@ function mote.extensions.owners() end
 ---@param source string
 ---@param callback MoteCheckCallback
 ---@return nil
-function mote.register_check(source, callback) end
+function mote.agent.register_check(source, callback) end
 
 ---Only during setup; raises later.
 ---@param tool string
@@ -1942,7 +1942,7 @@ function mote.tools.register_filter(callback) end
 ---Only during setup; raises later.
 ---@param factory fun(): MoteReplyFilter
 ---@return nil
-function mote.register_reply_filter(factory) end
+function mote.agent.register_reply_filter(factory) end
 
 ---Only during setup; raises later.
 ---@param name string
@@ -1988,12 +1988,12 @@ function mote.store.register(spec) end
 ---Only during setup; raises later.
 ---@param callback MotePromptBuildCallback
 ---@return nil
-function mote.register_prompt_builder(callback) end
+function mote.prompt.register_builder(callback) end
 
 ---Only during setup; raises later.
 ---@param callback MotePromptCallback
 ---@return nil
-function mote.register_prompt_contributor(callback) end
+function mote.prompt.register_contributor(callback) end
 
 ---@param id string
 ---@param render MoteViewRenderer

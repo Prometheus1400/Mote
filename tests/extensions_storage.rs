@@ -1506,7 +1506,7 @@ return { setup = function()
         if args.path == "secret.txt" then return "blocked: secret.txt" end
         return nil
     end)
-    mote.register_check("review", function(_proposal)
+    mote.agent.register_check("review", function(_proposal)
         if review_done then return nil end
         review_done = true
         local out = mote.tools.call("read", { path = "README.md" })
@@ -1515,7 +1515,7 @@ return { setup = function()
         end
         return "needs-more-work"
     end)
-    mote.register_check("lint", function() error("linter down") end)
+    mote.agent.register_check("lint", function() error("linter down") end)
     mote.on("tool_result_accepted", function(payload)
         if edited then return nil end
         local outcome = payload.outcome or {}
@@ -1639,7 +1639,7 @@ async fn transient_retry_reuses_prepared_request() {
         r#"local calls = 0
 local edited = false
 return { setup = function()
-    mote.register_prompt_contributor(function(ctx)
+    mote.prompt.register_contributor(function(ctx)
         calls = calls + 1
         local text = mote.fs.read_text((ctx.directory or "") .. "/guidance.txt")
         return (text or "guidance-missing") .. "contrib-call-" .. calls
@@ -2901,7 +2901,7 @@ async fn an_accepted_result_reaches_every_listener_before_the_turn_goes_on() {
         mote.promise():wait(20)
         seen.second = result.outcome.status
     end)
-    mote.register_prompt_contributor(function()
+    mote.prompt.register_contributor(function()
         return "SEEN " .. (seen.first or "-") .. " / " .. (seen.second or "-")
     end)
 end }"#,

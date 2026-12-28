@@ -59,11 +59,13 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
+mod agent;
 mod commands;
 mod context;
 mod extensions;
 mod failure;
 mod files;
+mod prompt;
 mod store;
 mod tools;
 
@@ -74,10 +76,10 @@ use crate::commands::{
 };
 use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
-    AutocompleteRankerRef, Availability, ByteStore, CancelToken, CharEstimator, Definition,
-    DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
-    NATIVE_OWNER, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
-    TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
+    AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
+    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, NATIVE_OWNER,
+    Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf, TokenEstimator,
+    ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -164,7 +166,7 @@ pub struct ToolFilterRef {
     pub export: String,
 }
 
-/// One `mote.register_reply_filter` registration, in load order.
+/// One `mote.agent.register_reply_filter` registration, in load order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplyFilterRef {
     pub owner: String,
@@ -1164,16 +1166,16 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "register_action", When::Any),
     ("", "register_autocomplete_contributor", When::Any),
     ("", "register_autocomplete_filter", When::Any),
-    ("", "register_check", When::Setup),
+    ("agent", "register_check", When::Setup),
     ("tools", "register_check", When::Setup),
     ("tools", "register_filter", When::Setup),
-    ("", "register_reply_filter", When::Setup),
+    ("agent", "register_reply_filter", When::Setup),
     ("tools", "register", When::Setup),
     ("commands", "register", When::Setup),
     ("context", "register", When::Setup),
     ("store", "register", When::Setup),
-    ("", "register_prompt_builder", When::Setup),
-    ("", "register_prompt_contributor", When::Setup),
+    ("prompt", "register_builder", When::Setup),
+    ("prompt", "register_contributor", When::Setup),
     ("", "register_editor", When::Setup),
     ("", "register_autocomplete_ranker", When::Setup),
     ("", "register_theme", When::Setup),
@@ -3378,51 +3380,6 @@ fn make_mote_table(
     }
     {
         let c = ctx.clone();
-        let make_check = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (source, func): (String, Function)| {
-                c.register(|regs| regs.checks.push((source, Value::Function(func))));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_check",
-            lua.create_function(make_check(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_reply_filter",
-            lua.create_function(move |lua, factory: Function| {
-                // Only the newest reply is live. A new id means the last one
-                // ended or was abandoned, so its filter state is dropped.
-                let dispatch: Function = lua
-                    .load(
-                        r#"local factory = ...
-local current, stream
-return function(op, id, text)
-    if id ~= current then
-        current, stream = nil, factory()
-        if type(stream) ~= "table" or type(stream.push) ~= "function" or type(stream.flush) ~= "function" then
-            error("a reply filter factory must return push and flush functions")
-        end
-        current = id
-    end
-    if op == "push" then return stream.push(text) end
-    local rest = stream.flush()
-    current, stream = nil, nil
-    return rest
-end"#,
-                    )
-                    .set_name("reply-filter")
-                    .call(factory)?;
-                c.register(|regs| regs.reply_filters.push(Value::Function(dispatch)));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
         mote.raw_set(
             "register_tool_display",
             lua.create_function(move |_lua, (name, value): (String, Value)| {
@@ -3431,27 +3388,6 @@ end"#,
                 }
                 let display = tool_display_from_value(&value, "register_tool_display")?;
                 c.add_tool_display(name, display, true);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_prompt_builder",
-            lua.create_function(move |_lua, func: Function| {
-                c.add_callback("prompt.build".to_string(), Value::Function(func));
-                c.add_candidate(ROLE_PROMPT_BUILDER.to_string());
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_prompt_contributor",
-            lua.create_function(move |_lua, func: Function| {
-                c.add_contribution(Value::Function(func));
                 Ok(())
             })?,
         )?;
@@ -4391,34 +4327,6 @@ end"#,
         mote.raw_set("model", model_table)?;
     }
 
-    // --- processes and messages to the agent ---
-    {
-        let process_table = lua.create_table()?;
-        let c = ctx.clone();
-        process_table.raw_set(
-            "spawn",
-            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
-        )?;
-        mote.raw_set("process", process_table)?;
-        let agent_table = lua.create_table()?;
-        let c = ctx.clone();
-        agent_table.raw_set(
-            "send",
-            lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-                let wake = match opts {
-                    Some(opts) => opts.get::<Option<bool>>("wake")?.unwrap_or(true),
-                    None => true,
-                };
-                c.send_to_agent(text, wake)
-            })?,
-        )?;
-        mote.raw_set("agent", agent_table)?;
-        failure::install(lua, &mote)?;
-        sessions::install(lua, &mote, ctx)?;
-        queue::install(lua, &mote, ctx)?;
-        promise::install(lua, &mote, ctx)?;
-    }
-
     // --- effort: session-scoped, never saves a default ---
     {
         let effort_table = lua.create_table()?;
@@ -4523,7 +4431,22 @@ end"#,
         Some(home) => home.clone(),
     };
     files::install(lua, &mote, ctx, home)?;
+    {
+        let process_table = lua.create_table()?;
+        let c = ctx.clone();
+        process_table.raw_set(
+            "spawn",
+            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
+        )?;
+        mote.raw_set("process", process_table)?;
+    }
+    failure::install(lua, &mote)?;
+    sessions::install(lua, &mote, ctx)?;
+    queue::install(lua, &mote, ctx)?;
+    promise::install(lua, &mote, ctx)?;
     suggestions::install(lua, &mote, ctx)?;
+    prompt::install(lua, &mote, ctx)?;
+    agent::install(lua, &mote, ctx)?;
     store::install(lua, &mote, ctx)?;
     context::install(lua, &mote, ctx)?;
     commands::install(lua, &mote, ctx)?;
@@ -6405,14 +6328,14 @@ mote.extensions.export("api_probe", {
            and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
            and has(mote.register_ui_status) and has(mote.register_ui_picker)
            and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
-           and has(mote.register_check) and has(mote.tools.register_check)
+           and has(mote.agent.register_check) and has(mote.tools.register_check)
            and has(mote.commands.register) and has(mote.register_editor)
            and has(mote.register_autocomplete_contributor)
            and has(mote.register_autocomplete_filter)
            and has(mote.register_autocomplete_ranker)
-           and has(mote.tools.register_filter) and has(mote.register_reply_filter)
-           and has(mote.register_prompt_contributor)
-           and has(mote.register_prompt_builder)
+           and has(mote.tools.register_filter) and has(mote.agent.register_reply_filter)
+           and has(mote.prompt.register_contributor)
+           and has(mote.prompt.register_builder)
            and mote.record_extension == nil and mote.request_refresh == nil
            and mote.array == nil and mote.estimate == nil
            and mote.get == nil and mote.exports == nil and mote.owners == nil
@@ -9061,13 +8984,13 @@ return {
                         mote.on("ping", function() end)
                         mote.tools.register("foo", function() end)
                         mote.commands.register("foo", function() end)
-                        mote.register_check("foo", function() end)
+                        mote.agent.register_check("foo", function() end)
                         mote.tools.register_check("*", function() end)
                         mote.tools.register_filter(function() return true end)
                         mote.context.register({ select = function() end, compact = function() end })
                         mote.store.register({ list = function() end, latest = function() end })
-                        mote.register_prompt_builder(function() end)
-                        mote.register_prompt_contributor(function() end)
+                        mote.prompt.register_builder(function() end)
+                        mote.prompt.register_contributor(function() end)
                         mote.register_view("panel", function() end)
                         mote.register_action("act", function() end)
                         mote.register_editor(function() end)
@@ -9320,7 +9243,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_check("cite", function(_proposal)
+        mote.agent.register_check("cite", function(_proposal)
             local out = mote.tools.call("read", { path = "README.md" })
             return out.content
         end)
@@ -9676,8 +9599,8 @@ return {
             fork = function() return nil end,
             append = function() return nil end,
         })
-        mote.register_prompt_builder(function(_ctx) return "built" end)
-        mote.register_prompt_contributor(function(_ctx) return "extra guidance" end)
+        mote.prompt.register_builder(function(_ctx) return "built" end)
+        mote.prompt.register_contributor(function(_ctx) return "extra guidance" end)
     end,
 }
 "#,

@@ -143,7 +143,7 @@ return {
 		end)
 
 		if opts.remind then
-			mote.register_check("todo", function()
+			mote.agent.register_check("todo", function()
 				if not used or reminded then return nil end
 				local now = public()
 				if now.done == now.total then return nil end
