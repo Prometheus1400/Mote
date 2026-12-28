@@ -275,7 +275,7 @@ async fn fifty_thousand_line_tool_result_through_a_lua_host_stays_in_budget() {
     let content: String = (1..=50_000).map(|line| format!("line {line}\n")).collect();
     let host = lua_host(
         r#"return { setup = function()
-            mote.register_ui_tool_detail("read", function(ctx) return { ctx.result.content } end)
+            mote.ui.register_tool_detail("read", function(ctx) return { ctx.result.content } end)
         end }"#,
     )
     .await;
@@ -310,7 +310,7 @@ async fn fifty_thousand_line_tool_result_through_a_lua_host_stays_in_budget() {
 async fn detail_hooks_run_in_record_order_while_expanded() {
     let host = lua_host(
         r#"return { setup = function()
-            mote.register_ui_tool_detail("read", function(ctx) return { "HOOK:" .. ctx.result.content } end)
+            mote.ui.register_tool_detail("read", function(ctx) return { "HOOK:" .. ctx.result.content } end)
         end }"#,
     )
     .await;

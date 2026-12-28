@@ -254,7 +254,7 @@ return {
 			return out
 		end
 
-		mote.register_ui_status(draw)
+		mote.ui.register_status(draw)
 		-- A misspelled fact shows nothing, so say so. The name of a plugin that
 		-- is not there is fine.
 		mote.ui.after("check", 0, function()

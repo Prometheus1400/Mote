@@ -2960,8 +2960,8 @@ mod tests {
     #[tokio::test]
     async fn tool_hooks_that_return_nil_leave_calls_to_the_native_look() {
         let hooks = "return { setup = function()
-            mote.register_ui_tool_group(function() return nil end)
-            mote.register_ui_tools(function() return nil end)
+            mote.ui.register_tool_group(function() return nil end)
+            mote.ui.register_tools(function() return nil end)
         end }";
         let records = vec![
             assistant_calls(

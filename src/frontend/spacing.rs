@@ -12,7 +12,7 @@ pub const DEFAULT_GUTTER: usize = 1;
 pub const MAX_GAP: usize = 3;
 pub const MAX_GUTTER: usize = 8;
 
-/// Spacing configured by `mote.register_ui_transcript`.
+/// Spacing configured by `mote.ui.register_transcript`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TranscriptStyle {
     /// Unpainted blank rows between two blocks.

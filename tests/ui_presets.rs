@@ -984,7 +984,7 @@ async fn an_unknown_saved_preset_warns_and_draws_the_native_look() {
         "retro.lua",
         "return { setup = function()
             mote.extensions.get(\"mote.ui.presets\", \"add\")(\"retro\", function(mote)
-                mote.register_ui_tool_group(function() return { lines = { \"RETRO\" } } end)
+                mote.ui.register_tool_group(function() return { lines = { \"RETRO\" } } end)
             end)
         end }",
     );
@@ -1030,7 +1030,7 @@ async fn a_failing_added_preset_keeps_the_old_look() {
         "broken.lua",
         "return { setup = function()
             mote.extensions.get(\"mote.ui.presets\", \"add\")(\"broken\", function(mote)
-                mote.register_ui_tool_group(function() return { lines = { \"BROKEN\" } } end)
+                mote.ui.register_tool_group(function() return { lines = { \"BROKEN\" } } end)
                 error(\"this look is broken\")
             end)
         end }",
@@ -1056,7 +1056,7 @@ async fn another_plugin_adds_a_preset_that_switches_like_a_built_in() {
         "loud.lua",
         "return { setup = function()
             mote.extensions.get(\"mote.ui.presets\", \"add\")(\"loud\", function(mote)
-                mote.register_ui_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
+                mote.ui.register_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
             end)
         end }",
     );
@@ -1077,7 +1077,7 @@ async fn a_preset_saved_for_an_added_name_applies_when_the_plugin_adds_it() {
         "loud.lua",
         "return { setup = function()
             mote.extensions.get(\"mote.ui.presets\", \"add\")(\"loud\", function(mote)
-                mote.register_ui_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
+                mote.ui.register_tool_group(function() return { lines = { \"LOUD TOOLS\" } } end)
             end)
         end }",
     );
@@ -1442,7 +1442,7 @@ async fn a_look_restyles_somebody_elses_plugin_until_the_next_switch() {
         "clock.lua",
         "local restyle = require('bundled.look')
         return { name = 'you.clock', setup = function()
-            mote.register_view({ id = 'clock', area = 'above-composer', render = function(ctx)
+            mote.ui.register_view({ id = 'clock', area = 'above-composer', render = function(ctx)
                 local opts = restyle.options(mote, 'you.clock', { mark = 'plain' })
                 return restyle.in_margin(mote, nil, ctx, function() return { lines = { opts.mark } } end)
             end })

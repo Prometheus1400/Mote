@@ -198,7 +198,7 @@ end
 
 return {
     setup = function()
-        mote.register_editor(input)
+        mote.ui.register_editor(input)
     end,
 }
 "##;

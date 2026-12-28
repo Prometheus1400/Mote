@@ -495,7 +495,7 @@ return {
 			end
 			return out
 		end
-		mote.register_view({ id = VIEW, area = "composer", data = { "composer" }, render = function(ctx)
+		mote.ui.register_view({ id = VIEW, area = "composer", data = { "composer" }, render = function(ctx)
 			local look = style()
 			local out = framed(ctx, look)
 			-- In a low terminal the preview makes room for the options.
@@ -516,7 +516,7 @@ return {
 		-- question is on screen, and most of them only while nothing is typed.
 		local function bind(name, key, run, ...)
 			if not key then return end
-			mote.register_action(name, function(ctx)
+			mote.ui.register_action(name, function(ctx)
 				if open then return run(ctx) end
 			end, { view = VIEW, scope = "global", shortcut = key, priority = PRIORITY, when = { "view_visible", "main", ... } })
 		end
@@ -561,7 +561,7 @@ return {
 		end, "draft_present")
 		bind("skip", opts.keys.skip, function() return finish(true) end)
 		-- A click.
-		mote.register_action("pick", function(ctx)
+		mote.ui.register_action("pick", function(ctx)
 			local number = open and math.tointeger(tonumber(ctx.target_id))
 			if not number then return end
 			if open.questions[open.index].multiple then return check(number) end

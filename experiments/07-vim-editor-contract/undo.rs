@@ -3,7 +3,7 @@ use mote::terminal::frontend::composer::{Composer, KeyStroke, RouteContext};
 
 const EDITOR: &str = r#"return { setup = function()
     local insert = false
-    mote.register_editor(function(ctx)
+    mote.ui.register_editor(function(ctx)
         if not insert and ctx.key == "C" then
             insert = true
             return { ops = { { op = "delete_range", start = ctx.cursor, ["end"] = #ctx.draft } }, undo_group = "begin" }

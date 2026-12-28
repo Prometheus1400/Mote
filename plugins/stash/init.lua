@@ -88,7 +88,7 @@ return {
 		end
 
 		if opts.key then
-			mote.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
+			mote.ui.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
 		end
 
 		if opts.command then

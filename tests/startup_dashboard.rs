@@ -1,5 +1,5 @@
 //! Strictly offline startup dashboard lifecycle coverage: bundled and
-//! replaceable `mote.register_ui_startup`, fresh-vs-resumed eligibility, dismissal and
+//! replaceable `mote.ui.register_startup`, fresh-vs-resumed eligibility, dismissal and
 //! latch behavior, width/height safety, and full composer band padding.
 
 #[path = "support/jsonl.rs"]
@@ -672,7 +672,7 @@ async fn custom_startup_hook_overrides_bundled_and_latches_through_active_work_r
     fx.write(
         "plugins/startup.lua",
         r#"return { setup = function()
-    mote.register_ui_startup(function(ctx)
+    mote.ui.register_startup(function(ctx)
         local model = type(ctx.model) == "string" and ctx.model or "missing"
         return {
             spans = {

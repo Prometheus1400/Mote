@@ -81,7 +81,7 @@ const PROBE: &str = r#"return { setup = function()
     for _, name in ipairs({ "turn_started", "reply_accepted", "step_retrying", "turn_ended", "activity.changed" }) do
         mote.on(name, function(payload) seen[#seen + 1] = { name = name, payload = payload } end)
     end
-    mote.register_view({ id = "probe", area = "above-composer", render = function()
+    mote.ui.register_view({ id = "probe", area = "above-composer", render = function()
         local turn = mote.extensions.get("mote.activity", "get")()
         return { text = mote.json.encode({ seen = seen, turn = turn }) }
     end })

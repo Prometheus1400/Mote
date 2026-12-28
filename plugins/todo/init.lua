@@ -255,7 +255,7 @@ return {
 				return out
 			end
 
-			mote.register_view({ id = VIEW, area = "above-composer", render = function(ctx)
+			mote.ui.register_view({ id = VIEW, area = "above-composer", render = function(ctx)
 				return restyle.in_margin(mote, style().margin, ctx, draw)
 			end })
 			-- A view is drawn without the history, so it shows what is known by then.
@@ -264,7 +264,7 @@ return {
 				refresh()
 			end)
 			if opts.key then
-				mote.register_action("toggle", function()
+				mote.ui.register_action("toggle", function()
 					if collapsed == nil then collapsed = style().collapsed end
 					collapsed = not collapsed
 					refresh()

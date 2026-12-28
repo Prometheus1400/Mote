@@ -66,7 +66,7 @@ Mote shows no prices.
 
 ## Another session on screen
 
-A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.register_ui_shown` draws that row in another way.
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.ui.register_shown` draws that row in another way.
 
 - **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
 - **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
@@ -88,7 +88,7 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main`, `shown` ([another session is on screen](#another-session-on-screen)) or `view_visible` (the `view` that the action names has rows on screen). All must hold, or the key goes on to the next stage.
 
 ```lua
-mote.register_action("open", function() return { focus = "jobs" } end,
+mote.ui.register_action("open", function() return { focus = "jobs" } end,
     { scope = "global", shortcut = "down", when = { "draft_empty" } })
 ```
 
@@ -145,7 +145,7 @@ Some keys depend on the terminal. On macOS the Alt keys need its "Option as Meta
 Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded` and `search-history`.
 
 ```lua
-mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
+mote.ui.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
 ```
 
 ## Suggestions
@@ -225,7 +225,7 @@ A view is a function that returns [a description of what to show](../decisions/0
 ```lua
 local prices = {}
 
-mote.register_view("chart", function(ctx)
+mote.ui.register_view("chart", function(ctx)
     return sparkline(prices, ctx.width)
 end)
 
@@ -251,9 +251,9 @@ They hold times and not durations, on the clock of `ctx.now_ms`, so a running tu
 
 A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Mote's own rows are views as well: `mote/retry`, the wait before a retry, and `mote/queue`, the messages that wait. Rust draws them. They come first, then the views of plugins in the order they were registered.
 
-`mote.register_ui_views` chooses another layout. It gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden, Mote's own included: it is not asked to draw and cannot have the keys. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
+`mote.ui.register_layout` chooses another layout. It gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden, Mote's own included: it is not asked to draw and cannot have the keys. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
 
-A plugin that shows what another view shows can suggest to hide that one, with `mote.register_hidden_view("mote/queue")`. It claims nothing ([0113](../decisions/0113-one-widget-model.md)): several plugins can suggest the same, the layout sees it as `hidden` and has the last word, and it ends with the plugin or look that made it. Without a layout, or when the hook fails, all views are drawn but those.
+A plugin that shows what another view shows can suggest to hide that one, with `mote.ui.register_hidden_view("mote/queue")`. It claims nothing ([0113](../decisions/0113-one-widget-model.md)): several plugins can suggest the same, the layout sees it as `hidden` and has the last word, and it ends with the plugin or look that made it. Without a layout, or when the hook fails, all views are drawn but those.
 
 With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so.
 

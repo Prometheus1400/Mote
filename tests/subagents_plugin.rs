@@ -537,7 +537,7 @@ const FRIEND: &str = r#"{ name = "friend", setup = function()
         assert(run.running and run.pid and run.title == "HOLD the line")
     end)
     mote.commands.register("tell", function(ctx) agents("message")("a1", ctx.arguments[1]) end)
-    mote.register_view({ id = "seen", area = "above-composer", render = function()
+    mote.ui.register_view({ id = "seen", area = "above-composer", render = function()
         local rows = agents("dock_rows")()
         local row = rows[1]
         local run = agents("list")()[1]
@@ -954,7 +954,7 @@ async fn a_look_can_draw_the_row_that_names_another_session() {
     ];
     for (body, wanted, native) in cases {
         let endpoint = Endpoint::start();
-        let hook = format!("mote.register_ui_shown(function(ctx) {body} end)");
+        let hook = format!("mote.ui.register_shown(function(ctx) {body} end)");
         let session = open_with(&hook, &endpoint, "widget = false,", &[]).await;
         session.call("agent", start("count to HOLD three")).await;
         endpoint.until_asked("count to HOLD three").await;

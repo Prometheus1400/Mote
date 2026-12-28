@@ -123,7 +123,7 @@ server:stop()
 
 `mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
 
-A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.ui.register_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
 
 ## The queue
 

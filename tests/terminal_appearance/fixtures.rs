@@ -44,18 +44,18 @@ impl SceneFixture {
             "return {{ setup = function()\n\
              local renders = 0\n\
              local seen = {{}}\n\
-             mote.register_view({{ id = {view_id}, area = \"above-composer\", focusable = {focusable},\n\
+             mote.ui.register_view({{ id = {view_id}, area = \"above-composer\", focusable = {focusable},\n\
                  render = function(arg)\n\
                      renders = renders + 1\n\
                      return {tree}\n\
                  end }})\n\
-             mote.register_action(\"inspect\", function(arg)\n\
+             mote.ui.register_action(\"inspect\", function(arg)\n\
                  seen[#seen + 1] = tostring(arg and arg.target_id or \"none\")\n\
                  mote.ui.request_refresh({view_id})\n\
                  return seen[#seen]\n\
              end, {{ view = {view_id} }})\n\
-             mote.register_action({count_action}, function() return renders end, {{ scope = \"global\" }})\n\
-             mote.register_action({log_action}, function() return table.concat(seen, \",\") end, {{ scope = \"global\" }})\n\
+             mote.ui.register_action({count_action}, function() return renders end, {{ scope = \"global\" }})\n\
+             mote.ui.register_action({log_action}, function() return table.concat(seen, \",\") end, {{ scope = \"global\" }})\n\
              end }}"
         )
     }

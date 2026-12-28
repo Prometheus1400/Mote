@@ -79,7 +79,7 @@ return {
 			if look.layout == "summary" then return make_summary(mote, kit, look.summary) end
 		end
 
-		mote.register_ui_tool_group(function(ctx)
+		mote.ui.register_tool_group(function(ctx)
 			local look = style()
 			local drawing = layout(look)
 			local lines = drawing and drawing.group(ctx)
@@ -88,7 +88,7 @@ return {
 		end)
 
 		-- One call by itself, where a tool draws its own details.
-		mote.register_ui_tools(function(ctx)
+		mote.ui.register_tools(function(ctx)
 			local drawing = layout(style())
 			if not drawing then return nil end
 			-- A tool that describes its calls gives the rest as `summary`.
@@ -96,7 +96,7 @@ return {
 			return drawing.single(ctx)
 		end)
 
-		mote.register_ui_notice(function(notice, ctx)
+		mote.ui.register_notice(function(notice, ctx)
 			local look = style().notices
 			if not look then return nil end
 			local kind = look[notice.level] or look.info

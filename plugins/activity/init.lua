@@ -213,7 +213,7 @@ return {
 		end
 
 		if opts.view then
-			mote.register_view({
+			mote.ui.register_view({
 				id = VIEW,
 				area = "above-composer",
 				data = { "turn" },

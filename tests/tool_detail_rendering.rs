@@ -97,7 +97,7 @@ async fn render_width(loaded: &Loaded, records: &[Record], width: usize) -> Stri
 async fn detail_dispatch_prefers_ui_override_then_owner_default() {
     let owner = r#"return { setup = function() mote.tools.register("write", function() return "ok" end); mote.tools.register_detail("write", function(ctx) return { "OWNER:" .. ctx.result.content } end) end }"#;
     let other_owner = r#"return { setup = function() mote.tools.register_detail("write", function(ctx) return { "UNSELECTED:" .. ctx.result.content } end) end }"#;
-    let ui = r#"return { setup = function() mote.register_ui_tools(function() return "CUSTOM-HEADER" end); mote.register_ui_tool_detail("write", function(ctx) return { "UI:" .. ctx.result.content } end) end }"#;
+    let ui = r#"return { setup = function() mote.ui.register_tools(function() return "CUSTOM-HEADER" end); mote.ui.register_tool_detail("write", function(ctx) return { "UI:" .. ctx.result.content } end) end }"#;
     let owner_loaded = load(&[("tool.write", owner), ("tool.other", other_owner)]).await;
     let ui_loaded = load(&[
         ("tool.write", owner),
@@ -121,7 +121,7 @@ async fn detail_dispatch_prefers_ui_override_then_owner_default() {
 
 #[tokio::test]
 async fn invalid_detail_callback_falls_back_to_retained_rust_detail() {
-    let plugin = r#"return { setup = function() mote.register_ui_tool_detail("read", function() return true end) end }"#;
+    let plugin = r#"return { setup = function() mote.ui.register_tool_detail("read", function() return true end) end }"#;
     let loaded = load(&[("detail.invalid", plugin)]).await;
     let output = render(&loaded, &records("read")).await;
     assert!(output.contains("recorded result"), "{output}");
@@ -148,7 +148,7 @@ async fn callback_errors_and_oversized_output_fall_through_to_generic_detail() {
         ),
     ] {
         let source = format!(
-            "return {{ setup = function() mote.register_ui_tool_detail(\"custom\", {callback}) end }}"
+            "return {{ setup = function() mote.ui.register_tool_detail(\"custom\", {callback}) end }}"
         );
         let loaded = load(&[(owner, &source)]).await;
         let output = render(&loaded, &records("custom")).await;
@@ -253,7 +253,7 @@ async fn full_multiline_result_and_generic_fallback_are_retained() {
 
 #[tokio::test]
 async fn nil_detail_callback_defers_to_the_recorded_detail() {
-    let plugin = r#"return { setup = function() mote.register_ui_tool_detail("read", function() return nil end) end }"#;
+    let plugin = r#"return { setup = function() mote.ui.register_tool_detail("read", function() return nil end) end }"#;
     let loaded = load(&[("detail.nil", plugin)]).await;
     let records = records("read");
     assert!(render(&loaded, &records).await.contains("recorded result"));

@@ -66,4 +66,4 @@ A plugin can suggest to hide a view that shows the same as its own. `mote.queue`
 
 A plugin that shows work in progress keeps doing that work while it is hidden. The row that names [another session on screen](../../docs/design/frontend.md) is not a view, and stays next to the composer. Running tool calls stay above all views.
 
-A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). It is built on [`mote.register_ui_views`](../../docs/design/frontend.md#views-from-plugins), which you can also use without this plugin. [`types.lua`](types.lua) lists every field.
+A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). It is built on [`mote.ui.register_layout`](../../docs/design/frontend.md#views-from-plugins), which you can also use without this plugin. [`types.lua`](types.lua) lists every field.

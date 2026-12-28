@@ -570,7 +570,7 @@ async fn lua_rebinds_or_overrides_the_default_key() {
     // Registering the action moves it: the new key opens the editor and
     // the default key no longer does.
     let rebind = r#"return { setup = function()
-        mote.register_action("external-editor", function() end,
+        mote.ui.register_action("external-editor", function() end,
             { scope = "global", shortcut = "ctrl+x" })
     end }"#;
     for (pressed, prompt) in [("ctrl+x", "new"), ("ctrl+g", "old")] {
@@ -585,10 +585,10 @@ async fn lua_rebinds_or_overrides_the_default_key() {
     // An unrelated global action, and a selected editor, win over the
     // default. Without either, the default works with a host loaded.
     let global = r#"return { setup = function()
-        mote.register_action("find", function() end, { scope = "global", shortcut = "ctrl+g" })
+        mote.ui.register_action("find", function() end, { scope = "global", shortcut = "ctrl+g" })
     end }"#;
     let selected = r#"return { setup = function()
-        mote.register_editor(function(ctx) return { handled = ctx.key == "ctrl+g" } end)
+        mote.ui.register_editor(function(ctx) return { handled = ctx.key == "ctrl+g" } end)
     end }"#;
     let plain = "return { setup = function() end }";
     for (source, prompt) in [(global, "old"), (selected, "old"), (plain, "new")] {

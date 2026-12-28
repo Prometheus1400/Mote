@@ -441,10 +441,10 @@ async fn custom_tool_group_receives_consecutive_pairs_without_call_headers() {
     fx.write(
         "plugins/plugin.lua",
         r#"return { setup = function()
-    mote.register_ui_tools(function(ctx)
+    mote.ui.register_tools(function(ctx)
         return { spans = { { text = "PER_CALL_HEADER " .. tostring(ctx.name or ""), token = "tool.name" } } }
     end)
-    mote.register_ui_tool_group(function(ctx)
+    mote.ui.register_tool_group(function(ctx)
         local names = {}
         for i = 1, #(ctx.calls or {}) do
             names[#names + 1] = ctx.calls[i].name or "?"

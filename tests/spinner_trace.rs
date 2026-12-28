@@ -89,12 +89,12 @@ fn seed_store(store_root: &Path, work: &Path, entries: usize) {
 
 const WIDGET_LUA: &str = r#"return { setup = function()
     local renders = 0
-    mote.register_view({ id = "probe", area = "above-composer", focusable = false,
+    mote.ui.register_view({ id = "probe", area = "above-composer", focusable = false,
         render = function(arg)
             renders = renders + 1
             return { lines = { "probe-widget renders=" .. renders } }
         end })
-    mote.register_action("probe-count", function() return renders end,
+    mote.ui.register_action("probe-count", function() return renders end,
         { scope = "global" })
 end }"#;
 

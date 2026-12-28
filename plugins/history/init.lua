@@ -121,7 +121,7 @@ return {
 		end
 
 		if own.key then
-			mote.register_action("open", function() open() end,
+			mote.ui.register_action("open", function() open() end,
 				{ scope = "global", shortcut = own.key, when = { "draft_empty", "queue_empty" } })
 		end
 		if own.command then

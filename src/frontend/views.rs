@@ -330,7 +330,7 @@ pub struct ViewInput {
 
 impl ViewInput {
     /// Read `input` of what the view returned: `after` and any field of
-    /// `mote.register_ui_composer`. Without a frame unless it asks for one.
+    /// `mote.ui.register_composer`. Without a frame unless it asks for one.
     fn parse(tree: &JsonValue) -> Result<Option<ViewInput>, String> {
         let Some(given) = tree.get("input").filter(|input| !input.is_null()) else {
             return Ok(None);
@@ -2694,7 +2694,7 @@ mod tests {
 
     const TWO_WIDGETS: &str = r#"return { setup = function()
         local chart_renders, spin_renders = 0, 0
-        mote.register_view({ id = "chart", area = "main", focusable = true,
+        mote.ui.register_view({ id = "chart", area = "main", focusable = true,
             render = function(arg)
                 chart_renders = chart_renders + 1
                 local d = arg.data or {}
@@ -2702,13 +2702,13 @@ mod tests {
                     .. " w=" .. tostring(arg.width) .. " th=" .. tostring(arg.theme)
                     .. " f=" .. tostring(arg.focused) } }
             end })
-        mote.register_view({ id = "spinner", area = "main", focusable = false,
+        mote.ui.register_view({ id = "spinner", area = "main", focusable = false,
             render = function(arg)
                 spin_renders = spin_renders + 1
                 local d = arg.data or {}
                 return { lines = { "spin#" .. spin_renders .. " frame=" .. tostring(d.frame) } }
             end })
-        mote.register_action("tick", function()
+        mote.ui.register_action("tick", function()
             mote.ui.request_refresh("spinner")
             return "ticked"
         end, { scope = "global" })
@@ -2875,7 +2875,7 @@ mod tests {
         local function jobs(arg)
             return (arg.data or {}).jobs or {}
         end
-        mote.register_view({ id = "dock", area = "main", focusable = true,
+        mote.ui.register_view({ id = "dock", area = "main", focusable = true,
             render = function(arg)
                 local rows = {}
                 for _, job in ipairs(jobs(arg)) do
@@ -2884,7 +2884,7 @@ mod tests {
                 return { type = "column", heading = "Work Dock",
                     selected = (arg.data or {}).selected, action = "inspect", rows = rows }
             end })
-        mote.register_action("inspect", function(arg)
+        mote.ui.register_action("inspect", function(arg)
             inspect_calls = inspect_calls + 1
             last_arg = arg
             local wanted = arg and arg.target_id
@@ -2893,11 +2893,11 @@ mod tests {
             inspected[#inspected + 1] = wanted
             return wanted
         end, { view = "dock", shortcut = "enter", priority = 1 })
-        mote.register_action("open-dock", function(arg)
+        mote.ui.register_action("open-dock", function(arg)
             inspected[#inspected + 1] = "opened"
             return "opened"
         end, { scope = "global", shortcut = "enter", priority = 1 })
-        mote.register_action("state", function()
+        mote.ui.register_action("state", function()
             return { inspected = inspected, calls = inspect_calls, last_target = last_arg and last_arg.target_id }
         end, { scope = "global" })
     end }"#;
@@ -3073,10 +3073,10 @@ mod tests {
     #[tokio::test]
     async fn shortcut_tie_stops_dispatch_without_invoking() {
         let src = DOCK.replace(
-            "mote.register_action(\"state\"",
-            r#"mote.register_action("inspect-again", function(arg) return "again" end,
+            "mote.ui.register_action(\"state\"",
+            r#"mote.ui.register_action("inspect-again", function(arg) return "again" end,
                 { view = "dock", shortcut = "Enter", priority = 1 })
-            mote.register_action("state""#,
+            mote.ui.register_action("state""#,
         );
         let loaded = load(None, vec![("test.dock".into(), src)]).await.unwrap();
         let mut manager = ViewManager::new();
@@ -3482,7 +3482,7 @@ mod tests {
     #[tokio::test]
     async fn live_group_uses_tool_group_hook_and_falls_back_when_missing() {
         const LIVE_TOOL_GROUP: &str = r#"return { setup = function()
-            mote.register_ui_tool_group(function(ctx)
+            mote.ui.register_tool_group(function(ctx)
                 local names = {}
                 for _, call in ipairs(ctx.calls or {}) do
                     names[#names + 1] = call.kind .. ":" .. call.name
@@ -3729,7 +3729,7 @@ mod tests {
 
         const TIMED_TOOL_GROUP: &str = r#"return { setup = function()
             local renders = 0
-            mote.register_ui_tool_group(function(ctx)
+            mote.ui.register_tool_group(function(ctx)
                 renders = renders + 1
                 local parts = { "render#" .. tostring(renders) }
                 for _, call in ipairs(ctx.calls or {}) do

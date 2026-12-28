@@ -120,7 +120,7 @@ return {
                     ["syntax.type"] = c.foam,
                 },
             }
-            mote.register_theme(palette.name, theme)
+            mote.ui.register_theme(palette.name, theme)
         end
     end,
 }

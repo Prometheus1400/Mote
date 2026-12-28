@@ -132,12 +132,12 @@ return {
 			return out
 		end
 
-		mote.register_view({
+		mote.ui.register_view({
 			id = VIEW, area = "above-composer", focusable = true, data = { "queue", "turn", "composer" },
 			render = function(ctx) return restyle.in_margin(mote, options().margin, ctx, draw) end,
 		})
 		-- Mote's own list of the same messages. A layout can still show it.
-		mote.register_hidden_view("mote/queue")
+		mote.ui.register_hidden_view("mote/queue")
 
 		local function ids(items)
 			local out = {}
@@ -156,17 +156,17 @@ return {
 		end
 
 		if restyle.merge(DEFAULTS, given).enter then
-			mote.register_action("queue", function() return { submit = "follow_up" } end,
+			mote.ui.register_action("queue", function() return { submit = "follow_up" } end,
 				{ scope = "global", shortcut = "enter", when = { "turn_active", "draft_present" } })
 		end
 		if keys.send then
 			for name, condition in pairs({ advance = "turn_active", send = "idle" }) do
-				mote.register_action(name, function() advance(mote.queue.list(), condition == "turn_active") end,
+				mote.ui.register_action(name, function() advance(mote.queue.list(), condition == "turn_active") end,
 					{ scope = "global", shortcut = keys.send, when = { condition, "draft_empty", "queue_present" } })
 			end
 		end
 		if keys.manage then
-			mote.register_action("manage", function()
+			mote.ui.register_action("manage", function()
 				local items = mote.queue.list()
 				if #items == 0 then return nil end
 				selected = items[#items].id
@@ -177,7 +177,7 @@ return {
 		-- `run(item, items)` for the message a key or click was aimed at, if
 		-- it still waits.
 		local function bind(name, key, run, when)
-			mote.register_action(name, function(ctx)
+			mote.ui.register_action(name, function(ctx)
 				local items = mote.queue.list()
 				local wanted = math.tointeger(tonumber(ctx.target_id)) or selected
 				for index, item in ipairs(items) do
@@ -209,6 +209,6 @@ return {
 		for _, key in ipairs(keys_of(keys.remove)) do
 			bind("remove-" .. key, key, function(item) mote.queue.take({ item.id }) end)
 		end
-		mote.register_action("leave", function() return { focus = "composer" } end, { view = VIEW, shortcut = keys.leave })
+		mote.ui.register_action("leave", function() return { focus = "composer" } end, { view = VIEW, shortcut = keys.leave })
 	end,
 }

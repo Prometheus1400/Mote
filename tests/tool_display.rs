@@ -1,5 +1,5 @@
 //! Offline checks for tool display hints: `mote.tools.register{display=...}`
-//! and `mote.register_tool_display(name, display)`. A test plugin's own
+//! and `mote.ui.register_tool_display(name, display)`. A test plugin's own
 //! `tool_group` hook echoes the context each call receives, so the rows
 //! show exactly what the host passed. No provider or network is involved.
 
@@ -41,7 +41,7 @@ fn plugin(setup_body: &str) -> String {
         r#"return {{ setup = function()
     local problems = {{}}
 {setup_body}
-    mote.register_ui_tool_group(function(ctx)
+    mote.ui.register_tool_group(function(ctx)
         local rows = {{}}
         for _, call in ipairs(ctx.calls) do
             rows[#rows + 1] = table.concat({{ call.name, call.label, call.kind, call.argument, call.arguments }}, "|")
@@ -116,8 +116,8 @@ async fn label_argument_and_kind_hints_reach_the_group_context() {
         r#"
     mote.tools.register("lookup", function() return "ok" end)
     mote.tools.register("peek", function() return "ok" end)
-    mote.register_tool_display("lookup", { label = "Lookup", argument = "query" })
-    mote.register_tool_display("peek", { label = "Peek", kind = "read" })
+    mote.ui.register_tool_display("lookup", { label = "Lookup", argument = "query" })
+    mote.ui.register_tool_display("peek", { label = "Peek", kind = "read" })
 "#,
     ))
     .await;
@@ -153,7 +153,7 @@ async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"
     mote.tools.register("peek", function() return "ok" end)
-    mote.register_tool_display("peek", { kind = "read" })
+    mote.ui.register_tool_display("peek", { kind = "read" })
 "#,
     ))
     .await;
@@ -172,7 +172,7 @@ async fn register_tool_display_overrides_the_tools_own_hint() {
         execute = function() return "ok" end,
         display = { label = "Old", argument = "query" },
     })
-    mote.register_tool_display("lookup", { label = "New" })
+    mote.ui.register_tool_display("lookup", { label = "New" })
 "#,
     ))
     .await;
@@ -197,7 +197,7 @@ async fn invalid_display_hints_report_an_error_naming_the_field() {
         { "lookup", "not a table" },
     }
     for _, case in ipairs(bad) do
-        local ok, err = pcall(mote.register_tool_display, case[1], case[2])
+        local ok, err = pcall(mote.ui.register_tool_display, case[1], case[2])
         if not ok then problems[#problems + 1] = tostring(err) end
     end
 "#,
@@ -237,8 +237,8 @@ async fn one_call_has_the_same_facts_alone_and_in_a_group() {
         load_plugin(&format!(
             r#"return {{ setup = function()
     for _, name in ipairs({{ "peek", "wrong" }}) do mote.tools.register(name, function() return "ok" end) end
-    mote.register_tool_display("peek", {{ label = "Peek", kind = "read" }})
-    mote.register_tool_display("wrong", {{ kind = "shell" }})
+    mote.ui.register_tool_display("peek", {{ label = "Peek", kind = "read" }})
+    mote.ui.register_tool_display("wrong", {{ kind = "shell" }})
     local function facts(call)
         return table.concat({{ call.name, call.label, call.kind, call.server, call.argument, call.status }}, "|")
     end
@@ -247,8 +247,8 @@ end }}"#
         ))
         .await
     };
-    let (alone, _dir) = load("mote.register_ui_tools(facts)").await;
-    let grouped = "mote.register_ui_tool_group(function(ctx) return { facts(ctx.calls[1]) } end)";
+    let (alone, _dir) = load("mote.ui.register_tools(facts)").await;
+    let grouped = "mote.ui.register_tool_group(function(ctx) return { facts(ctx.calls[1]) } end)";
     let (grouped, _dir2) = load(grouped).await;
     for (name, args, wanted) in [
         (

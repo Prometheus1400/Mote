@@ -20,23 +20,23 @@ const VIEWS: &str = r#"
 local function plugin(name, setup) return { name = name, setup = setup } end
 -- A helper has to be given the plugin's own `mote`.
 local function rows(mote, id, lines)
-    mote.register_view({ id = id, area = "above-composer", render = function() return { lines = lines } end })
+    mote.ui.register_view({ id = id, area = "above-composer", render = function() return { lines = lines } end })
 end
 return {
     plugin("me.first", function() rows(mote, "one", { "first one" }) rows(mote, "two", { "first two" }) end),
     plugin("me.list", function()
         local drawn, empty = 0, false
-        mote.register_view({ id = "list", area = "above-composer", focusable = true, render = function(ctx)
+        mote.ui.register_view({ id = "list", area = "above-composer", focusable = true, render = function(ctx)
             drawn = drawn + 1
             if empty then return nil end
             local state = ctx.focused and "keys" or "idle"
             return { lines = { "list " .. state .. " height " .. ctx.height, "list b", "list c" } }
         end })
-        mote.register_action("open", function() return { focus = "list" } end, { scope = "global", shortcut = "ctrl+t" })
-        mote.register_action("close", function() return { focus = "composer" } end, { view = "list", shortcut = "q" })
-        mote.register_action("empty", function() empty = true mote.ui.request_refresh("list") end,
+        mote.ui.register_action("open", function() return { focus = "list" } end, { scope = "global", shortcut = "ctrl+t" })
+        mote.ui.register_action("close", function() return { focus = "composer" } end, { view = "list", shortcut = "q" })
+        mote.ui.register_action("empty", function() empty = true mote.ui.request_refresh("list") end,
             { scope = "global", shortcut = "ctrl+e" })
-        mote.register_action("count", function() return { draft = "drawn " .. drawn } end, { scope = "global", shortcut = "ctrl+y" })
+        mote.ui.register_action("count", function() return { draft = "drawn " .. drawn } end, { scope = "global", shortcut = "ctrl+y" })
     end),
     plugin("me.last", function() rows(mote, "last", { "last" }) end),
     EXTRA
@@ -79,7 +79,7 @@ impl Screen {
 
     /// With this body of the hook itself.
     async fn hook(body: &str) -> Screen {
-        let setup = format!("mote.register_ui_views(function(ctx) {body} end)");
+        let setup = format!("mote.ui.register_layout(function(ctx) {body} end)");
         Screen::new(&format!("plugin('me.order', function() {setup} end)")).await
     }
 
@@ -150,7 +150,10 @@ async fn a_hook_that_fails_leaves_every_view_in_place() {
         let views = screen.views();
         assert!(views.contains("first one|first two|list idle"), "{views}");
         let problems = format!("{:?}", screen.loaded.live_diagnostics());
-        assert!(problems.contains("ui.views callback"), "{body}: {problems}");
+        assert!(
+            problems.contains("ui.layout callback"),
+            "{body}: {problems}"
+        );
     }
 }
 
@@ -182,11 +185,11 @@ async fn a_view_that_comes_back_is_drawn_again() {
     let mut screen = Screen::new(
         "plugin('me.count', function()
             local drawn = 0
-            mote.register_view({ id = 'count', area = 'above-composer', render = function()
+            mote.ui.register_view({ id = 'count', area = 'above-composer', render = function()
                 drawn = drawn + 1
                 return { lines = { 'count ' .. drawn } }
             end })
-            mote.register_ui_views(function(ctx)
+            mote.ui.register_layout(function(ctx)
                 return { ctx.views[5], not ctx.views[5].focused and ctx.views[7] or nil }
             end)
         end)",
@@ -255,13 +258,13 @@ async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
 /// The dock of a plugin that is between the composer and the footer.
 const BELOW: &str = "plugin('me.dock', function()
     local pressed = 'none'
-    mote.register_view({ id = 'dock', area = 'below-composer', focusable = true, render = function(ctx)
+    mote.ui.register_view({ id = 'dock', area = 'below-composer', focusable = true, render = function(ctx)
         local rows = {}
         for i = 1, 3 do rows[i] = { key = 'k' .. i, label = 'job ' .. i .. ' ' .. pressed } end
         return { type = 'column', action = 'press', rows = rows }
     end })
-    mote.register_action('press', function(arg) pressed = arg.target_id mote.ui.request_refresh('dock') end, { view = 'dock' })
-    mote.register_ui_status(function() return { text = 'the footer' } end)
+    mote.ui.register_action('press', function(arg) pressed = arg.target_id mote.ui.request_refresh('dock') end, { view = 'dock' })
+    mote.ui.register_status(function() return { text = 'the footer' } end)
 end)";
 
 impl Screen {
@@ -321,7 +324,7 @@ async fn the_first_view_has_blank_rows_above_it() {
     };
     assert_eq!(Screen::hook(&first("me.last")).await.views(), "_|last");
     let blank = "plugin('me.blank', function() rows(mote, 'last', { '', 'own' }) end), plugin('me.order', function()
-        mote.register_ui_views(function() BODY end) end)";
+        mote.ui.register_layout(function() BODY end) end)";
     let screen = Screen::new(&blank.replace("BODY", &first("me.blank"))).await;
     assert_eq!(screen.views(), "_|own");
 
@@ -393,7 +396,7 @@ async fn any_plugin_takes_options_and_margins_from_any_look() {
         format!(
             "plugin('you.clock', function()
                 local restyle = require('bundled.look')
-                mote.register_view({{ id = 'clock', area = 'above-composer', render = function(ctx)
+                mote.ui.register_view({{ id = 'clock', area = 'above-composer', render = function(ctx)
                     local opts = restyle.options(mote, 'you.clock', {{ mark = '*', words = {{ a = 'a', b = 'b' }} }}, {given})
                     return restyle.in_margin(mote, opts.margin, ctx, function(inner)
                         return {{ lines = {{ opts.mark .. opts.words.a .. opts.words.b .. inner.width }} }}
@@ -443,7 +446,7 @@ async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
     let mut screen = Screen::new(
         "plugin('me.count', function()
             local drawn = 0
-            mote.register_view({ id = 'count', area = 'above-composer', render = function()
+            mote.ui.register_view({ id = 'count', area = 'above-composer', render = function()
                 drawn = drawn + 1
                 mote.ui.request_refresh('count', 50)
                 return { lines = { 'frame ' .. drawn } }
@@ -465,17 +468,17 @@ async fn a_view_that_asks_while_it_draws_is_drawn_again_in_time() {
 /// Two that take the place of the composer: `one` until ctrl+o, then `two`.
 const IN_PLACE: &str = r#"plugin("me.form", function()
     local open, picked = "one", ""
-    mote.register_view({ id = "one", area = "composer", data = { "composer" }, render = function(ctx)
+    mote.ui.register_view({ id = "one", area = "composer", data = { "composer" }, render = function(ctx)
         if open ~= "one" then return nil end
         local state = "height " .. ctx.height .. (ctx.data.composer.draft_empty and " empty" or " typed") .. picked
         local lines = { state, { text = "pick a", key = "a", action = "pick" }, "the end" }
         return { lines = lines, input = { after = 2, prompt = "name:", placeholder = "nobody" } }
     end })
-    mote.register_view({ id = "two", area = "composer", render = function()
+    mote.ui.register_view({ id = "two", area = "composer", render = function()
         if open then return { lines = { "the other" } } end
     end })
-    mote.register_action("pick", function(ctx) picked = " " .. ctx.target_id mote.ui.request_refresh("one") end, { view = "one" })
-    mote.register_action("open", function()
+    mote.ui.register_action("pick", function(ctx) picked = " " .. ctx.target_id mote.ui.request_refresh("one") end, { view = "one" })
+    mote.ui.register_action("open", function()
         open = open == "one" and "two" or nil
         mote.ui.request_refresh("one") mote.ui.request_refresh("two")
     end, { scope = "global", shortcut = "ctrl+o" })
@@ -653,7 +656,7 @@ async fn views_get_the_data_they_ask_for_whatever_they_are_called() {
     let mut screen = Screen::new(
         "plugin('me.data', function()
             local function show(id, data)
-                mote.register_view({ id = id, area = 'above-composer', data = data, render = function(ctx)
+                mote.ui.register_view({ id = id, area = 'above-composer', data = data, render = function(ctx)
                     local names = {}
                     for name in pairs(ctx.data) do names[#names + 1] = name end
                     table.sort(names)
@@ -662,7 +665,7 @@ async fn views_get_the_data_they_ask_for_whatever_they_are_called() {
                 end })
             end
             show('queue') show('spinner', { 'turn' }) show('messages', { 'queue', 'composer' }) show('count', { 'queue' })
-            mote.register_ui_views(function(ctx)
+            mote.ui.register_layout(function(ctx)
                 local out = {}
                 for _, view in ipairs(ctx.views) do
                     if view.owner == 'mote' or view.owner == 'me.data' then out[#out + 1] = view end
@@ -679,7 +682,7 @@ async fn views_get_the_data_they_ask_for_whatever_they_are_called() {
 
     let screen = Screen::new(
         "plugin('me.wrong', function()
-            mote.register_view({ id = 'x', data = { 'spinner' }, render = function() end })
+            mote.ui.register_view({ id = 'x', data = { 'spinner' }, render = function() end })
         end)",
     )
     .await;
@@ -694,10 +697,10 @@ async fn views_get_the_data_they_ask_for_whatever_they_are_called() {
 /// it, the user has the last word, and it is gone with a setup that fails.
 #[tokio::test]
 async fn a_plugin_suggests_what_to_hide_and_the_layout_decides() {
-    let hide = "plugin('me.a', function() mote.register_hidden_view('mote/queue') end),
+    let hide = "plugin('me.a', function() mote.ui.register_hidden_view('mote/queue') end),
         plugin('me.b', function()
-            mote.register_hidden_view('mote/queue')
-            mote.register_hidden_view('me.list/list')
+            mote.ui.register_hidden_view('mote/queue')
+            mote.ui.register_hidden_view('me.list/list')
         end)";
     let folder = env!("CARGO_MANIFEST_DIR");
     let with = |opts: &str| {
@@ -732,7 +735,7 @@ async fn a_plugin_suggests_what_to_hide_and_the_layout_decides() {
     }
 
     let failing =
-        "plugin('me.a', function() mote.register_hidden_view('mote/queue') error('no') end)";
+        "plugin('me.a', function() mote.ui.register_hidden_view('mote/queue') error('no') end)";
     let views = Screen::new(failing).await.queue(&["a"]).await;
     assert_eq!(views, format!("_| ↳ 1. a|{PLAIN}"));
 }
@@ -742,10 +745,10 @@ async fn a_plugin_suggests_what_to_hide_and_the_layout_decides() {
 async fn a_look_hides_a_view_only_while_it_is_on() {
     let mut screen = Screen::new(
         "plugin('me.look', function()
-            local function look() mote.register_hidden_view('mote/queue') end
+            local function look() mote.ui.register_hidden_view('mote/queue') end
             mote.ui.set_look(look)
-            mote.register_action('off', function() mote.ui.set_look(nil) end, { scope = 'global', shortcut = 'ctrl+n' })
-            mote.register_action('on', function() mote.ui.set_look(look) end, { scope = 'global', shortcut = 'ctrl+b' })
+            mote.ui.register_action('off', function() mote.ui.set_look(nil) end, { scope = 'global', shortcut = 'ctrl+n' })
+            mote.ui.register_action('on', function() mote.ui.set_look(look) end, { scope = 'global', shortcut = 'ctrl+b' })
         end)",
     )
     .await;
@@ -760,11 +763,11 @@ async fn a_look_hides_a_view_only_while_it_is_on() {
 async fn a_view_that_fails_shows_why_until_it_draws_again() {
     let mut screen = Screen::new(
         "plugin('me.queue', function()
-            mote.register_view({ id = 'messages', area = 'above-composer', data = { 'queue' }, render = function(ctx)
+            mote.ui.register_view({ id = 'messages', area = 'above-composer', data = { 'queue' }, render = function(ctx)
                 if #ctx.data.queue == 2 then error('two is too many') end
                 return { lines = { #ctx.data.queue .. ' waiting' } }
             end })
-            mote.register_hidden_view('mote/queue')
+            mote.ui.register_hidden_view('mote/queue')
         end)",
     )
     .await;
@@ -787,18 +790,18 @@ async fn a_running_turn_redraws_only_views_whose_data_changed() {
     let counted = |id: &str, data: &str| {
         format!(
             "do local drawn = 0
-            mote.register_view({{ id = '{id}', area = 'above-composer', data = {data}, render = function()
+            mote.ui.register_view({{ id = '{id}', area = 'above-composer', data = {data}, render = function()
                 drawn = drawn + 1
                 return {{ lines = {{ '{id} ' .. drawn }} }}
             end }}) end "
         )
     };
     let mut screen = Screen::new(&format!(
-        "plugin('me.count', function() {}{}{}{} mote.register_hidden_view('mote/retry') end)",
+        "plugin('me.count', function() {}{}{}{} mote.ui.register_hidden_view('mote/retry') end)",
         counted("plain", "nil"),
         counted("queue", "{ 'queue' }"),
         counted("turn", "{ 'turn' }"),
-        "mote.register_view({ id = 'spinner', area = 'above-composer', render = function()
+        "mote.ui.register_view({ id = 'spinner', area = 'above-composer', render = function()
             mote.ui.request_refresh('spinner', 1)
             return { lines = { 'spin' } }
         end })",

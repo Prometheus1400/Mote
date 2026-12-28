@@ -2006,10 +2006,10 @@ async fn warm_turn_reads_less_from_store_than_cold_turn() {
 
 /// A plugin whose Ctrl+N action posts a notice that is saved with the session.
 const NOTE_PLUGIN: &str = r#"return { setup = function()
-    mote.register_action("note", function()
+    mote.ui.register_action("note", function()
         mote.ui.notify("saved note", { persist = true })
     end)
-    mote.register_action("flash", function()
+    mote.ui.register_action("flash", function()
         mote.ui.notify("footer note")
     end)
 end }"#;
@@ -2334,14 +2334,14 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
 const FOOTER_NOTIFIER: &str = r#"
 local shown
 return { setup = function()
-    mote.register_ui_notice(function(notice, ctx)
+    mote.ui.register_notice(function(notice, ctx)
         if ctx.replay then return false end
         shown = { text = notice.text, since = ctx.now_ms }
         mote.ui.request_refresh("<status>")
         mote.ui.request_refresh("<status>", 4000)
         return false
     end)
-    mote.register_ui_status(function(ctx)
+    mote.ui.register_status(function(ctx)
         local fresh = shown and ctx.now_ms - shown.since < 4000
         return { lines = { fresh and shown.text or "" } }
     end)
@@ -2495,7 +2495,7 @@ async fn motes_own_notice_reaches_the_notifier_with_no_owner() {
     fx.write(
         "plugins/notifier.lua",
         r#"return { setup = function()
-    mote.register_ui_notice(function(notice)
+    mote.ui.register_notice(function(notice)
         return { lines = { "owner=" .. type(notice.owner) .. " " .. notice.level .. " " .. notice.text } }
     end)
 end }"#,
@@ -2536,20 +2536,20 @@ fn notifier_plugin(body: &str) -> String {
 }
 
 const NOTIFIER_TEMPLATE: &str = r#"return { setup = function()
-    mote.register_ui_notice(function(notice, ctx)
+    mote.ui.register_notice(function(notice, ctx)
         if notice.text == "done" then return { lines = { "DONE" } } end
         BODY
     end)
-    mote.register_action("note", function() mote.ui.notify("hello") end)
-    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
-    mote.register_action("finish", function() mote.ui.notify("done") end)
+    mote.ui.register_action("note", function() mote.ui.notify("hello") end)
+    mote.ui.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.ui.register_action("finish", function() mote.ui.notify("done") end)
 end }"#;
 
 /// Actions only, with no notifier of its own.
 const NOTE_ACTIONS: &str = r#"return { setup = function()
-    mote.register_action("note", function() mote.ui.notify("hello") end)
-    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
-    mote.register_action("finish", function() mote.ui.notify("done") end)
+    mote.ui.register_action("note", function() mote.ui.notify("hello") end)
+    mote.ui.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.ui.register_action("finish", function() mote.ui.notify("done") end)
 end }"#;
 
 /// Run the actions through the real loop and return the committed rows once
@@ -2726,7 +2726,7 @@ async fn many_saved_notices_are_all_drawn_again_on_resume() {
             &format!("plugins/n{owner:02}.lua"),
             &format!(
                 r#"return {{ setup = function()
-    mote.register_action("note{owner:02}", function()
+    mote.ui.register_action("note{owner:02}", function()
         for i = 1, 8 do mote.ui.notify("saved {owner:02}." .. i .. ";", {{ persist = true }}) end
     end)
 end }}"#
@@ -2783,8 +2783,8 @@ async fn a_failing_view_warns_once_in_the_transcript() {
     fx.write(
         "plugins/broken.lua",
         r#"return { setup = function()
-    mote.register_view("broken", function() error("boom") end)
-    mote.register_action("poke", function() mote.ui.notify("poked") end)
+    mote.ui.register_view("broken", function() error("boom") end)
+    mote.ui.register_action("poke", function() mote.ui.notify("poked") end)
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./broken.lua" }"#);
@@ -2823,7 +2823,7 @@ async fn notice_replay_cost() {
     const NOTICES: usize = 512;
     const RUNS: usize = 21;
     let trivial = r#"return { setup = function()
-        mote.register_ui_notice(function(notice) return { lines = { notice.text } } end)
+        mote.ui.register_notice(function(notice) return { lines = { notice.text } } end)
     end }"#;
     for (name, init) in [
         ("native", "return {}"),
@@ -2996,17 +2996,17 @@ async fn after_callbacks_debounce_report_errors_and_stop_at_reload_and_shutdown(
     fx.write(
         "plugins/timers.lua",
         r#"return { setup = function()
-    mote.register_action("arm", function()
+    mote.ui.register_action("arm", function()
         mote.ui.after("k", 1000, function() mote.ui.notify("first fired") end)
         mote.ui.after("k", 2000, function() mote.ui.notify("second fired") end)
     end)
-    mote.register_action("break", function()
+    mote.ui.register_action("break", function()
         mote.ui.after("bad", 10, function() error("boom") end)
     end)
-    mote.register_action("late", function()
+    mote.ui.register_action("late", function()
         mote.ui.after("late", 1000, function() mote.ui.notify("late fired") end)
     end)
-    mote.register_action("flush", function() mote.ui.notify("flushed") end)
+    mote.ui.register_action("flush", function() mote.ui.notify("flushed") end)
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);

@@ -204,7 +204,7 @@ async fn a_search_history_action_moves_the_key() {
     fx.write(
         "plugins/search.lua",
         r#"return { setup = function()
-    mote.register_action("search-history", function() end, { scope = "global", shortcut = "ctrl+x" })
+    mote.ui.register_action("search-history", function() end, { scope = "global", shortcut = "ctrl+x" })
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./search.lua" }"#);

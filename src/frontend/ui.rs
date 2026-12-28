@@ -1459,7 +1459,7 @@ impl UiBridge {
         core: &mut TerminalCore,
         active: bool,
     ) -> Option<String> {
-        let Some(component) = loaded.ui_component("views") else {
+        let Some(component) = loaded.ui_component("layout") else {
             self.placements = None;
             return None;
         };
@@ -1493,13 +1493,13 @@ impl UiBridge {
         if matches!(&self.placements, Some((asked, _)) if *asked == key) {
             return None;
         }
-        arg["surface"] = json!("views");
+        arg["surface"] = json!("layout");
         let owner = component.owner().map(str::to_string);
         let answer = loaded.invoke_ui_component(&component, vec![arg], None);
         let chosen = match answer.await {
             Ok(value) => ViewPlacement::parse(&value)
-                .map_err(|error| format!("ui.views callback returned invalid data: {error}")),
-            Err(fault) => Err(format!("ui.views callback failed: {fault:?}")),
+                .map_err(|error| format!("ui.layout callback returned invalid data: {error}")),
+            Err(fault) => Err(format!("ui.layout callback failed: {fault:?}")),
         };
         let (views, problem) = match chosen {
             Ok(views) => (views, None),

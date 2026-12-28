@@ -164,7 +164,7 @@ return {
 			return lines
 		end
 
-		mote.register_view({
+		mote.ui.register_view({
 			id = VIEW,
 			area = opts.area,
 			focusable = true,
@@ -221,12 +221,12 @@ return {
 		end
 
 		for _, key in ipairs(opts.keys.open) do
-			mote.register_action("open-" .. key, function()
+			mote.ui.register_action("open-" .. key, function()
 				if #collect() > 0 then return { focus = VIEW } end
 			end, { scope = "global", shortcut = key, when = { "draft_empty" } })
 		end
 		local function bind(name, key, run)
-			mote.register_action(name, run, { view = VIEW, shortcut = key })
+			mote.ui.register_action(name, run, { view = VIEW, shortcut = key })
 		end
 		bind("up", opts.keys.up, move(-1))
 		bind("down", opts.keys.down, move(1))

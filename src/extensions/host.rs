@@ -68,6 +68,7 @@ mod files;
 mod prompt;
 mod store;
 mod tools;
+mod ui;
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
@@ -350,7 +351,7 @@ impl Loaded {
     }
 
     /// How one tool asked to be labelled. An explicit
-    /// `mote.register_tool_display` wins, then the hint declared by the
+    /// `mote.ui.register_tool_display` wins, then the hint declared by the
     /// selected owner of the tool. `None` leaves presentation to inference
     /// from the recorded call.
     pub fn tool_display(&self, name: &str) -> Option<ToolDisplay> {
@@ -1163,7 +1164,7 @@ enum When {
 const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "on", When::Any),
     ("extensions", "export", When::Any),
-    ("", "register_action", When::Any),
+    ("ui", "register_action", When::Any),
     ("autocomplete", "register_contributor", When::Any),
     ("autocomplete", "register_filter", When::Any),
     ("agent", "register_check", When::Setup),
@@ -1176,9 +1177,9 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("store", "register", When::Setup),
     ("prompt", "register_builder", When::Setup),
     ("prompt", "register_contributor", When::Setup),
-    ("", "register_editor", When::Setup),
+    ("ui", "register_editor", When::Setup),
     ("autocomplete", "register_ranker", When::Setup),
-    ("", "register_theme", When::Setup),
+    ("ui", "register_theme", When::Setup),
     ("ui", "set_theme", When::Setup),
     ("extensions", "use", When::Setup),
 ];
@@ -1201,7 +1202,7 @@ const UI_SURFACES: [&str; 12] = [
     "transcript",
     "notice",
     "shown",
-    "views",
+    "layout",
 ];
 
 /// Reserved refresh target that re-renders the footer (`status` surface).
@@ -1494,7 +1495,7 @@ fn ui_span_rows_to_lua(
     Ok(Value::Table(array))
 }
 
-/// One theme registered through `mote.register_theme`. `definition` is
+/// One theme registered through `mote.ui.register_theme`. `definition` is
 /// kept as structured data; 8B resolves values, inheritance and color
 /// parsing.
 #[derive(Clone, Debug, PartialEq)]
@@ -3299,7 +3300,6 @@ fn make_mote_table(
     install_home: Option<Option<PathBuf>>,
 ) -> mlua::Result<Table> {
     let mote = lua.create_table()?;
-    let ui = lua.create_table()?;
     let history = lua.create_table()?;
     let tokens = lua.create_table()?;
     let json_table = lua.create_table()?;
@@ -3312,7 +3312,6 @@ fn make_mote_table(
         })?,
     )?;
     mote.raw_set("text", text)?;
-    mote.raw_set("ui", ui.clone())?;
     mote.raw_set("history", history.clone())?;
     mote.raw_set("tokens", tokens.clone())?;
     mote.raw_set("json", json_table.clone())?;
@@ -3375,686 +3374,6 @@ fn make_mote_table(
                     maybe_spawn_drain(&shared);
                 }
                 Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool_display",
-            lua.create_function(move |_lua, (name, value): (String, Value)| {
-                if name.trim().is_empty() {
-                    return Err(runtime_err("register_tool_display: name must not be empty"));
-                }
-                let display = tool_display_from_value(&value, "register_tool_display")?;
-                c.add_tool_display(name, display, true);
-                Ok(())
-            })?,
-        )?;
-    }
-    // --- views, actions, editor, autocomplete (Phase 6A hooks) ---
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_view",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let id_of = |table: &Table| {
-                    for field in ["id", "view_id", "name"] {
-                        if let Ok(Some(id)) = table.get::<Option<String>>(field) {
-                            return Ok(id);
-                        }
-                    }
-                    Err(runtime_err("register_view table needs an id"))
-                };
-                let (view_id, opts, func) = match values.as_slice() {
-                    [Value::Table(table), Value::Function(func)] => {
-                        (id_of(table)?, Some(table), func.clone())
-                    }
-                    [Value::String(id), Value::Function(func)] => {
-                        (id.to_str()?.to_string(), None, func.clone())
-                    }
-                    [Value::String(id), Value::Table(opts), Value::Function(func)] => {
-                        (id.to_str()?.to_string(), Some(opts), func.clone())
-                    }
-                    [Value::Table(table)] => {
-                        let mut fields = ["render", "draw", "view", "handler"].iter();
-                        let func = fields
-                            .find_map(|field| table.get::<Option<Function>>(*field).ok().flatten())
-                            .ok_or_else(|| {
-                                runtime_err("register_view table needs a render function")
-                            })?;
-                        (id_of(table)?, Some(table), func)
-                    }
-                    _ => {
-                        return Err(runtime_err("mote.register_view expects (id, fn), (id, opts, fn) or ({id=..., render=fn, ...})"));
-                    }
-                };
-                let (mut area, mut focusable, mut data) = (None, None, Vec::new());
-                if let Some(opts) = opts {
-                    area = opts.get::<Option<String>>("area")?;
-                    focusable = opts.get::<Option<bool>>("focusable")?;
-                    for name in opts.get::<Option<Vec<String>>>("data")?.unwrap_or_default() {
-                        let known = ViewData::NAMES.iter().find(|(known, _)| *known == name);
-                        let Some((_, kind)) = known else {
-                            let names = ViewData::NAMES.map(|(name, _)| name).join(", ");
-                            return Err(runtime_err(format!(
-                                "register_view: no data '{name}'; there is {names}"
-                            )));
-                        };
-                        if !data.contains(kind) {
-                            data.push(*kind);
-                        }
-                    }
-                }
-                if view_id.is_empty() {
-                    return Err(runtime_err("register_view: view id must not be empty"));
-                }
-                c.add_view(PendingView {
-                    view_id,
-                    area: area.unwrap_or_else(|| "main".to_string()),
-                    focusable: focusable.unwrap_or(false),
-                    data,
-                    render: Value::Function(func),
-                });
-                Ok(())
-            })?,
-        )?;
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_hidden_view",
-            lua.create_function(move |_lua, name: String| {
-                if !name.rsplit_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty()) {
-                    return Err(runtime_err(format!(
-                        "register_hidden_view: '{name}' is not the name of a view, such as 'mote/queue'"
-                    )));
-                }
-                c.add_hidden_view(name);
-                Ok(())
-            })?,
-        )?;
-    }
-    // --- themes and UI surfaces (terminal appearance, Phase 8C) ---
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_theme",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let (name, definition) = match values.as_slice() {
-                    [Value::String(name), Value::Table(definition)] => {
-                        (name.to_str()?.to_string(), definition)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_theme expects (name, definition table)",
-                        ));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err("register_theme: theme name must not be empty"));
-                }
-                let json = lua_to_json(&Value::Table(definition.clone())).map_err(runtime_err)?;
-                let object = json
-                    .as_object()
-                    .ok_or_else(|| runtime_err("register_theme: definition must be a table"))?;
-                if let Some(extends) = object.get("extends") {
-                    if !extends.is_string() {
-                        return Err(runtime_err("register_theme: extends must be a string"));
-                    }
-                }
-                if let Some(colors) = object.get("colors") {
-                    if !colors.is_object() {
-                        return Err(runtime_err("register_theme: colors must be a table"));
-                    }
-                }
-                c.register(|regs| regs.themes.push((name, json)));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        ui.raw_set(
-            "set_theme",
-            lua.create_function(move |_lua, name: String| {
-                if name.is_empty() {
-                    return Err(runtime_err("theme: theme name must not be empty"));
-                }
-                c.register(|regs| regs.selected_theme = Some(name));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        for surface in UI_SURFACES {
-            let c = ctx.clone();
-            let name = surface.to_string();
-            mote.raw_set(
-                format!("register_ui_{surface}"),
-                lua.create_function(move |_lua, value: Value| {
-                    c.add_ui(name.clone(), value)?;
-                    Ok(())
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            mote.raw_set(
-                "register_ui_tool_detail",
-                lua.create_function(move |_lua, (name, callback): (String, Value)| {
-                    if name.trim().is_empty() {
-                        return Err(runtime_err(
-                            "mote.register_ui_tool_detail: name must not be empty",
-                        ));
-                    }
-                    let Value::Function(_) = callback else {
-                        return Err(runtime_err(
-                            "mote.register_ui_tool_detail: callback must be a function",
-                        ));
-                    };
-                    c.add_ui(tool_detail_ui_key(&name), callback)?;
-                    Ok(())
-                })?,
-            )?;
-        }
-        ui.raw_set(
-            "display_width",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
-            })?,
-        )?;
-        ui.raw_set(
-            "sanitize_text",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::sanitize_text(&text))
-            })?,
-        )?;
-        ui.raw_set(
-            "strip_ansi",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
-            })?,
-        )?;
-        ui.raw_set(
-            "split_span_lines",
-            lua.create_function(|lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
-                ui_span_rows_to_lua(lua, &rows)
-            })?,
-        )?;
-        ui.raw_set(
-            "spans_width",
-            lua.create_function(|_lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
-            })?,
-        )?;
-        ui.raw_set(
-            "truncate_text",
-            lua.create_function(
-                |_lua, (text, width, option): (String, Option<f64>, Option<Value>)| {
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_text ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    Ok(crate::terminal::frontend::styled::truncate_text(
-                        &text, width, ellipsis,
-                    ))
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "truncate_spans",
-            lua.create_function(
-                |lua, (spans, width, option): (Value, Option<f64>, Option<Value>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_spans ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    let clipped =
-                        crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
-                    ui_spans_to_lua(lua, &clipped)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "pad_spans",
-            lua.create_function(
-                |lua, (spans, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("token"))
-                        .transpose()?
-                        .flatten();
-                    let token = match token {
-                        None | Some(Value::Nil) => {
-                            crate::terminal::frontend::styled::Token::new("text.primary")
-                        }
-                        Some(Value::String(token)) => {
-                            crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            )
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans token must be a token string",
-                            ));
-                        }
-                    };
-                    let background = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("background"))
-                        .transpose()?
-                        .flatten();
-                    let background = match background {
-                        None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
-                        Some(Value::String(token)) => {
-                            Some(crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            ))
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans background must be a token string or false",
-                            ));
-                        }
-                    };
-                    let padded = crate::terminal::frontend::styled::pad_spans(
-                        &spans,
-                        width,
-                        &token,
-                        background.as_ref(),
-                    );
-                    ui_spans_to_lua(lua, &padded)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "fit_spans_right",
-            lua.create_function(
-                |lua,
-                 (left, right, width, options): (
-                    Value,
-                    Option<Value>,
-                    Option<f64>,
-                    Option<Table>,
-                )| {
-                    let left = ui_parse_spans(&left)?;
-                    let right = right.as_ref().map(ui_parse_spans).transpose()?;
-                    let width = ui_width(width, 0);
-                    let min_left = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("min_left"))
-                            .transpose()?
-                            .flatten(),
-                        0,
-                    );
-                    let gap = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("gap"))
-                            .transpose()?
-                            .flatten(),
-                        2,
-                    );
-                    let fill_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("fill_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
-                    let gap_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("gap_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
-                    let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
-                    let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
-                    let fitted = crate::terminal::frontend::styled::fit_spans_right(
-                        &left,
-                        right.as_deref(),
-                        width,
-                        min_left,
-                        gap,
-                        &fill_token,
-                        &gap_token,
-                    );
-                    ui_spans_to_lua(lua, &fitted)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "row",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
-                let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
-                let output = lua.create_table()?;
-                output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
-                Ok(output)
-            })?,
-        )?;
-        ui.raw_set(
-            "detail_diff_rows",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let width = ui_width(width, 0);
-                if width == 0 {
-                    return Ok(Value::Table(lua.create_table()?));
-                }
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                    .map_err(runtime_err)?;
-                let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
-                    .into_iter()
-                    .map(|row| {
-                        use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
-                        let kind = match row.sign {
-                            '+' => DiffLineKind::Addition,
-                            '-' => DiffLineKind::Removal,
-                            _ => DiffLineKind::Context,
-                        };
-                        let text = row
-                            .spans
-                            .into_iter()
-                            .map(|span| span.text)
-                            .collect::<String>()
-                            .replace(
-                                '\t',
-                                crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
-                            );
-                        DiffRow {
-                            kind,
-                            sign: kind.gutter_sign(),
-                            old_line: (kind == DiffLineKind::Removal).then_some(row.number),
-                            new_line: (kind != DiffLineKind::Removal).then_some(row.number),
-                            text,
-                            text_token: kind.text_token(),
-                            background_token: kind.background_token(),
-                        }
-                    })
-                    .collect();
-                let mut lines =
-                    crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
-                        .into_iter()
-                        .flat_map(|line| {
-                            crate::terminal::frontend::styled::wrap_styled_line(&line, width)
-                        })
-                        .collect::<Vec<_>>();
-                for line in &mut lines {
-                    while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
-                        let Some(span) = line.spans.last_mut() else {
-                            break;
-                        };
-                        if span.text.is_empty() {
-                            line.spans.pop();
-                        } else if span
-                            .text
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_whitespace)
-                        {
-                            span.text.pop();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let serialized =
-                    serde_json::to_value(lines).map_err(|error| runtime_err(error.to_string()))?;
-                json_to_lua(lua, &serialized)
-            })?,
-        )?;
-        ui.raw_set(
-            "format_diff_rows",
-            lua.create_function(
-                |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let json = lua_to_json(&value).map_err(runtime_err)?;
-                    let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                        .map_err(runtime_err)?;
-                    let width = ui_width(width, 0);
-                    let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
-                    let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
-                        &rows,
-                        width,
-                        final_closes,
-                        tab_width,
-                        &style,
-                    );
-                    ui_span_rows_to_lua(lua, &formatted)
-                },
-            )?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_action",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
-                    let view_id = table
-                        .get::<Option<String>>("view")?
-                        .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
-                    let scope = match table.get::<Option<String>>("scope")? {
-                        Some(text) if text == "global" => ActionScope::Global,
-                        Some(text) if text == "local" => ActionScope::Local,
-                        Some(other) => {
-                            return Err(runtime_err(format!(
-                                "register_action scope must be \"local\" or \"global\", got \"{other}\""
-                            )))
-                        }
-                        None => ActionScope::Local,
-                    };
-                    let shortcut = table
-                        .get::<Option<String>>("shortcut")?
-                        .or_else(|| table.get::<Option<String>>("key").ok().flatten());
-                    let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
-                    let when = table
-                        .get::<Option<Vec<String>>>("when")?
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|name| {
-                            let known = ActionCondition::NAMES;
-                            known.iter().find(|(known, _)| *known == name).map(|(_, c)| *c).ok_or_else(|| {
-                                runtime_err(format!(
-                                    "register_action: no condition \"{name}\"; use {}",
-                                    known.map(|(name, _)| name).join(", ")
-                                ))
-                            })
-                        })
-                        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
-                    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
-                        return Err(runtime_err("register_action: \"view_visible\" needs a `view`"));
-                    }
-                    Ok((view_id, scope, shortcut, priority, when))
-                };
-                let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => (
-                        name.to_str()?.to_string(),
-                        None,
-                        ActionScope::Local,
-                        None,
-                        0,
-                        Vec::new(),
-                        func.clone(),
-                    ),
-                    [Value::String(name), Value::Function(func), Value::Table(opts)] => {
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(opts)?;
-                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, when, func.clone())
-                    }
-                    [Value::Table(table)] => {
-                        let name = table
-                            .get::<Option<String>>("name")?
-                            .or_else(|| table.get::<Option<String>>("action").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_action table needs a name"))?;
-                        let mut found = None;
-                        for field in ["handler", "execute", "run", "action", "fn"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("register_action table needs a handler function")
-                        })?;
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(table)?;
-                        (name, view_id, scope, shortcut, priority, when, func)
-                    }
-                    _ => {
-                        return Err(runtime_err("mote.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err("register_action: action name must not be empty"));
-                }
-                let action = (name, view_id, scope, shortcut, priority, when, Value::Function(func));
-                c.register(|regs| regs.actions.push(action));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_editor = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, value: Value| {
-                let func = match &value {
-                    Value::Function(func) => func.clone(),
-                    Value::Table(table) => {
-                        let mut found = None;
-                        for field in ["input", "handle", "handle_input", "on_input"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        found.ok_or_else(|| {
-                            runtime_err("register_editor table needs an input function")
-                        })?
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_editor expects a function or {input=fn}",
-                        ));
-                    }
-                };
-                c.add_candidate(ROLE_COMPOSER_EDITOR.to_string());
-                c.register(|regs| regs.editors.push(Value::Function(func)));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_editor",
-            lua.create_function(make_editor(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        ui.raw_set(
-            "notify",
-            lua.create_function(move |_lua, (text, options): (Value, Option<mlua::Table>)| {
-                let Value::String(text) = text else {
-                    return Err(runtime_err("mote.ui.notify: text must be a string"));
-                };
-                let text = text.to_str().map_err(|error| runtime_err(format!("mote.ui.notify: {error}")))?.to_string();
-                if text.trim().is_empty() {
-                    return Err(runtime_err("mote.ui.notify: text must not be empty"));
-                }
-                let mut level = "info".to_string();
-                let mut persist = false;
-                if let Some(options) = options {
-                    match options.get::<Value>("level")? {
-                        Value::Nil => {}
-                        Value::String(value) => {
-                            level = value.to_str()?.to_string();
-                            if !matches!(level.as_str(), "info" | "warning" | "error") {
-                                return Err(runtime_err(
-                                    "mote.ui.notify: level must be \"info\", \"warning\" or \"error\"",
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(runtime_err(
-                                "mote.ui.notify: level must be a string",
-                            ));
-                        }
-                    }
-                    match options.get::<Value>("persist")? {
-                        Value::Nil => {}
-                        Value::Boolean(value) => persist = value,
-                        _ => {
-                            return Err(runtime_err(
-                                "mote.ui.notify: persist must be true or false",
-                            ));
-                        }
-                    }
-                }
-                c.notify(text, level, persist);
-                Ok(())
-            })?,
-        )?;
-        let c = ctx.clone();
-        ui.raw_set(
-            "after",
-            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
-                c.after(lua, Clock::Frontend, "mote.ui.after", args)
-            })?,
-        )?;
-        let timers = lua.create_table()?;
-        let c = ctx.clone();
-        timers.raw_set(
-            "after",
-            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
-                c.after(lua, Clock::Runtime, "mote.timers.after", args)
-            })?,
-        )?;
-        mote.raw_set("timers", timers)?;
-        pick::install(lua, &ui, ctx)?;
-        let c = ctx.clone();
-        ui.raw_set(
-            "request_refresh",
-            lua.create_async_function(move |lua: Lua, (view_id, delay): (String, Option<f64>)| {
-                let c = c.clone();
-                async move {
-                    let delay_ms = match delay {
-                        None => 0,
-                        Some(ms) if ms.is_finite() && ms >= 0.0 && ms <= DELAY_MAX_MS as f64 => {
-                            ms.round() as u64
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(format!(
-                                "mote.ui.request_refresh: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
-                            )));
-                        }
-                    };
-                    let generation = c.generation_for(&lua);
-                    c.request_refresh(view_id, generation, delay_ms);
-                    Ok(())
-                }
             })?,
         )?;
     }
@@ -4399,7 +3718,19 @@ fn make_mote_table(
     sessions::install(lua, &mote, ctx)?;
     queue::install(lua, &mote, ctx)?;
     promise::install(lua, &mote, ctx)?;
+    {
+        let timers = lua.create_table()?;
+        let c = ctx.clone();
+        timers.raw_set(
+            "after",
+            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
+                c.after(lua, Clock::Runtime, "mote.timers.after", args)
+            })?,
+        )?;
+        mote.raw_set("timers", timers)?;
+    }
     suggestions::install(lua, &mote, ctx)?;
+    ui::install(lua, &mote, ctx)?;
     prompt::install(lua, &mote, ctx)?;
     agent::install(lua, &mote, ctx)?;
     store::install(lua, &mote, ctx)?;
@@ -4408,26 +3739,6 @@ fn make_mote_table(
     tools::install(lua, &mote, ctx)?;
     extensions::install(lua, &mote, ctx)?;
 
-    // --- looks and settings (decision 0090) ---
-    {
-        let c = ctx.clone();
-        ui.raw_set(
-            "set_look",
-            lua.create_function(move |lua, value: Value| {
-                let build = match value {
-                    Value::Nil => None,
-                    Value::Function(func) => Some(func),
-                    other => {
-                        return Err(runtime_err(format!(
-                            "mote.ui.set_look expects a function or nil, got {}",
-                            other.type_name()
-                        )));
-                    }
-                };
-                c.set_look(lua, build)
-            })?,
-        )?;
-    }
     install_settings(lua, &mote, ctx)?;
     for (table, name, when) in REGISTRATIONS {
         let target = match table {
@@ -6262,6 +5573,7 @@ mote.extensions.export("api_probe", {
             "autocomplete_ranker", "set_autocomplete_ranker",
         }
         for _, name in ipairs(removed_root) do assert(mote[name] == nil, name) end
+        for name in pairs(mote) do assert(not name:match("^register"), name) end
         local removed_ui = { "composer", "messages", "tools", "tool_detail", "tool_group", "startup", "status", "picker", "markdown" }
         for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
         return has(mote.history.record_extension)
@@ -6277,14 +5589,14 @@ mote.extensions.export("api_probe", {
            and has(mote.extensions.get) and has(mote.extensions.exports)
            and has(mote.extensions.providers)
            and has(mote.extensions.owners) and has(mote.extensions.use)
-           and has(mote.register_ui_composer) and has(mote.register_ui_messages)
-           and has(mote.register_ui_tools) and has(mote.register_ui_tool_detail)
+           and has(mote.ui.register_composer) and has(mote.ui.register_messages)
+           and has(mote.ui.register_tools) and has(mote.ui.register_tool_detail)
            and has(mote.tools.register_detail)
-           and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
-           and has(mote.register_ui_status) and has(mote.register_ui_picker)
-           and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
+           and has(mote.ui.register_tool_group) and has(mote.ui.register_startup)
+           and has(mote.ui.register_status) and has(mote.ui.register_picker)
+           and has(mote.ui.register_markdown) and has(mote.ui.register_transcript)
            and has(mote.agent.register_check) and has(mote.tools.register_check)
-           and has(mote.commands.register) and has(mote.register_editor)
+           and has(mote.commands.register) and has(mote.ui.register_editor)
            and has(mote.autocomplete.register_contributor)
            and has(mote.autocomplete.register_filter)
            and has(mote.autocomplete.register_ranker)
@@ -6639,10 +5951,14 @@ mote.extensions.export("probe", {
         -- Deny by default: a new one has to be added to REGISTRATIONS or named
         -- here as presentation.
         local presentation = {
-            register_view = true, register_hidden_view = true, register_tool_detail = true,
-            register_tool_display = true, ["tools.register_detail"] = true,
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
+            ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
+            ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,
+            ["ui.register_view"] = true, ["ui.register_hidden_view"] = true, ["ui.register_tool_detail"] = true,
+            ["ui.register_tool_display"] = true, ["tools.register_detail"] = true,
         }
-        scan(refused, function(name) return name:match("^register_ui_") or presentation[name] end)
+        scan(refused, function(name) return presentation[name] end)
         local failures = {}
         mote.ui.set_look(function()
             for _, entry in ipairs(refused) do
@@ -6707,12 +6023,16 @@ mote.extensions.export("probe", {
         -- Deny by default: a new one has to be setup only or named here as one
         -- that works at any time.
         local live = {
-            register_view = true, register_hidden_view = true, register_action = true,
-            register_tool_detail = true, register_tool_display = true, ["tools.register_detail"] = true,
-            register_autocomplete_contributor = true, register_autocomplete_filter = true,
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
+            ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
+            ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,
+            ["ui.register_view"] = true, ["ui.register_hidden_view"] = true, ["ui.register_tool_detail"] = true,
+            ["ui.register_tool_display"] = true, ["tools.register_detail"] = true,
+            ["ui.register_action"] = true,
             ["autocomplete.register_contributor"] = true, ["autocomplete.register_filter"] = true,
         }
-        scan(late, function(name) return name:match("^register_ui_") or live[name] end)
+        scan(late, function(name) return live[name] end)
         local failures = {}
         for _, entry in ipairs(late) do
             local ok, err = pcall(entry[1][entry[2]], { name = "late", execute = function() end, display = { label = "Late" } })
@@ -6752,13 +6072,13 @@ local heard = 0
 mote.extensions.export("probe", {
     add = function()
         mote.on("ping", function() heard = heard + 1 end)
-        mote.register_view("late", function() return "view" end)
-        mote.register_action("late", function() return "action" end)
+        mote.ui.register_view("late", function() return "view" end)
+        mote.ui.register_action("late", function() return "action" end)
         mote.autocomplete.register_contributor("late", function() return { "one" } end)
         mote.autocomplete.register_filter(function(items) return items end)
         mote.extensions.export("late", function() return "export" end)
-        mote.register_tool_display("late", { label = "Late" })
-        mote.register_ui_status(function() return { "status" } end)
+        mote.ui.register_tool_display("late", { label = "Late" })
+        mote.ui.register_status(function() return { "status" } end)
     end,
     heard = function() return heard end,
 })
@@ -6809,20 +6129,20 @@ mote.extensions.export("probe", {
             bundled(&[
                 (
                     "first",
-                    r#"mote.register_ui_status(function() return "first" end)"#,
+                    r#"mote.ui.register_status(function() return "first" end)"#,
                 ),
                 (
                     "probe",
                     r#"
 local function look(name)
     return function()
-        mote.register_ui_status(function() return name end)
-        mote.register_ui_picker(function() return name end)
-        mote.register_view({ id = name, area = "footer", render = function() return { lines = {} } end })
+        mote.ui.register_status(function() return name end)
+        mote.ui.register_picker(function() return name end)
+        mote.ui.register_view({ id = name, area = "footer", render = function() return { lines = {} } end })
     end
 end
-mote.register_ui_composer(function() return "direct" end)
-mote.register_ui_startup(function() return "direct" end)
+mote.ui.register_composer(function() return "direct" end)
+mote.ui.register_startup(function() return "direct" end)
 mote.ui.set_look(look("one"))
 mote.extensions.export("probe", {
     use = function(name)
@@ -6830,12 +6150,12 @@ mote.extensions.export("probe", {
             mote.ui.set_look(nil)
         elseif name == "broken" then
             return (pcall(mote.ui.set_look, function()
-                mote.register_ui_status(function() return "broken" end)
+                mote.ui.register_status(function() return "broken" end)
                 error("no")
             end))
         elseif name == "composer" then
             mote.ui.set_look(function()
-                mote.register_ui_composer(function() return "composer" end)
+                mote.ui.register_composer(function() return "composer" end)
             end)
         else
             mote.ui.set_look(look(name))
@@ -6847,7 +6167,7 @@ mote.extensions.export("probe", {
                 ),
                 (
                     "later",
-                    r#"mote.register_ui_picker(function() return "later" end)"#,
+                    r#"mote.ui.register_picker(function() return "later" end)"#,
                 ),
             ]),
         )
@@ -6908,7 +6228,7 @@ mote.extensions.export("probe", {
             bundled(&[(
                 "probe",
                 r#"
-mote.ui.set_look(function() mote.register_ui_status(function() return "x" end) end)
+mote.ui.set_look(function() mote.ui.register_status(function() return "x" end) end)
 error("setup fails")
 "#,
             )]),
@@ -8275,7 +7595,7 @@ return {}
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.register_ui_tool_detail("read", function() return "explicit" end)"#,
+            r#"mote.ui.register_tool_detail("read", function() return "explicit" end)"#,
         );
         let with_override = load(Some(&init), bundled(&[("bundled.native", bundled_default)]))
             .await
@@ -8295,7 +7615,7 @@ return {}
                     "bad-detail",
                     r#"return { setup = function()
                         mote.tools.register_detail("mcp__failed_setup", function() return "leak" end)
-                        mote.register_ui_tool_detail("ui_failed_setup", function() return "leak" end)
+                        mote.ui.register_tool_detail("ui_failed_setup", function() return "leak" end)
                         error("setup failed")
                     end }"#,
                 ),
@@ -8346,14 +7666,14 @@ return {}
             dir.path(),
             "plugin.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_detail("mcp__rank", function() return "plugin" end)
+                mote.ui.register_tool_detail("mcp__rank", function() return "plugin" end)
             end }"#,
         );
         let init = write_file(
             dir.path(),
             "init.lua",
             r#"
-                mote.register_ui_tool_detail("mcp__rank", function() return "inline" end)
+                mote.ui.register_tool_detail("mcp__rank", function() return "inline" end)
                 return { { "./plugin.lua" } }
             "#,
         );
@@ -8362,7 +7682,7 @@ return {}
             bundled(&[(
                 "bundled.rank",
                 r#"return { setup = function()
-                    mote.register_ui_tool_detail("mcp__rank", function() return "bundled" end)
+                    mote.ui.register_tool_detail("mcp__rank", function() return "bundled" end)
                 end }"#,
             )]),
         )
@@ -8415,8 +7735,8 @@ return {}
                 r#"return { setup = function()
                     pcall(mote.tools.register_detail, " ", function() end)
                     pcall(mote.tools.register_detail, "mcp__bad", "not a function")
-                    pcall(mote.register_ui_tool_detail, "", function() end)
-                    pcall(mote.register_ui_tool_detail, "mcp__bad", false)
+                    pcall(mote.ui.register_tool_detail, "", function() end)
+                    pcall(mote.ui.register_tool_detail, "mcp__bad", false)
                 end }"#,
             )]),
         )
@@ -8946,10 +8266,10 @@ return {
                         mote.store.register({ list = function() end, latest = function() end })
                         mote.prompt.register_builder(function() end)
                         mote.prompt.register_contributor(function() end)
-                        mote.register_view("panel", function() end)
-                        mote.register_action("act", function() end)
-                        mote.register_editor(function() end)
-                        mote.register_ui_status(function() end)
+                        mote.ui.register_view("panel", function() end)
+                        mote.ui.register_action("act", function() end)
+                        mote.ui.register_editor(function() end)
+                        mote.ui.register_status(function() end)
                         mote.extensions.export("api", { get = function() return 1 end, limit = 3 })
                     end }"#,
                 ),
@@ -10245,13 +9565,13 @@ return {
     async fn ui_tool_group_precedence_prefers_custom_registrations() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
+            mote.ui.register_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.register_ui_tools(function(_ctx) return "custom tools" end)
+            mote.ui.register_tools(function(_ctx) return "custom tools" end)
         end }"#;
         let custom_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "custom group" end)
+            mote.ui.register_tool_group(function(_ctx) return "custom group" end)
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         write_file(dir.path(), "custom-group.lua", custom_group);
@@ -10301,10 +9621,10 @@ return {
     async fn ui_tool_group_respects_registration_order_and_owner() {
         let dir = tempfile::tempdir().unwrap();
         let group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "group" end)
+            mote.ui.register_tool_group(function(_ctx) return "group" end)
         end }"#;
         let tools = r#"return { setup = function()
-            mote.register_ui_tools(function(_ctx) return "tools" end)
+            mote.ui.register_tools(function(_ctx) return "tools" end)
         end }"#;
 
         let loaded = load(
@@ -10336,8 +9656,8 @@ return {
             dir.path(),
             "own.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_group(function(_ctx) return "own group" end)
-                mote.register_ui_tools(function(_ctx) return "own tools" end)
+                mote.ui.register_tool_group(function(_ctx) return "own group" end)
+                mote.ui.register_tools(function(_ctx) return "own tools" end)
             end }"#,
         );
         let init = write_file(dir.path(), "own-init.lua", r#"return { { "./own.lua" } }"#);
@@ -10371,14 +9691,14 @@ return {
             dir.path(),
             "plugin-group.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_group(function(_ctx) return "plugin group" end)
+                mote.ui.register_tool_group(function(_ctx) return "plugin group" end)
             end }"#,
         );
         write_file(
             dir.path(),
             "plugin-tools.lua",
             r#"return { setup = function()
-                mote.register_ui_tools(function(_ctx) return "plugin tools" end)
+                mote.ui.register_tools(function(_ctx) return "plugin tools" end)
             end }"#,
         );
 
@@ -10386,7 +9706,7 @@ return {
             dir.path(),
             "inline-tools.lua",
             r#"
-            mote.register_ui_tools(function(_ctx) return "inline tools" end)
+            mote.ui.register_tools(function(_ctx) return "inline tools" end)
             return { { "./plugin-group.lua" } }
             "#,
         );
@@ -10400,7 +9720,7 @@ return {
             dir.path(),
             "inline-group.lua",
             r#"
-            mote.register_ui_tool_group(function(_ctx) return "inline group" end)
+            mote.ui.register_tool_group(function(_ctx) return "inline group" end)
             return { { "./plugin-tools.lua" } }
             "#,
         );
@@ -10418,10 +9738,10 @@ return {
     async fn ui_tool_group_selection_resets_on_reload() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
+            mote.ui.register_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.register_ui_tools({ title = "custom tools" })
+            mote.ui.register_tools({ title = "custom tools" })
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         let init = write_file(
@@ -11275,9 +10595,9 @@ mote.extensions.export("probe", {
                 (
                     "good",
                     r#"return { setup = function()
-                        mote.register_view({ id = "status", area = "sidebar", focusable = true,
+                        mote.ui.register_view({ id = "status", area = "sidebar", focusable = true,
                             render = function(who) return { lines = { "hi " .. (who or "?") } } end })
-                        mote.register_action("refresh-now", function() return "refreshed" end,
+                        mote.ui.register_action("refresh-now", function() return "refreshed" end,
                             { view = "status", scope = "global", shortcut = "ctrl-r", priority = 3 })
                         mote.ui.request_refresh("status")
                         mote.ui.request_refresh("status")
@@ -11286,7 +10606,7 @@ mote.extensions.export("probe", {
                 (
                     "bad",
                     r#"return { setup = function()
-                        mote.register_view("doomed", function() return {} end)
+                        mote.ui.register_view("doomed", function() return {} end)
                         error("boom")
                     end }"#,
                 ),
@@ -11354,7 +10674,7 @@ mote.extensions.export("probe", {
             bundled(&[(
                 "solo",
                 r#"return { setup = function()
-                    mote.register_editor(function(key) return { handled = true, key = key } end)
+                    mote.ui.register_editor(function(key) return { handled = true, key = key } end)
                     mote.autocomplete.register_contributor("words", function() return { "alpha" } end)
                     mote.autocomplete.register_filter(function(items) return items end)
                     mote.autocomplete.register_ranker(function(items) return items end)
@@ -11407,8 +10727,8 @@ mote.extensions.export("probe", {
         let conflicted = load(
             None,
             bundled(&[
-                ("ed-a", r#"return { setup = function() mote.register_editor(function() return "a" end) end }"#),
-                ("ed-b", r#"return { setup = function() mote.register_editor(function() return "b" end) end }"#),
+                ("ed-a", r#"return { setup = function() mote.ui.register_editor(function() return "a" end) end }"#),
+                ("ed-b", r#"return { setup = function() mote.ui.register_editor(function() return "b" end) end }"#),
                 ("rk-a", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
                 ("rk-b", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
             ]),
@@ -11460,7 +10780,7 @@ mote.extensions.export("probe", {
                 bundled(&[(
                     "panel",
                     r#"return { setup = function()
-                        mote.register_view("status", function()
+                        mote.ui.register_view("status", function()
                             local records = mote.history.read(1, 1)
                             return { lines = { records[1].entry } }
                         end)
@@ -11593,7 +10913,7 @@ mote.extensions.export("probe", {
                     (
                         "panel",
                         r#"return { setup = function()
-                            mote.register_view("status", function() return { lines = {} } end)
+                            mote.ui.register_view("status", function() return { lines = {} } end)
                             mote.extensions.export("panel", {
                                 kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                             })
@@ -11723,14 +11043,14 @@ mod effort_api_tests {
     }
 
     const EFFORT_PLUGIN: &str = r#"return { setup = function()
-        mote.register_action("probe", function(_ctx)
+        mote.ui.register_action("probe", function(_ctx)
             local status = mote.effort.get()
             return status.support .. " " .. status.requested .. " " .. status.report
         end, { scope = "global", shortcut = "f7" })
-        mote.register_action("strict", function(_ctx)
+        mote.ui.register_action("strict", function(_ctx)
             return mote.effort.set("turbo")
         end, { scope = "global", shortcut = "f8" })
-        mote.register_action("select", function(_ctx)
+        mote.ui.register_action("select", function(_ctx)
             return mote.effort.set("high")
         end, { scope = "global", shortcut = "f9" })
     end }"#;

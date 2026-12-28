@@ -911,7 +911,7 @@
 ---@field border_glyph? string
 ---@field max_rows? number
 ---@field menu_rows? number
----@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.register_ui_transcript`.
+---@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.ui.register_transcript`.
 ---@field menu_selected? string
 ---@field menu_unselected? string
 ---@field markers? MoteComposerMarkers
@@ -1958,7 +1958,7 @@ function mote.tools.register(name, execute) end
 ---@param name string
 ---@param display MoteToolDisplay
 ---@return nil
-function mote.register_tool_display(name, display) end
+function mote.ui.register_tool_display(name, display) end
 
 ---Register a default detailed renderer for this tool. The frontend invokes
 ---it with recorded call/result data; returning nil defers to the next renderer.
@@ -2001,7 +2001,7 @@ function mote.prompt.register_contributor(callback) end
 ---@overload fun(id: string, options: MoteViewOpts, render: MoteViewRenderer): nil
 ---@overload fun(spec: MoteViewSpec): nil
 ---@overload fun(spec: MoteViewSpec|MoteViewTable, render: MoteViewRenderer): nil
-function mote.register_view(id, render) end
+function mote.ui.register_view(id, render) end
 
 --- Suggest to hide a view, named `owner/id`, such as `mote/queue` when yours
 --- shows the same. It is only where the layout starts from: one that names the
@@ -2009,13 +2009,13 @@ function mote.register_view(id, render) end
 --- plugin, or with the look that made it.
 ---@param name string
 ---@return nil
-function mote.register_hidden_view(name) end
+function mote.ui.register_hidden_view(name) end
 
 ---Only during setup; raises later.
 ---@param name string
 ---@param definition MoteThemeDefinition
 ---@return nil
-function mote.register_theme(name, definition) end
+function mote.ui.register_theme(name, definition) end
 
 ---Only during setup; raises later.
 ---@param name string
@@ -2034,12 +2034,12 @@ function mote.ui.set_theme(name) end
 ---@return nil
 ---@overload fun(name: string, handler: MoteActionHandler, options: MoteActionOptions): nil
 ---@overload fun(spec: MoteActionSpec): nil
-function mote.register_action(name, handler) end
+function mote.ui.register_action(name, handler) end
 
 ---Only during setup; raises later.
 ---@param editor MoteEditorHandler|MoteEditorSpec
 ---@return nil
-function mote.register_editor(editor) end
+function mote.ui.register_editor(editor) end
 
 ---@class MoteAutocompleteContributorOptions
 ---@field trigger? string call only while the cursor's line holds this text before the cursor
@@ -2082,7 +2082,7 @@ function mote.ui.after(key, delay_ms, callback) end
 ---@field persist? boolean  saved with the session and redrawn on resume and fork; never sent to the model. Without an open session it is shown for this run only and the owner gets a diagnostic.
 
 --- Post a notice to the transcript, or to the footer when a notifier is
---- registered with `mote.register_ui_notice`. It is rate limited per
+--- registered with `mote.ui.register_notice`. It is rate limited per
 --- extension to 8 notices in 5 seconds; further notices in that window are
 --- dropped.
 ---@param text string
@@ -2145,7 +2145,7 @@ function mote.ui.pick(spec) end
 
 ---@param callback MoteNoticeHook
 ---@return nil
-function mote.register_ui_notice(callback) end
+function mote.ui.register_notice(callback) end
 
 ---@class MoteShownContext
 ---@field title string  as given to `MoteSession:show`
@@ -2158,16 +2158,16 @@ function mote.register_ui_notice(callback) end
 --- Return rows, `nil` for the native look, or `false` for none.
 ---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
 ---@return nil
-function mote.register_ui_shown(callback) end
+function mote.ui.register_shown(callback) end
 
 ---@class MotePlacedView
 ---@field owner string
 ---@field id string
 ---@field focused boolean  whether it has the keys
----@field hidden boolean  a plugin suggests to hide it, with `mote.register_hidden_view`
+---@field hidden boolean  a plugin suggests to hide it, with `mote.ui.register_hidden_view`
 
 ---@class MoteViewsContext
----@field surface "views"
+---@field surface "layout"
 ---@field views MotePlacedView[]  every view: Mote's own `retry` and `queue`, whose owner is `mote`, then those of plugins in the order they were registered
 ---@field active boolean  whether a turn runs
 ---@field width integer
@@ -2187,7 +2187,7 @@ function mote.register_ui_shown(callback) end
 --- `ctx.views`.
 ---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
 ---@return nil
-function mote.register_ui_views(callback) end
+function mote.ui.register_layout(callback) end
 
 ---Only during setup; raises later.
 ---@param role string
@@ -2216,9 +2216,9 @@ function mote.json.array() end
 function mote.ui.display_width(text) end
 
 --- Replace this extension's "look": the UI registrations made by its previous
---- `set_look` call, as one unit. `build` calls `mote.register_ui_*`,
---- `mote.register_view`, `mote.tools.register_detail` or
---- `mote.register_tool_display`; anything else raises, as does nesting. It runs
+--- `set_look` call, as one unit. `build` calls `mote.ui.register_*`,
+--- `mote.ui.register_view`, `mote.tools.register_detail` or
+--- `mote.ui.register_tool_display`; anything else raises, as does nesting. It runs
 --- to completion before `set_look` returns, so it cannot await. If it raises,
 --- the previous look stays and the error reaches the caller. `nil` removes the
 --- look.
@@ -2257,42 +2257,42 @@ function mote.settings.set(key, value) end
 
 ---@param registration MoteComposerRegistration
 ---@return nil
-function mote.register_ui_composer(registration) end
+function mote.ui.register_composer(registration) end
 
 ---@param registration MoteMessagesRegistration
 ---@return nil
-function mote.register_ui_messages(registration) end
+function mote.ui.register_messages(registration) end
 
 ---@param registration MoteToolsRegistration
 ---@return nil
-function mote.register_ui_tools(registration) end
+function mote.ui.register_tools(registration) end
 
 ---Register an explicit detailed-rendering override for one tool name.
 ---Returning nil defers to the tool-owned renderer or generic fallback.
 ---@param name string
 ---@param callback MoteToolDetailRenderer
 ---@return nil
-function mote.register_ui_tool_detail(name, callback) end
+function mote.ui.register_tool_detail(name, callback) end
 
 ---@param registration MoteToolGroupRegistration
 ---@return nil
-function mote.register_ui_tool_group(registration) end
+function mote.ui.register_tool_group(registration) end
 
 ---@param registration MoteStartupRegistration
 ---@return nil
-function mote.register_ui_startup(registration) end
+function mote.ui.register_startup(registration) end
 
 ---@param registration MoteStatusRegistration
 ---@return nil
-function mote.register_ui_status(registration) end
+function mote.ui.register_status(registration) end
 
 ---@param registration MotePickerRegistration
 ---@return nil
-function mote.register_ui_picker(registration) end
+function mote.ui.register_picker(registration) end
 
 ---@param registration MoteMarkdownRegistration
 ---@return nil
-function mote.register_ui_markdown(registration) end
+function mote.ui.register_markdown(registration) end
 
 --- Spacing between transcript blocks. Rust owns it: `gap` unpainted blank
 --- rows separate two blocks (user message, a run of assistant prose, a tool
@@ -2308,7 +2308,7 @@ function mote.register_ui_markdown(registration) end
 
 ---@param registration MoteTranscriptRegistration|fun(ctx: table): MoteTranscriptRegistration
 ---@return nil
-function mote.register_ui_transcript(registration) end
+function mote.ui.register_transcript(registration) end
 
 -- ---------------------------------------------------------------------------
 -- Plugin environment globals

@@ -22,7 +22,7 @@ return {
 			return restyle.options(mote, "mote.widgets", DEFAULTS, given)
 		end
 
-		mote.register_ui_views(function(ctx)
+		mote.ui.register_layout(function(ctx)
 			local opts, entries, named, placed = options(), {}, {}, mote.json.array()
 			for index, entry in ipairs(opts.order) do
 				entries[index] = type(entry) == "table" and entry or { entry }

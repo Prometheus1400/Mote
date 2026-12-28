@@ -1712,7 +1712,7 @@ fn keys(text: &str) -> Vec<InputEvent> {
 }
 
 const PROBE_PLUGIN: &str = r#"return { setup = function()
-    mote.register_view({
+    mote.ui.register_view({
         id = "theme.probe",
         area = "above-composer",
         focusable = true,
@@ -2079,7 +2079,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     ));
     assert!(catppuccin.contains("palette.json"));
     assert!(catppuccin.contains("third_party/themes/catppuccin/"));
-    assert!(catppuccin.contains("mote.register_theme"));
+    assert!(catppuccin.contains("mote.ui.register_theme"));
 
     let tokyo = include_str!("../bundled/themes/tokyo-night.lua");
     assert!(tokyo.contains(
@@ -2088,7 +2088,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     assert!(tokyo.contains("lua/tokyonight/colors/{storm,moon,night,day}.lua"));
     assert!(tokyo.contains("extras/opencode/tokyonight_day.json"));
     assert!(tokyo.contains("third_party/themes/tokyo-night/"));
-    assert!(tokyo.contains("mote.register_theme"));
+    assert!(tokyo.contains("mote.ui.register_theme"));
 
     let rose_pine = include_str!("../bundled/themes/rose-pine.lua");
     assert!(rose_pine.contains(
@@ -2096,7 +2096,7 @@ fn bundled_family_sources_carry_pinned_provenance_and_upstream_licenses() {
     ));
     assert!(rose_pine.contains("palette.json"));
     assert!(rose_pine.contains("third_party/themes/rose-pine/"));
-    assert!(rose_pine.contains("mote.register_theme"));
+    assert!(rose_pine.contains("mote.ui.register_theme"));
 
     for source in [catppuccin, tokyo, rose_pine] {
         assert!(source.contains("return {") && source.contains("setup = function()"));

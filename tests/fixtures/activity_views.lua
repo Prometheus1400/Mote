@@ -3,7 +3,7 @@
 local FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
 return { setup = function()
-	mote.register_view({ id = "spinner", area = "above-composer", data = { "turn" }, render = function(ctx)
+	mote.ui.register_view({ id = "spinner", area = "above-composer", data = { "turn" }, render = function(ctx)
 		local data = ctx.data.turn
 		if not data.active then return { lines = { "" } } end
 		mote.ui.request_refresh("spinner", 100)
@@ -14,7 +14,7 @@ return { setup = function()
 			{ text = rest, token = "text.muted" },
 		}, ctx.width, true) } } }
 	end })
-	mote.register_view({ id = "queue", area = "above-composer", data = { "queue" }, render = function(ctx)
+	mote.ui.register_view({ id = "queue", area = "above-composer", data = { "queue" }, render = function(ctx)
 		local lines = {}
 		for index, item in ipairs(ctx.data.queue) do
 			local label = item.number and item.number .. ". " or ""
@@ -25,6 +25,6 @@ return { setup = function()
 		end
 		return { lines = lines }
 	end })
-	mote.register_hidden_view("mote/queue")
-	mote.register_hidden_view("mote/retry")
+	mote.ui.register_hidden_view("mote/queue")
+	mote.ui.register_hidden_view("mote/retry")
 end }

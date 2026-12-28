@@ -74,7 +74,7 @@ Copy one of the files next to your `init.lua`, change it, and add it. It then ap
 ```lua
 -- looks/calm.lua
 return function(mote)
-    mote.register_ui_composer({ prompt = "» ", border = false })
+    mote.ui.register_composer({ prompt = "» ", border = false })
     return {
         margin = 0,                             -- blank columns at the sides of every plugin's rows
         tools = { layout = "blocks", blocks = { mark = "* " } },
@@ -134,7 +134,7 @@ local DEFAULTS = { mark = "*", margin = nil }
 
 return {
     setup = function(given)
-        mote.register_view({ id = "clock", area = "above-composer", render = function(ctx)
+        mote.ui.register_view({ id = "clock", area = "above-composer", render = function(ctx)
             local opts = restyle.options(mote, "you.clock", DEFAULTS, given)
             return restyle.in_margin(mote, opts.margin, ctx, function(inner)
                 return { lines = { opts.mark .. " " .. os.date("%H:%M") } }
@@ -181,8 +181,8 @@ mote.tools.register({
 - `describe` says what each call does, such as "Started web", so that every look can draw it well. Tools in this repository must have one, and a case in [`tests/tools_in_looks.rs`](../tests/tools_in_looks.rs). [How it works](../docs/design/terminal-appearance.md#tools-that-describe-their-calls).
 - Sensitive keys such as tokens and passwords are masked in the display, unless `describe` returns them.
 
-Change the display of a tool you do not own with `mote.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `mote.tools.register`.
+Change the display of a tool you do not own with `mote.ui.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `mote.tools.register`.
 
 ## Build a look from its surfaces
 
-Each surface is independent. Registering `mote.register_ui_messages`, `mote.register_ui_tool_group` or `mote.register_ui_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.
+Each surface is independent. Registering `mote.ui.register_messages`, `mote.ui.register_tool_group` or `mote.ui.register_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.

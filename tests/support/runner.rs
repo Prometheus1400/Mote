@@ -35,7 +35,7 @@ const PLUGIN: &str = r#"return { setup = function()
         local env = setmetatable({ out = out, mote = mote, setup_errors = setup_errors }, { __index = _G })
         assert(load(ctx.arguments[1], "test", "t", env))()
     end)
-    mote.register_view({ id = "out", area = "above-composer", render = function()
+    mote.ui.register_view({ id = "out", area = "above-composer", render = function()
         return { text = mote.json.encode(out) }
     end })
 end }"#;

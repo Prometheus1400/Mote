@@ -13,7 +13,7 @@ use plugin_terminal::Terminal;
 /// A terminal in which Ctrl+X runs `body`.
 async fn open(body: &str, plugins: &str) -> (Session, Terminal) {
     let own = format!(
-        "mote.register_action('open', function(ctx) {body} end, {{ scope = 'global', shortcut = 'ctrl+x' }})"
+        "mote.ui.register_action('open', function(ctx) {body} end, {{ scope = 'global', shortcut = 'ctrl+x' }})"
     );
     let session = Session::open_with(&own, plugins, |_, headless| headless).await;
     let terminal = Terminal::open(&session);

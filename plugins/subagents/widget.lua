@@ -66,7 +66,7 @@ return function(mote, style, live)
 		return mote.ui.truncate_spans(spans, width)
 	end
 
-	mote.register_view({
+	mote.ui.register_view({
 		id = VIEW,
 		area = "above-composer",
 		render = function(outer)

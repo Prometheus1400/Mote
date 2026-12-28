@@ -2353,7 +2353,7 @@ pub enum ActionScope {
     Global,
 }
 
-/// One committed `mote.register_view` registration. `export` is the
+/// One committed `mote.ui.register_view` registration. `export` is the
 /// internal render export (`view.<view_id>.render`) the host invokes
 /// with kind `ViewRender`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2456,7 +2456,7 @@ impl ActionState {
     }
 }
 
-/// One committed `mote.register_action` registration. `shortcut` is
+/// One committed `mote.ui.register_action` registration. `shortcut` is
 /// the declared key binding text (frontend-owned parsing in 6B);
 /// `priority` participates in shortcut-tie rules (decision 0023).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

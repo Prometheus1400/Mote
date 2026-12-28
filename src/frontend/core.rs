@@ -591,7 +591,7 @@ pub struct TerminalCore {
     printed_source: usize,
     markdown_style: MarkdownStyle,
     message_prefixes: MessagePrefixes,
-    /// Spacing from `mote.register_ui_transcript`; shared with replay.
+    /// Spacing from `mote.ui.register_transcript`; shared with replay.
     transcript_style: TranscriptStyle,
     /// Kind of the last block printed to scrollback, for the gap rule.
     last_block: Option<BlockKind>,

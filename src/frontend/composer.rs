@@ -2093,7 +2093,7 @@ pub struct ComposerPresentation {
     pub menu_rows: usize,
     pub gap_above: usize,
     /// True until a composer sets `gap_above`: the gap then follows the
-    /// transcript gap from `mote.register_ui_transcript`.
+    /// transcript gap from `mote.ui.register_transcript`.
     pub gap_above_from_transcript: bool,
     pub menu_selected: String,
     pub menu_unselected: String,
@@ -3968,7 +3968,7 @@ mod tests {
 
     const SEARCH_ACTION_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_action("search", function() return "searched" end,
+    mote.ui.register_action("search", function() return "searched" end,
         { scope = "global", shortcut = "ctrl+f", priority = 5 })
 end }
 "#;
@@ -4041,13 +4041,13 @@ end }
 
     const DEFER_ESCAPE_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_editor(function(t)
+    mote.ui.register_editor(function(t)
         if t.key == "escape" then
             return { handled = false }
         end
         return { handled = true, ops = {} }
     end)
-    mote.register_action("interrupt", function() return "interrupted" end,
+    mote.ui.register_action("interrupt", function() return "interrupted" end,
         { scope = "global", shortcut = "escape", priority = 10 })
 end }
 "#;
@@ -4072,9 +4072,9 @@ end }
 
     const VIEW_ACTIONS_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_action("close", function() return "closed" end,
+    mote.ui.register_action("close", function() return "closed" end,
         { view = "peek", scope = "local", shortcut = "ctrl+f", priority = 1 })
-    mote.register_action("search", function() return "searched" end,
+    mote.ui.register_action("search", function() return "searched" end,
         { scope = "global", shortcut = "ctrl+f", priority = 9 })
 end }
 "#;
@@ -4315,7 +4315,7 @@ end)
     fn user_shift_tab(priority: i64) -> String {
         format!(
             r#"return {{ setup = function()
-    mote.register_action("user-cycle", function(_ctx) return "user" end,
+    mote.ui.register_action("user-cycle", function(_ctx) return "user" end,
         {{ scope = "global", shortcut = "shift+tab", priority = {priority} }})
 end }}"#
         )
