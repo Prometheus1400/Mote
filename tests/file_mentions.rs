@@ -320,28 +320,6 @@ async fn a_disabled_plugin_leaves_at_as_plain_text() {
     assert!(terminal.rows().is_empty());
 }
 
-#[tokio::test]
-async fn vim_insert_mode_accepts_a_mention() {
-    let dir = tempfile::tempdir().unwrap();
-    let vim = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/vim/init.lua");
-    write(
-        dir.path(),
-        "init.lua",
-        &format!("return {{ {{ {:?} }} }}", vim.to_str().unwrap()),
-    );
-    let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
-    let loaded = host::load_with_home(Some(&dir.path().join("init.lua")), specs, None)
-        .await
-        .unwrap();
-    assert!(loaded.selected_editor().is_some());
-    let mut terminal = Terminal::with(loaded).await;
-    // Vim keeps its Normal mode across drafts, so start from Insert.
-    terminal.type_text("@comp").await;
-    assert_eq!(terminal.rows(), ["src/frontend/composer.rs"]);
-    terminal.press(InputEvent::Enter).await;
-    assert_eq!(terminal.draft(), "@src/frontend/composer.rs ");
-}
-
 // ---------------------------------------------------------------------------
 // What the model receives.
 // ---------------------------------------------------------------------------

@@ -161,18 +161,6 @@ async fn tabs_ask_for_their_rows_and_keep_what_was_typed() {
 }
 
 #[tokio::test]
-async fn it_takes_the_look_and_changes_of_its_own() {
-    let body = FRUIT.replace(
-        "preview_rows = 3,",
-        "preview_rows = 0, hint = 'pick one', style = { max_rows = 1, markers = { selected = '=>' } },",
-    );
-    let look = "{ 'mote.ui.presets', opts = { preset = 'codex' } }";
-    let (_session, terminal) = open(&body, look).await;
-    press(&terminal, "ctrl+x");
-    shows(&terminal, &["=> apple", "pick one"], &["banana", "three"]).await;
-}
-
-#[tokio::test]
 async fn mistakes_are_reported() {
     for (body, message) in [
         (

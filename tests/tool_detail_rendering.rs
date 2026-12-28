@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-#[path = "support/presets.rs"]
-mod presets;
 use mote::contracts::{Call, ChildCallRecord, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
@@ -23,7 +21,11 @@ async fn load(extras: &[(&str, &str)]) -> Arc<Loaded> {
     for (owner, source) in extras {
         specs.push((owner.to_string(), source.to_string()));
     }
-    Arc::new(presets::load(specs, Some("quiet")).await.unwrap())
+    Arc::new(
+        mote::extensions::host::load_with_home(None, specs, None)
+            .await
+            .unwrap(),
+    )
 }
 
 fn records(name: &str) -> Vec<Record> {

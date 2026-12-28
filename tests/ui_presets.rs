@@ -1432,3 +1432,30 @@ async fn a_copied_look_is_added_in_init_lua_and_switched_to() {
     let rows = drawn(&hl).await.unwrap();
     assert_eq!(rows[0], "* Read src/lib.rs", "{rows:?}");
 }
+
+/// How the looks draw a notice. The terminal loop with any notifier is covered
+/// in `extensions_storage`.
+#[tokio::test]
+async fn looks_draw_notices_in_their_own_style() {
+    for (name, level, wanted) in [
+        ("codex", "info", "• hello"),
+        ("codex", "error", "■ hello"),
+        ("claude-code", "info", "⎿"),
+    ] {
+        let specs = BundledSources::embedded_only().specs_for(&THEMES);
+        let loaded = presets::load(specs, Some(name)).await.unwrap();
+        let component = loaded.ui_component("notice").unwrap();
+        let notice = json!({ "text": "hello", "level": level });
+        let ctx = json!({ "width": 80, "theme": "default-dark", "replay": false, "now_ms": 0 });
+        let value = loaded
+            .invoke_ui_component(&component, vec![notice, ctx], None)
+            .await
+            .unwrap();
+        let rows = text_of(&parse_ui_lines(&value).unwrap());
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(wanted) && row.contains("hello")),
+            "{name} {level}: {rows:?}"
+        );
+    }
+}

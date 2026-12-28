@@ -58,5 +58,14 @@ pub async fn load(specs: Vec<(String, String)>, preset: Option<&str>) -> ResultO
         entries.push_str(&format!(", \"./user-{index}.lua\""));
     }
     std::fs::write(&init, format!("return {{ {entries} }}\n")).unwrap();
-    host::load_with_home(Some(&init), mote, None).await
+    let loaded = host::load_with_home(Some(&init), mote, None).await?;
+    // The loader only warns about a plugin it cannot find, and most checks of
+    // a look also hold for the native one.
+    for owner in ["mote.line", "mote.tools", OWNER] {
+        assert!(
+            loaded.owners().iter().any(|o| o == owner),
+            "{owner} is not loaded"
+        );
+    }
+    Ok(loaded)
 }

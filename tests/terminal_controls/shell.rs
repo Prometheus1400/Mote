@@ -82,42 +82,25 @@ async fn the_model_sees_bang_runs_with_the_next_prompt_and_never_hidden_ones() {
 }
 
 #[tokio::test]
-async fn compaction_and_the_memory_manager_read_a_run_as_conversation() {
-    for memory in [false, true] {
-        let fx = Fixture::new();
-        let model = QueueModel::new();
-        let init = memory.then(|| {
-            fx.write(
-                "memory.lua",
-                concat!(
-                    "return { { dir = '",
-                    env!("CARGO_MANIFEST_DIR"),
-                    "', plugins = { 'mote.memory' } } }"
-                ),
-            )
-        });
-        let hl = fx.headless(model.clone(), init);
-        within(hl.create("a")).await.unwrap();
-        run(&hl, "!printf %s-%s kept here").await;
-        run(&hl, "!!printf %s-%s hid den").await;
-        model.reply("noted", vec![]);
-        turn_ok(&hl, "read that").await;
-        if !memory {
-            model.reply("second", vec![]);
-            turn_ok(&hl, "and more").await;
-            // The summary request reads the run as part of the conversation.
-            model.reply("SUMMARY", vec![]);
-            assert!(within(hl.compact()).await.unwrap().is_some());
-            let summarized = format!("{:?}", model.requests().last().unwrap());
-            assert!(summarized.contains("kept-here"), "{summarized}");
-            assert!(!summarized.contains("hid"), "{summarized}");
-        }
-        let sent = format!("{:?}", model.requests());
-        assert_eq!(sent.contains("memory_search"), memory, "which manager ran");
-        assert!(sent.contains("kept-here"), "memory {memory}: {sent}");
-        assert!(!sent.contains("hid"), "memory {memory}: {sent}");
-        within(hl.shutdown()).await;
-    }
+async fn compaction_reads_a_run_as_conversation() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("a")).await.unwrap();
+    run(&hl, "!printf %s-%s kept here").await;
+    run(&hl, "!!printf %s-%s hid den").await;
+    model.reply("noted", vec![]);
+    turn_ok(&hl, "read that").await;
+    model.reply("second", vec![]);
+    turn_ok(&hl, "and more").await;
+    // The summary request reads the run as part of the conversation.
+    model.reply("SUMMARY", vec![]);
+    assert!(within(hl.compact()).await.unwrap().is_some());
+    let summarized = format!("{:?}", model.requests().last().unwrap());
+    assert!(summarized.contains("kept-here"), "{summarized}");
+    let sent = format!("{:?}", model.requests());
+    assert!(!sent.contains("hid"), "{sent}");
+    within(hl.shutdown()).await;
 }
 
 #[tokio::test]

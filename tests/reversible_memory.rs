@@ -924,3 +924,23 @@ async fn default_manager_summarizes_after_a_provider_overflow() {
     assert_eq!(script.remaining(), 0);
     hl.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_shell_run_is_conversation_to_the_memory_manager() {
+    let fx = Fixture::new();
+    let script = Script::new(vec![reply("noted", vec![])]);
+    let hl = fx.headless(&script, fx.init_memory_default());
+    hl.create("s1").await.unwrap();
+    for draft in ["!printf %s-%s kept here", "!!printf %s-%s hid den"] {
+        let shell = mote::user_shell::ShellCommand::parse(draft).unwrap();
+        hl.run_shell(shell, CancelToken::new(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+    }
+    hl.turn("read that".into()).await.unwrap();
+    let sent = format!("{:?}", script.requests.lock().unwrap());
+    assert!(sent.contains("memory_search"), "the memory manager ran");
+    assert!(sent.contains("kept-here"), "{sent}");
+    assert!(!sent.contains("hid"), "{sent}");
+    hl.shutdown().await;
+}

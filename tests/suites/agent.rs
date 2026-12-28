@@ -1,4 +1,6 @@
-//! Agent loop, providers, tools, extensions, storage and memory.
+//! Agent loop, providers, tools, extensions and storage.
+//!
+//! Core only: this passes without `plugins/`.
 //!
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test agent <file>::`.
@@ -23,22 +25,6 @@ mod json_session;
 mod lua_native;
 #[path = "../mcp_startup.rs"]
 mod mcp_startup;
-#[path = "../memory_echo.rs"]
-mod memory_echo;
-#[path = "../memory_guidance.rs"]
-mod memory_guidance;
-#[path = "../memory_host.rs"]
-mod memory_host;
-#[path = "../memory_invariants.rs"]
-mod memory_invariants;
-#[path = "../memory_ledger.rs"]
-mod memory_ledger;
-#[path = "../memory_policy.rs"]
-mod memory_policy;
-#[path = "../memory_status.rs"]
-mod memory_status;
-#[path = "../memory_wire.rs"]
-mod memory_wire;
 #[path = "../nested_tools.rs"]
 mod nested_tools;
 #[path = "../plugin_sessions.rs"]
@@ -53,16 +39,12 @@ mod readme_turn;
 mod reasoning_effort;
 #[path = "../release_contracts.rs"]
 mod release_contracts;
-#[path = "../reversible_memory.rs"]
-mod reversible_memory;
 #[path = "../session_launch.rs"]
 mod session_launch;
 #[path = "../sqlite_bundled.rs"]
 mod sqlite_bundled;
 #[path = "../sqlite_store.rs"]
 mod sqlite_store;
-#[path = "../subagents_plugin.rs"]
-mod subagents_plugin;
 #[path = "../suite_layout.rs"]
 mod suite_layout;
 #[path = "../xdg_paths.rs"]

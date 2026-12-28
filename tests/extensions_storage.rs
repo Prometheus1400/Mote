@@ -2663,55 +2663,26 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
     );
 }
 
-/// Override rules: a plugin notifier beats the bundled one, and the bundled
-/// codex and claude-code notifiers draw their own rows.
+/// A later plugin's notifier wins over an earlier one.
 #[tokio::test]
-async fn notifier_override_and_bundled_rows() {
+async fn the_last_notifier_draws_the_notice() {
+    let first = notifier_plugin(r#"return { lines = { "FIRST " .. notice.text } }"#);
+    let last = notifier_plugin(r#"return { lines = { "LAST " .. notice.text } }"#);
     let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./actions.lua" }"#,
-        &[("plugins/actions.lua", NOTE_ACTIONS)],
-        &["note", "fail"],
-    )
-    .await;
-    assert!(
-        rows.iter().any(|row| row.contains("• hello")),
-        "codex info row: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("■ hello")),
-        "codex error row: {rows:?}"
-    );
-
-    let notifier = notifier_plugin(r#"return { lines = { "ROW " .. notice.text } }"#);
-    let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./notifier.lua", "./actions.lua" }"#,
+        r#"return { "./first.lua", "./last.lua", "./actions.lua" }"#,
         &[
-            ("plugins/notifier.lua", notifier.as_str()),
+            ("plugins/first.lua", first.as_str()),
+            ("plugins/last.lua", last.as_str()),
             ("plugins/actions.lua", NOTE_ACTIONS),
         ],
         &["note"],
     )
     .await;
     assert!(
-        rows.iter().any(|row| row.contains("ROW hello")),
-        "plugin wins: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("• hello")),
-        "bundled loses: {rows:?}"
-    );
-
-    let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }, "./actions.lua" }"#,
-        &[("plugins/actions.lua", NOTE_ACTIONS)],
-        &["note"],
-    )
-    .await;
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("⎿") && row.contains("hello")),
+        rows.iter().any(|row| row.contains("LAST hello")),
         "{rows:?}"
     );
+    assert!(!rows.iter().any(|row| row.contains("FIRST")), "{rows:?}");
 }
 
 /// 512 notices saved by 64 owners all come back on resume. They reach the
@@ -2811,72 +2782,6 @@ end }"#,
         .filter(|row| row.contains("failed to render"))
         .count();
     assert_eq!(warnings, 1, "{rows:?}");
-}
-
-/// Time of one replay (what a resize, Ctrl+O or theme change redraws) with 512
-/// saved notices: native look, a trivial notifier and the codex preset's.
-/// Method and results are recorded in decision 0089.
-#[tokio::test]
-#[ignore = "benchmark: run with --release --ignored --nocapture"]
-async fn notice_replay_cost() {
-    use mote::terminal::{SessionPort, TerminalCore};
-    const NOTICES: usize = 512;
-    const RUNS: usize = 21;
-    let trivial = r#"return { setup = function()
-        mote.register_ui_notice(function(notice) return { lines = { notice.text } } end)
-    end }"#;
-    for (name, init) in [
-        ("native", "return {}"),
-        ("trivial notifier", r#"return { "./trivial.lua" }"#),
-        (
-            "codex notifier",
-            r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } } }"#,
-        ),
-    ] {
-        let fx = Fixture::new();
-        fx.write("plugins/trivial.lua", trivial);
-        let init = fx.write("plugins/init.lua", init);
-        let (writer, _r) = fx.headless(
-            QueueModel::new(),
-            Some(init.clone()),
-            big_limits(),
-            events_log(),
-        );
-        within(writer.create("s1")).await.unwrap();
-        for i in 0..NOTICES {
-            let text = format!("saved notice number {i}: the effort level is now high");
-            within(writer.save_notice(json!({"text": text, "level": "info", "owner": "bench"})))
-                .await
-                .unwrap();
-        }
-        // Flush everything, then read it back as a resume does.
-        within(writer.shutdown()).await;
-        let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
-        within(headless.resume("s1")).await.unwrap();
-        let attached = within(headless.attach()).await.unwrap();
-        let mut core = TerminalCore::new(80, 24);
-        let _ = core.on_attached_replaying(attached.snapshot);
-        let mut millis = Vec::new();
-        let mut rows = 0;
-        for _ in 0..RUNS {
-            let replay = core.prepare_replay(Arc::clone(&headless), headless.ui_host());
-            let replay = within(replay).await.unwrap();
-            millis.push(replay.stats.elapsed_nanos as f64 / 1e6);
-            rows = replay
-                .rows
-                .iter()
-                .filter(|row| row.plain_text().contains("saved notice number"))
-                .count();
-        }
-        millis.sort_by(f64::total_cmp);
-        eprintln!(
-            "{name}: {rows} notice rows, median {:.2} ms, min {:.2} ms, max {:.2} ms over {RUNS} runs",
-            millis[RUNS / 2],
-            millis[0],
-            millis[RUNS - 1]
-        );
-        within(headless.shutdown()).await;
-    }
 }
 
 /// `mote.ui.after` through the real loop on the injected clock: the same key

@@ -11,6 +11,8 @@ mod interactive_resume_bench;
 mod memory_bench;
 #[path = "../memory_window_bench.rs"]
 mod memory_window_bench;
+#[path = "../notice_replay_bench.rs"]
+mod notice_replay_bench;
 #[path = "../provider_startup.rs"]
 mod provider_startup;
 #[path = "../session_resume_bench.rs"]

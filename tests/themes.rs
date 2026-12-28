@@ -4,8 +4,6 @@
 //! Every run is offline with scripted ports and explicit temporary roots;
 //! no provider, model, ambient preference or environment capability is used.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -24,11 +22,10 @@ use mote::terminal::frontend::theme::{
     BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeCatalog,
     ThemePicker, ThemeSession, load_preference, preference_path, save_preference,
 };
-use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{
     Attached, Attributes, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, OutputSink,
-    Padding, Palette, QueueInput, RatatuiSink, ResolvedStyle, SessionPort, SharedQueueInput,
-    TerminalCore, Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
+    Palette, QueueInput, RatatuiSink, ResolvedStyle, SessionPort, SharedQueueInput, TerminalCore,
+    Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
 };
 
 #[path = "support/writer.rs"]
@@ -63,7 +60,7 @@ async fn load_themes(extra: Option<(&str, &str)>) -> Arc<Loaded> {
 async fn load_default_ui() -> Arc<Loaded> {
     let specs = bundled_specs(None);
     Arc::new(
-        presets::load(specs, Some("quiet"))
+        mote::extensions::host::load_with_home(None, specs, None)
             .await
             .expect("bundled theme and default UI assets load offline"),
     )
@@ -898,56 +895,6 @@ async fn the_default_markdown_style_resolves_distinct_inline_and_fenced_markdown
             "{name} bundled preset fenced"
         );
         assert_ne!(resolved_inline, resolved_block, "{name} inline vs fenced");
-    }
-}
-
-#[tokio::test]
-async fn default_tool_rows_keep_one_glyph_and_token_per_status() {
-    let loaded = load_default_ui().await;
-    let tools = loaded.ui_component("tools").expect("bundled tools");
-    for (status, glyph, glyph_token, exit) in [
-        ("running", "▸", "text.muted", None),
-        ("unknown", "▸", "text.muted", None),
-        ("unresolved", "?", "text.muted", None),
-        ("success", "▸", "text.muted", Some("exit 0")),
-        ("error", "✗", "tool.error", Some("exit 1")),
-        ("interrupted", "⊘", "text.muted", Some("signal 9")),
-    ] {
-        let mut context = json!({
-            "name": "shell",
-            "status": status,
-            "argument": "cargo test",
-            "summary": "distinct summary",
-            "nested": true,
-        });
-        if let Some(exit) = exit {
-            context["exit"] = json!(exit);
-        }
-        let value = loaded
-            .invoke_ui_component(&tools, vec![context], None)
-            .await
-            .unwrap();
-        let mut lines = parse_ui_lines(&value).unwrap();
-        // The separator before the call is Rust's; the hook returns one row.
-        assert_eq!(lines.len(), 1, "{status}");
-        let line = lines.remove(0);
-        let expected = match exit {
-            Some(exit) => format!("{glyph} shell cargo test · {exit} ⋯"),
-            None => format!("{glyph} shell cargo test ⋯"),
-        };
-        assert_eq!(line.plain_text(), expected, "{status}");
-        assert_eq!(line.background, None, "{status}");
-        assert_eq!(line.padding, Padding::new(0, 0, 0, 1), "{status}");
-        assert_eq!(line.spans[0].token, Token::new(glyph_token), "{status}");
-        assert_eq!(line.spans[1].token, Token::new("tool.name"), "{status}");
-        assert_eq!(line.spans[3].token, Token::new("tool.argument"), "{status}");
-        if exit.is_some() {
-            assert_eq!(line.spans[4].token, Token::new("text.muted"), "{status}");
-            assert_eq!(line.spans[5].token, Token::new("text.muted"), "{status}");
-            assert_eq!(line.spans[6].token, Token::new("text.muted"), "{status}");
-        } else {
-            assert_eq!(line.spans[4].token, Token::new("text.muted"), "{status}");
-        }
     }
 }
 

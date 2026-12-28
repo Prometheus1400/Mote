@@ -5,8 +5,6 @@
 
 #[path = "terminal_appearance/fixtures.rs"]
 mod fixtures;
-#[path = "terminal_appearance/preview.rs"]
-mod preview;
 
 use std::{
     collections::VecDeque,

@@ -100,7 +100,7 @@ impl Fixture {
     }
 
     /// A headless session. `plugin` is an init entry list such as
-    /// `{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }`.
+    /// `{ name = '/path/to/plugin.lua' }`.
     async fn open(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
         let store_root = self.path("store");
         let init = plugin.map(|entry| {
@@ -367,11 +367,11 @@ async fn escape_mid_call_shows_the_call_cancelled_once() {
 }
 
 #[tokio::test]
-async fn a_preset_that_draws_its_own_groups_shows_one_row() {
+async fn a_look_that_draws_its_own_groups_shows_one_row() {
     let fixture = Fixture::new();
     let hl = fixture
         .open(Some(
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
+            "{ name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/look.lua' }",
         ))
         .await;
     fixture
@@ -457,11 +457,11 @@ async fn a_resize_mid_call_redraws_the_same_running_row() {
 }
 
 #[tokio::test]
-async fn a_preset_switch_mid_call_keeps_one_row() {
+async fn a_look_switch_mid_call_keeps_one_row() {
     let fixture = Fixture::new();
     let hl = fixture
         .open(Some(
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets' } } }",
+            "{ name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/look.lua' }",
         ))
         .await;
     fixture
@@ -471,16 +471,18 @@ async fn a_preset_switch_mid_call_keeps_one_row() {
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "switch");
     terminal
-        .wait("the running row", |s| s.contains("· $ "))
+        .wait("the look's running row", |s| {
+            s.contains("look shell running")
+        })
         .await;
-    for character in "/preset quiet".chars() {
+    for character in "/look".chars() {
         terminal.input.push(InputEvent::Char(character));
     }
     terminal.input.push(InputEvent::Enter);
     terminal.input.push(InputEvent::Enter);
     let during = terminal
-        .wait("the quiet look drawing the running call", |s| {
-            s.contains("preset: quiet") && s.contains("SWITCHED")
+        .wait("the native look drawing the running call", |s| {
+            s.contains("· $ ") && !s.contains("look shell")
         })
         .await;
     assert_eq!(count(&during, "SWITCHED"), 1, "{during}");

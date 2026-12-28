@@ -812,7 +812,7 @@ impl Model for GatedModel {
 fn gated_headless(fx: &Fixture, model: Arc<GatedModel>) -> Arc<PersistentHeadless> {
     let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
     Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: Some(super::jsonl::init_quiet(&fx.store_root, None)),
+        init: Some(super::jsonl::init(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),

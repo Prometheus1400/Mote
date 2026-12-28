@@ -3,8 +3,6 @@
 //! renders them with the current Markdown/tool presentation at the target
 //! width. The fresh incremental core is the comparison oracle.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,7 +54,7 @@ async fn load_counting_host() -> Arc<Loaded> {
         counting_plugin("HOOK").to_string(),
     ));
     Arc::new(
-        presets::load(specs, Some("quiet"))
+        mote::extensions::host::load_with_home(None, specs, None)
             .await
             .expect("counting replay host loads offline"),
     )

@@ -28,7 +28,10 @@ use mote::terminal::{
     tokens,
 };
 
-use super::fixtures::{SnapshotCell, snapshot_cells};
+#[allow(dead_code)]
+#[path = "terminal_appearance/fixtures.rs"]
+mod fixtures;
+use fixtures::{SnapshotCell, snapshot_cells};
 
 fn ctrl_o() -> InputEvent {
     InputEvent::Key(KeyStroke::named("ctrl+o", None))

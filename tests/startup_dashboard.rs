@@ -91,7 +91,11 @@ impl Fixture {
         init: Option<PathBuf>,
     ) -> Arc<PersistentHeadless> {
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init_quiet(&self.store_root, init)),
+            init: Some(jsonl::init_with(
+                &self.store_root,
+                init,
+                &["activity_views", "dashboard"],
+            )),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
@@ -350,7 +354,7 @@ fn fresh_snapshot() -> Snapshot {
 }
 
 #[tokio::test]
-async fn fresh_bundled_startup_is_ephemeral_adaptive_and_keeps_full_composer_band() {
+async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.reply("STARTUP_PROMPT_ANSWER", vec![]);
@@ -634,8 +638,8 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
         );
     }
     let (start, band) = band_metrics(&initial);
-    // No startup dashboard. The one blank row above the band is the quiet
-    // preset's idle activity row, which keeps the composer where a turn puts it.
+    // No startup dashboard. The one blank row above the band is the
+    // idle activity row, which keeps the composer where a turn puts it.
     assert_eq!(
         start, 1,
         "no startup, only the idle activity row above: {rows:?}"
@@ -646,12 +650,13 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
     );
     assert!(model.requests().is_empty());
 
+    let before = terminal.live_count();
     terminal.input.push(InputEvent::Resize {
         width: 100,
         height: 12,
     });
     terminal
-        .wait_live(|lines| lines.len() != initial.len() || row_texts(lines) != rows)
+        .wait_new_live(before, |lines| lines.iter().any(is_painted_band))
         .await;
     let resized = terminal.latest_live();
     let resized_rows = row_texts(&resized);

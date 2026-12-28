@@ -3,8 +3,6 @@
 //! page splits, checked offline against a scripted session port. The small
 //! scripted port is copied from `reflow_source.rs`, which another change owns.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::sync::Arc;
 
 use mote::contracts::{
@@ -259,7 +257,11 @@ const UI_OWNERS: [&str; 3] = [
 async fn lua_host(extra: &str) -> Arc<Loaded> {
     let mut specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     specs.push(("detail.test".to_string(), extra.to_string()));
-    Arc::new(presets::load(specs, Some("quiet")).await.unwrap())
+    Arc::new(
+        mote::extensions::host::load_with_home(None, specs, None)
+            .await
+            .unwrap(),
+    )
 }
 
 fn read_call(id: &str) -> Call {
@@ -424,7 +426,7 @@ async fn hidden_extension_records_leave_no_row_and_no_gap_live_and_replayed() {
         vec![
             assistant(1, "first reply", Vec::new()),
             extension(2, "unknown.owner", "note"),
-            extension(3, "mote.memory", "policy"),
+            extension(3, "fixture.memory", "policy"),
             assistant(4, "second reply", Vec::new()),
         ]
     };
@@ -445,7 +447,7 @@ async fn hidden_extension_records_leave_no_row_and_no_gap_live_and_replayed() {
     let rows = replayed_rows(with_hidden(), 4).await;
     assert!(
         rows.iter()
-            .all(|row| !row.contains("unknown.owner") && !row.contains("mote.memory")),
+            .all(|row| !row.contains("unknown.owner") && !row.contains("fixture.memory")),
         "no owner:kind rows: {rows:?}"
     );
 }
@@ -463,7 +465,7 @@ async fn hidden_extension_record_does_not_split_a_tool_group() {
     ];
     let split = vec![
         assistant(1, "", vec![call("c1")]),
-        extension(2, "mote.memory", "policy"),
+        extension(2, "fixture.memory", "policy"),
         tool(3, "c1", Status::Succeeded, "contents"),
     ];
     assert_eq!(

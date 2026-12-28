@@ -47,6 +47,19 @@ impl ModelResolver for TestResolver {
     }
 }
 
+/// The `quiet` look with the plugins that draw its footer and tool calls, and a
+/// working and a queue row, before the plugins of `init`.
+fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
+    let import = init
+        .map(|path| format!("{{ import = {path:?} }}"))
+        .unwrap_or_default();
+    let path = store_root.join("quiet-init.lua");
+    let look = "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.line', 'mote.tools', \
+                { 'mote.ui.presets', opts = { preset = 'quiet' } } } }";
+    std::fs::write(&path, format!("return {{ {look}, {import} }}")).unwrap();
+    jsonl::init_with(store_root, Some(path), &["activity_views"])
+}
+
 struct Fixture {
     root: TempDir,
     work: PathBuf,
@@ -91,7 +104,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init_quiet(&self.store_root, init)),
+            init: Some(init_quiet(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),

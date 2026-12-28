@@ -47,6 +47,10 @@ name = "ui"
 path = "tests/suites/ui.rs"
 
 [[test]]
+name = "plugins"
+path = "tests/suites/plugins.rs"
+
+[[test]]
 name = "bench"
 path = "tests/suites/bench.rs"
 
