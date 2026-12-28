@@ -495,7 +495,7 @@ fn open(width: u16, height: u16) -> (File, OwnedFd) {
     // new and owned here once it succeeds.
     unsafe {
         let none = std::ptr::null_mut();
-        let done = libc::openpty(&mut terminal, &mut side, none, none as _, &mut size);
+        let done = libc::openpty(&mut terminal, &mut side, none, none as _, &raw mut size);
         assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
         for fd in [terminal, side] {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
