@@ -732,7 +732,7 @@ async fn every_look_shows_thinking_and_tool_detail_independently() {
     let Entry::Assistant(reply) = &mut plan.entry else {
         unreachable!()
     };
-    reply.thinking = "provider plan".into();
+    reply.thinking = "**provider plan**".into();
     let output: String = (1..=100).map(|n| format!("result row {n:03}\n")).collect();
     let records = vec![
         user(1, "run it"),
@@ -777,9 +777,22 @@ async fn every_look_shows_thinking_and_tool_detail_independently() {
                     format!("{preset:?} thinking={thinking} expanded={expanded}:\n{frame}");
                 assert!(frame.contains("final answer"), "{description}");
                 assert_eq!(frame.contains("provider plan"), thinking, "{description}");
-                assert_eq!(frame.contains("Thinking"), thinking, "{description}");
+                assert_eq!(
+                    frame.contains("Thinking"),
+                    thinking && preset != Some("quiet"),
+                    "{description}"
+                );
+                assert!(!frame.contains("**provider plan**"), "{description}");
                 assert_eq!(frame.contains("result row 050"), expanded, "{description}");
                 if thinking {
+                    let styled_plan = match preset {
+                        None => "  Thinking\n  provider plan",
+                        Some("quiet") => " provider plan",
+                        Some("codex") => "• Thinking\n  provider plan",
+                        Some("claude-code") => "⏺ Thinking\n  ⎿  provider plan",
+                        _ => unreachable!(),
+                    };
+                    assert!(frame.contains(styled_plan), "{description}");
                     let next = if expanded {
                         "result row 050"
                     } else {
@@ -790,11 +803,13 @@ async fn every_look_shows_thinking_and_tool_detail_independently() {
                         "{description}"
                     );
                     assert!(
-                        run.frame.iter().any(|line| line
-                            .spans
+                        run.frame
                             .iter()
-                            .any(|span| span.text.contains("provider plan")
-                                && span.token.as_str() == tokens::MESSAGE_THINKING)),
+                            .any(|line| line.spans.iter().any(|span| span
+                                .text
+                                .contains("provider plan")
+                                && span.token.as_str() == tokens::MESSAGE_THINKING
+                                && span.attributes.bold)),
                         "{description}"
                     );
                 }

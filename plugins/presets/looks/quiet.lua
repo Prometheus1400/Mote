@@ -15,7 +15,7 @@ return function(mote)
 		tokens = { menu_selected_label = "accent", menu_selected_detail = "text.secondary" },
 	})
 	mote.ui.register_messages(function(ctx)
-		if ctx.role == "thinking" then return nil end
+		if ctx.role == "thinking" then return { { spans = { { text = " ", token = "message.thinking" } } } } end
 		if ctx.role == "assistant" then return { { spans = { { text = " ", token = "message.assistant" } } } } end
 		if ctx.role == "message" then return { { spans = { { text = "◇ ", token = "text.muted" } } } } end
 		return {

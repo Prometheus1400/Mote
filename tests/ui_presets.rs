@@ -368,19 +368,6 @@ async fn every_preset_never_reads_a_cancelled_edit_as_applied() {
 }
 
 #[tokio::test]
-async fn presets_defer_to_the_muted_thinking_prefix_instead_of_styling_it_as_a_prompt() {
-    for preset in PRESETS {
-        let loaded = load_with(preset).await;
-        let hook = loaded.ui_component("messages").unwrap();
-        let value = loaded
-            .invoke_ui_component(&hook, vec![json!({"role":"thinking"})], None)
-            .await
-            .unwrap();
-        assert!(value.is_null(), "{preset} must defer, got {value}");
-    }
-}
-
-#[tokio::test]
 async fn codex_and_claude_code_show_everything_when_expanded() {
     for preset in ["codex", "claude-code"] {
         let loaded = load_with(preset).await;
