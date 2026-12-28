@@ -14,9 +14,10 @@
 //! is ever reached — a denied/filtered call produces zero server
 //! invocations).
 //!
-//! Transport ([`NativeMcpClient`], rmcp 3.16): production servers
-//! are local child processes over stdio
-//! ([`McpTransport::Stdio`], rmcp's `TokioChildProcess`); tests use
+//! Transport ([`NativeMcpClient`], rmcp 3.16): servers are local child
+//! processes over stdio ([`McpTransport::Stdio`], rmcp's
+//! `TokioChildProcess`) or remote ones over streamable HTTP
+//! ([`McpTransport::Http`]); unit tests use
 //! an in-process duplex (`tokio::io::duplex` +
 //! [`McpTransport::LocalDuplex`]) driven by the reusable raw
 //! JSON-RPC fake in `tests/support/mcp.rs` — never a hosted
@@ -26,10 +27,16 @@
 //! cancels the rmcp service and kills the child). Call [`close`]
 //! to await cleanup instead of relying on drop.
 
-use std::collections::{HashMap, HashSet};
+pub mod config;
+pub mod hub;
+pub mod oauth;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientNotification, ClientRequest,
@@ -37,7 +44,11 @@ use rmcp::model::{
 };
 use rmcp::service::{Peer, PeerRequestOptions, RunningService, ServiceError, ServiceExt};
 use rmcp::transport::async_rw::AsyncRwTransport;
+use rmcp::transport::auth::{AuthClient, AuthError};
 use rmcp::transport::child_process::{TokioChildProcess, process_wrap::tokio::CommandWrap};
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+};
 use serde_json::Value;
 use tokio::io::DuplexStream;
 
@@ -50,6 +61,40 @@ use crate::contracts::{
 /// qualified MCP tool name.
 pub const QUALIFIER: &str = "__";
 
+/// Environment variables and HTTP headers, which often hold tokens. `Debug`
+/// shows their names only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secrets(pub BTreeMap<String, String>);
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+/// A client secret. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"…\"")
+    }
+}
+
+/// What a server's `oauth` object sets. All of it is optional: most servers
+/// need none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OAuthSettings {
+    /// For a server that does not let clients register themselves.
+    pub client_id: Option<String>,
+    pub client_secret: Option<Secret>,
+    /// For a registered client with a fixed redirect address.
+    pub callback_port: Option<u16>,
+    /// Empty asks for what the server advertises.
+    pub scopes: Vec<String>,
+}
+
 /// How to reach one MCP server. `Stdio` spawns a local child
 /// process speaking MCP over its stdin/stdout. `LocalDuplex` is
 /// for in-process fakes in tests: connect it by handing one end of
@@ -57,7 +102,19 @@ pub const QUALIFIER: &str = "__";
 /// and running a fake server on the other end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpTransport {
-    Stdio { command: String, args: Vec<String> },
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        /// Added to the environment Mote has.
+        env: Secrets,
+        /// `None` is the directory Mote runs in.
+        cwd: Option<PathBuf>,
+    },
+    Http {
+        url: String,
+        headers: Secrets,
+        oauth: OAuthSettings,
+    },
     LocalDuplex,
 }
 
@@ -219,6 +276,11 @@ pub trait McpClient: Send + Sync {
         args: Value,
         cancel: &'a CancelToken,
     ) -> Pending<'a, Result<String, InvokeError>>;
+
+    /// Drop every connection, stopping the servers this client started.
+    fn close(&self) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Page cap for tool discovery: a peer that never stops returning
@@ -289,6 +351,8 @@ pub struct NativeMcpClient {
     /// Process ids of the stdio servers spawned and not yet closed.
     /// Each is also its process group id (rmcp leads one per child).
     spawned: std::sync::Mutex<Vec<libc::pid_t>>,
+    /// Where the sign-ins of HTTP servers are kept.
+    tokens: Option<PathBuf>,
 }
 
 impl Default for NativeMcpClient {
@@ -307,6 +371,7 @@ impl NativeMcpClient {
             duplex: std::sync::Mutex::new(None),
             timeout: CONNECT_TIMEOUT,
             spawned: std::sync::Mutex::new(Vec::new()),
+            tokens: None,
         }
     }
 
@@ -358,7 +423,14 @@ impl NativeMcpClient {
             duplex: std::sync::Mutex::new(Some(client_end)),
             timeout: CONNECT_TIMEOUT,
             spawned: std::sync::Mutex::new(Vec::new()),
+            tokens: None,
         }
+    }
+
+    /// Sign in to HTTP servers with the tokens saved in `directory`.
+    pub fn with_tokens(mut self, directory: PathBuf) -> NativeMcpClient {
+        self.tokens = Some(directory);
+        self
     }
 
     /// Close every cached connection, waiting (bounded by
@@ -418,16 +490,24 @@ impl NativeMcpClient {
             *guard = None;
         }
         let connected = match &server.transport {
-            McpTransport::Stdio { command, args } => {
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
                 if command.is_empty() {
                     return Err(Fault::Invalid(format!(
                         "mcp server {:?} has an empty command",
                         server.name
                     )));
                 }
-                let args = args.clone();
+                let (args, env, cwd) = (args.clone(), env.clone(), cwd.clone());
                 let command_wrap = CommandWrap::with_new(command.as_str(), move |cmd| {
-                    cmd.args(&args);
+                    cmd.args(&args).envs(&env.0);
+                    if let Some(cwd) = &cwd {
+                        cmd.current_dir(cwd);
+                    }
                 });
                 // Pipe stderr instead of inheriting the terminal:
                 // a chatty server must not corrupt the inline UI,
@@ -462,6 +542,10 @@ impl NativeMcpClient {
                 }
                 serve_initialized(transport, &server.name, self.timeout).await?
             }
+            McpTransport::Http { url, headers, .. } => self
+                .connect_http(&server.name, url, headers)
+                .await
+                .map_err(|fault| readable_http_fault(fault, url))?,
             McpTransport::LocalDuplex => {
                 let client_end = {
                     let mut pending = self.duplex.lock().expect("mcp duplex lock poisoned");
@@ -481,6 +565,37 @@ impl NativeMcpClient {
         };
         *guard = Some(connected);
         Ok(slot)
+    }
+
+    /// Connect over HTTP, with the saved sign-in when there is one. A header
+    /// the user set for authorization wins over it.
+    async fn connect_http(&self, name: &str, url: &str, headers: &Secrets) -> ResultOf<Connected> {
+        let invalid =
+            |what: String| Fault::Invalid(format!("mcp server {name:?} failed to sign in: {what}"));
+        let config = http_config(name, url, headers)?;
+        let store = self
+            .tokens
+            .as_ref()
+            .map(|directory| oauth::TokenStore::new(directory, name, url))
+            .filter(|store| store.exists() && !has_authorization(headers));
+        if let Some(store) = store {
+            let restore = async {
+                let mut manager = oauth::manager(url, store).await?;
+                let restored = manager.initialize_from_store().await?;
+                Ok::<_, AuthError>((manager, restored))
+            };
+            let (manager, restored) = tokio::time::timeout(self.timeout, restore)
+                .await
+                .map_err(|_| invalid("no answer from the sign-in server".to_string()))?
+                .map_err(|error| invalid(error.to_string()))?;
+            if restored {
+                let client = AuthClient::new(http_client()?, manager);
+                let transport = StreamableHttpClientTransport::with_client(client, config);
+                return serve_initialized(transport, name, self.timeout).await;
+            }
+        }
+        let transport = StreamableHttpClientTransport::with_client(http_client()?, config);
+        serve_initialized(transport, name, self.timeout).await
     }
 
     /// Clone the cached connection's peer handle under the slot
@@ -721,6 +836,10 @@ impl NativeMcpClient {
 }
 
 impl McpClient for NativeMcpClient {
+    fn close(&self) -> Pending<'_, ()> {
+        Box::pin(NativeMcpClient::close(self))
+    }
+
     fn discover<'a>(
         &'a self,
         server: &'a McpServerConfig,
@@ -737,6 +856,79 @@ impl McpClient for NativeMcpClient {
     ) -> Pending<'a, Result<String, InvokeError>> {
         Box::pin(self.invoke_inner(server, reference, args, cancel))
     }
+}
+
+/// Whether the user set how to authorize, so that Mote does not sign in.
+pub fn has_authorization(headers: &Secrets) -> bool {
+    headers
+        .0
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("authorization"))
+}
+
+/// The transport settings that send `headers` with every request.
+fn http_config(
+    server_name: &str,
+    url: &str,
+    headers: &Secrets,
+) -> ResultOf<StreamableHttpClientTransportConfig> {
+    let invalid = |what: String| Fault::Invalid(format!("mcp server {server_name:?} {what}"));
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(invalid("needs a URL that starts with http or https".into()));
+    }
+    let mut custom = HashMap::new();
+    for (name, value) in &headers.0 {
+        let header = name
+            .parse::<HeaderName>()
+            .map_err(|_| invalid(format!("has an invalid header name {name:?}")))?;
+        let value = value
+            .parse::<HeaderValue>()
+            .map_err(|_| invalid(format!("has an invalid value for header {name:?}")))?;
+        custom.insert(header, value);
+    }
+    Ok(StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom))
+}
+
+/// Redirects are followed within one origin only, so a header never reaches
+/// another host.
+fn http_client() -> ResultOf<reqwest::Client> {
+    let same_origin = reqwest::redirect::Policy::custom(|attempt| {
+        let keeps_body = matches!(attempt.status().as_u16(), 307 | 308);
+        let same = attempt
+            .previous()
+            .first()
+            .is_some_and(|first| first.origin() == attempt.url().origin());
+        if keeps_body && same && attempt.previous().len() <= 10 {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder()
+        // As rmcp's own client: reusing a connection stalls on Linux.
+        .pool_max_idle_per_host(0)
+        .redirect(same_origin)
+        .build()
+        .map_err(|error| Fault::Invalid(format!("cannot make an HTTP client: {error}")))
+}
+
+/// rmcp names its transport's Rust types in an error, and reqwest the URL,
+/// which may hold a token.
+fn readable_http_fault(fault: Fault, url: &str) -> Fault {
+    let Fault::Invalid(message) = fault else {
+        return fault;
+    };
+    let message = match (
+        message.split_once("Send message error"),
+        message.split_once("] error: "),
+    ) {
+        (Some((start, _)), Some((_, cause))) => {
+            let cause = cause.split(", when send ").next().unwrap_or(cause);
+            format!("{start}{}", cause.trim_end_matches([':', ' ']))
+        }
+        _ => message,
+    };
+    Fault::Invalid(message.replace(url, "its URL"))
 }
 
 /// Run the `()` client handler's legacy `initialize` handshake
@@ -1086,6 +1278,8 @@ mod tests {
                 transport: McpTransport::Stdio {
                     command: "/nonexistent/mote-mcp-never-spawned".to_string(),
                     args: Vec::new(),
+                    env: Default::default(),
+                    cwd: None,
                 },
             };
             let error = client.discover(&server).await.unwrap_err();
@@ -1536,6 +1730,8 @@ mod tests {
             transport: McpTransport::Stdio {
                 command: "/nonexistent/mote-mcp-no-such-server-xyz".to_string(),
                 args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
             },
         };
         let error = client.discover(&server).await.unwrap_err();
@@ -1558,6 +1754,8 @@ mod tests {
                     script.to_string_lossy().into_owned(),
                     record.to_string_lossy().into_owned(),
                 ],
+                env: Default::default(),
+                cwd: None,
             },
         };
 
@@ -1614,6 +1812,8 @@ mod tests {
                     record.to_string_lossy().into_owned(),
                     "crash-once".to_string(),
                 ],
+                env: Default::default(),
+                cwd: None,
             },
         };
         let reference = McpToolRef::new("github", "get_issue");

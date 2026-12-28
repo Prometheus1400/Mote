@@ -82,6 +82,41 @@ A blocked or failed call returns its status and does not throw. When the script 
 
 ## MCP servers
 
-The [client is native](../decisions/0033-native-mcp-client.md). Servers run as local processes and are set with `--mcp 'NAME=["program","arg"]'`. A server's tool `edit` becomes `NAME__edit`, so it cannot replace a native tool by accident.
+The [client is native](../decisions/0033-native-mcp-client.md). It runs local servers over stdio and reaches remote ones over streamable HTTP. A server's tool `edit` becomes `NAME__edit`, so it cannot replace a native tool by accident.
+
+Servers come from three places. A later one replaces an earlier server of the same name.
+
+1. `mcp.json` in the configuration directory.
+2. `.mcp.json` in each folder from the repository root down to the session's directory. Outside a repository, only in that directory.
+3. `--mcp 'NAME=["program","arg"]'`.
+
+The files hold the `mcpServers` object that other MCP clients use:
+
+```json
+{
+  "mcpServers": {
+    "files": { "command": "server", "args": ["."], "env": { "KEY": "${KEY}" } },
+    "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+  }
+}
+```
+
+A local server can set `cwd`, which starts at the session's directory. `"enabled": false` keeps an entry without starting it. `${NAME}` and `${NAME:-default}` are replaced from the environment in commands, arguments, `cwd`, URLs and the values of `env` and `headers`. Server names hold letters, digits, `-` and `_`. Fields Mote does not know are ignored, so that entries can be copied from other clients. The older SSE transport is not supported.
+
+A server from a `.mcp.json` starts only once the user has [approved it](../decisions/0118-mcp-config-files.md). `/mcp` shows the entry, and `/mcp approve NAME` starts it. A changed entry needs approval again. `/mcp` lists each server with its state, source and tools, and `/mcp enable`, `disable`, `reconnect`, `login` and `logout` change one. Approvals and these choices are saved in `mcp-choices.json` in the data directory, so Mote never rewrites a `mcp.json`. Disabling a `--mcp` server lasts until Mote exits. `/reload` reads the files again and tries failed servers.
+
+### Signing in
+
+An HTTP server whose entry sets no `Authorization` header can ask for an OAuth sign-in. It is then listed as needing one, and `/mcp login NAME` opens the browser. Mote goes on while you sign in, and connects the server afterwards. The browser is sent back to a port on this machine. When the browser is on another machine, as over SSH, `/mcp login NAME ADDRESS` takes the address it ends on. A headless `--invoke mcp --arg login --arg NAME` prints the address and waits.
+
+Tokens are saved under `mcp-tokens` in the data directory, readable only by you, for that name and URL. They are refreshed as they expire. `/mcp logout NAME` deletes them.
+
+Mote registers itself with the sign-in server. For one that does not allow that, give a registered client in the entry:
+
+```json
+{ "url": "https://example.com/mcp", "oauth": { "clientId": "…", "clientSecret": "${SECRET}", "callbackPort": 8765, "scope": "read write" } }
+```
+
+All four are optional. The redirect address is `http://127.0.0.1:PORT/callback`.
 
 [Failures stay contained](../decisions/0095-mcp-failures.md). Servers start together. One that does not start, or does not list its tools within 10 seconds, is left out and named in a `mote: skipped:` line. One that crashes later is restarted on the next call. Images and other binary results reach the model as a short note about their type and size.

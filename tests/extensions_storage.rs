@@ -2464,6 +2464,12 @@ async fn committed_for_actions(
     stop_loop(&trace, &input, handle).await
 }
 
+/// Whether the rows hold `text`, wherever it wraps.
+fn says(rows: &[String], text: &str) -> bool {
+    let joined: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
+    joined.join(" ").contains(text)
+}
+
 /// Notifier behaviour through the real loop: rows, nil, false, a raised
 /// error and an invalid value (native fallback plus a diagnostic), a notice
 /// posted from inside a notifier (native, no recursion).
@@ -2510,10 +2516,7 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
         rows.iter().any(|row| row.contains("hello")),
         "notice kept: {rows:?}"
     );
-    assert!(
-        rows.iter().any(|row| row.contains("native look is used")),
-        "diagnostic: {rows:?}"
-    );
+    assert!(says(&rows, "native look is used"), "diagnostic: {rows:?}");
 
     // A line object with no text is malformed. (Numbers are drawn as text by
     // the shared parser on every surface, so they are not an invalid value.)
@@ -2522,10 +2525,7 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
         rows.iter().any(|row| row.contains("hello")),
         "notice kept: {rows:?}"
     );
-    assert!(
-        rows.iter().any(|row| row.contains("native look is used")),
-        "diagnostic: {rows:?}"
-    );
+    assert!(says(&rows, "native look is used"), "diagnostic: {rows:?}");
 
     // A notice posted from inside the notifier draws natively; the notifier
     // is not run on it again.

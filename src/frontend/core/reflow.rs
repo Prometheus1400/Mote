@@ -347,6 +347,7 @@ async fn replay_inner<P: SessionPort + 'static>(
                 saved: false,
             },
             width,
+            0,
         );
         let available = budget.rows.saturating_sub(notice.len());
         if available > 0 {
@@ -665,7 +666,7 @@ async fn render_replay_rows(
         // when it answers nil, the native look draws; no rows hides it.
         let rows = match notice_rows.get(&notice.order) {
             Some(Some(rows)) => rows.clone(),
-            _ => replay_notice_rows(notice, width),
+            _ => replay_notice_rows(notice, width, snapshot.transcript.gutter),
         };
         if rows.is_empty() {
             continue;
@@ -706,7 +707,8 @@ async fn render_replay_rows(
             }
             None => None,
         };
-        let rows = render.unwrap_or_else(|| replay_notice_rows(&notice, width));
+        let rows = render
+            .unwrap_or_else(|| replay_notice_rows(&notice, width, snapshot.transcript.gutter));
         if rows.is_empty() {
             continue;
         }
@@ -813,8 +815,14 @@ pub(super) fn persisted_notices(
         .collect()
 }
 
-/// Native rows of one notice: each line wrapped, coloured by its tone.
-pub(super) fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<StyledLine> {
+/// Native rows of one notice: each line wrapped, coloured by its tone. The
+/// rows leave room for the `gutter` that placing them adds.
+pub(super) fn replay_notice_rows(
+    notice: &ReplayNotice,
+    width: usize,
+    gutter: usize,
+) -> Vec<StyledLine> {
+    let width = width.saturating_sub(gutter);
     let token = match notice.tone {
         ReplayNoticeTone::Muted => tokens::TEXT_MUTED,
         ReplayNoticeTone::Warning => tokens::WARNING,

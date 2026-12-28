@@ -123,6 +123,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0115. Name the parts of the system prompt, and let whoever starts a session say who the agent is](0115-system-prompt-parts.md) | Accepted |
 | [0116. Plugins follow the newest release that fits](0116-plugins-follow-releases.md) | Accepted; partly supersedes [0098](0098-git-plugin-manager.md) |
 | [0117. Look for a new release once a day](0117-daily-release-check.md) | Accepted |
+| [0118. Read MCP servers from files, and approve a project's](0118-mcp-config-files.md) | Proposed |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

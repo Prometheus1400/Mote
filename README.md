@@ -111,7 +111,7 @@ Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/rewind`, `/retry`, `/new`, `/name`, `/fork`, `/reload`, `/prompt` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/rewind`, `/retry`, `/new`, `/name`, `/fork`, `/reload`, `/prompt`, `/mcp` and `/history`.
 
 Without a footer, Mote tells you once when the context passes 80% full. `/session` shows the number and the session's token counts at any time.
 
@@ -129,7 +129,22 @@ Without `--prompt`, each line of stdin is a prompt. Ctrl+C or SIGTERM stops the 
 
 Add `--json` to [follow and steer the session from another program](docs/design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program).
 
-Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` lists every option.
+`mote --help` lists every option.
+
+## Connect MCP servers
+
+List servers in `~/.config/mote/mcp.json`, in the format other MCP clients use:
+
+```json
+{
+  "mcpServers": {
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+    "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+  }
+}
+```
+
+Mote also reads a project's `.mcp.json`, but starts its servers only after you approve them. `/mcp` shows each server and its tools. For a remote server that needs a browser sign-in, type `/mcp login NAME`. The [tool system](docs/design/tool-system.md#mcp-servers) has the details.
 
 ## Add plugins and configure it
 
@@ -155,8 +170,8 @@ return {
 
 | Files | Location |
 | --- | --- |
-| `init.lua`, `connections.json`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
-| Accounts and keys | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
+| `init.lua`, `mcp.json`, `connections.json`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
+| Accounts and keys, and MCP approvals and sign-ins | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
 | Sessions | `$XDG_DATA_HOME/mote/sessions`, or `~/.local/share/mote/sessions` |
 | Cached model lists, and when Mote last looked for a release | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
 | Diagnostic logs | `$XDG_DATA_HOME/mote/logs`, or `~/.local/share/mote/logs` |

@@ -1406,7 +1406,9 @@ impl TerminalCore {
         else {
             return Vec::new();
         };
-        let rows = rows.unwrap_or_else(|| reflow::replay_notice_rows(&record, self.width()));
+        let rows = rows.unwrap_or_else(|| {
+            reflow::replay_notice_rows(&record, self.width(), self.transcript_style.gutter)
+        });
         self.undrawn_notices.remove(&order);
         if record.saved {
             self.replay_notices.retain(|kept| kept.order != order);
@@ -4871,6 +4873,17 @@ mod tests {
         assert!(cleaned.starts_with("bell\n"), "{cleaned:?}");
         assert!(cleaned.chars().count() <= NOTICE_MAX_CHARS + 1, "bounded");
         assert!(cleaned.ends_with('…'), "truncation is visible");
+    }
+
+    /// The gutter is added to wrapped rows, so they must leave room for it:
+    /// a long address has to survive whole.
+    #[test]
+    fn a_long_notice_keeps_every_character_beside_the_gutter() {
+        let mut core = TerminalCore::new(40, 12);
+        let address = "x".repeat(200);
+        let rows = commits(&core.notify_text(NoticeLevel::Info, &address));
+        assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
+        assert_eq!(rows.concat().matches('x').count(), 200, "{rows:?}");
     }
 
     /// A burst larger than the in-memory bounds is still saved and drawn:

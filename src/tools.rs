@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -43,11 +43,34 @@ pub struct ToolOptions {
     /// matches the advertised qualified name exactly against
     /// these entries; the registry never guesses a source by
     /// splitting a name.
-    pub mcp_servers: Vec<McpServerEntry>,
+    pub mcp_servers: McpServers,
     /// Code Mode engine. `None` installs the production
     /// default (`codemode::QuickJsEngine`); tests inject a
     /// double.
     pub codemode_engine: Option<Arc<dyn CodeModeEngine>>,
+}
+
+/// The connected MCP servers, shared by every registry. Changing them
+/// changes the tools of the next step.
+#[derive(Clone, Default)]
+pub struct McpServers(Arc<RwLock<Vec<Arc<McpServerEntry>>>>);
+
+impl McpServers {
+    pub fn set(&self, servers: Vec<Arc<McpServerEntry>>) {
+        *self.0.write().unwrap() = servers;
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<Arc<McpServerEntry>> {
+        self.0.read().unwrap().clone()
+    }
+}
+
+impl From<Vec<McpServerEntry>> for McpServers {
+    fn from(servers: Vec<McpServerEntry>) -> McpServers {
+        McpServers(Arc::new(RwLock::new(
+            servers.into_iter().map(Arc::new).collect(),
+        )))
+    }
 }
 
 /// One MCP server plus the tools discovered from it.
@@ -82,11 +105,11 @@ struct ResolvedTool {
     kind: ToolSourceKind,
     /// Selected Lua definition, for `ToolSourceKind::Lua`.
     plugin: Option<ToolDef>,
-    /// `(McpServerEntry index, tool reference)` for
+    /// `(server entry, tool reference)` for
     /// `ToolSourceKind::Mcp` — the server and original
     /// server-side name, kept separate from the advertised
     /// qualified name.
-    mcp: Option<(usize, McpToolRef)>,
+    mcp: Option<(Arc<McpServerEntry>, McpToolRef)>,
 }
 
 impl ToolSourceKind {
@@ -249,7 +272,7 @@ struct CheckedShared {
     child_seq: AtomicU64,
     availability_overrides: std::collections::HashMap<String, Availability>,
     hidden: std::collections::HashSet<String>,
-    mcp_servers: Vec<McpServerEntry>,
+    mcp_servers: McpServers,
     codemode_engine: Arc<dyn CodeModeEngine>,
 }
 
@@ -473,7 +496,7 @@ impl CheckedTools {
                 None => resolved.push(entry),
             }
         }
-        for (index, server) in self.shared.mcp_servers.iter().enumerate() {
+        for server in self.shared.mcp_servers.snapshot() {
             for discovered in &server.tools {
                 let reference = discovered.reference.clone();
                 let name = reference.qualified_name();
@@ -487,7 +510,7 @@ impl CheckedTools {
                     availability: reference.definition(&discovered.input_schema).availability,
                     kind: ToolSourceKind::Mcp,
                     plugin: None,
-                    mcp: Some((index, reference)),
+                    mcp: Some((Arc::clone(&server), reference)),
                 });
             }
         }
@@ -534,8 +557,8 @@ impl CheckedTools {
             return false;
         };
         let (server, original_name) = match &resolved.mcp {
-            Some((index, reference)) => (
-                Some(self.shared.mcp_servers[*index].config.name.clone()),
+            Some((server, reference)) => (
+                Some(server.config.name.clone()),
                 Some(reference.original_name.clone()),
             ),
             None => (None, None),
@@ -1055,11 +1078,11 @@ impl CheckedTools {
                 self.run_plugin_tool(&def, &call, &ctx).await
             }
             ToolSourceKind::Mcp => {
-                let (index, reference) = resolved
+                let (entry, reference) = resolved
                     .mcp
                     .clone()
                     .expect("mcp resolution carries its reference");
-                self.run_mcp_tool(index, &reference, &call, &ctx).await
+                self.run_mcp_tool(&entry, &reference, &call, &ctx).await
             }
             ToolSourceKind::CodeMode => {
                 let tools: Arc<dyn Tools> = Arc::new(CheckedTools {
@@ -1078,12 +1101,11 @@ impl CheckedTools {
     /// surface as `Failed`, never fabricated success.
     async fn run_mcp_tool(
         &self,
-        server_index: usize,
+        entry: &McpServerEntry,
         reference: &McpToolRef,
         call: &Call,
         ctx: &ToolContext,
     ) -> Outcome {
-        let entry = &self.shared.mcp_servers[server_index];
         let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
         match entry
             .client
@@ -2155,7 +2177,7 @@ mod tests {
 
     fn options_with_mcp(client: Arc<FakeMcpClient>) -> ToolOptions {
         ToolOptions {
-            mcp_servers: vec![mcp_entry(client)],
+            mcp_servers: vec![mcp_entry(client)].into(),
             ..ToolOptions::default()
         }
     }
@@ -2208,7 +2230,7 @@ mod tests {
                 calls: Arc::new(Mutex::new(Vec::new())),
             }));
             entry.client = Arc::new(FixedMcpClient(result)) as Arc<dyn McpClient>;
-            options.mcp_servers = vec![entry];
+            options.mcp_servers = vec![entry].into();
             let tools = CheckedTools::new_with_options(
                 Arc::new(ScopedInner {
                     dispatched: Arc::new(Mutex::new(Vec::new())),
@@ -2596,7 +2618,7 @@ mod tests {
             }],
             vec![("ping".to_string(), "plug".to_string())],
             ToolOptions {
-                mcp_servers: vec![entry],
+                mcp_servers: vec![entry].into(),
                 ..ToolOptions::default()
             },
         );
