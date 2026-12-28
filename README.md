@@ -106,6 +106,8 @@ For scripts, use headless mode:
 mote --headless --prompt "Fix the typo in README.md"
 ```
 
+Without `--prompt`, each line of stdin is a prompt. Ctrl+C or SIGTERM stops the turn and its commands, and saves the session.
+
 Add `--json` to [follow and steer the session from another program](docs/design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program).
 
 Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` lists every option.

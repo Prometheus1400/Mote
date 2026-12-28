@@ -567,7 +567,9 @@ fn headless_observe() -> Observe {
                 let _ = writeln!(stdout);
             }
             Event::Retrying(Some(wait)) => {
-                eprintln!("mote: {}", retry_line(wait, countdown_seconds(wait.delay)));
+                // Stderr may be a terminal that closed: `eprintln!` would panic.
+                let line = retry_line(wait, countdown_seconds(wait.delay));
+                let _ = writeln!(io::stderr(), "mote: {line}");
             }
             _ => {}
         }
@@ -604,6 +606,52 @@ fn headless_fault(fault: Fault) -> String {
             None => format!("{other:?}"),
         },
     }
+}
+
+/// Do `work` until it ends or Mote is asked to stop, as one of
+/// [`STOP_SIGNALS`] does. A turn that runs then is interrupted and saved.
+async fn until_stopped(
+    headless: &PersistentHeadless,
+    work: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let mut signals = StopSignals::catch()?;
+    tokio::pin!(work);
+    tokio::select! {
+        outcome = &mut work => {
+            signals.release(&STOP_SIGNALS);
+            return outcome;
+        }
+        () = signals.received() => {}
+    }
+    // As in the terminal: a second one ends the process at once, except the
+    // SIGHUP that a closing terminal can send twice.
+    signals.release(&[libc::SIGINT, libc::SIGTERM]);
+    // The turn is part of `work`, so it can only end while that goes on.
+    // Without a turn, nothing in it is worth waiting for.
+    if headless.is_busy() {
+        tokio::select! {
+            () = headless.shutdown() => {}
+            _ = &mut work => {}
+        }
+    }
+    Err(STOPPED.to_string())
+}
+
+/// Read stdin line by line, until `line` gives nothing. On a thread, because
+/// a read of stdin cannot be cancelled and would keep the runtime from
+/// closing.
+fn read_stdin<T: Send + 'static>(
+    line: fn(io::Result<String>) -> Option<T>,
+) -> tokio::sync::mpsc::Receiver<T> {
+    let (send, lines) = tokio::sync::mpsc::channel(16);
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(line) {
+            if send.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
 }
 
 async fn run_headless(
@@ -645,8 +693,8 @@ async fn run_headless(
         headless.turn(text).await.map_err(headless_fault)?;
         return Ok(());
     }
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
+    let mut lines = read_stdin(Some);
+    while let Some(line) = lines.recv().await {
         let line = line.map_err(|error| error.to_string())?;
         let line = line.trim();
         if line.is_empty() {
@@ -721,20 +769,7 @@ async fn run_json(
     };
     let work = match prompt {
         Some(text) => Work::Prompt(text),
-        None => {
-            let (send, requests) = tokio::sync::mpsc::channel(16);
-            // A thread, because a read of stdin cannot be cancelled and would
-            // keep the runtime from closing.
-            std::thread::spawn(move || {
-                for line in io::stdin().lock().lines() {
-                    let Ok(line) = line else { break };
-                    if send.blocking_send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-            Work::Requests(requests)
-        }
+        None => Work::Requests(read_stdin(Result::ok)),
     };
     let outcome = remote::serve(headless, work, output, stop).await;
     // A second Ctrl+C now ends the process at once.
@@ -1337,7 +1372,7 @@ async fn open_and_run(
             return run_json(Arc::clone(headless), cli.prompt.clone(), output).await;
         }
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
-        run_headless(headless, cli.prompt.clone(), invoke).await?;
+        until_stopped(headless, run_headless(headless, cli.prompt.clone(), invoke)).await?;
     } else {
         let mut signals = StopSignals::catch()?;
         let terminal = run_real_with_startup_lines_and_theme(
