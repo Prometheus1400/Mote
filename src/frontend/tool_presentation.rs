@@ -2252,6 +2252,7 @@ fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     Some(Record {
         pos: record.pos,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -2460,6 +2461,7 @@ pub struct ToolHistorySummaryState {
     /// Full tool detail (Ctrl+O): groups render expanded and `tool_group`
     /// callbacks receive `expanded = true`.
     expanded: bool,
+    thinking_visible: bool,
 }
 
 struct PendingCall {
@@ -2483,7 +2485,12 @@ impl ToolHistorySummaryState {
             preserve_headers: false,
             gap: DEFAULT_GAP,
             expanded: false,
+            thinking_visible: false,
         }
+    }
+
+    pub(crate) fn set_thinking_visible(&mut self, visible: bool) {
+        self.thinking_visible = visible;
     }
 
     /// Render groups expanded (full detail) instead of collapsed.
@@ -2749,7 +2756,9 @@ impl ToolHistorySummaryState {
             }
             match &record.entry {
                 Entry::Assistant(reply) => {
-                    if !reply.text.trim().is_empty() {
+                    if !reply.text.trim().is_empty()
+                        || (self.thinking_visible && !reply.thinking.trim().is_empty())
+                    {
                         self.flush_pending_group(
                             loaded,
                             &mut blocks,
@@ -2922,6 +2931,7 @@ mod tests {
         recorded_record(
             pos,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

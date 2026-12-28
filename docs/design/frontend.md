@@ -11,7 +11,7 @@ Mote draws inline, not on a separate screen. The bottom few rows are the **live 
 - Finished output is printed once, then belongs to the terminal.
 - The wheel scrolls the terminal. Mote captures the mouse only while a view has focus, because a terminal that reports clicks reports the wheel too and stops scrolling. So a click reaches a view only while a view has the keys, and a view needs a key that opens it.
 - Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand.
-- A resize, `/reload`, a session switch, a theme change and Ctrl+O [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
+- A resize, `/reload`, a session switch, a theme change, Ctrl+O and Ctrl+T [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
 
 A rebuild prints the newest 1,000 rows, or 4,000 when expanded. `/history` prints more, up to 20,000 rows.
 
@@ -22,6 +22,10 @@ The [terminal writer](../../src/frontend/writer.rs) compares each frame with the
 Finished paragraphs move into scrollback while the reply is still arriving. A table stays live until it is complete, because a later row can change its columns ([0047](../decisions/0047-streaming-markdown.md)). Mote remembers how much of the source text it has printed, not how many rows, so a resize in the middle of a reply loses nothing.
 
 If an attempt fails after some of it was printed, a notice marks the text as discarded and the retry starts fresh.
+
+**Ctrl+T** shows or hides readable provider thinking in the live area and scrollback. It starts hidden without a placeholder, stays in effect across session switches (including a [shown session](#another-session-on-screen)), and is not saved. It does not expand tools or change [reasoning effort](providers.md#reasoning-effort). The toggle rebuilds from the same history as a resize, without sending a model request or changing the draft, queue or turn.
+
+With thinking shown, an unfinished step stays live until accepted: its provider may send a summary only at completion, and that summary belongs before the answer and calls. The live area renders at most the last 32 KiB of each of the thinking and answer; it keeps only a pane's worth of their rendered rows. At acceptance the whole step prints in order. A retry or cancel drops the unaccepted thinking. Hidden thinking takes no layout work or space in the replay budget, and does not split a tool group.
 
 ## Following the session
 
@@ -143,7 +147,7 @@ A paste of more than 10 lines or 1,000 characters is drawn as `[Pasted text #1, 
 
 Some keys depend on the terminal. On macOS the Alt keys need its "Option as Meta" setting. tmux uses Ctrl+B as its prefix, so press it twice there. Without a keyboard protocol, Ctrl+Backspace often arrives as Ctrl+H and deletes one character.
 
-Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded` and `search-history`.
+Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded`, `toggle-thinking` and `search-history`.
 
 ```lua
 mote.ui.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })

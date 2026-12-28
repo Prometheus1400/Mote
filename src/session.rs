@@ -12,8 +12,8 @@ use crate::contracts::{
     ChildCallRecord, CommandHandler, ControlReply, Entry, Event, ExtensionEntry, Fault,
     HistoryView, InvokeOutcome, JsonValue, LIVE_CAPACITY, LiveEvent, LiveReceiver,
     MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
-    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, QueueChange, QueueId, Record,
-    ResultOf, RetryWait, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store, ToolPreview,
+    PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, PreviewState, QueueChange, QueueId,
+    Record, ResultOf, RetryWait, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store,
     TurnId, Undelivered,
 };
 use crate::contracts::{
@@ -1214,8 +1214,7 @@ struct InboxState {
     confirmed_tx: watch::Sender<Pos>,
     step: u64,
     attempt: u64,
-    partial_text: String,
-    provisional_tool: Option<ToolPreview>,
+    preview: PreviewState,
     calls: Vec<CallActivity>,
     /// Top-level call ids whose outcome entry was accepted this
     /// turn, plus their tracked descendant ids at acceptance.
@@ -1305,8 +1304,7 @@ impl InboxState {
             confirmed_tx,
             step: 0,
             attempt: 0,
-            partial_text: String::new(),
-            provisional_tool: None,
+            preview: PreviewState::default(),
             calls: Vec::new(),
             recorded_parents: Vec::new(),
             phase: Phase::Idle,
@@ -1508,8 +1506,9 @@ impl InboxState {
             through: self.accepted_max(),
             confirmed_through: self.confirmed_through,
             pending_input: self.pending_snapshot(),
-            partial_reply: self.partial_text.clone(),
-            provisional_tool: self.provisional_tool.clone(),
+            partial_reply: self.preview.text.clone(),
+            partial_thinking: self.preview.thinking.clone(),
+            provisional_tool: self.preview.tool.clone(),
             calls: self.calls.clone(),
             effort: self.effort_state(),
         }
@@ -1557,8 +1556,7 @@ impl InboxState {
         self.ended_undelivered = None;
         self.step = 1;
         self.attempt = 1;
-        self.partial_text.clear();
-        self.provisional_tool = None;
+        self.preview = PreviewState::default();
         self.calls.clear();
         self.recorded_parents.clear();
         self.phase = Phase::Preparing;
@@ -1571,8 +1569,7 @@ impl InboxState {
     fn next_step(&mut self) {
         self.step += 1;
         self.attempt = 1;
-        self.partial_text.clear();
-        self.provisional_tool = None;
+        self.preview = PreviewState::default();
         self.calls.clear();
         self.clear_preview_slots();
     }
@@ -1583,8 +1580,7 @@ impl InboxState {
         }
         self.step = 0;
         self.attempt = 0;
-        self.partial_text.clear();
-        self.provisional_tool = None;
+        self.preview = PreviewState::default();
         self.calls.clear();
         self.recorded_parents.clear();
         self.phase = Phase::Idle;
@@ -2207,8 +2203,7 @@ async fn inbox_task(
                         };
                         if result.is_ok() {
                             if is_assistant {
-                                state.partial_text.clear();
-                                state.provisional_tool = None;
+                                state.preview = PreviewState::default();
                                 state.clear_preview_slots();
                             }
                             for (id, name) in accepted_calls {
@@ -2405,15 +2400,12 @@ async fn inbox_task(
                         {
                             continue;
                         }
-                        match &preview {
-                            Preview::Text(text) => state.partial_text = text.clone(),
-                            Preview::Tool(tool) => state.provisional_tool = Some(tool.clone()),
-                        }
+                        state.preview.update(&preview);
                         state.broadcast_preview(LiveEvent::Preview {
                             turn,
                             step: state.step,
                             attempt: state.attempt,
-                            preview: preview.clone(),
+                            preview: state.preview.clone(),
                         });
                         (state.observe)(turn, Event::Preview(preview));
                     }
@@ -2425,8 +2417,7 @@ async fn inbox_task(
                             continue;
                         }
                         state.attempt += 1;
-                        state.partial_text.clear();
-                        state.provisional_tool = None;
+                        state.preview = PreviewState::default();
                         state.clear_preview_slots();
                         state.broadcast_reliable(LiveEvent::Retrying {
                             turn,
@@ -2811,7 +2802,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use crate::contracts::{Call, Outcome, Reply, Status, Stop};
+    use crate::contracts::{Call, Outcome, Reply, Status, Stop, ToolPreview};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -2895,6 +2886,7 @@ mod tests {
 
     fn assistant_call(id: &str, name: &str) -> Entry {
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -3015,6 +3007,7 @@ mod tests {
         assert!(matches!(narrow.read(1, 4).await, Err(Fault::Read(_))));
 
         let entry6 = Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -3708,6 +3701,7 @@ mod tests {
             Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -3855,10 +3849,18 @@ mod tests {
                 turn: turn_id,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text("draft one".into()),
+                preview: Preview::Text("draft one".into()).into(),
             }
         );
+        turn.progress(Preview::Thinking("first thought".into()));
         turn.progress(Preview::Tool(ToolPreview::new("edit", "e1")));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (
+                turn_id,
+                Event::Preview(Preview::Thinking("first thought".into()))
+            )
+        );
         assert_eq!(
             next_event(&mut event_rx).await,
             (
@@ -3872,11 +3874,16 @@ mod tests {
                 turn: turn_id,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Tool(ToolPreview::new("edit", "e1")),
+                preview: PreviewState {
+                    text: "draft one".into(),
+                    thinking: "first thought".into(),
+                    tool: Some(ToolPreview::new("edit", "e1")),
+                },
             }
         );
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.partial_reply, "draft one");
+        assert_eq!(snapshot.partial_thinking, "first thought");
         assert_eq!(
             snapshot.provisional_tool,
             Some(ToolPreview::new("edit", "e1"))
@@ -3901,6 +3908,7 @@ mod tests {
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!((snapshot.step, snapshot.attempt), (1, 2));
         assert_eq!(snapshot.partial_reply, "");
+        assert!(snapshot.partial_thinking.is_empty());
         assert_eq!(snapshot.provisional_tool, None);
 
         turn.progress(Preview::Text("draft two".into()));
@@ -3914,7 +3922,7 @@ mod tests {
                 turn: turn_id,
                 step: 1,
                 attempt: 2,
-                preview: Preview::Text("draft two".into()),
+                preview: Preview::Text("draft two".into()).into(),
             }
         );
 
@@ -4720,6 +4728,7 @@ mod tests {
 
     fn answer(text: &str) -> Entry {
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -5040,6 +5049,7 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "edit both").await;
         let two_edits = Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

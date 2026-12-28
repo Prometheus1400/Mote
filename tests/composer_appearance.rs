@@ -42,6 +42,7 @@ fn active_core() -> TerminalCore {
             held: false,
         }],
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),
@@ -688,7 +689,7 @@ fn active_turn_native_look_draws_no_activity_row() {
         turn: 7,
         step: 1,
         attempt: 1,
-        preview: mote::contracts::Preview::Text("partial".to_string()),
+        preview: mote::contracts::Preview::Text("partial".to_string()).into(),
     });
     let active = core.live_frame().join("\n");
     assert!(!active.contains("working"), "{active}");

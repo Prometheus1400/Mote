@@ -41,6 +41,7 @@ fn assistant_record(pos: Pos, calls: Vec<Call>) -> Record {
     record(
         pos,
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

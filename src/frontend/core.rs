@@ -13,6 +13,7 @@
 //!   buffered and matched by position, so an accepted record prints
 //!   exactly once across snapshot, pages, and subscription;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,8 +33,8 @@ pub use pick::PickChoice;
 use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
     Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page,
-    PendingInput, PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot,
-    TurnId, Undelivered,
+    PendingInput, PendingKind, Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId,
+    Snapshot, ToolPreview, TurnId, Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -41,7 +42,7 @@ use crate::terminal::frontend::composer::{
     Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke,
 };
 use crate::terminal::frontend::input::{
-    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS,
+    EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS, TOGGLE_THINKING_KEY,
 };
 use crate::terminal::frontend::native;
 use crate::terminal::frontend::picker::{
@@ -53,7 +54,8 @@ use crate::terminal::frontend::render::markdown::{self, MarkdownStream, Markdown
 use crate::terminal::frontend::render::report::fault_report;
 use crate::terminal::frontend::render::{
     MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
-    render_assistant_markdown, render_call_rows, render_record_styled_with_style, wrap_line,
+    render_assistant_markdown, render_call_rows, render_record_styled_with_style, render_thinking,
+    thinking_prefix, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
 use crate::terminal::frontend::spacing::{
@@ -307,6 +309,8 @@ pub const TRANSCRIPT_REPLAY_PAGE_BUDGET: usize =
 pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
 pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;
 pub(super) const TRANSCRIPT_STREAM_BYTE_BUDGET: usize = 32 * 1024;
+/// While thinking is shown, the unaccepted step occupies only the live area.
+const LIVE_THINKING_TAIL_BYTES: usize = 32 * 1024;
 /// Expanded replays (Ctrl+O) keep a larger, still bounded, window.
 pub const EXPANDED_ROW_BUDGET: usize = 4000;
 pub const EXPANDED_SOURCE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
@@ -332,6 +336,7 @@ pub enum HistoryDepth {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplayView {
     pub expanded: bool,
+    pub thinking_visible: bool,
     pub history: HistoryDepth,
 }
 
@@ -397,15 +402,17 @@ fn record_block_kind(record: &Record) -> BlockKind {
     }
 }
 
+fn bounded_tail(text: &str, max_bytes: usize) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(max_bytes))..]
+}
+
 pub(super) fn bounded_suffix(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let mut start = text.len() - max_bytes;
-    while start < text.len() && !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_string()
+    bounded_tail(text, max_bytes).to_string()
+}
+
+fn keep_live_tail(mut rows: Vec<StyledLine>, height: usize) -> Vec<StyledLine> {
+    rows.drain(..rows.len().saturating_sub(height));
+    rows
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -589,10 +596,15 @@ pub struct TerminalCore {
     pending_completion: Option<PendingCompletion>,
     /// Cumulative preview text of the current attempt.
     partial: String,
+    partial_thinking: String,
+    thinking_prefix: Vec<StyledLine>,
+    thinking_live: OnceCell<Vec<StyledLine>>,
     /// The call the model is writing now, before the reply is accepted.
-    provisional_tool: Option<ToolPresentation>,
+    provisional_tool: Option<(ToolPreview, ToolPresentation)>,
     calls: Vec<crate::contracts::CallActivity>,
     preview_key: Option<PreviewKey>,
+    /// A preview obtained with an attach belongs after that snapshot's history.
+    preview_after: Pos,
     /// Byte offset into `partial` already committed to scrollback.
     printed_source: usize,
     markdown_style: MarkdownStyle,
@@ -770,9 +782,13 @@ impl TerminalCore {
             completion: None,
             pending_completion: None,
             partial: String::new(),
+            partial_thinking: String::new(),
+            thinking_prefix: thinking_prefix(),
+            thinking_live: OnceCell::new(),
             provisional_tool: None,
             calls: Vec::new(),
             preview_key: None,
+            preview_after: 0,
             printed_source: 0,
             markdown_style: MarkdownStyle::default(),
             message_prefixes: MessagePrefixes::default(),
@@ -1511,6 +1527,11 @@ impl TerminalCore {
             || self.retained_printed.is_some()
             || self.markdown.committed_offset() > 0
             || !self.markdown_live.is_empty()
+            || (self.thinking_visible()
+                && self
+                    .thinking_live
+                    .get()
+                    .is_some_and(|rows| !rows.is_empty()))
             || !self.above_composer_styled.is_empty()
     }
 
@@ -1520,6 +1541,25 @@ impl TerminalCore {
     }
 
     fn refresh_markdown_live(&mut self) {
+        if self.thinking_visible() {
+            // The final summary may arrive with acceptance. Until then show
+            // only a bounded tail of the unprinted answer, without advancing
+            // the stream's printed source offset.
+            let unprinted = self
+                .partial
+                .get(self.printed_source..)
+                .unwrap_or(&self.partial);
+            let tail = bounded_tail(unprinted, LIVE_THINKING_TAIL_BYTES);
+            let prefix = &self.message_prefixes.assistant;
+            let rows = markdown::render(
+                tail,
+                message_body_width(self.width(), prefix),
+                &self.markdown_style,
+            );
+            let rows = apply_message_prefix(prefix, rows, !self.assistant_prefix_started());
+            self.markdown_live = keep_live_tail(rows, self.height());
+            return;
+        }
         let live = if self.paging_done && !self.markdown.diverged() {
             Some(self.markdown.live(&self.partial, self.width()))
         } else {
@@ -1587,6 +1627,24 @@ impl TerminalCore {
     /// Whether the transcript is currently expanded (Ctrl+O).
     pub fn expanded(&self) -> bool {
         self.replay_view.expanded
+    }
+
+    pub fn toggle_thinking(&mut self) -> Vec<Effect> {
+        if self.provider_modal_active() {
+            return Vec::new();
+        }
+        self.replay_view.thinking_visible = !self.thinking_visible();
+        self.thinking_live.take();
+        vec![Effect::ReplayView, self.live()]
+    }
+
+    pub fn thinking_visible(&self) -> bool {
+        self.replay_view.thinking_visible
+    }
+
+    pub(super) fn set_thinking_prefix(&mut self, prefix: Vec<StyledLine>) {
+        self.thinking_prefix = prefix;
+        self.thinking_live.take();
     }
 
     /// `/history n` shows the newest `n` records; `/history all` shows up to
@@ -1871,6 +1929,8 @@ impl TerminalCore {
         if switched {
             self.composer.prompts_mut().forget_saved();
             self.partial.clear();
+            self.partial_thinking.clear();
+            self.thinking_live.take();
             self.provisional_tool = None;
             self.calls.clear();
             self.preview_key = None;
@@ -1887,8 +1947,8 @@ impl TerminalCore {
         self.restore_batch(&snapshot.ended_undelivered);
         self.effort = snapshot.effort.clone();
         if switched {
-            // `/history` depth lasts until the session changes; the
-            // expanded mode is the user's display choice and stays.
+            // `/history` depth lasts until the session changes. Display
+            // modes belong to the terminal and stay.
             self.replay_view.history = HistoryDepth::Newest;
         }
         if switched && !turning {
@@ -1973,10 +2033,13 @@ impl TerminalCore {
             // the next preview/accepted event via the same machinery;
             // (Accepted history, not completion, prints the rest.)
         }
-        self.provisional_tool = snapshot
-            .provisional_tool
-            .as_ref()
-            .map(ToolPresentation::from_preview);
+        self.preview_after = snapshot.through;
+        self.partial_thinking = snapshot.partial_thinking;
+        self.thinking_live.take();
+        self.provisional_tool = snapshot.provisional_tool.map(|tool| {
+            let presentation = ToolPresentation::from_preview(&tool);
+            (tool, presentation)
+        });
         self.calls = snapshot.calls.clone();
         self.active_turn = snapshot.turn;
         if matches!(snapshot.phase, Phase::Idle) {
@@ -2026,6 +2089,20 @@ impl TerminalCore {
         self.last_block = kind;
     }
 
+    /// After replacing scrollback, move any previously committed answer
+    /// prefix back to the live area when thinking is shown. A summary can
+    /// arrive as late as acceptance and has to precede that answer.
+    pub(super) fn on_transcript_replaced(&mut self, last_block: Option<BlockKind>) -> Vec<Effect> {
+        self.set_last_block(last_block);
+        if self.thinking_visible() && self.printed_source > 0 {
+            self.printed_source = 0;
+            self.reset_markdown_attempt();
+        }
+        let mut effects = self.commit_stable_blocks();
+        effects.push(self.live());
+        effects
+    }
+
     /// Records accepted while the first history page was read, beyond what it
     /// covers. The caller shows each to the tool tracker and then accepts it,
     /// as it does with a live one. Take them before
@@ -2051,7 +2128,8 @@ impl TerminalCore {
         // fresh stream through that exact source so it is never committed a
         // second time; only blocks stable after the replay boundary follow.
         let offset = boundary.committed_source_offset;
-        if offset > 0
+        if !self.thinking_visible()
+            && offset > 0
             && self.preview_key == boundary.preview
             && offset <= self.partial.len()
             && self.partial.is_char_boundary(offset)
@@ -2110,7 +2188,16 @@ impl TerminalCore {
             markdown_style: self.markdown_style.clone(),
             prefixes: self.message_prefixes.clone(),
             transcript: self.transcript_style,
-            committed_preview_source: self.committed_preview_source(),
+            thinking_prefix: if self.thinking_visible() {
+                self.thinking_prefix.clone()
+            } else {
+                Vec::new()
+            },
+            committed_preview_source: if self.thinking_visible() {
+                String::new()
+            } else {
+                self.committed_preview_source()
+            },
             notices: if replaces {
                 // Saved notices come back from the session, not from here.
                 self.replay_notices
@@ -2561,6 +2648,7 @@ impl TerminalCore {
         // preview that happens to share the active turn display.
         let tracked_consumed = consumed_preview
             && !retained_match
+            && record.pos > self.preview_after
             && match &record.entry {
                 Entry::Assistant(reply) => {
                     live_accepted
@@ -2584,6 +2672,22 @@ impl TerminalCore {
             &record.entry,
             Entry::Assistant(_) if retained_printed.is_some() || tracked_consumed
         );
+        if self.thinking_visible()
+            && let Entry::Assistant(reply) = &record.entry
+            && !reply.thinking.trim().is_empty()
+            // A replacement still pending will insert thinking before any
+            // answer prefix already printed under the previous view.
+            && retained_printed.is_none()
+            && (!tracked_consumed || self.printed_source == 0)
+        {
+            let rows = render_thinking(
+                &reply.thinking,
+                width,
+                &self.markdown_style,
+                &self.thinking_prefix,
+            );
+            effects.push(self.emit_block(BlockKind::Thinking, rows));
+        }
         if let Some(lines) = pre_rendered.filter(|_| !streamed_suffix) {
             if !lines.is_empty() {
                 effects.push(self.emit_block(record_block_kind(&record), lines));
@@ -2598,7 +2702,12 @@ impl TerminalCore {
                         let finished = retained.stream.finish(&reply.text, width);
                         (finished, retained.stream.diverged())
                     } else {
-                        let finished = self.markdown.finish(&reply.text, width);
+                        let finish_width = if self.thinking_visible() && self.printed_source == 0 {
+                            body_width
+                        } else {
+                            width
+                        };
+                        let finished = self.markdown.finish(&reply.text, finish_width);
                         (finished, self.markdown.diverged())
                     };
                     let mut lines = Vec::new();
@@ -2661,6 +2770,8 @@ impl TerminalCore {
         }
         if tracked_consumed {
             self.partial.clear();
+            self.partial_thinking.clear();
+            self.thinking_live.take();
             self.provisional_tool = None;
             self.printed_source = 0;
             self.reset_markdown_attempt();
@@ -2674,7 +2785,7 @@ impl TerminalCore {
         turn: TurnId,
         step: u64,
         attempt: u64,
-        preview: Preview,
+        preview: PreviewState,
     ) -> Vec<Effect> {
         self.active_turn = Some(turn);
         self.dismiss_startup();
@@ -2682,39 +2793,44 @@ impl TerminalCore {
         self.attempt = attempt;
         let key = (turn, step, attempt);
         let key_changed = self.preview_key != Some(key);
-        let old_committed = self.partial.get(..self.printed_source).map(str::to_string);
         if key_changed {
             // New attempt (or step): its preview starts fresh. Blocks
             // already committed stay in scrollback untouched.
             self.preview_key = Some(key);
-            self.partial.clear();
-            self.provisional_tool = None;
+            self.preview_after = self.printed_here();
             self.printed_source = 0;
             self.reset_markdown_attempt();
         }
-        match preview {
-            Preview::Text(text) => {
-                self.partial = text;
-                if old_committed.as_deref() != self.partial.get(..self.printed_source) {
-                    self.bump_transcript_revision();
-                }
-                // While catch-up history is still being read, stable
-                // preview blocks must not commit ahead of earlier
-                // records; the accepted record prints them in order.
-                let mut effects = if self.paging_done {
-                    self.commit_stable_blocks()
-                } else {
-                    self.refresh_markdown_live();
-                    Vec::new()
-                };
-                effects.push(self.live());
-                effects
+        let text_changed = key_changed || self.partial != preview.text;
+        let thinking_changed = self.partial_thinking != preview.thinking;
+        let tool_changed =
+            self.provisional_tool.as_ref().map(|(tool, _)| tool) != preview.tool.as_ref();
+        self.partial_thinking = preview.thinking;
+        if thinking_changed {
+            self.thinking_live.take();
+        }
+        if tool_changed {
+            self.provisional_tool = preview.tool.map(|tool| {
+                let presentation = ToolPresentation::from_preview(&tool);
+                (tool, presentation)
+            });
+        }
+        let mut effects = Vec::new();
+        if text_changed {
+            if self.partial.get(..self.printed_source) != preview.text.get(..self.printed_source) {
+                self.bump_transcript_revision();
             }
-            Preview::Tool(tool) => {
-                self.provisional_tool = Some(ToolPresentation::from_preview(&tool));
-                vec![self.live()]
+            self.partial = preview.text;
+            if self.paging_done {
+                effects.extend(self.commit_stable_blocks());
+            } else {
+                self.refresh_markdown_live();
             }
         }
+        if text_changed || tool_changed || (thinking_changed && self.thinking_visible()) {
+            effects.push(self.live());
+        }
+        effects
     }
 
     /// Commit every stable block of the current preview not yet
@@ -2722,6 +2838,10 @@ impl TerminalCore {
     /// printed block is never recomputed at a new width.
     fn commit_stable_blocks(&mut self) -> Vec<Effect> {
         if !self.paging_done {
+            return Vec::new();
+        }
+        if self.thinking_visible() {
+            self.refresh_markdown_live();
             return Vec::new();
         }
         let started = self.assistant_prefix_started();
@@ -2749,10 +2869,13 @@ impl TerminalCore {
             self.store_replay_stream();
         }
         self.partial.clear();
+        self.partial_thinking.clear();
+        self.thinking_live.take();
         self.provisional_tool = None;
         self.printed_source = 0;
         self.reset_markdown_attempt();
         self.preview_key = Some((turn, step, attempt));
+        self.preview_after = self.printed_here();
         let mut effects = Vec::new();
         if printed_any {
             let marker = format!("⟳ attempt {failed_attempt} discarded below this line; retrying");
@@ -2772,6 +2895,8 @@ impl TerminalCore {
         // preview). Completion only closes the turn.
         let mut effects = Vec::new();
         self.partial.clear();
+        self.partial_thinking.clear();
+        self.thinking_live.take();
         self.provisional_tool = None;
         self.calls.clear();
         self.printed_source = 0;
@@ -2792,6 +2917,8 @@ impl TerminalCore {
             effects.extend(self.notice(Notice::mote(format!("[{marker}]"), NoticeLevel::Info)));
         }
         self.partial.clear();
+        self.partial_thinking.clear();
+        self.thinking_live.take();
         self.provisional_tool = None;
         self.printed_source = 0;
         self.reset_markdown_attempt();
@@ -2809,6 +2936,9 @@ impl TerminalCore {
     // -- input ---------------------------------------------------------------
 
     pub fn on_input(&mut self, input: InputEvent) -> Vec<Effect> {
+        if matches!(&input, InputEvent::Resize { .. }) {
+            self.thinking_live.take();
+        }
         if !matches!(&input, InputEvent::Tick | InputEvent::Resize { .. }) {
             self.note_input(&input);
         }
@@ -3013,6 +3143,9 @@ impl TerminalCore {
                 }
                 DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
                     self.toggle_expanded()
+                }
+                DefaultAction::Unhandled if stroke.key == TOGGLE_THINKING_KEY => {
+                    self.toggle_thinking()
                 }
                 DefaultAction::Unhandled => Vec::new(),
             },
@@ -4205,6 +4338,24 @@ impl TerminalCore {
         // committing them moves nothing on screen.
         let gap = self.transcript_style.gap;
         let mut newest = self.last_block;
+        let mut live_blocks = Vec::new();
+        if self.thinking_visible() && self.printed_source == 0 && self.retained_printed.is_none() {
+            let rows = self.thinking_live.get_or_init(|| {
+                let text = bounded_tail(&self.partial_thinking, LIVE_THINKING_TAIL_BYTES);
+                keep_live_tail(
+                    render_thinking(text, width, &self.markdown_style, &self.thinking_prefix),
+                    self.height(),
+                )
+            });
+            live_blocks.extend(place_block(
+                &mut newest,
+                BlockKind::Thinking,
+                rows.clone(),
+                self.transcript_style,
+                false,
+                true,
+            ));
+        }
         let mut reply = self.markdown_live.clone();
         // A block that has begun but has no text yet draws no empty row.
         while reply.last().is_some_and(is_unpainted_blank) {
@@ -4233,14 +4384,14 @@ impl TerminalCore {
         // A call the model is still writing holds the row it will take. Under
         // an open group it may join a row that is already there, so nothing is
         // drawn for it.
-        if let Some(tool) = &self.provisional_tool
+        if let Some((_, tool)) = &self.provisional_tool
             && tools.is_empty()
             && host_tools.is_empty()
         {
             tools.push(native::call_header(tool, width));
         }
         tools.extend(host_tools.iter().cloned());
-        let mut live_blocks = streaming;
+        live_blocks.extend(streaming);
         live_blocks.extend(place_block(
             &mut newest,
             BlockKind::ToolGroup,
@@ -4626,7 +4777,7 @@ fn phase_label(phase: &Phase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::ToolPreview;
+    use crate::contracts::Preview;
     use crate::contracts::{
         Call, CallActivity, CallState, ChildCallRecord, Entry, Fault, Outcome, Reply, Status,
     };
@@ -4644,6 +4795,7 @@ mod tests {
         Record {
             pos,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -4682,6 +4834,7 @@ mod tests {
             confirmed_through: through,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),
@@ -4941,7 +5094,7 @@ mod tests {
             turn: 7,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(text.to_string()),
+            preview: Preview::Text(text.to_string()).into(),
         };
         let e1 = core.on_live(preview("First block.\n\nSecond block is ope"));
         assert_eq!(commits(&e1), vec!["", " First block."]);
@@ -4952,6 +5105,7 @@ mod tests {
             record: Record {
                 pos: 2,
                 entry: Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -5007,7 +5161,7 @@ mod tests {
             turn: 3,
             step: 1,
             attempt: 2,
-            preview: Preview::Text(text.to_string()),
+            preview: Preview::Text(text.to_string()).into(),
         };
         let _ = core.on_live(preview("kept block\n\nopen tail"));
         let effects = core.on_live(LiveEvent::Retrying {
@@ -5030,7 +5184,7 @@ mod tests {
             turn: 4,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("printed\n\nunfinished tail".to_string()),
+            preview: Preview::Text("printed\n\nunfinished tail".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::Failed {
             turn: 4,
@@ -5051,7 +5205,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("more\n\ntail".to_string()),
+            preview: Preview::Text("more\n\ntail".to_string()).into(),
         });
         let effects = core.on_interrupted(5, 9, None);
         assert!(
@@ -5073,7 +5227,7 @@ mod tests {
             turn: 9,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(text.to_string()),
+            preview: Preview::Text(text.to_string()).into(),
         };
         let e = core.on_live(preview("stable\n\none two three four five six seven"));
         assert_eq!(commits(&e), vec![" stable"]);
@@ -5141,7 +5295,7 @@ mod tests {
             turn: 7,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("answer".to_string()),
+            preview: Preview::Text("answer".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::Completed {
             turn: 7,
@@ -5185,7 +5339,8 @@ mod tests {
             preview: Preview::Tool(ToolPreview::new(
                 "deploy",
                 r#"{"path":"src/main.rs","password":"hunter2","token":"abc"#,
-            )),
+            ))
+            .into(),
         });
         assert!(commits(&effects).is_empty());
         let live = core.live_frame().join("\n");
@@ -6027,7 +6182,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("kept\n\nopen tail".to_string()),
+            preview: Preview::Text("kept\n\nopen tail".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![
@@ -6066,7 +6221,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("short".to_string()),
+            preview: Preview::Text("short".to_string()).into(),
         });
         assert!(commits(&effects).is_empty(), "no stable block yet");
         let effects = core.on_live(LiveEvent::Accepted {
@@ -6097,7 +6252,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("first block\n\nopen".to_string()),
+            preview: Preview::Text("first block\n\nopen".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::Accepted {
             turn: 5,
@@ -6113,7 +6268,7 @@ mod tests {
             turn: 5,
             step: 2,
             attempt: 1,
-            preview: Preview::Text("second reply".to_string()),
+            preview: Preview::Text("second reply".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::Accepted {
             turn: 5,
@@ -6136,7 +6291,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("block one\n\nblock two\n\n".to_string()),
+            preview: Preview::Text("block one\n\nblock two\n\n".to_string()).into(),
         });
         printed.extend(commits(&effects));
         assert!(
@@ -6212,7 +6367,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("partial".to_string()),
+            preview: Preview::Text("partial".to_string()).into(),
         });
         let effects = core.on_live(LiveEvent::Failed {
             turn: 5,
@@ -6295,7 +6450,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("Result:\n\n| Name | Done |\n| ---".to_string()),
+            preview: Preview::Text("Result:\n\n| Name | Done |\n| ---".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" Result:"]);
@@ -6308,7 +6463,8 @@ mod tests {
             preview: Preview::Text(
                 "Result:\n\n| Name | Done |\n|---|---|\n| a | yes |\n| longername | no longer |"
                     .to_string(),
-            ),
+            )
+            .into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" Result:"], "open table stays live");
@@ -6320,7 +6476,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(full.to_string()),
+            preview: Preview::Text(full.to_string()).into(),
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Accepted {
@@ -6363,7 +6519,8 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("Intro\n\n| Name | Done |\n|---|---|\n| a | yes |".to_string()),
+            preview: Preview::Text("Intro\n\n| Name | Done |\n|---|---|\n| a | yes |".to_string())
+                .into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" Intro"]);
@@ -6379,7 +6536,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(full.to_string()),
+            preview: Preview::Text(full.to_string()).into(),
         });
         let frame = core.live_frame();
         assert!(frame.iter().all(|l| display_width(l) <= 20));
@@ -6419,7 +6576,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("block one\n\nopen tail".to_string()),
+            preview: Preview::Text("block one\n\nopen tail".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" block one"]);
@@ -6443,7 +6600,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("block one\n\nopen tail more".to_string()),
+            preview: Preview::Text("block one\n\nopen tail more".to_string()).into(),
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Accepted {
@@ -6469,7 +6626,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("hello\n\nworld".to_string()),
+            preview: Preview::Text("hello\n\nworld".to_string()).into(),
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Retrying {
@@ -6483,7 +6640,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
-            preview: Preview::Text("hello\n\nworld again".to_string()),
+            preview: Preview::Text("hello\n\nworld again".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(
@@ -6502,7 +6659,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
-            preview: Preview::Text("hello\n\nworld again more".to_string()),
+            preview: Preview::Text("hello\n\nworld again more".to_string()).into(),
         });
         committed.extend(commits(&effects));
         let effects = core.on_live(LiveEvent::Accepted {
@@ -6538,7 +6695,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
-            preview: Preview::Text("same text\n\ntail two".to_string()),
+            preview: Preview::Text("same text\n\ntail two".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" same text"]);
@@ -6558,7 +6715,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 2,
-            preview: Preview::Text("same text\n\ntail two".to_string()),
+            preview: Preview::Text("same text\n\ntail two".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec![" same text", " same text", " same text"]);
@@ -6590,7 +6747,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("final answer\n\nopen tail".to_string()),
+            preview: Preview::Text("final answer\n\nopen tail".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec!["", " question", "", "", " final answer"]);
@@ -6687,7 +6844,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("final answer\n\nopen tail".to_string()),
+            preview: Preview::Text("final answer\n\nopen tail".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec!["", " question", "", "", " final answer"]);
@@ -6707,6 +6864,7 @@ mod tests {
         let record = Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -6793,7 +6951,7 @@ mod tests {
             turn: 5,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("turn five\n\nopen tail".to_string()),
+            preview: Preview::Text("turn five\n\nopen tail".to_string()).into(),
         });
         committed.extend(commits(&effects));
         assert_eq!(committed, vec!["", " question", "", "", " turn five"]);
@@ -6977,7 +7135,7 @@ mod tests {
             turn: 11,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("ab".to_string()),
+            preview: Preview::Text("ab".to_string()).into(),
         });
         let before = core.transcript_boundary();
         assert_eq!(before.preview, Some((11, 1, 1)));
@@ -6985,7 +7143,7 @@ mod tests {
             turn: 11,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("cd".to_string()),
+            preview: Preview::Text("cd".to_string()).into(),
         });
         let corrected = core.transcript_boundary();
         assert_eq!(corrected.preview, before.preview);
@@ -6997,7 +7155,7 @@ mod tests {
             turn: 11,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("one\n\ntwo".to_string()),
+            preview: Preview::Text("one\n\ntwo".to_string()).into(),
         });
         let committed = core.transcript_boundary();
         assert!(committed.committed_source_offset > 0);
@@ -7005,7 +7163,7 @@ mod tests {
             turn: 11,
             step: 1,
             attempt: 1,
-            preview: Preview::Text("ONE\n\ntwo".to_string()),
+            preview: Preview::Text("ONE\n\ntwo".to_string()).into(),
         });
         let corrected_prefix = core.transcript_boundary();
         assert_eq!(
@@ -7020,6 +7178,7 @@ mod tests {
         let accepted = Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -7224,6 +7383,157 @@ mod tests {
                 .any(|line| line.contains("legacy composer"))
         );
     }
+    #[test]
+    fn thinking_toggles_live_and_retries_without_changing_draft_queue_or_effort() {
+        let mut core = TerminalCore::new(80, 20);
+        core.on_attached(idle_snapshot(0));
+        core.composer_mut().replace_edited("draft stays");
+        core.composer_mut().set_cursor(3);
+        let queue = vec![PendingInput {
+            id: 1,
+            kind: PendingKind::FollowUp,
+            text: "later".into(),
+            held: false,
+        }];
+        core.on_live(LiveEvent::PendingInput {
+            pending_input: queue.clone(),
+        });
+        let effort = core.effort.clone();
+        let preview = |thinking: &str, attempt| LiveEvent::Preview {
+            turn: 1,
+            step: 1,
+            attempt,
+            preview: PreviewState {
+                text: "answer prefix\n\nanswer tail".into(),
+                thinking: thinking.into(),
+                tool: Some(ToolPreview::new("read", "{}")),
+            },
+        };
+        assert!(
+            commits(&core.on_live(preview("first thought", 1)))
+                .iter()
+                .any(|row| row.contains("answer prefix"))
+        );
+        assert!(
+            core.on_live(preview("first thought updated", 1)).is_empty(),
+            "a hidden update needs no frame"
+        );
+        let effects = core.on_input(InputEvent::Key(KeyStroke::named("ctrl+t", None)));
+        assert!(matches!(effects[0], Effect::ReplayView));
+        assert!(core.thinking_visible());
+        assert!(!core.expanded());
+        assert_eq!(core.composer().draft(), "draft stays");
+        assert_eq!(core.composer().cursor(), 3);
+        assert_eq!(core.pending_input(), queue);
+        assert_eq!(core.effort, effort);
+        core.on_transcript_replaced(None);
+        let frame = core.live_frame().join("\n");
+        assert!(
+            frame.find("first thought updated").unwrap() < frame.find("answer prefix").unwrap(),
+            "{frame}"
+        );
+        assert!(frame.contains("read"), "{frame}");
+        core.on_input(InputEvent::Resize {
+            width: 41,
+            height: 20,
+        });
+        assert!(
+            core.live_frame()
+                .join("\n")
+                .contains("first thought updated")
+        );
+        core.on_live(LiveEvent::Retrying {
+            turn: 1,
+            step: 1,
+            attempt: 2,
+            wait: None,
+        });
+        assert!(!core.live_frame().join("\n").contains("first thought"));
+        core.on_live(preview("second thought", 2));
+        core.on_live(LiveEvent::Interrupted {
+            turn: 1,
+            through: 0,
+            undelivered: None,
+        });
+        assert!(!core.live_frame().join("\n").contains("second thought"));
+        let mut shown = idle_snapshot(0);
+        shown.session = Some("another session".into());
+        shown.turn = Some(2);
+        shown.step = 1;
+        shown.attempt = 1;
+        shown.partial_thinking = "shown-session thought".into();
+        core.on_attached(shown);
+        assert!(
+            core.live_frame()
+                .join("\n")
+                .contains("shown-session thought")
+        );
+        core.toggle_thinking();
+        assert!(
+            !core
+                .live_frame()
+                .join("\n")
+                .contains("shown-session thought")
+        );
+    }
+
+    #[test]
+    fn accepted_history_cannot_consume_the_thinking_preview_from_an_attach() {
+        let mut core = TerminalCore::new(80, 20);
+        core.toggle_thinking();
+        let mut snapshot = idle_snapshot(2);
+        snapshot.turn = Some(1);
+        snapshot.step = 2;
+        snapshot.attempt = 1;
+        snapshot.partial_thinking = "working on the next step".into();
+        let token = pages(&core.on_attached(snapshot)).pop().unwrap();
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "prompt"), assistant(2, "previous answer")],
+                next: None,
+            }),
+        );
+        assert!(
+            commits(&effects)
+                .iter()
+                .any(|row| row.contains("previous answer"))
+        );
+        assert!(
+            core.live_frame()
+                .join("\n")
+                .contains("working on the next step")
+        );
+    }
+
+    #[test]
+    fn shown_thinking_bounds_live_answer_but_late_summary_precedes_the_whole_accepted_answer() {
+        let mut core = TerminalCore::new(80, 20);
+        core.on_attached(idle_snapshot(0));
+        core.toggle_thinking();
+        let text = format!(
+            "answer start\n\n{}answer end",
+            "paragraph with a é\n\n".repeat(6000)
+        );
+        let effects = core.on_live(LiveEvent::Preview {
+            turn: 1,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text(text.clone()).into(),
+        });
+        assert!(commits(&effects).is_empty());
+        assert!(core.markdown_live.len() <= core.height());
+        assert!(core.live_frame().join("\n").contains("answer end"));
+        let mut record = assistant(1, &text);
+        let Entry::Assistant(reply) = &mut record.entry else {
+            unreachable!()
+        };
+        reply.thinking = "late summary".into();
+        let joined = commits(&core.on_live(LiveEvent::Accepted { turn: 1, record })).join("\n");
+        assert!(joined.find("late summary").unwrap() < joined.find("answer start").unwrap());
+        assert!(joined.contains("answer end"));
+        assert_eq!(joined.matches("paragraph with a é").count(), 6000);
+    }
 }
 
 #[cfg(test)]
@@ -7255,6 +7565,7 @@ mod effort_surface_tests {
             confirmed_through: 0,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort,
@@ -7346,7 +7657,7 @@ mod effort_surface_tests {
         assert_eq!(collapsed.source_bytes, TRANSCRIPT_SOURCE_BYTE_BUDGET);
         let expanded = ReplayView {
             expanded: true,
-            history: HistoryDepth::Newest,
+            ..ReplayView::default()
         }
         .budget();
         assert_eq!(expanded.rows, 4000);

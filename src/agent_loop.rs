@@ -235,7 +235,7 @@ async fn run_inner(
         // Successful replies keep the effective settings they ran with.
         // Provider-default requests stay unstamped so old histories are unchanged.
         if reply.effort.is_none() && request.effort != Default::default() {
-            reply.effort = Some(request.effort.clone());
+            reply.effort = Some(Box::new(request.effort.clone()));
         }
         let calls = reply.calls.clone();
         let proposal = reply.text.clone();
@@ -942,6 +942,7 @@ mod tests {
 
     fn reply(text: &str, calls: Vec<Call>) -> Reply {
         Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -2211,10 +2212,14 @@ mod tests {
                 previews: vec![
                     text("a"),
                     text("a#b"),
+                    Preview::Thinking("#plan".into()),
                     Preview::Tool(ToolPreview::new("read", "")),
                     text("a#b#c"),
                 ],
-                reply: reply("a#b#c#d", vec![]),
+                reply: Reply {
+                    thinking: "#plan finished".into(),
+                    ..reply("a#b#c#d", vec![])
+                },
             }],
             &filter,
         )
@@ -2223,12 +2228,18 @@ mod tests {
             *turn.progress.lock().unwrap(),
             vec![
                 text("ab"),
+                Preview::Thinking("#plan".into()),
                 Preview::Tool(ToolPreview::new("read", "")),
                 text("abc")
             ]
         );
         assert_eq!(*filter.pushes.lock().unwrap(), ["a#b", "#c", "#d"]);
         assert_eq!(recorded_text(&turn), "abcd!");
+        let entries = turn.entries.lock().unwrap();
+        let Entry::Assistant(reply) = &entries[0].1 else {
+            panic!("expected a reply")
+        };
+        assert_eq!(reply.thinking, "#plan finished");
     }
 
     #[tokio::test]

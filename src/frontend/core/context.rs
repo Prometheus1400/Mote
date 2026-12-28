@@ -63,6 +63,7 @@ mod tests {
             confirmed_through: 0,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),

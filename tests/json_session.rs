@@ -61,6 +61,7 @@ impl Model for Script {
                 }
             };
             Ok(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 text: text.into(),
                 effort: None,

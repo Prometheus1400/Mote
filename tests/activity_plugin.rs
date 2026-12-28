@@ -18,6 +18,7 @@ use crate::jsonl;
 
 fn reply(text: &str, calls: Vec<Call>, tokens: Option<(u64, u64, u64)>) -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         text: text.into(),
         effort: None,
@@ -181,7 +182,11 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
         "{}",
         vec![
             Attempt::reply(reply("", vec![read], Some((10_000, 5_000, 200)))),
-            Attempt::reply(reply("done", vec![], Some((12_000, 11_500, 1_060)))).hold(&gate),
+            Attempt::reply(Reply {
+                thinking: "thinking is not activity text".into(),
+                ..reply("done", vec![], Some((12_000, 11_500, 1_060)))
+            })
+            .hold(&gate),
         ],
     )
     .await;
@@ -217,6 +222,7 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
         replies[0]["calls"],
         json!([{ "id": "c1", "name": "read", "argument": "a.txt" }])
     );
+    assert!(!probe.to_string().contains("thinking is not activity text"));
     assert_eq!(replies[1]["usage"]["input_tokens"], 12_000);
     assert_eq!(replies[1]["turn_usage"]["input_tokens"], 22_000);
     let ended = events(&probe, "turn_ended");

@@ -79,6 +79,7 @@ fn assistant_record(pos: Pos, calls: Vec<Call>) -> Record {
     record(
         pos,
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -969,6 +970,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
         record(
             1,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -986,6 +988,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
         record(
             4,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1494,6 +1497,7 @@ async fn expanded_history_pairs_inside_page_and_keeps_boundary_split_readable() 
         record(
             2,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1570,6 +1574,7 @@ async fn expanded_history_pairs_outcome_on_later_record_and_keeps_mixed_prose() 
         record(
             2,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1582,6 +1587,7 @@ async fn expanded_history_pairs_outcome_on_later_record_and_keeps_mixed_prose() 
         record(
             3,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1636,6 +1642,7 @@ async fn expanded_history_keeps_orphan_position_and_resets_same_id_across_turns(
         record(
             3,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1657,6 +1664,7 @@ async fn expanded_history_keeps_orphan_position_and_resets_same_id_across_turns(
         record(
             7,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1722,6 +1730,7 @@ async fn catchup_summaries_hold_call_args_across_page_boundary_at_outcome() {
         record(
             2,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1811,6 +1820,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
         record(
             1,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -1844,6 +1854,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
     let pending = vec![record(
         3,
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -1882,6 +1893,7 @@ async fn catchup_discards_summary_headers_after_each_outcome() {
     let call_page = vec![record(
         1,
         Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

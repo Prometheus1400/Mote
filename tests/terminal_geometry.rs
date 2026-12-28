@@ -2378,6 +2378,7 @@ impl SessionPort for RecordsPort {
             confirmed_through: through,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),
@@ -2467,6 +2468,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -2483,6 +2485,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
         Record {
             pos: 4,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

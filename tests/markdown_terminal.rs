@@ -55,6 +55,7 @@ fn idle_snapshot(through: Pos) -> Snapshot {
         confirmed_through: through,
         pending_input: Vec::new(),
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),
@@ -164,19 +165,20 @@ end)
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text(first),
+                preview: Preview::Text(first).into(),
             },
             LiveEvent::Preview {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text(second.clone()),
+                preview: Preview::Text(second.clone()).into(),
             },
             LiveEvent::Accepted {
                 turn: 1,
                 record: Record {
                     pos: 1,
                     entry: Entry::Assistant(Reply {
+                        thinking: String::new(),
                         sources: Vec::new(),
                         effort: None,
                         replay: None,
@@ -288,6 +290,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
 
     let text = "# Viewer heading\n\nParagraph **bold**.".to_string();
     let accepted = Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,
@@ -323,6 +326,7 @@ async fn expanded_replay_renders_accepted_markdown_independently_with_active_sty
     let (port, _) = replay::ReplayPort::new(vec![Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -352,7 +356,7 @@ fn accepted_corrected_tail_consumes_its_preview_by_identity_once() {
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("Stable\n\nUnfinished".to_string()),
+        preview: Preview::Text("Stable\n\nUnfinished".to_string()).into(),
     });
     let stable = core.take_styled_commit().expect("stable block committed");
     assert!(
@@ -371,6 +375,7 @@ fn accepted_corrected_tail_consumes_its_preview_by_identity_once() {
         record: Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -429,7 +434,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("Stable\n\nTail".to_string()),
+        preview: Preview::Text("Stable\n\nTail".to_string()).into(),
     });
     let first = core
         .take_styled_commit()
@@ -449,6 +454,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         record: Record {
             pos: 2,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -509,13 +515,14 @@ end)
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text("Stable\n\nUnfinished".to_string()),
+                preview: Preview::Text("Stable\n\nUnfinished".to_string()).into(),
             },
             LiveEvent::Accepted {
                 turn: 1,
                 record: Record {
                     pos: 2,
                     entry: Entry::Assistant(Reply {
+                        thinking: String::new(),
                         sources: Vec::new(),
                         effort: None,
                         replay: None,
@@ -637,6 +644,7 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     let assistant = Record {
         pos: 1,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

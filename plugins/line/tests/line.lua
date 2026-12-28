@@ -43,6 +43,7 @@ local FACTS = {
 	model = "gpt-5",
 	effort = "medium",
 	effort_effective = "medium",
+	thinking_visible = false,
 	context_window = 200000,
 	context_used = 50000,
 }
@@ -90,6 +91,17 @@ test("it shows facts and the items of every plugin", function()
 	has(rows[1], "gpt-5 · medium · 25% context")
 	eq(utf8.len(rows[1]), 80)
 	eq(#draw(s, 20), 1)
+end)
+
+test("thinking visibility follows effort in every look", function()
+	for _, look in ipairs({ "default", "quiet", "codex", "claude-code" }) do
+		local preset = look ~= "default" and (", { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)
+		local s = start("{}", preset)
+		local rows, spans = draw(s, 120, { thinking_visible = true })
+		has(rows[1], "medium · thinking visible")
+		eq(token(spans[1], "thinking visible"), "message.thinking")
+		lacks(draw(s, 120)[1], "thinking visible")
+	end
 end)
 
 test("what is not known is left out, and nothing at all takes no row", function()

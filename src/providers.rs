@@ -740,7 +740,7 @@ impl ProviderClient {
                                 }));
                             }
                             if reply.effort.is_none() && req.effort != Default::default() {
-                                reply.effort = Some(req.effort.clone());
+                                reply.effort = Some(Box::new(req.effort.clone()));
                             }
                             return Ok(reply);
                         }
@@ -762,7 +762,7 @@ impl ProviderClient {
                                 }));
                             }
                             if reply.effort.is_none() && req.effort != Default::default() {
-                                reply.effort = Some(req.effort.clone());
+                                reply.effort = Some(Box::new(req.effort.clone()));
                             }
                             return Ok(reply);
                         }
@@ -862,6 +862,7 @@ mod tests {
                 ))
             } else {
                 SessionUpdate::Completed(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -984,7 +985,7 @@ mod tests {
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
             .expect("completes");
-        assert_eq!(reply.effort, Some(expected));
+        assert_eq!(reply.effort.as_deref(), Some(&expected));
     }
 
     #[tokio::test]

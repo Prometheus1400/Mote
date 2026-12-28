@@ -18,7 +18,7 @@ Todo 1/4
 | --- | --- |
 | Ctrl+Shift+T | Shows the list as one row with the current todo, or in full again |
 
-Some terminals keep Ctrl+Shift+T for themselves, and without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) it arrives as Ctrl+T, which expands the transcript. Choose another `key` there.
+Some terminals keep Ctrl+Shift+T for themselves, and without the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) it arrives as Ctrl+T, which toggles thinking in the transcript. Choose another `key` there.
 
 When there are more todos than rows, what is in progress stays, then what comes next, then what was finished last. The last row counts the rest. A finished list stays until your next message. While an [agent's conversation](../subagents/README.md#open-an-agent) is on screen, the list is hidden, since it belongs to the main one.
 

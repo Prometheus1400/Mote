@@ -48,6 +48,7 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             "user asks to inspect the latest change",
         )));
         add(Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -68,6 +69,7 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             children: vec![],
         }));
         add(Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -100,6 +102,7 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             "Can you explain what changed?",
         )));
         add(Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

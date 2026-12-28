@@ -10,7 +10,7 @@ Gives the model a `web_search` tool.
 • searched the web for newest stable Rust version · 3 sources
 ```
 
-By default it uses the search your model's provider has. Each search is a request of its own to the model in use, with your normal sign-in, and it counts towards your usage. The model gets the answer and a numbered list of the pages it cites. Press Ctrl+T to read them. It can also name up to 20 pages to read for the answer.
+By default it uses the search your model's provider has. Each search is a request of its own to the model in use, with your normal sign-in, and it counts towards your usage. The model gets the answer and a numbered list of the pages it cites. Press Ctrl+O or F2 to expand the result and read them. It can also name up to 20 pages to read for the answer.
 
 This works with OpenAI, ChatGPT and Anthropic connections, and with your own servers that speak the OpenAI Responses or Anthropic Messages API and offer search. Chat Completions servers and OpenCode Go have no search. With those, set `model` to one that has it, or give your own `search`.
 

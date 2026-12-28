@@ -252,6 +252,7 @@ mod tests {
 
     fn reply(usage: Option<(u64, u64)>) -> Reply {
         Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             text: String::new(),
             effort: None,

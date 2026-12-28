@@ -68,6 +68,7 @@ fn turn_records(call: &Call, outcome: &Outcome) -> Vec<Record> {
         record(
             1,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -299,6 +300,7 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
         record(
             1,
             Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

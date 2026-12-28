@@ -19,7 +19,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 ```lua
 { "mote.line", opts = {
     lines = {
-        { left = { "cwd", "branch", "*" }, right = { "model", "effort", "context" } },
+        { left = { "cwd", "branch", "*" }, right = { "model", "effort", "thinking", "context" } },
     },
     separator = " · ",
     margin = nil,               -- blank columns, as in mote.widgets
@@ -30,6 +30,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
         provider = { token = "text.muted" },
         model = { token = "text.secondary" },
         effort = { token = "accent" },
+        thinking = { token = "message.thinking" },
         context = {},           -- muted, then warning from 80% and error from 90%
         queued = { token = "warning" },
         phase = { token = "text.secondary" },
@@ -44,6 +45,7 @@ An entry of `left` or `right` is one of these:
 | Entry | Shows |
 | --- | --- |
 | `"model"` | A fact: `cwd`, `branch`, `provider`, `model`, `effort`, `context`, `queued`, `phase` or `elapsed`. The last three only while there is something to say |
+| `"thinking"` | `thinking visible` when Ctrl+T is on, even if the provider has sent no thinking yet |
 | `"mote.stash"` | Every item of that plugin |
 | `"mote.stash/draft"` | One item of it |
 | `"*"` | Every item that no other entry names, so a new plugin shows up by itself |

@@ -50,7 +50,7 @@ use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution}
 use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
-    TOGGLE_EXPANDED_KEYS,
+    TOGGLE_EXPANDED_KEYS, TOGGLE_THINKING_KEY,
 };
 use super::render::report::retry_reason;
 use super::session_port::{EffortDisplay, SessionAppearance};
@@ -86,6 +86,7 @@ pub fn valid_semantic_token(token: &str) -> bool {
             | "message.user"
             | "message.userBackground"
             | "message.assistant"
+            | "message.thinking"
             | "tool.name"
             | "tool.argument"
             | "tool.running"
@@ -163,6 +164,11 @@ const TOGGLE_EXPANDED_ACTION: &str = "toggle-expanded";
 fn is_toggle_expanded_action(action: &ViewActionRegistration) -> bool {
     action.action_name == TOGGLE_EXPANDED_ACTION
         && action.scope == crate::contracts::ActionScope::Global
+}
+
+/// A global action with this name toggles readable thinking after its Lua callback.
+fn is_toggle_thinking_action(action: &ViewActionRegistration) -> bool {
+    action.action_name == "toggle-thinking" && action.scope == crate::contracts::ActionScope::Global
 }
 
 /// A global action with this name opens the prompt search after its Lua
@@ -679,6 +685,7 @@ struct UiStatusKey {
     width: usize,
     height: usize,
     active: bool,
+    thinking_visible: bool,
     phase: String,
     step: u64,
     attempt: u64,
@@ -700,6 +707,7 @@ struct StyleStatusSnapshot {
     width: usize,
     height: usize,
     active: bool,
+    thinking_visible: bool,
     phase: String,
     step: u64,
     attempt: u64,
@@ -1358,6 +1366,7 @@ impl UiBridge {
             width: core.width(),
             height: core.height(),
             active,
+            thinking_visible: core.thinking_visible(),
             phase: core.phase_label().to_string(),
             step: core.step(),
             attempt: core.attempt(),
@@ -1661,6 +1670,7 @@ impl UiBridge {
             width: snapshot.width,
             height: snapshot.height,
             active: snapshot.active,
+            thinking_visible: snapshot.thinking_visible,
             phase: snapshot.phase.clone(),
             step: snapshot.step,
             attempt: snapshot.attempt,
@@ -1676,6 +1686,7 @@ impl UiBridge {
                 "surface": "status",
                 "width": snapshot.width,
                 "height": snapshot.height,
+                "thinking_visible": key.thinking_visible,
                 "theme": self.theme,
                 "now_ms": self.now_ms(),
                 "active": key.active,
@@ -1905,6 +1916,14 @@ impl UiBridge {
                 {
                     return Some(Vec::new());
                 }
+                if stroke.key == TOGGLE_THINKING_KEY
+                    && loaded
+                        .action_registrations()
+                        .iter()
+                        .any(is_toggle_thinking_action)
+                {
+                    return Some(Vec::new());
+                }
                 if stroke.key == PROMPT_SEARCH_KEY
                     && loaded
                         .action_registrations()
@@ -1995,6 +2014,9 @@ impl UiBridge {
         }
         if is_toggle_expanded_action(action) {
             return core.toggle_expanded();
+        }
+        if is_toggle_thinking_action(action) {
+            return core.toggle_thinking();
         }
         if is_prompt_search_action(action) {
             return core.open_prompt_search();

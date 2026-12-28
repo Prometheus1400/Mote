@@ -349,6 +349,7 @@ mod loop_boundary {
 
     fn reply(text: &str, calls: Vec<Call>) -> Reply {
         Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -412,6 +413,7 @@ mod loop_boundary {
                             .expect("recorded in attempt 1");
                         self.session.wait_confirmed(pos).await.unwrap();
                         Ok(Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: Some(Box::new(ProviderReplay {
@@ -612,6 +614,7 @@ mod headless {
 
     fn text(answer: &str) -> Reply {
         Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

@@ -390,7 +390,7 @@ impl DirectModel for RoutedDirectModel {
                     Ok(mut reply) => {
                         cancel.check()?;
                         if reply.effort.is_none() && resolved != Default::default() {
-                            reply.effort = Some(resolved);
+                            reply.effort = Some(Box::new(resolved));
                         }
                         Ok(reply)
                     }
@@ -3834,6 +3834,7 @@ mod tests {
             *self.seen.lock().unwrap() = Some(req.model.clone());
             Box::pin(async {
                 Ok(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -3906,6 +3907,7 @@ mod tests {
             self.seen.lock().unwrap().push(format!("{:?}", req.input));
             Box::pin(async move {
                 Ok(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,

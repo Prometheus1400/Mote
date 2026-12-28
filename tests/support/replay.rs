@@ -22,6 +22,7 @@ pub fn snapshot(through: Pos) -> Snapshot {
         confirmed_through: through,
         pending_input: Vec::new(),
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),
@@ -50,6 +51,7 @@ pub fn assistant(pos: Pos, text: impl Into<String>, calls: Vec<Call>) -> Record 
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

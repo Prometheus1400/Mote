@@ -450,11 +450,14 @@ impl Source {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
+    /// Provider-supplied readable thinking, separate from answer text and replay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
     /// The web pages the text cites, when the provider searched the web.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ResolvedEffort>,
+    pub effort: Option<Box<ResolvedEffort>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Box<ProviderReplay>>,
     pub calls: Vec<Call>,
@@ -682,17 +685,19 @@ pub enum Message {
 }
 
 impl Message {
-    /// The copy a model is sent. Compact child-call records are removed:
-    /// they are history and frontend detail (ADR 0038), and the parent
-    /// outcome's id, content and status are unchanged. A saved shell command
-    /// becomes the user message that reports it. History DTOs
-    /// (`RecordData`) keep both as recorded.
+    /// The copy a model is sent. Readable thinking and compact child-call
+    /// records are history and presentation only. Provider replay is unchanged.
+    /// A saved shell command becomes the user message that reports it.
     pub fn for_model(mut self) -> Message {
         if let Message::Conversation(entry) = &mut self {
-            if let Entry::Tool(outcome) = entry {
-                outcome.children.clear();
-            } else if let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
-                *entry = Entry::User(run.model_text());
+            match entry {
+                Entry::Assistant(reply) => reply.thinking = String::new(),
+                Entry::Tool(outcome) => outcome.children.clear(),
+                _ => {
+                    if let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
+                        *entry = Entry::User(run.model_text());
+                    }
+                }
             }
         }
         self
@@ -722,7 +727,49 @@ pub struct Limits {
 #[serde(rename_all = "snake_case")]
 pub enum Preview {
     Text(String),
+    Thinking(String),
     Tool(ToolPreview),
+}
+
+/// The whole disposable preview for one attempt. Every published value
+/// supersedes the previous one, even when a different field changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviewState {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolPreview>,
+}
+
+impl PreviewState {
+    pub(crate) fn update(&mut self, preview: &Preview) {
+        match preview {
+            Preview::Text(text) => self.text.clone_from(text),
+            Preview::Thinking(thinking) => self.thinking.clone_from(thinking),
+            Preview::Tool(tool) => self.tool = Some(tool.clone()),
+        }
+    }
+}
+
+impl From<Preview> for PreviewState {
+    fn from(preview: Preview) -> Self {
+        match preview {
+            Preview::Text(text) => Self {
+                text,
+                ..Self::default()
+            },
+            Preview::Thinking(thinking) => Self {
+                thinking,
+                ..Self::default()
+            },
+            Preview::Tool(tool) => Self {
+                tool: Some(tool),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 /// A call the model is still writing. `args` is the raw text so far, usually
@@ -798,10 +845,12 @@ impl From<CallData> for Call {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplyData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ResolvedEffort>,
+    pub effort: Option<Box<ResolvedEffort>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Box<ProviderReplay>>,
     #[serde(default)]
@@ -816,6 +865,7 @@ impl From<&Reply> for ReplyData {
     fn from(reply: &Reply) -> ReplyData {
         ReplyData {
             text: reply.text.clone(),
+            thinking: reply.thinking.clone(),
             sources: reply.sources.clone(),
             effort: reply.effort.clone(),
             replay: reply.replay.clone(),
@@ -830,6 +880,7 @@ impl From<ReplyData> for Reply {
     fn from(data: ReplyData) -> Reply {
         Reply {
             text: data.text,
+            thinking: data.thinking,
             sources: data.sources,
             effort: data.effort,
             replay: data.replay,
@@ -1752,9 +1803,8 @@ pub enum QueueChange {
 /// Atomic attach snapshot. `through` is the accepted maximum at capture;
 /// paging is bounded by it even as live events advance past it. Steps are
 /// 1-based within a turn and attempts are 1-based within a step; both are
-/// 0 when idle. `partial_reply` and `provisional_tool` hold the latest
-/// preview of the current attempt (previews are cumulative per attempt:
-/// a retry discards the failed attempt's preview).
+/// 0 when idle. The partial reply, thinking and provisional tool belong
+/// to the current attempt. A retry discards the failed attempt's preview.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub session: Option<SessionId>,
@@ -1770,6 +1820,7 @@ pub struct Snapshot {
     /// restore it.
     pub ended_undelivered: Option<Undelivered>,
     pub partial_reply: String,
+    pub partial_thinking: String,
     pub provisional_tool: Option<ToolPreview>,
     pub calls: Vec<CallActivity>,
     pub effort: EffortState,
@@ -1795,7 +1846,7 @@ pub enum LiveEvent {
         turn: TurnId,
         step: u64,
         attempt: u64,
-        preview: Preview,
+        preview: PreviewState,
     },
     /// A fresh attempt follows within the same step; the failed
     /// attempt's preview has been discarded. `attempt` is the new
@@ -2641,6 +2692,7 @@ mod tests {
         let record = Record {
             pos: 3,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -2683,6 +2735,7 @@ mod tests {
     #[test]
     fn reply_usage_and_metadata_round_trip_through_dto() {
         let reply = Reply {
+            thinking: "provider summary".into(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -2705,6 +2758,10 @@ mod tests {
         let data: ReplyData = (&reply).into();
         let back: ReplyData = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(Reply::from(back), reply);
+        let input = Message::Conversation(Entry::Assistant(reply.clone()));
+        let wire = serde_json::to_string(&MessageData::from(&input)).unwrap();
+        assert!(!wire.contains("provider summary"));
+        assert!(wire.contains("hi"));
         // The entry wire form (JSONL via the Lua store policy) also
         // carries the fields when present.
         let entry: Entry =

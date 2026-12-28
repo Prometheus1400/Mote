@@ -64,6 +64,7 @@ async fn within<F: Future>(future: F) -> F::Output {
 /// A reply whose provider counted `input` tokens in and 100 out.
 fn reply_using(text: &str, input: u64) -> Reply {
     Reply {
+        thinking: String::new(),
         usage: Some(Usage {
             input_tokens: Some(input),
             output_tokens: Some(100),

@@ -8,8 +8,8 @@
 -- ---------------------------------------------------------------------------
 
 ---@alias MoteAvailability "everywhere"|"code_mode_only"|"outside_code_mode_only"
----`message` is a plugin's message to the agent.
----@alias MoteRole "user"|"assistant"|"message"
+---`message` is a plugin's message to the agent; `thinking` is readable provider reasoning.
+---@alias MoteRole "user"|"assistant"|"message"|"thinking"
 ---@alias MoteActionScope "local"|"global"
 ---@alias MoteTextAlignment "left"|"center"|"right"
 ---@alias MoteOutcomeStatus "succeeded"|"rejected"|"failed"|"cancelled"|"unresolved"
@@ -31,6 +31,7 @@
 ---| "message.user"
 ---| "message.userBackground"
 ---| "message.assistant"
+---| "message.thinking"
 ---| "tool.name"
 ---| "tool.argument"
 ---| "tool.running"
@@ -117,6 +118,7 @@
 
 ---@class MoteReplyData
 ---@field text string
+---@field thinking? string Readable provider thinking, if supplied. Saved separately from the answer and not added to model input.
 ---@field sources? MoteSource[] the web pages the text cites, after a search
 ---@field calls MoteCall[]
 ---@field usage? MoteUsage
@@ -929,7 +931,7 @@
 ---@alias MoteComposerRegistration MoteComposerHandler|MoteComposerStyle|MoteUiValue
 
 ---@class MoteMessagesContext
----@field role MoteRole
+---@field role MoteRole For `thinking`, return nil to use the native Thinking label. The prefix is only requested when thinking is shown.
 
 ---@alias MoteMessagesHandler fun(ctx: MoteMessagesContext): MoteUiReturn
 ---@alias MoteMessagesRegistration MoteMessagesHandler|MoteUiValue
@@ -1036,6 +1038,7 @@
 
 ---@class MoteStatusContext
 ---@field surface "status"
+---@field thinking_visible boolean Whether the terminal shows readable thinking in the transcript.
 ---@field now_ms integer  monotonic milliseconds from the frontend clock; compare with a value stored earlier, never with wall time
 ---@field width number
 ---@field height number
@@ -2041,13 +2044,13 @@ function mote.ui.register_theme(name, definition) end
 ---@return nil
 function mote.ui.set_theme(name) end
 
----Register a named action. Three global action names also run a built-in step
----after the handler succeeds: `interrupt` cancels the active turn,
----`external-editor` opens the draft in `$VISUAL` or `$EDITOR`, and
----`toggle-expanded` switches the transcript between collapsed and expanded
----(redrawn in place). Registering `external-editor` replaces its default
----`ctrl+g` binding; registering `toggle-expanded` replaces its defaults
----`ctrl+o`, `ctrl+t` and `f2`.
+---Register a named action. Some global names also run a built-in step after
+---the handler succeeds: `interrupt` cancels the turn; `external-editor` opens
+---the draft in `$VISUAL` or `$EDITOR`; `search-history` searches saved prompts;
+---`toggle-expanded` expands or collapses tools; `toggle-thinking` shows or hides
+---readable provider thinking. Registration replaces the built-in key for that
+---action, including both `ctrl+o` and `f2` for `toggle-expanded` and `ctrl+t`
+---for `toggle-thinking`.
 ---@param name string
 ---@param handler MoteActionHandler
 ---@return nil
@@ -2333,7 +2336,7 @@ function mote.ui.register_picker(registration) end
 function mote.ui.register_markdown(registration) end
 
 --- Spacing between transcript blocks. Rust owns it: `gap` unpainted blank
---- rows separate two blocks (user message, a run of assistant prose, a tool
+--- rows separate two blocks (user message, thinking, a run of assistant prose, a tool
 --- group, a notice, an extension row); adjacent notices form one block.
 --- Blank rows a hook returns at the start or end of a block are trimmed;
 --- tinted rows are content. `gutter` empty columns indent Rust-drawn prose
