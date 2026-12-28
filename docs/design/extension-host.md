@@ -174,6 +174,8 @@ session:stop()
 | Remember something in this session | `mote.history.record_extension`. Forks inherit it |
 | Remember a setting between runs | [`mote.settings`](../decisions/0090-runtime-looks-and-plugin-settings.md) |
 
+Only what a plugin passes to `register_export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
+
 ## Running and reloading
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.

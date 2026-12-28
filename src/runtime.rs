@@ -35,9 +35,13 @@ use crate::contracts::{
 pub enum CallbackKind {
     Setup,
     PromptContribution,
+    PromptBuild,
     ContextSelect,
     ContextCompact,
     Tool,
+    ToolCheck,
+    ToolFilter,
+    Command,
     CompletionCheck,
     ReplyFilter,
     Event,
@@ -53,6 +57,9 @@ pub enum CallbackKind {
     AutocompleteContribute,
     AutocompleteFilter,
     AutocompleteRanker,
+    UiComponent,
+    /// A value from `mote.register_export`. Every other kind names a function
+    /// in the host's own table, so neither can stand in for the other.
     Export,
     /// A `mote.ui.after` callback: the export is its key and the only
     /// argument the id of the registration.

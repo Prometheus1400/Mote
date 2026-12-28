@@ -1051,12 +1051,7 @@ impl HeadlessCore {
         });
         let backend = Arc::new(
             LuaSessionBackend::new(loaded.host.clone(), store_owner.clone())
-                .with_latest(
-                    loaded
-                        .exports_of(&store_owner)
-                        .iter()
-                        .any(|name| name == "store.latest"),
-                )
+                .with_latest(loaded.store_implements(&store_owner, "latest"))
                 .with_store_io(byte_store.clone() as Arc<dyn crate::contracts::ByteStore>)
                 .with_direct_model(Arc::clone(&direct_model)),
         );

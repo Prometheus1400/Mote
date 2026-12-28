@@ -200,7 +200,6 @@ pub struct Loaded {
     selected_roles: BTreeMap<String, String>,
     checks: Vec<CheckRef>,
     contribution_exports: Vec<(String, String)>,
-    export_names: BTreeMap<String, Vec<String>>,
     owners: Vec<String>,
     tool_checks: Vec<ToolCheckRef>,
     tool_filters: Vec<ToolFilterRef>,
@@ -208,6 +207,11 @@ pub struct Loaded {
     tool_defs: Vec<ToolDef>,
     shared: Arc<Shared>,
     _handle_guard: Arc<HostHandle>,
+}
+
+fn names_of(stored: &BTreeMap<(String, String), Value>, owner: &str) -> Vec<String> {
+    let names = stored.keys().filter(|(by, _)| by == owner);
+    names.map(|(_, name)| name.clone()).collect()
 }
 
 impl Loaded {
@@ -237,9 +241,21 @@ impl Loaded {
         &self.owners
     }
 
-    /// Committed export names for one owner, sorted.
+    /// Names one owner published with `mote.register_export`, sorted.
     pub fn exports_of(&self, owner: &str) -> Vec<String> {
-        self.export_names.get(owner).cloned().unwrap_or_default()
+        names_of(&self.shared.exports.lock().unwrap(), owner)
+    }
+
+    /// Keys of the functions one owner gave the host, sorted.
+    #[cfg(test)]
+    fn callbacks_of(&self, owner: &str) -> Vec<String> {
+        names_of(&self.shared.callbacks.lock().unwrap(), owner)
+    }
+
+    /// Whether the store `owner` registered has the optional `method`.
+    pub fn store_implements(&self, owner: &str, method: &str) -> bool {
+        let key = (owner.to_string(), format!("store.{method}"));
+        self.shared.callbacks.lock().unwrap().contains_key(&key)
     }
 
     /// Every independently registered pre-dispatch tool check, in load
@@ -611,7 +627,7 @@ impl Loaded {
             UiComponent::Callback { owner, export } => {
                 let generation = self.host.generation();
                 let value = self
-                    .invoke_with(owner, export, CallbackKind::Export, args, services)
+                    .invoke_with(owner, export, CallbackKind::UiComponent, args, services)
                     .await?;
                 if self.host.generation() != generation {
                     return Err(Fault::Cancelled);
@@ -1029,6 +1045,8 @@ struct PendingCommand {
 #[derive(Default)]
 struct PendingRegs {
     exports: Vec<(String, Value)>,
+    /// Functions of a role or a tool, under the host's own keys.
+    callbacks: Vec<(String, Value)>,
     listeners: Vec<(String, Value)>,
     checks: Vec<(String, Value)>,
     candidates: Vec<String>,
@@ -1576,7 +1594,11 @@ struct Shared {
     /// Services for view actions invoked without explicit services.
     action_services: Mutex<Option<ServicesFactory>>,
     main_key: OnceLock<usize>,
-    functions: Mutex<BTreeMap<(String, String), Value>>,
+    /// What `mote.register_export` published, by owner and name.
+    exports: Mutex<BTreeMap<(String, String), Value>>,
+    /// Functions the host calls for a registration, by owner and key. Apart
+    /// from the exports, so a public name never reaches one or hides one.
+    callbacks: Mutex<BTreeMap<(String, String), Value>>,
     listeners: Mutex<Vec<ListenerInfo>>,
     checks: Mutex<Vec<CheckRef>>,
     candidates: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -1647,7 +1669,8 @@ impl Shared {
             plugin_folders: Mutex::new(BTreeMap::new()),
             services: Mutex::new(HashMap::new()),
             main_key: OnceLock::new(),
-            functions: Mutex::new(BTreeMap::new()),
+            exports: Mutex::new(BTreeMap::new()),
+            callbacks: Mutex::new(BTreeMap::new()),
             listeners: Mutex::new(Vec::new()),
             checks: Mutex::new(Vec::new()),
             candidates: Mutex::new(BTreeMap::new()),
@@ -1716,20 +1739,26 @@ impl Shared {
             .push(Diagnostic::new(owner.map(str::to_string), message));
     }
 
-    fn insert_function(&self, owner: &str, export: &str, value: Value) {
-        self.functions
+    fn insert_callback(&self, owner: &str, export: &str, value: Value) {
+        self.callbacks
             .lock()
             .unwrap()
             .insert((owner.to_string(), export.to_string()), value);
     }
 
     fn apply_pending(&self, owner: &str, pending: PendingRegs) {
-        for (export, value) in pending.exports {
-            self.insert_function(owner, &export, value);
+        for (name, value) in pending.exports {
+            self.exports
+                .lock()
+                .unwrap()
+                .insert((owner.to_string(), name), value);
+        }
+        for (key, value) in pending.callbacks {
+            self.insert_callback(owner, &key, value);
         }
         for (source, value) in pending.checks {
             let export = format!("completion:{source}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut checks = self.checks.lock().unwrap();
             checks.retain(|check| !(check.owner == owner && check.source == source));
             checks.push(CheckRef {
@@ -1740,7 +1769,7 @@ impl Shared {
         }
         for (event, value) in pending.listeners {
             let export = format!("event:{event}:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.listeners.lock().unwrap().push(ListenerInfo {
                 owner: owner.to_string(),
                 event,
@@ -1748,7 +1777,7 @@ impl Shared {
             });
         }
         for (export, value) in pending.contributions {
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.contribution_exports
                 .lock()
                 .unwrap()
@@ -1760,7 +1789,7 @@ impl Shared {
         }
         for (tool, value) in pending.tool_checks {
             let export = format!("tool-check:{tool}:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.tool_checks.lock().unwrap().push(ToolCheckRef {
                 owner: owner.to_string(),
                 tool,
@@ -1769,7 +1798,7 @@ impl Shared {
         }
         for value in pending.tool_filters {
             let export = format!("tool-filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.tool_filters.lock().unwrap().push(ToolFilterRef {
                 owner: owner.to_string(),
                 export,
@@ -1777,7 +1806,7 @@ impl Shared {
         }
         for value in pending.reply_filters {
             let export = format!("reply-filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.reply_filters.lock().unwrap().push(ReplyFilterRef {
                 owner: owner.to_string(),
                 export,
@@ -1795,7 +1824,7 @@ impl Shared {
         }
         for (name, value, rank) in pending.tool_detail_defaults {
             let export = format!("tool-detail:{name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut defaults = self.tool_detail_defaults.lock().unwrap();
             defaults.retain(|entry| !(entry.owner == owner && entry.name == name));
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1821,7 +1850,7 @@ impl Shared {
                 // The tool's own function and a hint for it are kept apart.
                 let role = if explicit { "display" } else { "tool" };
                 let export = format!("tool-describe:{role}:{name}");
-                self.insert_function(owner, &export, value);
+                self.insert_callback(owner, &export, value);
                 display.describe = Some(UiComponent::Callback {
                     owner: owner.to_string(),
                     export,
@@ -1847,14 +1876,12 @@ impl Shared {
         for pending_command in pending.commands {
             // Handler/completer keys are separate internal namespaces
             // (see `commands::command_handler_export`): a command named
-            // `foo.complete` must not overwrite `foo`'s completer, and
-            // explicit `mote.register_export("command.foo", ...)` exports must
-            // not collide with either.
+            // `foo.complete` must not overwrite `foo`'s completer.
             let export = command_handler_export(&pending_command.name);
-            self.insert_function(owner, &export, pending_command.handler);
+            self.insert_callback(owner, &export, pending_command.handler);
             let complete_export = pending_command.complete.map(|value| {
                 let complete_export = command_complete_export(&pending_command.name);
-                self.insert_function(owner, &complete_export, value);
+                self.insert_callback(owner, &complete_export, value);
                 complete_export
             });
             let mut commands = self.commands.lock().unwrap();
@@ -1874,7 +1901,7 @@ impl Shared {
         }
         for (view_id, area, focusable, value) in pending.views {
             let export = format!("view.{view_id}.render");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut views = self.views.lock().unwrap();
             views.retain(|(_, view)| !(view.owner == owner && view.view_id == view_id));
@@ -1891,7 +1918,7 @@ impl Shared {
         }
         for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
             let export = format!("action.{action_name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut actions = self.actions.lock().unwrap();
             actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
             actions.push(ViewActionRegistration {
@@ -1907,7 +1934,7 @@ impl Shared {
         }
         for value in pending.editors {
             let export = "editor.input".to_string();
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut editors = self.editors.lock().unwrap();
             editors.retain(|editor| editor.owner != owner);
             editors.push(EditorRef {
@@ -1917,7 +1944,7 @@ impl Shared {
         }
         for (source, value, trigger) in pending.autocomplete_contributors {
             let export = format!("autocomplete.contribute:{source}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut contributors = self.autocomplete_contributors.lock().unwrap();
             contributors.retain(|c| !(c.owner == owner && c.source == source));
             contributors.push(AutocompleteContributorRef {
@@ -1929,7 +1956,7 @@ impl Shared {
         }
         for value in pending.autocomplete_filters {
             let export = format!("autocomplete.filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.autocomplete_filters
                 .lock()
                 .unwrap()
@@ -1940,7 +1967,7 @@ impl Shared {
         }
         for value in pending.autocomplete_rankers {
             let export = "autocomplete.ranker".to_string();
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut rankers = self.autocomplete_rankers.lock().unwrap();
             rankers.retain(|ranker| ranker.owner != owner);
             rankers.push(AutocompleteRankerRef {
@@ -1991,7 +2018,7 @@ impl Shared {
                     export,
                 } = &registration.component
                 {
-                    self.insert_function(callback_owner, export, callback);
+                    self.insert_callback(callback_owner, export, callback);
                 }
             }
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2057,9 +2084,9 @@ impl Shared {
             return false;
         }
         if let Some(stale) = looks.retired.remove(owner) {
-            let mut functions = self.functions.lock().unwrap();
+            let mut callbacks = self.callbacks.lock().unwrap();
             for export in stale {
-                functions.remove(&(owner.to_string(), export));
+                callbacks.remove(&(owner.to_string(), export));
             }
         }
         if let Some(previous) = previous {
@@ -2081,7 +2108,7 @@ impl Shared {
         let mut exports = BTreeSet::new();
         let mut callback = |name: String, value: Value| {
             let export = format!("{prefix}:{name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             exports.insert(export.clone());
             export
         };
@@ -2346,16 +2373,33 @@ impl PluginCtx {
         self.committed.store(true, Ordering::SeqCst);
     }
 
-    fn add_export(&self, export: String, value: Value) {
+    fn add_exports(&self, exports: Vec<(String, Value)>) {
         let mut pending = self.pending.lock().unwrap();
         match &mut *pending {
-            Some(pending) => pending.exports.push((export, value)),
+            Some(pending) => pending.exports.extend(exports),
             None => {
                 drop(pending);
                 self.shared.apply_pending(
                     &self.owner,
                     PendingRegs {
-                        exports: vec![(export, value)],
+                        exports,
+                        ..PendingRegs::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn add_callback(&self, key: String, value: Value) {
+        let mut pending = self.pending.lock().unwrap();
+        match &mut *pending {
+            Some(pending) => pending.callbacks.push((key, value)),
+            None => {
+                drop(pending);
+                self.shared.apply_pending(
+                    &self.owner,
+                    PendingRegs {
+                        callbacks: vec![(key, value)],
                         ..PendingRegs::default()
                     },
                 );
@@ -3682,21 +3726,24 @@ fn make_mote_table(
         mote.raw_set(
             "register_export",
             lua.create_function(move |_lua, (name, value): (String, Value)| {
+                // Its fields are exports of their own, as `name.field`.
+                let mut exports = Vec::new();
                 match &value {
                     Value::Table(table) => {
                         for pair in table.pairs::<String, Value>() {
-                            let (field, field_value) = pair.map_err(|err| err)?;
-                            c.add_export(format!("{name}.{field}"), field_value);
+                            let (field, field_value) = pair?;
+                            exports.push((format!("{name}.{field}"), field_value));
                         }
                     }
-                    Value::Function(_) => c.add_export(name.clone(), value.clone()),
+                    Value::Function(_) => {}
                     _ => {
                         return Err(runtime_err(
                             "mote.register_export expects a table or function",
                         ));
                     }
                 }
-                c.add_export(name, value);
+                exports.push((name, value));
+                c.add_exports(exports);
                 Ok(())
             })?,
         )?;
@@ -3863,7 +3910,7 @@ end"#,
                 if let Some(display) = display {
                     c.add_tool_display(name.clone(), display, false);
                 }
-                c.add_export(format!("tool.{name}"), Value::Function(func));
+                c.add_callback(format!("tool.{name}"), Value::Function(func));
                 c.add_tool_def(name.clone(), schema, availability);
                 c.add_candidate(format!("tool.{name}"));
                 Ok(())
@@ -3903,11 +3950,11 @@ end"#,
                 })?;
                 let mut registered = false;
                 if let Ok(Some(func)) = table.get::<Option<Function>>("select") {
-                    c.add_export("context.select".to_string(), Value::Function(func));
+                    c.add_callback("context.select".to_string(), Value::Function(func));
                     registered = true;
                 }
                 if let Ok(Some(func)) = table.get::<Option<Function>>("compact") {
-                    c.add_export("context.compact".to_string(), Value::Function(func));
+                    c.add_callback("context.compact".to_string(), Value::Function(func));
                     registered = true;
                 }
                 if !registered {
@@ -3931,7 +3978,7 @@ end"#,
                 let mut registered = false;
                 for field in ["list", "create", "open", "read", "fork", "append", "latest"] {
                     if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                        c.add_export(format!("store.{field}"), Value::Function(func));
+                        c.add_callback(format!("store.{field}"), Value::Function(func));
                         registered = true;
                     }
                 }
@@ -3969,7 +4016,7 @@ end"#,
                         .set_name("store-fork-metadata")
                         .call((read, record_metadata, array))?
                     };
-                c.add_export(
+                c.add_callback(
                     "store.fork_metadata".to_string(),
                     Value::Function(fork_metadata),
                 );
@@ -3983,7 +4030,7 @@ end"#,
         mote.raw_set(
             "register_prompt_builder",
             lua.create_function(move |_lua, func: Function| {
-                c.add_export("prompt.build".to_string(), Value::Function(func));
+                c.add_callback("prompt.build".to_string(), Value::Function(func));
                 c.add_candidate(ROLE_PROMPT_BUILDER.to_string());
                 Ok(())
             })?,
@@ -4740,7 +4787,7 @@ end"#,
             "get",
             lua.create_function(move |_lua, (owner, name): (String, String)| {
                 Ok(c.shared
-                    .functions
+                    .exports
                     .lock()
                     .unwrap()
                     .get(&(owner, name))
@@ -4754,7 +4801,7 @@ end"#,
             lua.create_function(move |lua: &Lua, ()| {
                 let snapshot: Vec<((String, String), Value)> = c
                     .shared
-                    .functions
+                    .exports
                     .lock()
                     .unwrap()
                     .iter()
@@ -6587,21 +6634,25 @@ impl VmOwner for LuaHostOwner {
             let picks = self.shared.picks.lock().unwrap();
             name.and_then(|name| picks.function(&export, name))
         } else {
-            self.shared
-                .functions
-                .lock()
-                .unwrap()
-                .get(&(owner.clone(), export.clone()))
-                .cloned()
+            let stored = match req.kind {
+                CallbackKind::Export => &self.shared.exports,
+                _ => &self.shared.callbacks,
+            };
+            let key = (owner.clone(), export.clone());
+            stored.lock().unwrap().get(&key).cloned()
         };
         let lua = self.lua.clone();
         let shared = self.shared.clone();
         let kind = req.kind.clone();
         Box::pin(async move {
             let Some(stored) = stored else {
+                let what = match kind {
+                    CallbackKind::Export => "export",
+                    _ => "callback",
+                };
                 return Err(Fault::extension(
                     owner,
-                    format!("no export '{export}' is registered for this owner"),
+                    format!("no {what} '{export}' is registered for this owner"),
                 ));
             };
             let Value::Function(func) = stored else {
@@ -7165,13 +7216,6 @@ async fn load_inner(
         .iter()
         .cloned()
         .collect();
-    let mut export_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (owner, export) in shared.functions.lock().unwrap().keys() {
-        export_names
-            .entry(owner.clone())
-            .or_default()
-            .push(export.clone());
-    }
 
     let tool_checks = shared.tool_checks.lock().unwrap().clone();
     let tool_filters = shared.tool_filters.lock().unwrap().clone();
@@ -7195,7 +7239,6 @@ async fn load_inner(
         selected_roles,
         checks,
         contribution_exports,
-        export_names,
         owners,
         tool_checks,
         tool_filters,
@@ -9027,7 +9070,7 @@ return {}
         assert_eq!(filters[1].owner, "filter-a");
         assert_eq!(filters[2].owner, "filter-b");
         assert_ne!(filters[0].export, filters[1].export);
-        assert!(loaded.exports_of("filter-a").contains(&filters[0].export));
+        assert!(loaded.callbacks_of("filter-a").contains(&filters[0].export));
         let read = call_ok(
             &loaded,
             &filters[0].owner,
@@ -9170,6 +9213,7 @@ return {}
         );
         assert!(loaded.tool_detail_components("ui_failed_setup").is_empty());
         assert!(loaded.exports_of("bad-detail").is_empty());
+        assert!(loaded.callbacks_of("bad-detail").is_empty());
         assert_eq!(
             loaded
                 .tool_detail_components("mcp__inspect")
@@ -9271,6 +9315,7 @@ return {}
         .unwrap();
         assert!(loaded.tool_detail_components("mcp__bad").is_empty());
         assert!(loaded.exports_of("invalid-detail").is_empty());
+        assert!(loaded.callbacks_of("invalid-detail").is_empty());
     }
 
     #[tokio::test]
@@ -9319,6 +9364,7 @@ return {}
         assert!(loaded.tool_filters().is_empty());
         assert!(loaded.tool_definitions().is_empty());
         assert!(loaded.exports_of("bad-avail").is_empty());
+        assert!(loaded.callbacks_of("bad-avail").is_empty());
         assert!(!loaded.owners().iter().any(|owner| owner == "bad-avail"));
     }
 
@@ -9752,6 +9798,93 @@ return {
             call_ok(&loaded, "one", "state.bump", CallbackKind::Export, vec![]).await,
             json!(1)
         );
+    }
+
+    /// A public export may share the name of any callback key the host uses.
+    #[tokio::test]
+    async fn an_export_never_shadows_or_reveals_a_host_callback() {
+        for export_first in [true, false] {
+            let export = r#"mote.register_export("tool.foo", function() return "export" end)"#;
+            let tool = r#"mote.register_tool("foo", function() return "tool" end)"#;
+            let (first, second) = if export_first {
+                (export, tool)
+            } else {
+                (tool, export)
+            };
+            let source = format!("return {{ setup = function() {first} {second} end }}");
+            let loaded = load(None, bundled(&[("both", &source)])).await.unwrap();
+            let call = |kind| call_ok(&loaded, "both", "tool.foo", kind, vec![]);
+            assert_eq!(call(CallbackKind::Export).await, json!("export"));
+            assert_eq!(call(CallbackKind::Tool).await, json!("tool"));
+        }
+    }
+
+    #[tokio::test]
+    async fn extensions_exports_lists_public_values_only() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "busy",
+                    r#"return { setup = function()
+                        mote.on("ping", function() end)
+                        mote.register_tool("foo", function() end)
+                        mote.register_command("foo", function() end)
+                        mote.register_check("foo", function() end)
+                        mote.register_tool_check("*", function() end)
+                        mote.register_tool_filter(function() return true end)
+                        mote.register_context({ select = function() end, compact = function() end })
+                        mote.register_store({ list = function() end, latest = function() end })
+                        mote.register_prompt_builder(function() end)
+                        mote.register_prompt_contributor(function() end)
+                        mote.register_view("panel", function() end)
+                        mote.register_action("act", function() end)
+                        mote.register_editor(function() end)
+                        mote.register_ui_status(function() end)
+                        mote.register_export("api", { get = function() return 1 end, limit = 3 })
+                    end }"#,
+                ),
+                (
+                    "reader",
+                    r#"return { setup = function()
+                        mote.register_export("names", function()
+                            local names = mote.json.array()
+                            for owner, exports in pairs(mote.extensions.exports()) do
+                                for name in pairs(exports) do names[#names + 1] = owner .. ":" .. name end
+                            end
+                            table.sort(names)
+                            return names
+                        end)
+                        mote.register_export("hidden", function()
+                            for _, name in ipairs({ "tool.foo", "store.list", "prompt.build", "view.panel.render", "editor.input" }) do
+                                if mote.extensions.get("busy", name) ~= nil then return name end
+                            end
+                            return mote.extensions.get("busy", "api.limit")
+                        end)
+                    end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call_ok(&loaded, "reader", "names", CallbackKind::Export, vec![]).await,
+            json!([
+                "busy:api",
+                "busy:api.get",
+                "busy:api.limit",
+                "reader:hidden",
+                "reader:names"
+            ])
+        );
+        assert_eq!(
+            call_ok(&loaded, "reader", "hidden", CallbackKind::Export, vec![]).await,
+            json!(3)
+        );
+        assert_eq!(loaded.exports_of("busy"), ["api", "api.get", "api.limit"]);
+        assert!(loaded.store_implements("busy", "latest"));
+        assert!(!loaded.store_implements("busy", "append"));
+        assert!(!loaded.store_implements("reader", "latest"));
     }
 
     #[tokio::test]
@@ -10292,7 +10425,7 @@ return {
     }
 
     #[tokio::test]
-    async fn role_registrations_invoke_through_exports() {
+    async fn role_registrations_invoke_through_callbacks() {
         let loaded = load(
             None,
             bundled(&[(
@@ -10357,7 +10490,7 @@ return {
                 &loaded,
                 "everything",
                 "prompt.build",
-                CallbackKind::Export,
+                CallbackKind::PromptBuild,
                 vec![json!({})]
             )
             .await,
@@ -10376,7 +10509,7 @@ return {
         );
         assert!(
             loaded
-                .exports_of("everything")
+                .callbacks_of("everything")
                 .contains(&"store.append".to_string())
         );
     }
@@ -10418,6 +10551,7 @@ return {
                 .any(|d| d.message.contains("explicitly selected 'bad-use'"))
         );
         assert!(loaded.exports_of("bad-use").is_empty());
+        assert!(loaded.callbacks_of("bad-use").is_empty());
         // A successful init evaluation commits its selections; a failed
         // init evaluation discards them (no missing-explicit ghost).
         let dir = tempfile::tempdir().unwrap();
@@ -10514,6 +10648,7 @@ return {
             loaded.diagnostics
         );
         assert!(loaded.exports_of("bad-emitter").is_empty());
+        assert!(loaded.callbacks_of("bad-emitter").is_empty());
         assert!(
             loaded
                 .host

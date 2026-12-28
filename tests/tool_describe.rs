@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
-use mote::extensions::host::{self, Loaded, UiComponent};
+use mote::extensions::host::{self, Loaded};
+use mote::runtime::{CallbackKind, InvokeRequest};
 use mote::terminal::frontend::views::ToolGroupTracker;
 
 const DEPLOY: &str = r#"mote.register_tool({ name = "deploy", execute = function() end, display = {
@@ -212,14 +213,15 @@ async fn a_hint_or_a_look_can_say_it_differently() {
     let deploying = " · deploying shop · soon";
     assert_eq!(draw(&loaded, app, None, false).await, [deploying]);
     for (on, expected) in [(true, " · sent SHOP"), (false, deploying)] {
-        let export = UiComponent::Callback {
-            owner: "demo".into(),
-            export: "look".into(),
-        };
-        loaded
-            .invoke_ui_component(&export, vec![on.into()], None)
-            .await
-            .unwrap();
+        let switch = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "demo",
+            "look",
+            CallbackKind::Export,
+            vec![on.into()],
+        );
+        loaded.host.invoke(switch).await.unwrap();
         assert_eq!(draw(&loaded, app, None, false).await, [expected]);
     }
 }

@@ -734,7 +734,7 @@ impl ContextAdapter {
             cancel,
             prompt_owner.clone(),
             "prompt.build",
-            CallbackKind::Export,
+            CallbackKind::PromptBuild,
             vec![ctx],
         )
         .with_services(services);

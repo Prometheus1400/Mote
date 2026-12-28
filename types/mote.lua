@@ -1855,6 +1855,9 @@ function mote.on(event, listener) end
 ---@return nil
 function mote.emit(event, payload) end
 
+---Publish a value for other plugins. The fields of a table are exports too, as
+---`name.field`. Only these are public: a tool, view or listener of the same name
+---is separate and cannot be reached through `mote.extensions`.
 ---@param name string
 ---@param value table|function
 ---@return nil

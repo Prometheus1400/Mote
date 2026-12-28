@@ -440,7 +440,7 @@ impl CheckedTools {
             ctx.cancel.clone(),
             filter.owner.clone(),
             filter.export.clone(),
-            CallbackKind::Export,
+            CallbackKind::ToolFilter,
             vec![json!({
                 "name": resolved.name,
                 "source": resolved.kind.as_str(),
@@ -483,7 +483,7 @@ impl CheckedTools {
             ctx.cancel.clone(),
             check.owner.clone(),
             check.export.clone(),
-            CallbackKind::Export,
+            CallbackKind::ToolCheck,
             vec![json!({
                 "tool": { "id": call.id, "name": call.name, "args": args },
                 "context": {

@@ -1262,12 +1262,7 @@ mod tests {
         let loaded = load_host(None, vec![("custom".into(), source.into())])
             .await
             .unwrap();
-        assert!(
-            loaded
-                .exports_of("custom")
-                .iter()
-                .any(|name| name == "store.latest")
-        );
+        assert!(loaded.store_implements("custom", "latest"));
         let backend = LuaSessionBackend::new(loaded.host.clone(), "custom").with_latest(true);
         assert_eq!(backend.latest("s", 9, "x", "missing").await.unwrap(), None);
         assert!(err_text(backend.latest("s", 9, "x", "error").await).contains("index failed"));
