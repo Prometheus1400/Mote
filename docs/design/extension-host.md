@@ -40,7 +40,7 @@ Tools, commands, themes, checks, filters, prompt contributions and [roles](#conf
 return {
     { "./edit-stats.lua", opts = { tool = "write" } },              -- a file, relative to init.lua
     "~/code/my-plugin",                                             -- a folder with an init.lua
-    function() mote.register_command("hi", function() end) end,     -- written right here
+    function() mote.commands.register("hi", function() end) end,     -- written right here
     { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
         "mote.line", "mote.tools", "mote.activity",
         { "mote.ui.presets", opts = { preset = "quiet" } },

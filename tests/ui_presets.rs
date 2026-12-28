@@ -1323,7 +1323,7 @@ async fn plugins_command_installs_and_reload_enables_the_plugin() {
     git(&["init", "-q", "-b", "main"]);
     home.file(
         "remote/init.lua",
-        "return { setup = function(opts) mote.register_command('greet', function() mote.ui.notify(opts.text()) end) end }",
+        "return { setup = function(opts) mote.commands.register('greet', function() mote.ui.notify(opts.text()) end) end }",
     );
     git(&["add", "."]);
     git(&["commit", "-qm", "one"]);

@@ -260,7 +260,7 @@ function M.setup(mote, opts, blocks, runtime)
 			return cache(detail, args.first, args.limit)
 		end,
 	})
-	mote.register_command("memory", function(ctx)
+	mote.commands.register("memory", function(ctx)
 		local command = ctx.args or ""
 		local detail, first, limit = command:match("^cache%s*(%S*)%s*(%d*)%s*(%d*)")
 		if command:match("^cache") then return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit)) end

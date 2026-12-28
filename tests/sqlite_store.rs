@@ -145,17 +145,17 @@ return {
 		setup = function(opts)
 			sqlite_store.install(mote, opts)
 
-			mote.register_command("note", function(call)
+			mote.commands.register("note", function(call)
 				local pos = mote.history.record_extension(call.arguments[1], { text = call.arguments[2] })
 				write_marker(opts.marker, { pos = pos })
 			end)
 
-			mote.register_command("history", function(call)
+			mote.commands.register("history", function(call)
 				local records = mote.history.read(tonumber(call.arguments[1]), tonumber(call.arguments[2]))
 				write_marker(opts.marker, { records = records })
 			end)
 
-			mote.register_command("seed-boundary", function(call)
+			mote.commands.register("seed-boundary", function(call)
 				local seeded = sqlite_store.create(mote, { path = opts.path })
 				seeded.create("boundary-src", call.arguments[1])
 				seeded.append({ pos = 1, entry = { kind = "user", text = "boundary question" } })
@@ -177,7 +177,7 @@ return {
 				write_marker(opts.marker, { seeded = true })
 			end)
 
-			mote.register_command("probe", function(call)
+			mote.commands.register("probe", function(call)
 				local probe = sqlite_store.create(mote, { path = opts.path .. ".probe" })
 				local work = call.arguments[1]
 				local override = call.arguments[2]

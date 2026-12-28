@@ -161,7 +161,7 @@ async fn open(endpoint: &Endpoint, opts: &str, files: &[(&str, &str)]) -> Sessio
 }
 
 /// A command of the user's own, built on what the plugin exports.
-const COMMAND: &str = "mote.register_command('agents', function(ctx)
+const COMMAND: &str = "mote.commands.register('agents', function(ctx)
     mote.extensions.get('mote.subagents', ctx.arguments[1])(ctx.arguments[2])
 end, { description = 'Show or stop an agent' })";
 
@@ -532,11 +532,11 @@ const FRIEND: &str = r#"{ name = "friend", setup = function()
     local seen = {}
     mote.on("subagents.changed", function(event) seen[#seen + 1] = event.what end)
     local function agents(name) return mote.extensions.get("mote.subagents", name) end
-    mote.register_command("ask", function(ctx)
+    mote.commands.register("ask", function(ctx)
         local run = agents("start")({ task = ctx.arguments[1], agent = "secret", connection = "box", model = "m" })
         assert(run.running and run.pid and run.title == "HOLD the line")
     end)
-    mote.register_command("tell", function(ctx) agents("message")("a1", ctx.arguments[1]) end)
+    mote.commands.register("tell", function(ctx) agents("message")("a1", ctx.arguments[1]) end)
     mote.register_view({ id = "seen", area = "above-composer", render = function()
         local rows = agents("dock_rows")()
         local row = rows[1]

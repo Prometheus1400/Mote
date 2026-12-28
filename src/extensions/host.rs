@@ -59,6 +59,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
+mod commands;
 mod extensions;
 mod failure;
 mod files;
@@ -67,8 +68,7 @@ mod tools;
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
     PluginDispatcher, command_complete_export, command_handler_export, effort_badge,
-    effort_choice_label, effort_status_report, is_valid_command_name, normalize_command_name,
-    parse_effort_choice,
+    effort_choice_label, effort_status_report, parse_effort_choice,
 };
 use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
@@ -386,7 +386,7 @@ impl Loaded {
         best.map(|(_, display)| display)
     }
 
-    /// Committed `mote.register_command` registrations (live: commands
+    /// Committed `mote.commands.register` registrations (live: commands
     /// registered from later callbacks are included). Command names are
     /// exclusive roles resolved by `crate::commands::CommandRegistry`,
     /// not by this host's bundled-aware role resolution, so
@@ -1036,7 +1036,7 @@ impl Loaded {
 // state — so nothing can form a reference cycle back into itself.
 // ---------------------------------------------------------------------------
 
-/// One `mote.register_command` registration collected before commit.
+/// One `mote.commands.register` registration collected before commit.
 struct PendingCommand {
     name: String,
     description: String,
@@ -1167,7 +1167,7 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("tools", "register_filter", When::Setup),
     ("", "register_reply_filter", When::Setup),
     ("tools", "register", When::Setup),
-    ("", "register_command", When::Setup),
+    ("commands", "register", When::Setup),
     ("", "register_context", When::Setup),
     ("", "register_store", When::Setup),
     ("", "register_prompt_builder", When::Setup),
@@ -3216,116 +3216,6 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
     }
 }
 
-/// A parsed `mote.register_command` call, before owner attribution.
-struct CommandCall {
-    name: String,
-    handler: Value,
-    complete: Option<Value>,
-    description: String,
-    target: CommandTarget,
-    required_args: usize,
-    completions: Vec<String>,
-}
-
-/// Options shared by the `(name, fn, opts)` and table forms of
-/// `register_command`: description, target, minimum arguments and
-/// completions (a static string table, or a completer function).
-fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<()> {
-    if let Some(description) = table.get::<Option<String>>("description")? {
-        call.description = description;
-    }
-    if let Some(target) = table.get::<Option<String>>("target")? {
-        call.target = CommandTarget::from_name(&target).map_err(fault_in("register_command"))?;
-    }
-    let required_args = table.get::<Option<usize>>("required_args")?;
-    let min_args = table.get::<Option<usize>>("min_args")?;
-    if let Some(required_args) = required_args.or(min_args) {
-        call.required_args = required_args;
-    }
-    match table.get::<Option<Value>>("completions")? {
-        Some(Value::Function(func)) => call.complete = Some(Value::Function(func)),
-        Some(Value::Table(items)) => {
-            let mut completions = Vec::new();
-            for item in items.sequence_values::<String>() {
-                completions.push(item.map_err(|err| err)?);
-            }
-            call.completions = completions;
-        }
-        Some(other) => {
-            return Err(runtime_err(format!(
-                "register_command completions must be a string table or function, got {}",
-                other.type_name()
-            )));
-        }
-        None => {}
-    }
-    if call.complete.is_none() {
-        for field in ["complete", "completion"] {
-            if let Some(func) = table.get::<Option<Function>>(field)? {
-                call.complete = Some(Value::Function(func));
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
-    let base = |name: String, handler: Value| CommandCall {
-        name,
-        handler,
-        complete: None,
-        description: String::new(),
-        target: CommandTarget::Session,
-        required_args: 0,
-        completions: Vec::new(),
-    };
-    let mut call = match values {
-        [Value::String(name), Value::Function(func)] => {
-            base(name.to_str()?.to_string(), Value::Function(func.clone()))
-        }
-        [
-            Value::String(name),
-            Value::Function(func),
-            Value::Table(opts),
-        ] => {
-            let mut call = base(name.to_str()?.to_string(), Value::Function(func.clone()));
-            apply_command_options(opts, &mut call)?;
-            call
-        }
-        [Value::Table(table)] => {
-            let name = table
-                .get::<Option<String>>("name")?
-                .ok_or_else(|| runtime_err("command table needs a name"))?;
-            let mut handler = None;
-            for field in ["handler", "execute", "run", "call"] {
-                if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                    handler = Some(Value::Function(func));
-                    break;
-                }
-            }
-            let handler = handler
-                .ok_or_else(|| runtime_err("command table needs a handler/execute/run function"))?;
-            let mut call = base(name, handler);
-            apply_command_options(table, &mut call)?;
-            call
-        }
-        _ => {
-            return Err(runtime_err(
-                "mote.register_command expects (name, fn[, opts]) or ({name=..., handler=fn, ...})",
-            ));
-        }
-    };
-    call.name = normalize_command_name(&call.name);
-    if !is_valid_command_name(&call.name) {
-        return Err(runtime_err(format!(
-            "register_command: invalid command name '{}'",
-            call.name
-        )));
-    }
-    Ok(call)
-}
-
 // ---------------------------------------------------------------------------
 // The public `mote` API, installed per plugin owner.
 // ---------------------------------------------------------------------------
@@ -3541,30 +3431,6 @@ end"#,
                 c.add_tool_display(name, display, true);
                 Ok(())
             })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_command = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let call = command_call_from_values(&values)?;
-                let command = PendingCommand {
-                    name: call.name,
-                    description: call.description,
-                    target: call.target,
-                    required_args: call.required_args,
-                    completions: call.completions,
-                    handler: call.handler,
-                    complete: call.complete,
-                };
-                c.register(|regs| regs.commands.push(command));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_command",
-            lua.create_function(make_command(c.clone()))?,
         )?;
     }
     {
@@ -4904,6 +4770,7 @@ end"#,
     };
     files::install(lua, &mote, ctx, home)?;
     suggestions::install(lua, &mote, ctx)?;
+    commands::install(lua, &mote, ctx)?;
     tools::install(lua, &mote, ctx)?;
     extensions::install(lua, &mote, ctx)?;
 
@@ -6789,7 +6656,7 @@ mote.extensions.export("api_probe", {
            and has(mote.register_ui_status) and has(mote.register_ui_picker)
            and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
            and has(mote.register_check) and has(mote.tools.register_check)
-           and has(mote.register_command) and has(mote.register_editor)
+           and has(mote.commands.register) and has(mote.register_editor)
            and has(mote.register_autocomplete_contributor)
            and has(mote.register_autocomplete_filter)
            and has(mote.register_autocomplete_ranker)
@@ -7754,7 +7621,7 @@ return {
         std::fs::create_dir(dir.path().join("mine")).unwrap();
         let plugin = |name: &str| {
             format!(
-                r#"return {{ setup = function(opts) mote.register_command("{name}", function() end) end }}"#
+                r#"return {{ setup = function(opts) mote.commands.register("{name}", function() end) end }}"#
             )
         };
         write_file(dir.path(), "one.lua", &plugin("one"));
@@ -7763,9 +7630,9 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_command("three", function() end)
+mote.commands.register("three", function() end)
 return { "./one.lua", { "./mine", opts = {} },
-    function() mote.register_command("four", function() end) end }"#,
+    function() mote.commands.register("four", function() end) end }"#,
         );
         let loaded = load(Some(&init), Vec::new()).await.unwrap();
         assert_eq!(messages(&loaded), "");
@@ -9442,7 +9309,7 @@ return {
                     r#"return { setup = function()
                         mote.on("ping", function() end)
                         mote.tools.register("foo", function() end)
-                        mote.register_command("foo", function() end)
+                        mote.commands.register("foo", function() end)
                         mote.register_check("foo", function() end)
                         mote.tools.register_check("*", function() end)
                         mote.tools.register_filter(function() return true end)
@@ -11092,7 +10959,7 @@ return {
             bundled(&[(
                 "goaler",
                 r#"return { setup = function()
-                    mote.register_command("goal", function(call)
+                    mote.commands.register("goal", function(call)
                         assert(call.name == "goal")
                         assert(call.arguments[1] == "fix")
                         local back = mote.history.record_extension("goal-started", { args = call.arguments })
@@ -11148,10 +11015,10 @@ return {
             bundled(&[(
                 "forker",
                 r#"return { setup = function()
-                    mote.register_command({ name = "fork", handler = function(call)
+                    mote.commands.register({ name = "fork", handler = function(call)
                         mote.history.record_extension("forked", { at = call.arguments[1] })
                     end })
-                    mote.register_command({ name = "stash", target = "frontend",
+                    mote.commands.register({ name = "stash", target = "frontend",
                         handler = function(_call) end,
                         complete = function(request)
                             assert(request.prefix == "po")
@@ -11200,7 +11067,7 @@ return {
         let fork_source = |tag: &str| {
             format!(
                 r#"return {{ setup = function()
-                    mote.register_command("fork", function(_call)
+                    mote.commands.register("fork", function(_call)
                         mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
@@ -11268,7 +11135,7 @@ return {
         let fork_source = |tag: &str| {
             format!(
                 r#"return {{ setup = function()
-                    mote.register_command("fork", function(_call)
+                    mote.commands.register("fork", function(_call)
                         mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
@@ -11312,8 +11179,8 @@ return {
             bundled(&[(
                 "bad-cmd",
                 r#"return { setup = function()
-                    mote.register_command("goal", function(_call) end)
-                    mote.register_command("bad name", function(_call) end)
+                    mote.commands.register("goal", function(_call) end)
+                    mote.commands.register("bad name", function(_call) end)
                 end }"#,
             )]),
         )
@@ -11334,13 +11201,13 @@ return {
             bundled(&[(
                 "stasher",
                 r#"return { setup = function()
-                    mote.register_command({ name = "stash", target = "frontend",
+                    mote.commands.register({ name = "stash", target = "frontend",
                         handler = function(call)
                             mote.history.record_extension("stash-ran", { draft = call.draft })
                             return call.draft .. " + popped"
                         end,
                         complete = function(_request) return { "pop", "push" } end })
-                    mote.register_command({ name = "stash.complete", target = "frontend",
+                    mote.commands.register({ name = "stash.complete", target = "frontend",
                         handler = function(_call)
                             mote.history.record_extension("stash-complete-ran", {})
                             return "replacement"
@@ -11554,7 +11421,7 @@ end })
         let table =
             provider("mote.extensions.export('deep', { rows = function() return 'no' end })");
         let value = provider("mote.extensions.export('rows', { 1 })");
-        let command = provider("mote.register_command('rows', function() return 'no' end)");
+        let command = provider("mote.commands.register('rows', function() return 'no' end)");
         let failing = provider("mote.extensions.export('rows', function() end) error('no')");
         let late = provider(
             "mote.extensions.export('add', function() mote.extensions.export('rows', function(arg) return 'late ' .. arg end) end)",

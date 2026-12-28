@@ -324,7 +324,7 @@ pub struct CommandDefinition {
 }
 
 /// One plugin's committed command registration, as collected by the
-/// extension host from `mote.register_command`. The handler (and the
+/// extension host from `mote.commands.register`. The handler (and the
 /// optional completer) are Lua exports on the owning plugin; the
 /// registry never holds Lua values itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

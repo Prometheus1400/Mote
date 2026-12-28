@@ -35,7 +35,7 @@ use mote::terminal::{
 const PLUGIN_OWNER: &str = "keyboard-fixture";
 const PLUGIN_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_command({
+    mote.commands.register({
         name = "deploy",
         description = "Deploy the workspace",
         target = "frontend",
@@ -418,7 +418,7 @@ fn help_report_without_actions_states_no_shortcuts() {
 
 const REPLACEMENT_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_command({
+    mote.commands.register({
         name = "help",
         description = "Plugin help replacement",
         target = "frontend",

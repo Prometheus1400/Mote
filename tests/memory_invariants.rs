@@ -574,12 +574,13 @@ fn successful_compression_returns_savings_and_notifies_optional_runtime_only_aft
             .unwrap(),
         )
         .unwrap();
-    mote.set(
-        "register_command",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(()))
-            .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "commands")
+        .set(
+            "register",
+            lua.create_function(|_, _: mlua::MultiValue| Ok(()))
+                .unwrap(),
+        )
+        .unwrap();
     let callback_state = lua.create_table().unwrap();
     callback_state.set("count", 0).unwrap();
     let state = callback_state.clone();
@@ -653,12 +654,13 @@ fn rejected_compression_shows_bounded_fresh_alternatives_without_side_effects() 
             .unwrap(),
         )
         .unwrap();
-    mote.set(
-        "register_command",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(()))
-            .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "commands")
+        .set(
+            "register",
+            lua.create_function(|_, _: mlua::MultiValue| Ok(()))
+                .unwrap(),
+        )
+        .unwrap();
     let runtime = lua.create_table().unwrap();
     runtime
         .set(
@@ -744,12 +746,13 @@ fn recall_preserves_multiline_code_and_bounds_pages() {
             .unwrap(),
         )
         .unwrap();
-    mote.set(
-        "register_command",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(()))
-            .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "commands")
+        .set(
+            "register",
+            lua.create_function(|_, _: mlua::MultiValue| Ok(()))
+                .unwrap(),
+        )
+        .unwrap();
     let module: Table = lua.load(TOOLS).eval().unwrap();
     let setup: mlua::Function = module.get("setup").unwrap();
     let opts = lua.create_table().unwrap();

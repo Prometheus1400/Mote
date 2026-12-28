@@ -623,7 +623,7 @@ const NESTED: &str = r#"return { setup = function()
         note("text", session:wait().text)
         return session
     end
-    mote.register_command("nest", function() nest():stop() note("done", "yes") end)
+    mote.commands.register("nest", function() nest():stop() note("done", "yes") end)
     mote.register_prompt_contributor(function()
         if depth == 1 then nest() end
         if depth == 2 then

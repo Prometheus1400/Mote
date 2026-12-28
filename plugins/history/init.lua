@@ -125,7 +125,7 @@ return {
 				{ scope = "global", shortcut = own.key, when = { "draft_empty", "queue_empty" } })
 		end
 		if own.command then
-			mote.register_command({
+			mote.commands.register({
 				name = own.command,
 				target = "frontend",
 				description = "Search what you wrote before.",

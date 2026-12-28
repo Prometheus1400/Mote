@@ -1187,7 +1187,7 @@ mod headless {
     #[tokio::test]
     async fn direct_call_override_leaves_the_session_selection_unchanged() {
         let plugin = r#"return { setup = function()
-    mote.register_command("probe", function(_call)
+    mote.commands.register("probe", function(_call)
         local rep = mote.model.request({ effort = "low", input = {
             { kind = "instruction", text = "probe" },
         } })

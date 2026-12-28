@@ -93,7 +93,7 @@ return {
 
 		if opts.command then
 			local name = opts.command
-			mote.register_command({
+			mote.commands.register({
 				name = name,
 				target = "frontend",
 				description = ("Take the stashed text back with /%s pop, or discard it with /%s clear."):format(name, name),

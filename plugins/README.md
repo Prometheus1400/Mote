@@ -102,7 +102,7 @@ end
 return {
     setup = function()
         show(mote.settings.get("look"))
-        mote.register_command("look", function(call)
+        mote.commands.register("look", function(call)
             local name = call.arguments[1]
             if not looks[name] then name = nil end
             show(name)

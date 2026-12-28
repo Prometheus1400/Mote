@@ -1964,7 +1964,7 @@ function mote.tools.register_detail(name, callback) end
 ---@return nil
 ---@overload fun(name: string, handler: MoteCommandHandler, options: MoteCommandOptions): nil
 ---@overload fun(spec: MoteCommandSpec): nil
-function mote.register_command(name, handler) end
+function mote.commands.register(name, handler) end
 
 ---Only during setup; raises later.
 ---@param spec MoteContextSpec

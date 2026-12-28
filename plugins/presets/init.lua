@@ -119,7 +119,7 @@ return {
             end
         end
 
-        mote.register_command("preset", function(call)
+        mote.commands.register("preset", function(call)
             local args = call.arguments or {}
             if #args == 0 then
                 local parts = {}

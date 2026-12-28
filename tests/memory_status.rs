@@ -78,17 +78,18 @@ fn fixture() -> (Lua, Table, Table, Table, Table) {
         .unwrap();
     let commands = lua.create_table().unwrap();
     let command_handle = commands.clone();
-    mote.set(
-        "register_command",
-        lua.create_function(
-            move |_, (name, callback, _opts): (String, mlua::Function, Table)| {
-                command_handle.set(name, callback)?;
-                Ok(())
-            },
+    api_table(&lua, &mote, "commands")
+        .set(
+            "register",
+            lua.create_function(
+                move |_, (name, callback, _opts): (String, mlua::Function, Table)| {
+                    command_handle.set(name, callback)?;
+                    Ok(())
+                },
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    )
-    .unwrap();
+        .unwrap();
     let blocks = lua.create_table().unwrap();
     let status = lua.load("return {blocks={{id='b1',first=1,last=3,topic='topic',summary='sum',children={}}},eligible={{first=4,last=8,tokens=500}},available_tokens=1000,protected_tokens=20,foldable_tokens=800,estimated_savings=300,provider_usage={input_tokens=900,cached_tokens=100}}").eval::<Table>().unwrap();
     blocks

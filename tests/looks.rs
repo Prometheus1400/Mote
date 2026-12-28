@@ -67,7 +67,7 @@ end
 return {
     setup = function()
         apply(mote.settings.get("look", "alpha"))
-        mote.register_command("look", function(call)
+        mote.commands.register("look", function(call)
             choose(call.arguments[1])
         end, { completions = { "alpha", "beta", "none", "broken" } })
         mote.register_action("cycle", function()
