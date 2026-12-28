@@ -40,6 +40,7 @@
 ---@field title string
 ---@field prompt string the text of its file; the rules for every agent come before it
 ---@field tools? string[] the only tools it gets; `*` stands for anything
+---@field hide? string[] tools it does not get, nor any agent it starts; goes before `tools`
 ---@field connection? string needs `model`
 ---@field model? string unset: that of the open session
 ---@field effort? string
@@ -107,6 +108,7 @@
 ---@field connection? string
 ---@field effort? string
 ---@field tools? string[]
+---@field hide? string[] instead of `hide` in its file
 ---@field cwd? string
 
 ---Exports: `mote.extensions.get("mote.subagents", "list")`.

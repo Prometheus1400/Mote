@@ -189,7 +189,12 @@ return {
 			return out
 		end
 
-		mote.prompt.register_contributor(function()
+		mote.prompt.register_contributor(function(ctx)
+			local offered = false
+			for _, tool in ipairs(ctx.tools or {}) do
+				offered = offered or tool.name == "agent"
+			end
+			if not offered then return nil end
 			local lines = { "Agents you can start with the `agent` tool:" }
 			for _, name in ipairs(visible_names()) do
 				local agent = agents().by_name[name]
@@ -326,6 +331,7 @@ return {
 							effort = run.effort,
 							prompt = run.prompt,
 							tools = run.tools,
+							hide = run.hide,
 						},
 					})
 					local failure = not ok and mote.errors.of(err)
@@ -533,6 +539,7 @@ return {
 						depth = depth + 1,
 						prompt = run.prompt,
 						tools = run.tools,
+						hide = run.hide,
 					}),
 				},
 			}
@@ -666,11 +673,17 @@ return {
 			end
 			-- A connection may have models that no list has.
 			local model = chosen == INHERIT and {} or not spec.connection and models.find(chosen) or { model = chosen }
+			-- What an agent may not use, the ones it starts may not use either.
+			local hide = {}
+			for _, tools in ipairs({ spec.hide or agent.hide or {}, self and self.hide or {} }) do
+				table.move(tools, 1, #tools, #hide + 1, hide)
+			end
 			local run = {
 				agent = name,
 				task = spec.task,
 				title = short(spec.title or spec.task, 60),
 				tools = spec.tools or agent.tools,
+				hide = #hide > 0 and hide or nil,
 				connection = spec.connection or model.connection,
 				model = model.model,
 				-- That of a model someone chose for this task goes before the agent's.
@@ -693,7 +706,8 @@ return {
 				if not changed_run then error(why or ("starting agent %s was refused"):format(name), 0) end
 				run = changed_run
 			end
-			local rules = RULES .. (depth + 1 < opts.max_depth and NESTING or "")
+			local nests = depth + 1 < opts.max_depth and child.allows(run, opts.hide, "agent")
+			local rules = RULES .. (nests and NESTING or "")
 			if opts.prompt then rules = opts.prompt(rules, run) end
 			run.prompt = run.prompt ~= "" and rules .. "\n\n" .. run.prompt or rules
 			run.status, run.calls, run.log, run.held, run.runs = "waiting", 0, {}, 0, {}
