@@ -32,6 +32,10 @@ return {
 			local function place(view, entry)
 				local all, one = opts.views[view.owner], opts.views[view.owner .. "/" .. view.id]
 				if all == false or one == false then return end
+				-- A plugin may suggest to hide a view. Naming it here shows it.
+				if view.hidden and entry[1] == "*" and not (all == true or one == true) then return end
+				if all == true then all = nil end
+				if one == true then one = nil end
 				local settings = restyle.merge(restyle.merge(all or {}, one), entry)
 				if ctx.width < (settings.min_width or 0) or ctx.height < (settings.min_height or 0) then return end
 				placed[#placed + 1] = {

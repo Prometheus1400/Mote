@@ -68,7 +68,6 @@ use crate::terminal::frontend::views::ViewInput;
 /// without it.
 const PROMPT_HANDOVER: Duration = Duration::from_millis(100);
 
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -527,6 +526,11 @@ pub fn is_provider_global_shortcut(input: &InputEvent) -> bool {
     matches!(input, InputEvent::Key(stroke) if stroke.key == "ctrl+p")
 }
 
+/// The rows Mote draws above the composer itself, by view ID and from the top:
+/// the wait before a retry, and the messages that wait. A layout moves and hides
+/// them like the views of plugins.
+pub const NATIVE_VIEWS: [&str; 2] = ["retry", "queue"];
+
 pub struct TerminalCore {
     width: u16,
     height: u16,
@@ -617,12 +621,8 @@ pub struct TerminalCore {
     /// rows. The loop drains them when the matching effect runs.
     styled_commits: std::cell::RefCell<Vec<Vec<StyledLine>>>,
     styled_live: std::cell::RefCell<Option<Vec<StyledLine>>>,
-    /// True while the views of a look own the
-    /// working and queue rows: the core suppresses its own copies
-    /// so no widget is ever drawn twice (decision 0025).
-    external_widgets: bool,
-    /// A plugin draws the queue.
-    external_queue: bool,
+    /// The bridge draws [`NATIVE_VIEWS`] among the views of plugins.
+    external_views: bool,
     /// Rows reserved below the composer by the UI bridge's styled footer.
     footer_height: usize,
     /// True while the bridge's tool-group tracker owns call rows
@@ -673,7 +673,6 @@ pub struct TerminalCore {
     theme_previewed: Option<String>,
     /// Native masked `/login` prompt; secrets never reach the draft.
     masked: Option<MaskedPrompt>,
-    spinner_frame: usize,
     clock: Arc<dyn Clock>,
     cursor_blink_origin: std::cell::Cell<Instant>,
     last_cursor_blink_visible: std::cell::Cell<Option<bool>>,
@@ -784,8 +783,7 @@ impl TerminalCore {
             above_composer_tool_rows: 0,
             styled_commits: std::cell::RefCell::new(Vec::new()),
             styled_live: std::cell::RefCell::new(None),
-            external_widgets: false,
-            external_queue: false,
+            external_views: false,
             footer_height: 0,
             external_tools: false,
             tracker_active: false,
@@ -808,7 +806,6 @@ impl TerminalCore {
             prompt_search: None,
             theme_previewed: None,
             masked: None,
-            spinner_frame: 0,
             clock,
             cursor_blink_origin: std::cell::Cell::new(cursor_blink_origin),
             last_cursor_blink_visible: std::cell::Cell::new(Some(true)),
@@ -1172,10 +1169,6 @@ impl TerminalCore {
 
     pub fn active_turn(&self) -> Option<TurnId> {
         self.active_turn
-    }
-
-    pub fn spinner_frame(&self) -> usize {
-        self.spinner_frame
     }
 
     pub fn phase_label(&self) -> &str {
@@ -1660,8 +1653,7 @@ impl TerminalCore {
         self.above_composer.clear();
         self.above_composer_styled.clear();
         self.above_composer_tool_rows = 0;
-        self.external_widgets = false;
-        self.external_queue = false;
+        self.external_views = false;
         self.external_tools = false;
         self.tracker_active = false;
         self.last_above_start.set(None);
@@ -1698,14 +1690,20 @@ impl TerminalCore {
         self.above_composer_tool_rows = rows;
     }
 
-    /// Toggle status-widget row ownership: with a look
-    /// that has its own, the core stops drawing its own spinner/queue rows.
-    pub fn set_external_widgets(&mut self, external: bool) {
-        self.external_widgets = external;
+    /// The rows of [`NATIVE_VIEWS`] now.
+    pub fn native_views(&self) -> Vec<(&'static str, Vec<StyledLine>)> {
+        let width = self.width();
+        let queue = native::queue_lines(&self.pending_input, width, self.transcript_style.gutter);
+        NATIVE_VIEWS
+            .into_iter()
+            .zip([self.countdown_rows(width), queue])
+            .collect()
     }
 
-    pub fn set_external_queue(&mut self, external: bool) {
-        self.external_queue = external;
+    /// Whether the bridge draws the native views, among those of plugins.
+    /// Without a plugin host the core draws them itself.
+    pub fn set_external_views(&mut self, external: bool) {
+        self.external_views = external;
     }
 
     /// Reserve rows below the live input for the UI bridge's styled footer.
@@ -2967,7 +2965,6 @@ impl TerminalCore {
             }
             InputEvent::Tick => {
                 if self.active_turn.is_some() || self.shell_running() {
-                    self.spinner_frame = (self.spinner_frame + 1) % SPINNER.len().max(1);
                     vec![self.live()]
                 } else if self.cursor_blink_active()
                     && self.last_cursor_blink_visible.get() != Some(self.cursor_blink_visible())
@@ -4227,22 +4224,13 @@ impl TerminalCore {
             true,
             true,
         ));
-        if !(self.external_widgets && self.external_queue) {
-            let mut queue = Vec::new();
-            if !self.external_widgets {
-                queue = self.countdown_rows(width);
-            }
-            if !self.external_queue {
-                queue.extend(native::queue_lines(
-                    &self.pending_input,
-                    width,
-                    self.transcript_style.gutter,
-                ));
-            }
-            if !queue.is_empty() && newest.is_some() {
+        if !self.external_views {
+            let own = self.native_views().into_iter().flat_map(|(_, rows)| rows);
+            let own: Vec<StyledLine> = own.collect();
+            if !own.is_empty() && newest.is_some() {
                 live_blocks.extend(std::iter::repeat_n(StyledLine::default(), gap));
             }
-            live_blocks.extend(queue);
+            live_blocks.extend(own);
         }
         let height = (self.height as usize)
             .saturating_sub(self.footer_height)

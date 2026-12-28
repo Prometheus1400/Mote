@@ -139,7 +139,7 @@ A message is not the user's. It is saved as a `user` entry with `from`, the mode
 
 Leave out `ids` for all of them. Messages are named by `id`, because the queue can move between a look at it and a key press. A change that names one that is gone does nothing and raises an error.
 
-A view with the id `queue` gets the rows as `ctx.data.pending_input`, and replaces Mote's own queue rows.
+To draw them, [a view](frontend.md#views-from-plugins) asks for `data = { "queue" }`. Mote's own rows are a view too, `mote/queue`, and stay unless the layout or a plugin hides them.
 
 ## Sessions of a plugin
 

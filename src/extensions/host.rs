@@ -72,9 +72,9 @@ use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
     AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
     DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
-    OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
-    StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration,
-    ViewSnapshot,
+    NATIVE_OWNER, OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData,
+    ResultOf, StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewData,
+    ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -660,6 +660,16 @@ impl Loaded {
         views.into_iter().map(|(_, view)| view).collect()
     }
 
+    /// The views that start hidden, as `owner/id`, by any plugin or look.
+    pub fn hidden_views(&self) -> BTreeSet<String> {
+        let mut hidden = self.shared.hidden_views.lock().unwrap().clone();
+        let looks = self.shared.looks.lock().unwrap();
+        for look in looks.active.values() {
+            hidden.extend(look.hidden_views.iter().cloned());
+        }
+        hidden
+    }
+
     pub fn action_registrations(&self) -> Vec<ViewActionRegistration> {
         self.shared.actions.lock().unwrap().clone()
     }
@@ -1053,7 +1063,8 @@ struct PendingRegs {
     tool_displays: Vec<(ToolDisplayReg, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
-    views: Vec<(String, String, bool, Value)>,
+    views: Vec<PendingView>,
+    hidden_views: Vec<String>,
     actions: Vec<(
         String,
         Option<String>,
@@ -1077,11 +1088,33 @@ struct PendingRegs {
     look: Option<Option<LookRegs>>,
 }
 
+struct PendingView {
+    view_id: String,
+    area: String,
+    focusable: bool,
+    data: Vec<ViewData>,
+    render: Value,
+}
+
+impl PendingView {
+    fn registered(self, owner: &str, export: String) -> ViewRegistration {
+        ViewRegistration {
+            owner: owner.to_string(),
+            view_id: self.view_id,
+            area: self.area,
+            focusable: self.focusable,
+            data: self.data,
+            export,
+        }
+    }
+}
+
 /// Registrations collected while one `mote.ui.set_look` function runs.
 #[derive(Default)]
 struct LookRegs {
     ui: Vec<PendingUi>,
-    views: Vec<(String, String, bool, Value)>,
+    views: Vec<PendingView>,
+    hidden_views: Vec<String>,
     tool_detail_defaults: Vec<(String, Value)>,
     tool_displays: Vec<ToolDisplayReg>,
 }
@@ -1094,6 +1127,7 @@ struct Look {
     order: u64,
     ui: BTreeMap<String, UiComponent>,
     views: Vec<ViewRegistration>,
+    hidden_views: Vec<String>,
     tool_details: BTreeMap<String, UiComponent>,
     tool_displays: Vec<(String, ToolDisplay, bool)>,
     /// Keys in the function table, dropped after the look is replaced.
@@ -1715,6 +1749,8 @@ struct Shared {
     commands: Mutex<Vec<PluginCommand>>,
     /// Views with the order they were committed in.
     views: Mutex<Vec<(u64, ViewRegistration)>>,
+    /// Views that a plugin suggests to hide, as `owner/id`.
+    hidden_views: Mutex<BTreeSet<String>>,
     actions: Mutex<Vec<ViewActionRegistration>>,
     editors: Mutex<Vec<EditorRef>>,
     autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
@@ -1789,6 +1825,7 @@ impl Shared {
             processes: Mutex::new(BTreeMap::new()),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
+            hidden_views: Mutex::new(BTreeSet::new()),
             actions: Mutex::new(Vec::new()),
             editors: Mutex::new(Vec::new()),
             autocomplete_contributors: Mutex::new(Vec::new()),
@@ -1991,22 +2028,18 @@ impl Shared {
                 complete_export,
             });
         }
-        for (view_id, area, focusable, value) in pending.views {
-            let export = format!("view.{view_id}.render");
-            self.insert_callback(owner, &export, value);
+        self.hidden_views
+            .lock()
+            .unwrap()
+            .extend(pending.hidden_views);
+        for view in pending.views {
+            let export = format!("view.{}.render", view.view_id);
+            self.insert_callback(owner, &export, view.render.clone());
+            let view = view.registered(owner, export);
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut views = self.views.lock().unwrap();
-            views.retain(|(_, view)| !(view.owner == owner && view.view_id == view_id));
-            views.push((
-                order,
-                ViewRegistration {
-                    owner: owner.to_string(),
-                    view_id,
-                    area,
-                    focusable,
-                    export,
-                },
-            ));
+            views.retain(|(_, old)| !(old.owner == owner && old.view_id == view.view_id));
+            views.push((order, view));
         }
         for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
             let export = format!("action.{action_name}");
@@ -2217,16 +2250,10 @@ impl Shared {
             ui.insert(registration.surface, drawn);
         }
         let mut views: Vec<ViewRegistration> = Vec::new();
-        for (view_id, area, focusable, value) in regs.views {
-            let export = callback(format!("view.{view_id}.render"), value);
-            views.retain(|view| view.view_id != view_id);
-            views.push(ViewRegistration {
-                owner: owner.to_string(),
-                view_id,
-                area,
-                focusable,
-                export,
-            });
+        for view in regs.views {
+            let export = callback(format!("view.{}.render", view.view_id), view.render.clone());
+            views.retain(|old| old.view_id != view.view_id);
+            views.push(view.registered(owner, export));
         }
         let mut tool_details = BTreeMap::new();
         for (name, value) in regs.tool_detail_defaults {
@@ -2255,6 +2282,7 @@ impl Shared {
             order,
             ui,
             views,
+            hidden_views: regs.hidden_views,
             tool_details,
             tool_displays,
             exports: exports.into_iter().collect(),
@@ -2550,8 +2578,15 @@ impl PluginCtx {
         self.register(|regs| regs.tool_displays.push((registration, self.ui_rank)));
     }
 
-    fn add_view(&self, view_id: String, area: String, focusable: bool, value: Value) {
-        let view = (view_id, area, focusable, value);
+    fn add_hidden_view(&self, name: String) {
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.hidden_views.push(name);
+            return;
+        }
+        self.register(|regs| regs.hidden_views.push(name));
+    }
+
+    fn add_view(&self, view: PendingView) {
         if let Some(look) = &mut *self.capture.lock().unwrap() {
             look.views.push(view);
             return;
@@ -3800,62 +3835,77 @@ end"#,
             "register_view",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let (view_id, area, focusable, func) = match values.as_slice() {
+                let id_of = |table: &Table| {
+                    for field in ["id", "view_id", "name"] {
+                        if let Ok(Some(id)) = table.get::<Option<String>>(field) {
+                            return Ok(id);
+                        }
+                    }
+                    Err(runtime_err("register_view table needs an id"))
+                };
+                let (view_id, opts, func) = match values.as_slice() {
                     [Value::Table(table), Value::Function(func)] => {
-                        let view_id = table
-                            .get::<Option<String>>("id")?
-                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
-                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
-                        let area = table
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (view_id, area, focusable, func.clone())
+                        (id_of(table)?, Some(table), func.clone())
                     }
                     [Value::String(id), Value::Function(func)] => {
-                        (id.to_str()?.to_string(), "main".to_string(), false, func.clone())
+                        (id.to_str()?.to_string(), None, func.clone())
                     }
                     [Value::String(id), Value::Table(opts), Value::Function(func)] => {
-                        let area = opts
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            opts.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (id.to_str()?.to_string(), area, focusable, func.clone())
+                        (id.to_str()?.to_string(), Some(opts), func.clone())
                     }
                     [Value::Table(table)] => {
-                        let view_id = table
-                            .get::<Option<String>>("id")?
-                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
-                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
-                        let mut found = None;
-                        for field in ["render", "draw", "view", "handler"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("register_view table needs a render function")
-                        })?;
-                        let area = table
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (view_id, area, focusable, func)
+                        let mut fields = ["render", "draw", "view", "handler"].iter();
+                        let func = fields
+                            .find_map(|field| table.get::<Option<Function>>(*field).ok().flatten())
+                            .ok_or_else(|| {
+                                runtime_err("register_view table needs a render function")
+                            })?;
+                        (id_of(table)?, Some(table), func)
                     }
                     _ => {
                         return Err(runtime_err("mote.register_view expects (id, fn), (id, opts, fn) or ({id=..., render=fn, ...})"));
                     }
                 };
+                let (mut area, mut focusable, mut data) = (None, None, Vec::new());
+                if let Some(opts) = opts {
+                    area = opts.get::<Option<String>>("area")?;
+                    focusable = opts.get::<Option<bool>>("focusable")?;
+                    for name in opts.get::<Option<Vec<String>>>("data")?.unwrap_or_default() {
+                        let known = ViewData::NAMES.iter().find(|(known, _)| *known == name);
+                        let Some((_, kind)) = known else {
+                            let names = ViewData::NAMES.map(|(name, _)| name).join(", ");
+                            return Err(runtime_err(format!(
+                                "register_view: no data '{name}'; there is {names}"
+                            )));
+                        };
+                        if !data.contains(kind) {
+                            data.push(*kind);
+                        }
+                    }
+                }
                 if view_id.is_empty() {
                     return Err(runtime_err("register_view: view id must not be empty"));
                 }
-                c.add_view(view_id, area, focusable, Value::Function(func));
+                c.add_view(PendingView {
+                    view_id,
+                    area: area.unwrap_or_else(|| "main".to_string()),
+                    focusable: focusable.unwrap_or(false),
+                    data,
+                    render: Value::Function(func),
+                });
+                Ok(())
+            })?,
+        )?;
+        let c = ctx.clone();
+        mote.raw_set(
+            "register_hidden_view",
+            lua.create_function(move |_lua, name: String| {
+                if !name.rsplit_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty()) {
+                    return Err(runtime_err(format!(
+                        "register_hidden_view: '{name}' is not the name of a view, such as 'mote/queue'"
+                    )));
+                }
+                c.add_hidden_view(name);
                 Ok(())
             })?,
         )?;
@@ -6742,6 +6792,14 @@ impl LoadVm {
                 }
             }
         }
+        specs.retain(|spec| {
+            let reserved = spec.owner == NATIVE_OWNER;
+            if reserved {
+                let message = format!("init.lua: the plugin name '{NATIVE_OWNER}' is reserved");
+                shared.diagnostic(None, message);
+            }
+            !reserved
+        });
         order_by_needs(specs, shared)
     }
 }
@@ -7400,7 +7458,7 @@ mote.register_export("probe", {
         local refused = { { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" } }
         -- Deny by default: a new register_* function has to be added to
         -- REGISTRATIONS or named here as presentation.
-        local presentation = { register_view = true, register_tool_detail = true, register_tool_display = true }
+        local presentation = { register_view = true, register_hidden_view = true, register_tool_detail = true, register_tool_display = true }
         for name, value in pairs(mote) do
             if type(value) == "function" and name:match("^register_")
                 and not name:match("^register_ui_") and not presentation[name] then
@@ -7457,7 +7515,7 @@ mote.register_export("probe", {
         -- Deny by default: a new register_* function has to be setup only or
         -- named here as one that works at any time.
         local live = {
-            register_export = true, register_view = true, register_action = true,
+            register_export = true, register_view = true, register_hidden_view = true, register_action = true,
             register_tool_detail = true, register_tool_display = true,
             register_autocomplete_contributor = true, register_autocomplete_filter = true,
         }

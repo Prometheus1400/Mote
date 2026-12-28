@@ -51,6 +51,7 @@ use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
     TOGGLE_EXPANDED_KEYS,
 };
+use super::render::report::retry_reason;
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
@@ -60,6 +61,7 @@ use super::views::{
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::{
     ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
+    ViewData,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use serde_json::Value as JsonValue;
@@ -114,12 +116,7 @@ pub fn valid_semantic_token(token: &str) -> bool {
     )
 }
 
-/// View ids that receive activity data, whichever plugin registers them, and
-/// so take over the core's own working and queue rows (decision 0025).
-const SPINNER_VIEW: &str = "spinner";
-const QUEUE_VIEW: &str = "queue";
-
-/// Queue data for plugin views: each message with its kind, its number
+/// The queue as `ctx.data.queue`: each message with its kind, its number
 /// (follow-ups only, from 1, as `/remove-followup` takes it) and whether
 /// it is held. `kind` is `"steering"` or `"follow_up"`. Steering has no
 /// `number` key at all: a JSON null would reach Lua as a truthy value.
@@ -140,6 +137,12 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
         rows.push(row);
     }
     rows
+}
+
+/// Every view there is: Mote's own first, then those of plugins.
+fn all_views(loaded: &Loaded) -> Vec<crate::contracts::ViewRegistration> {
+    let native = super::core::NATIVE_VIEWS.into_iter();
+    super::views::with_native_views(native, loaded.view_registrations())
 }
 
 /// A global action with this name opens the external editor after its Lua
@@ -684,7 +687,6 @@ struct UiStatusKey {
     phase: String,
     step: u64,
     attempt: u64,
-    status_widgets: bool,
     appearance: SessionAppearance,
     queued_count: usize,
 }
@@ -1097,7 +1099,7 @@ impl UiBridge {
     /// the old one. Open tool calls, pending timers and the draft stay.
     pub fn on_look_changed(&mut self, core: &mut TerminalCore) {
         if let Some(loaded) = &self.host {
-            self.views.restyle(&loaded.view_registrations());
+            self.views.restyle(&all_views(loaded));
         }
         self.frame = ViewFrame::default();
         self.drawn = None;
@@ -1112,8 +1114,6 @@ impl UiBridge {
         self.last_ui_diagnostic = None;
         self.dirty = true;
         core.set_footer_height(0);
-        core.set_external_widgets(false);
-        core.set_external_queue(false);
         core.close_pick();
         core.set_above_composer_styled_rows(Vec::new());
     }
@@ -1332,40 +1332,24 @@ impl UiBridge {
         input.gap = core.transcript_style().gap;
         input.theme = self.theme.clone();
         input.now_ms = self.now_ms();
-        let registrations = loaded.view_registrations();
-        for registration in &registrations {
-            let data = match registration.view_id.as_str() {
-                SPINNER_VIEW => {
-                    let mut activity = json!({
-                        "active": active,
-                        "label": core.phase_label(),
-                        "frame": core.spinner_frame(),
-                        "step": core.step(),
-                        "attempt": core.attempt(),
-                        "elapsed_ms": elapsed_millis,
-                    });
-                    core.add_countdown_data(&mut activity);
-                    activity
-                }
-                QUEUE_VIEW => json!({
-                    "pending_input": queue_data(core.pending_input()),
-                    "active": active,
-                    "draft_empty": draft_empty,
-                }),
-                // Text from before the view was there is set aside.
-                _ if registration.area == IN_PLACE => json!({
-                    "draft_empty": draft_empty || !core.is_replaced(),
-                }),
-                _ => continue,
-            };
-            input = input.with_data(ViewKey::from_registration(registration), data);
+        for registration in &loaded.view_registrations() {
+            let mut data = serde_json::Map::new();
+            for kind in &registration.data {
+                let facts = match kind {
+                    ViewData::Turn => self.turn_data(core),
+                    ViewData::Queue => queue_data(core.pending_input()).into(),
+                    // Text from before a view took the composer's place is set aside.
+                    ViewData::Composer if registration.area == IN_PLACE => {
+                        json!({ "draft_empty": draft_empty || !core.is_replaced() })
+                    }
+                    ViewData::Composer => json!({ "draft_empty": draft_empty }),
+                };
+                data.insert(kind.name().to_string(), facts);
+            }
+            input = input.with_data(ViewKey::from_registration(registration), data.into());
         }
-        let status_owned = registrations
-            .iter()
-            .any(|registration| registration.view_id == SPINNER_VIEW);
-        let queue_owned = registrations
-            .iter()
-            .any(|registration| registration.view_id == QUEUE_VIEW);
+        input.native = core.native_views();
+        input.hidden = loaded.hidden_views();
         let views_warning = self.refresh_ui_views(&loaded, core, active).await;
         input.placements = self
             .placements
@@ -1389,9 +1373,7 @@ impl UiBridge {
             .await;
         self.startup_was_active = startup_active;
         let shown_warning = self.refresh_ui_shown(&loaded, core).await;
-        let style_warning = self
-            .refresh_ui_status(&loaded, snapshot, status_owned)
-            .await;
+        let style_warning = self.refresh_ui_status(&loaded, snapshot).await;
         self.frame = frame;
         let in_place = self
             .views_in(Place::InPlace)
@@ -1399,8 +1381,7 @@ impl UiBridge {
         let replaced = core.is_replaced();
         core.replace_composer(in_place.map(|view| (view.styled_rows.clone(), view.input.clone())));
         core.set_footer_height(self.below_rows(core).len() + self.style_rows.len());
-        core.set_external_widgets(status_owned);
-        core.set_external_queue(queue_owned);
+        core.set_external_views(true);
         self.sync_above_rows(core);
         let mut warnings = std::mem::take(&mut self.frame.warnings);
         warnings.extend(startup_warning);
@@ -1414,6 +1395,33 @@ impl UiBridge {
         // With the draft swapped, the next frame draws the views for the other one.
         self.dirty = replaced != core.is_replaced();
         true
+    }
+
+    /// `ctx.data.turn`. It holds times and not durations, so that it changes
+    /// when the turn does and not with every tick.
+    fn turn_data(&self, core: &TerminalCore) -> JsonValue {
+        let at = |time: Instant| {
+            let since = time.saturating_duration_since(self.clock_origin);
+            since.as_millis() as u64
+        };
+        let mut turn = json!({
+            "active": core.active_turn().is_some(),
+            "phase": core.phase_label(),
+            "step": core.step(),
+            "attempt": core.attempt(),
+        });
+        if let Some(started) = self.work_started {
+            turn["started_ms"] = json!(at(started));
+        }
+        if let Some((wait, due)) = core.retry_wait() {
+            turn["retry"] = json!({
+                "reason": retry_reason(wait),
+                "attempt": wait.attempt,
+                "max_attempts": wait.max_attempts,
+                "due_ms": at(due),
+            });
+        }
+        turn
     }
 
     /// Post render warnings as notices, each distinct text once per host: a
@@ -1462,12 +1470,17 @@ impl UiBridge {
             };
             focus.as_ref().is_some_and(holds)
         };
-        let views: Vec<JsonValue> = loaded
-            .view_registrations()
+        let hidden = loaded.hidden_views();
+        let views: Vec<JsonValue> = all_views(loaded)
             .iter()
-            .map(
-                |view| json!({ "owner": view.owner, "id": view.view_id, "focused": focused(view) }),
-            )
+            .map(|view| {
+                json!({
+                    "owner": view.owner,
+                    "id": view.view_id,
+                    "focused": focused(view),
+                    "hidden": hidden.contains(&ViewKey::from_registration(view).to_string()),
+                })
+            })
             .collect();
         let mut arg = json!({
             "views": views,
@@ -1619,7 +1632,6 @@ impl UiBridge {
         &mut self,
         loaded: &Loaded,
         snapshot: StyleStatusSnapshot,
-        status_owned: bool,
     ) -> Option<String> {
         let revision = loaded.ui_revision();
         if std::mem::take(&mut self.status_forced) {
@@ -1650,7 +1662,6 @@ impl UiBridge {
             phase: snapshot.phase.clone(),
             step: snapshot.step,
             attempt: snapshot.attempt,
-            status_widgets: status_owned,
             appearance: snapshot.appearance.clone(),
             queued_count: snapshot.queued_count,
         };
@@ -1669,7 +1680,6 @@ impl UiBridge {
                 "phase": key.phase,
                 "step": key.step,
                 "attempt": key.attempt,
-                "status_widgets": key.status_widgets,
                 "cwd": snapshot.appearance.cwd,
                 "branch": snapshot.appearance.branch,
                 "provider": snapshot.appearance.provider,

@@ -68,7 +68,7 @@ use super::tool_presentation::{
     GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
     ToolState, ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
 };
-use crate::contracts::{Call, CallActivity, Entry, Fault, Outcome, Record};
+use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record};
 use crate::extensions::host::Loaded;
 
 pub use crate::contracts::{
@@ -230,8 +230,13 @@ pub struct ViewFrameInput {
     /// What the session shown in place of the open one does, passed as
     /// `shown`.
     pub shown: Option<JsonValue>,
-    /// The views to draw, in order. `None` draws all of them as registered.
+    /// The views to draw, in order. `None` draws all of them as registered,
+    /// except for those that start hidden.
     pub placements: Option<Vec<ViewPlacement>>,
+    /// Views that start hidden, as `owner/id`.
+    pub hidden: BTreeSet<String>,
+    /// The views Mote draws itself, by ID, with their rows now.
+    pub native: Vec<(&'static str, Vec<StyledLine>)>,
 }
 
 impl ViewFrameInput {
@@ -246,6 +251,8 @@ impl ViewFrameInput {
             data: BTreeMap::new(),
             shown: None,
             placements: None,
+            hidden: BTreeSet::new(),
+            native: Vec::new(),
         }
     }
 
@@ -1334,6 +1341,43 @@ fn styled_label(object: &serde_json::Map<String, JsonValue>, text: &str) -> Opti
     Some(line)
 }
 
+/// The registered views after those Mote draws itself.
+pub fn with_native_views<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    registered: Vec<ViewRegistration>,
+) -> Vec<ViewRegistration> {
+    let native = ids.map(|id| ViewRegistration {
+        owner: NATIVE_OWNER.to_string(),
+        view_id: id.to_string(),
+        area: "above-composer".to_string(),
+        focusable: false,
+        data: Vec::new(),
+        export: String::new(),
+    });
+    native.chain(registered).collect()
+}
+
+/// What stands in the place of a view that failed to draw.
+fn failure_row(key: &ViewKey, fault: &Fault, width: usize) -> StyledLine {
+    let reason = match fault {
+        Fault::Extension { message, .. } | Fault::Invalid(message) => message.clone(),
+        fault => format!("{fault:?}"),
+    };
+    let reason = reason.lines().next().unwrap_or_default();
+    let reason = reason.strip_prefix("runtime error: ").unwrap_or(reason);
+    // Of the place in a file, its name is enough here.
+    let reason = match reason.split_once(": ") {
+        Some((place, _)) => match place.rfind('/') {
+            Some(slash) if place.contains(':') => &reason[slash + 1..],
+            _ => reason,
+        },
+        None => reason,
+    };
+    let text = super::styled::sanitize_text(&format!(" {key} failed to draw: {reason}"));
+    let text = super::styled::truncate_text(&text, width.max(1), true);
+    StyledLine::new(vec![Span::new(text, Token::new(tokens::ERROR))])
+}
+
 fn interpret(tree: &JsonValue) -> Interpreted {
     let mut out = Interpreted::default();
     walk(tree, None, None, &mut out);
@@ -2048,7 +2092,8 @@ impl ViewManager {
         self.tools.set_width(input.width);
         self.tools.set_gap(input.gap);
         self.tools.refresh_style(loaded).await;
-        self.sync_registrations(&loaded.view_registrations());
+        let native_ids = input.native.iter().map(|(id, _)| *id);
+        self.sync_registrations(&with_native_views(native_ids, loaded.view_registrations()));
         let requests = loaded.drain_refresh_requests();
         if requests
             .iter()
@@ -2064,10 +2109,21 @@ impl ViewManager {
 
         let mut frame = ViewFrame::default();
         let mut new_displayed: BTreeMap<ViewKey, DisplayedView> = BTreeMap::new();
-        let native = || self.order.iter().cloned().map(ViewPlacement::plain);
         let mut placements = match &input.placements {
             Some(placements) => placements.clone(),
-            None => native().collect(),
+            None => {
+                let shown = |key: &&ViewKey| !input.hidden.contains(&key.to_string());
+                let place = |key: &ViewKey| ViewPlacement {
+                    // Mote's own rows keep the distance of any other block.
+                    top: if key.owner == NATIVE_OWNER {
+                        input.gap
+                    } else {
+                        0
+                    },
+                    ..ViewPlacement::plain(key.clone())
+                };
+                self.order.iter().filter(shown).map(place).collect()
+            }
         };
         let mut placed = BTreeSet::new();
         placements.retain(|placement| {
@@ -2104,81 +2160,98 @@ impl ViewManager {
             let cached = self.cache.get(&key);
             let reuse =
                 cached.is_some_and(|entry| entry.key == cache_key) && !forced.contains(&key);
-            let (mut rows, mut styled_rows, targets, selected, revision) = if reuse {
-                let entry = self.cache.get(&key).unwrap();
-                frame.reused.push(key.clone());
-                (
-                    entry.rows.clone(),
-                    entry.styled_rows.clone(),
-                    entry.targets.clone(),
-                    entry.selected.clone(),
-                    Some(entry.snapshot.revision),
-                )
-            } else {
-                let mut arg = json!({
-                    "width": input.width.max(1),
-                    "height": max_height.unwrap_or(0),
-                    "theme": input.theme,
-                    "now_ms": input.now_ms,
-                    "focused": focused,
-                    "owner": key.owner,
-                    "view": key.view_id,
-                    "data": data,
-                });
-                if let Some(shown) = &input.shown {
-                    arg["shown"] = shown.clone();
-                }
-                match loaded
-                    .refresh_view(&key.owner, &key.view_id, vec![arg], None)
-                    .await
-                {
-                    Ok(snapshot) => {
-                        frame.rendered.push(key.clone());
-                        let interpreted = interpret(&snapshot.tree);
-                        let (rows, styled_rows, targets, selected) =
-                            lay_out(&key, interpreted, input.width.max(1), max_height);
-                        self.cache.insert(
-                            key.clone(),
-                            CacheEntry {
-                                key: cache_key,
-                                snapshot: snapshot.clone(),
-                                rows: rows.clone(),
-                                styled_rows: styled_rows.clone(),
-                                targets: targets.clone(),
-                                selected: selected.clone(),
-                            },
-                        );
-                        (
-                            rows,
-                            styled_rows,
-                            targets,
-                            selected,
-                            Some(snapshot.revision),
-                        )
+            let own = (key.owner == NATIVE_OWNER)
+                .then(|| input.native.iter().find(|(id, _)| *id == key.view_id))
+                .flatten();
+            let (mut rows, mut styled_rows, targets, selected, revision) =
+                if let Some((_, own)) = own {
+                    let own = own.iter().take(max_height.unwrap_or(usize::MAX));
+                    let own: Vec<StyledLine> = own.cloned().collect();
+                    let plain = own.iter().map(StyledLine::plain_text).collect();
+                    (plain, own, Vec::new(), None, None)
+                } else if reuse {
+                    let entry = self.cache.get(&key).unwrap();
+                    frame.reused.push(key.clone());
+                    (
+                        entry.rows.clone(),
+                        entry.styled_rows.clone(),
+                        entry.targets.clone(),
+                        entry.selected.clone(),
+                        Some(entry.snapshot.revision),
+                    )
+                } else {
+                    let mut arg = json!({
+                        "width": input.width.max(1),
+                        "height": max_height.unwrap_or(0),
+                        "theme": input.theme,
+                        "now_ms": input.now_ms,
+                        "focused": focused,
+                        "owner": key.owner,
+                        "view": key.view_id,
+                        "data": data,
+                    });
+                    if let Some(shown) = &input.shown {
+                        arg["shown"] = shown.clone();
                     }
-                    Err(fault) => {
-                        frame
-                            .warnings
-                            .push(format!("view {key} failed to render: {fault:?}"));
-                        match self.cache.get(&key) {
-                            Some(entry) if !matches!(fault, Fault::Invalid(_)) => {
-                                frame.reused.push(key.clone());
-                                (
-                                    entry.rows.clone(),
-                                    entry.styled_rows.clone(),
-                                    entry.targets.clone(),
-                                    entry.selected.clone(),
-                                    Some(entry.snapshot.revision),
-                                )
-                            }
-                            _ => {
-                                self.cache.remove(&key);
-                                (Vec::new(), Vec::new(), Vec::new(), None, None)
+                    match loaded
+                        .refresh_view(&key.owner, &key.view_id, vec![arg], None)
+                        .await
+                    {
+                        Ok(snapshot) => {
+                            frame.rendered.push(key.clone());
+                            let interpreted = interpret(&snapshot.tree);
+                            let (rows, styled_rows, targets, selected) =
+                                lay_out(&key, interpreted, input.width.max(1), max_height);
+                            self.cache.insert(
+                                key.clone(),
+                                CacheEntry {
+                                    key: cache_key,
+                                    snapshot: snapshot.clone(),
+                                    rows: rows.clone(),
+                                    styled_rows: styled_rows.clone(),
+                                    targets: targets.clone(),
+                                    selected: selected.clone(),
+                                },
+                            );
+                            (
+                                rows,
+                                styled_rows,
+                                targets,
+                                selected,
+                                Some(snapshot.revision),
+                            )
+                        }
+                        Err(fault) => {
+                            frame
+                                .warnings
+                                .push(format!("view {key} failed to render: {fault:?}"));
+                            match self.cache.get(&key) {
+                                // It was stopped, by a reload for example.
+                                Some(entry) if matches!(fault, Fault::Cancelled) => {
+                                    frame.reused.push(key.clone());
+                                    (
+                                        entry.rows.clone(),
+                                        entry.styled_rows.clone(),
+                                        entry.targets.clone(),
+                                        entry.selected.clone(),
+                                        Some(entry.snapshot.revision),
+                                    )
+                                }
+                                _ => {
+                                    self.cache.remove(&key);
+                                    // A row in its place says so until it draws
+                                    // again. The composer stays usable.
+                                    let failed = match Place::of(&registration.area) {
+                                        Place::InPlace => Vec::new(),
+                                        _ => vec![failure_row(&key, &fault, input.width)],
+                                    };
+                                    let plain = failed.iter().map(StyledLine::plain_text).collect();
+                                    (plain, failed, Vec::new(), None, None)
+                                }
                             }
                         }
                     }
-                }
-            };
+                };
             let place = Place::of(&registration.area);
             let first = frame
                 .views
@@ -3290,7 +3363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn views_with_activity_ids_render_from_data() {
+    async fn views_render_from_their_data() {
         const OWNER: &str = "test.activity";
         let source = include_str!("../../tests/fixtures/activity_views.lua");
         let loaded = load(None, vec![(OWNER.to_string(), source.to_string())])
@@ -3303,11 +3376,11 @@ mod tests {
         let inp = input(80)
             .with_data(
                 spinner.clone(),
-                json!({"active": true, "label": "working", "frame": 0, "step": 2}),
+                json!({"turn": {"active": true, "phase": "working", "step": 2}}),
             )
             .with_data(
                 queue.clone(),
-                json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
+                json!({"queue": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
             );
         let out = manager.update(&loaded, &inp).await;
         assert!(
@@ -3328,23 +3401,22 @@ mod tests {
             out.rows
         );
 
-        // Idle + empty queue renders nothing, and a spinner tick
-        // (frame advance via its own data) leaves queue cached.
+        // Another step of the turn leaves the queue cached.
         let tick = input(80)
             .with_data(
                 spinner.clone(),
-                json!({"active": true, "label": "working", "frame": 1, "step": 2}),
+                json!({"turn": {"active": true, "phase": "working", "step": 3}}),
             )
             .with_data(
                 queue.clone(),
-                json!({"pending_input": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
+                json!({"queue": [{"kind": "follow_up", "text": "run the tests", "number": 1, "held": false}, {"kind": "follow_up", "text": "ship it", "number": 2, "held": false}]}),
             );
         let out = manager.update(&loaded, &tick).await;
         assert_eq!(out.rendered, vec![spinner.clone()], "{out:?}");
         assert_eq!(out.reused, vec![queue.clone()]);
         let idle = input(80)
-            .with_data(spinner.clone(), json!({"active": false}))
-            .with_data(queue.clone(), json!({"pending_input": []}));
+            .with_data(spinner.clone(), json!({"turn": {"active": false}}))
+            .with_data(queue.clone(), json!({"queue": []}));
         let out = manager.update(&loaded, &idle).await;
         // An idle spinner keeps its row as a blank line, so the composer
         // does not move when a turn ends. An empty queue draws nothing.

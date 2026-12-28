@@ -281,7 +281,7 @@ return {
 			-- The row after the options is for the user's own words. It has the
 			-- cursor as soon as there are some.
 			local own = #question.options + 1
-			local typing = (ctx.data or {}).draft_empty == false
+			local typing = not ctx.data.composer.draft_empty
 			local cursor = typing and own or open.cursor
 			local function add(spans, option)
 				local line = { spans = mote.ui.truncate_spans(spans, room, true) }
@@ -495,7 +495,7 @@ return {
 			end
 			return out
 		end
-		mote.register_view({ id = VIEW, area = "composer", render = function(ctx)
+		mote.register_view({ id = VIEW, area = "composer", data = { "composer" }, render = function(ctx)
 			local look = style()
 			local out = framed(ctx, look)
 			-- In a low terminal the preview makes room for the options.

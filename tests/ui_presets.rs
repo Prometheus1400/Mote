@@ -657,7 +657,7 @@ fn footer_context(width: usize, fields: Value) -> Value {
     let mut ctx = json!({
         "surface": "status", "width": width, "height": 1,
         "theme": "bundled.theme.default-dark", "active": false, "phase": "idle",
-        "step": 0, "attempt": 1, "status_widgets": true,
+        "step": 0, "attempt": 1,
         "queued_count": 0, "cwd": "/work/mote", "model": "gpt-5",
         "effort": "medium", "effort_effective": "medium",
         "context_window": 1000, "context_used": 250,
@@ -1373,7 +1373,7 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
     let loaded = mote::extensions::host::load(Some(&init), Vec::new())
         .await
         .unwrap();
-    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": {},
+    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": { "turn": { "active": true } },
         "shown": { "title": "t", "active": true, "phase": "working", "step": 1 } });
     let drawn = loaded.refresh_view(plugin, view, vec![ctx], None).await;
     mote::terminal::frontend::views::parse_ui_lines(&drawn.unwrap().tree)

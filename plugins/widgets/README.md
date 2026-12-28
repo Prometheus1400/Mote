@@ -1,6 +1,6 @@
 # mote.widgets
 
-The order of what plugins show above the composer, such as [`mote.activity`](../activity/README.md), [`mote.subagents`](../subagents/README.md) and [`mote.dock`](../dock/README.md). Without it they are in the order of your `init.lua`.
+The order of what plugins show above the composer, such as Mote's own queue, [`mote.activity`](../activity/README.md), [`mote.subagents`](../subagents/README.md) and [`mote.dock`](../dock/README.md). Without it they are in the order of your `init.lua`.
 
 ```lua
 { "Prometheus1400/Mote", plugins = {
@@ -24,7 +24,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
     gap = 0,                    -- blank rows between two of them
     top = 1,                    -- blank rows between the text and the first one
     margin = nil,               -- blank columns at the sides; nil is the look's, or { left = 1, right = 0 }
-    views = {},                 -- settings by name; false hides one
+    views = {},                 -- settings by name; false hides one, true shows one that a plugin hides
     layout = nil,               -- function(default, ctx) has the last word
 } }
 ```
@@ -35,7 +35,8 @@ An entry of `order` is one of these:
 | --- | --- |
 | `"mote.dock"` | Every view of that plugin |
 | `"mote.dock/dock"` | One view of it |
-| `"*"` | Every view that no other entry names. Without it they are hidden |
+| `"*"` | Every view that no other entry names, except for those that a plugin hides. Without it they are all hidden |
+| `"mote/queue"`, `"mote/retry"` | Mote's own rows for the messages that wait, and for the wait before a failed request is sent again |
 | `{ "mote.dock", gap = 1 }` | Any of these, with settings for this place |
 
 | Setting | Meaning |
@@ -60,6 +61,8 @@ layout = function(default, ctx)
     return out
 end
 ```
+
+A plugin can suggest to hide a view that shows the same as its own. `mote.queue` does so with `mote/queue`. What you write here wins: name the view in `order`, or set `views = { ["mote/queue"] = true }`.
 
 A plugin that shows work in progress keeps doing that work while it is hidden. The row that names [another session on screen](../../docs/design/frontend.md) is not a view, and stays next to the composer. Running tool calls stay above all views.
 

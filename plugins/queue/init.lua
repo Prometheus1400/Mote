@@ -69,20 +69,20 @@ return {
 		end
 
 		local function hint(opts, items, index, ctx)
-			local words, data = opts.words, ctx.data
+			local words, active = opts.words, ctx.data.turn.active
 			local parts = {}
 			if ctx.focused then
 				parts[1] = keys.up .. "/" .. keys.down .. " " .. words.select
-				parts[2] = keys.act .. " " .. action(opts, items[index], data.active)
+				parts[2] = keys.act .. " " .. action(opts, items[index], active)
 				local edit, remove = keys_of(keys.edit)[1], keys_of(keys.remove)[1]
 				if edit then parts[#parts + 1] = edit .. " " .. words.edit end
 				if remove then parts[#parts + 1] = remove .. " " .. words.remove end
 				parts[#parts + 1] = keys.leave .. " " .. words.back
-			elseif data.draft_empty then
+			elseif ctx.data.composer.draft_empty then
 				-- Enter steers what is still queued before it stops the turn.
 				local next_item = items[#items]
 				if keys.send then
-					parts[1] = keys.send .. " " .. words.to .. " " .. action(opts, next_item, data.active)
+					parts[1] = keys.send .. " " .. words.to .. " " .. action(opts, next_item, active)
 				end
 				if keys.manage then parts[#parts + 1] = keys.manage .. " " .. words.manage end
 			end
@@ -90,7 +90,7 @@ return {
 		end
 
 		local function draw(ctx)
-			local items = ctx.data.pending_input or {}
+			local items = ctx.data.queue
 			if #items == 0 then return nil end
 			local opts = options()
 			local tokens, words = opts.tokens, opts.words
@@ -132,9 +132,12 @@ return {
 			return out
 		end
 
-		mote.register_view({ id = VIEW, area = "above-composer", focusable = true, render = function(ctx)
-			return restyle.in_margin(mote, options().margin, ctx, draw)
-		end })
+		mote.register_view({
+			id = VIEW, area = "above-composer", focusable = true, data = { "queue", "turn", "composer" },
+			render = function(ctx) return restyle.in_margin(mote, options().margin, ctx, draw) end,
+		})
+		-- Mote's own list of the same messages. A layout can still show it.
+		mote.register_hidden_view("mote/queue")
 
 		local function ids(items)
 			local out = {}

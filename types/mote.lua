@@ -586,12 +586,33 @@
 ---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
 ---@alias MoteUiReturn MoteUiValue|nil
 
----A failed model request waiting to be sent again. It is `data.retry` of the
----`spinner` view, whose `data.label` meanwhile says why and for how long.
+---What a view can ask for with `data`, about the session on screen. The events
+---you hear are those of the open one.
+---@alias MoteViewDataName "turn"|"queue"|"composer"
+
+---Times are on the clock of `ctx.now_ms`. Ask for your own redraws with
+---`mote.ui.request_refresh` to count or animate.
+---@class MoteTurnData
+---@field active boolean
+---@field phase string  what it does, such as `"working"`
+---@field step integer
+---@field attempt integer  requests sent for this step
+---@field started_ms? integer  while a turn runs
+---@field retry? MoteRetryWait  while a failed request waits to be sent again
+
 ---@class MoteRetryWait
----@field seconds number  whole seconds left
----@field attempt number  the request about to be sent, counting the first as 1
----@field max_attempts number
+---@field reason string  why the request failed
+---@field attempt integer  the request about to be sent, counting the first as 1
+---@field max_attempts integer
+---@field due_ms integer  when it is sent
+
+---@class MoteComposerData
+---@field draft_empty boolean  nothing is typed; for a view of the area `"composer"`, since it took that place
+
+---@class MoteViewData
+---@field turn MoteTurnData
+---@field queue MoteQueueRow[]
+---@field composer MoteComposerData
 
 ---@class MoteViewContext
 ---@field width number
@@ -601,7 +622,7 @@
 ---@field focused boolean
 ---@field owner string
 ---@field view string
----@field data MoteJsonValue  for a view of the area `"composer"`: `draft_empty`, whether nothing is typed
+---@field data MoteViewData  only what the view asked for with `data`; the other fields are missing
 ---@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
@@ -621,6 +642,7 @@
 ---@class MoteViewOpts
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 
 ---@class MoteViewTable
 ---@field id? string
@@ -628,11 +650,13 @@
 ---@field name? string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]
 
 ---@class MoteViewSpec
 ---@field id string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 ---@field render MoteViewRenderer
 
 ---@class MoteActionContext
@@ -1015,7 +1039,6 @@
 ---@field phase string
 ---@field step number
 ---@field attempt number
----@field status_widgets boolean
 ---@field cwd? string
 ---@field branch? string
 ---@field provider? string
@@ -1559,13 +1582,6 @@ function mote.session.start(spec) end
 ---@field text string
 ---@field held boolean  the queue is paused, because the turn before it was stopped or failed
 
----A view with the id `queue` gets this as `ctx.data`, and Mote then stops
----drawing the queue itself.
----@class MoteQueueViewData
----@field pending_input MoteQueueRow[]
----@field active boolean  a turn runs in the session on screen
----@field draft_empty boolean
-
 ---@class MoteQueueRow : MoteQueued
 ---@field number? integer  its place among the follow-ups
 
@@ -1978,6 +1994,14 @@ function mote.register_prompt_contributor(callback) end
 ---@overload fun(spec: MoteViewSpec|MoteViewTable, render: MoteViewRenderer): nil
 function mote.register_view(id, render) end
 
+--- Suggest to hide a view, named `owner/id`, such as `mote/queue` when yours
+--- shows the same. It is only where the layout starts from: one that names the
+--- view shows it. Any number of plugins may suggest the same. It ends with your
+--- plugin, or with the look that made it.
+---@param name string
+---@return nil
+function mote.register_hidden_view(name) end
+
 ---Only during setup; raises later.
 ---@param name string
 ---@param definition MoteThemeDefinition
@@ -2131,10 +2155,11 @@ function mote.register_ui_shown(callback) end
 ---@field owner string
 ---@field id string
 ---@field focused boolean  whether it has the keys
+---@field hidden boolean  a plugin suggests to hide it, with `mote.register_hidden_view`
 
 ---@class MoteViewsContext
 ---@field surface "views"
----@field views MotePlacedView[]  every view, in the order they were registered
+---@field views MotePlacedView[]  every view: Mote's own `retry` and `queue`, whose owner is `mote`, then those of plugins in the order they were registered
 ---@field active boolean  whether a turn runs
 ---@field width integer
 ---@field height integer  of the terminal
@@ -2148,8 +2173,9 @@ function mote.register_ui_shown(callback) end
 ---@field max_rows? integer  it gets this as `ctx.height`, and what it draws beyond is cut off
 
 --- Choose which views are drawn above the composer, and in what order. A view
---- that is not in the list is hidden and not asked to draw. `nil` draws all of
---- them in the order they were registered.
+--- that is not in the list is hidden and not asked to draw, Mote's own
+--- included. `nil` draws all that no plugin suggests to hide, in the order of
+--- `ctx.views`.
 ---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
 ---@return nil
 function mote.register_ui_views(callback) end

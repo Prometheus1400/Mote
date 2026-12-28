@@ -946,7 +946,7 @@ async fn assert_running_turn_spacing(width: u16, height: u16) {
     within(hl.create("s1")).await.unwrap();
 
     let manual = Arc::new(ManualClock::new());
-    let clock: Arc<dyn Clock> = manual;
+    let clock: Arc<dyn Clock> = manual.clone();
     let sink = CaptureSink::new(clock.clone());
     let trace = sink.trace_handle();
     let typed = sink.typed_trace_handle();
@@ -1032,6 +1032,7 @@ async fn assert_running_turn_spacing(width: u16, height: u16) {
         .filter(|entry| entry.kind == WriteKind::Live)
         .count();
     let spinner_before = live[1].plain_text();
+    manual.advance(Duration::from_millis(100));
     input.push(InputEvent::Tick);
     wait_for(|| {
         trace

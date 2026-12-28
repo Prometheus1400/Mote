@@ -65,21 +65,18 @@ return {
 		local opts = restyle.merge(DEFAULTS, given)
 
 		-- The turn as other plugins see it, and this row's own clock readings.
-		local turn, calls, began, ended, due = nil, {}, nil, nil, nil
+		local turn, calls, began, ended = nil, {}, nil, nil
 
-		local function describe(now)
+		-- `wait` is Mote's own countdown to the next request.
+		local function describe(now, wait)
 			local usage, text = turn.usage, {}
 			if turn.status == "interrupted" then text.status = "stopped" end
 			if turn.status == "failed" then text.status = "failed" end
 			if turn.step > 0 then text.step = "step " .. turn.step end
 			if turn.attempt > 1 then text.attempt = "attempt " .. turn.attempt end
-			local retry = turn.retry
-			if retry and now then
-				due = due or now + retry.delay_ms
-				if now < due then
-					text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
-						retry.reason, math.max(1, (due - now + 500) // 1000), turn.attempt, retry.max_attempts)
-				end
+			if wait then
+				text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
+					wait.reason, math.max(1, (wait.due_ms - now + 500) // 1000), wait.attempt, wait.max_attempts)
 			end
 			if #turn.running > 0 then text.tools = table.concat(turn.running, ", ") end
 			if usage.input_tokens then text.input = count(usage.input_tokens) .. " in" end
@@ -131,7 +128,7 @@ return {
 
 		mote.on("step_retrying", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
-			turn.attempt, turn.retry, due = event.attempt, nil, nil
+			turn.attempt, turn.retry = event.attempt, nil
 			if event.reason then
 				turn.retry = { reason = event.reason, delay_ms = event.delay_ms, max_attempts = event.max_attempts }
 			end
@@ -219,6 +216,7 @@ return {
 			mote.register_view({
 				id = VIEW,
 				area = "above-composer",
+				data = { "turn" },
 				render = function(outer)
 					opts = restyle.options(mote, "mote.activity", DEFAULTS, given)
 					return restyle.in_margin(mote, opts.margin, outer, function(ctx)
@@ -252,7 +250,7 @@ return {
 						ended = ended or ctx.now_ms
 					end
 					if not style then return blank end
-					describe(ctx.now_ms)
+					describe(ctx.now_ms, running and ctx.data.turn.retry)
 					local row = draw(ctx, turn)
 					if style.render then row = style.render(copy(), ctx, row) end
 					return place(row)

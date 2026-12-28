@@ -149,6 +149,7 @@ pub fn is_reserved_owner(owner: &str) -> bool {
             crate::contracts::MODEL_OWNER,
             crate::contracts::EFFORT_OWNER,
             crate::contracts::NOTICE_OWNER,
+            crate::contracts::NATIVE_OWNER,
         ]
         .contains(&owner)
 }

@@ -141,7 +141,12 @@ impl Session {
     }
 
     async fn row(&self, now_ms: u64, width: usize) -> String {
-        let arg = json!({ "width": width, "now_ms": now_ms, "data": {} });
+        self.row_with(json!({}), now_ms, width).await
+    }
+
+    /// The row while Mote says this about the turn.
+    async fn row_with(&self, turn: Value, now_ms: u64, width: usize) -> String {
+        let arg = json!({ "width": width, "now_ms": now_ms, "data": { "turn": turn } });
         let view = self
             .host()
             .refresh_view("mote.activity", "activity", vec![arg], None)
@@ -308,9 +313,13 @@ async fn a_wait_before_another_request_says_why_and_counts_down() {
             "⠋ working · openai rate limited · retrying in {left}s · attempt 2 of 5 · {elapsed}s"
         )
     };
-    assert_eq!(session.row(1_000, 90).await, row(20, 0));
-    assert_eq!(session.row(16_000, 90).await, row(5, 15));
-    // Once the request is due, there is nothing left to say.
+    // The countdown is Mote's own, and gone from the data once it is over.
+    let waiting = json!({ "retry": { "reason": "openai rate limited", "attempt": 2,
+        "max_attempts": 5, "due_ms": 21_000 } });
+    let shown = session.row_with(waiting.clone(), 1_000, 90).await;
+    assert_eq!(shown, row(20, 0));
+    let shown = session.row_with(waiting, 16_000, 90).await;
+    assert_eq!(shown, row(5, 15));
     assert_eq!(session.row(21_000, 90).await, "⠋ working · 20s");
     session.headless.interrupt(1).await.unwrap();
     let _ = turn.await.unwrap();

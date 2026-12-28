@@ -114,22 +114,25 @@ return function(mote)
     mote.register_view({
         id = "spinner",
         area = "above-composer",
+        data = { "turn" },
         render = function(arg)
-            if arg.data.active then return { lines = { TAG .. "-SPIN" } } end
+            if arg.data.turn.active then return { lines = { TAG .. "-SPIN" } } end
             return { lines = { "" } }
         end,
     })
     mote.register_view({
         id = "queue",
         area = "above-composer",
+        data = { "queue" },
         render = function(arg)
             local out = {}
-            for _, item in ipairs(arg.data.pending_input or {}) do
+            for _, item in ipairs(arg.data.queue) do
                 out[#out + 1] = TAG .. "-QUEUE " .. item.text
             end
             return { lines = out }
         end,
     })
+    mote.register_hidden_view("mote/queue")
 end
 "#;
 

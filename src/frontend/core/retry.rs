@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use serde_json::{Value as JsonValue, json};
-
 use super::{Effect, NoticeLevel, TerminalCore};
 use crate::contracts::{ControlReply, Fault, ResultOf, RetryWait, TurnId};
 use crate::terminal::frontend::render::report::{countdown_seconds, retry_line};
@@ -26,42 +24,27 @@ impl TerminalCore {
         });
     }
 
-    /// The wait being counted down and its whole seconds left.
-    /// The row goes once the request is due, whether or not it has answered.
-    fn waiting(&self) -> Option<(&RetryWait, u64)> {
+    /// The wait being counted down and when it ends. It is over once the
+    /// request is due, whether or not that has answered.
+    pub fn retry_wait(&self) -> Option<(&RetryWait, Instant)> {
         let countdown = self.countdown.as_ref()?;
-        let left = countdown
-            .deadline
-            .checked_duration_since(self.clock.now())?;
-        (self.active_turn == Some(countdown.turn) && !left.is_zero())
-            .then(|| (&countdown.wait, countdown_seconds(left)))
+        (self.active_turn == Some(countdown.turn) && self.clock.now() < countdown.deadline)
+            .then_some((&countdown.wait, countdown.deadline))
     }
 
-    /// The native look's one row while waiting.
+    /// Mote's own row while waiting.
     pub(super) fn countdown_rows(&self, width: usize) -> Vec<StyledLine> {
-        let Some((wait, seconds)) = self.waiting() else {
+        let Some((wait, due)) = self.retry_wait() else {
             return Vec::new();
         };
+        let left = due.saturating_duration_since(self.clock.now());
+        let seconds = countdown_seconds(left);
         let indent = " ".repeat(self.transcript_style.gutter);
         let line = StyledLine::new(vec![Span::new(
             format!("{indent}{} · Esc to stop", retry_line(wait, seconds)),
             Token::new(tokens::TEXT_MUTED),
         )]);
         styled::wrap_styled_line(&line, width.max(1))
-    }
-
-    /// Tell a look's own activity row about the wait. It replaces the label,
-    /// so a row that only shows the label says it too.
-    pub fn add_countdown_data(&self, activity: &mut JsonValue) {
-        let Some((wait, seconds)) = self.waiting() else {
-            return;
-        };
-        activity["label"] = json!(retry_line(wait, seconds));
-        activity["retry"] = json!({
-            "seconds": seconds,
-            "attempt": wait.attempt,
-            "max_attempts": wait.max_attempts,
-        });
     }
 
     pub(super) fn submit_retry(&mut self) -> Vec<Effect> {
