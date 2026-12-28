@@ -1,9 +1,12 @@
 //! `--continue` and `--resume` through the built program, with a fixture
 //! provider on loopback and the bundled SQLite store.
 
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
+use serde_json::json;
 use tempfile::TempDir;
 
 use crate::fixture_provider;
@@ -19,9 +22,15 @@ fn turn(provider: &FixtureProvider, root: &Path, dir: &str, args: &[&str]) -> Ou
 /// Run headless in `<root>/<dir>`. The environment holds no credentials and
 /// the home is empty, so nothing is connected unless a test connects it.
 fn mote(root: &Path, dir: &str, args: &[&str]) -> Output {
+    let mut command = command(root, dir, args);
+    command.stdin(Stdio::null()).output().unwrap()
+}
+
+fn command(root: &Path, dir: &str, args: &[&str]) -> Command {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_mote"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mote"));
+    command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
@@ -33,10 +42,45 @@ fn mote(root: &Path, dir: &str, args: &[&str]) -> Output {
         .arg(root.join(dir))
         .arg("--store")
         .arg(root.join("store"))
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .args(args);
+    command
+}
+
+/// A headless Mote that a test signals.
+struct Running(Child);
+
+impl Running {
+    fn start(root: &Path, args: &[&str]) -> Running {
+        let mut command = command(root, "a", &[args, &SELECT].concat());
+        let pipes = command.stdin(Stdio::piped()).stderr(Stdio::piped());
+        Running(pipes.stdout(Stdio::null()).spawn().unwrap())
+    }
+
+    /// Ask it to stop. Returns its exit status and the rest of what it says.
+    fn terminate(mut self) -> (Option<i32>, String) {
+        // SAFETY: signals the child this test started and has not waited for.
+        assert_eq!(unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) }, 0);
+        until("the end of Mote", || self.0.try_wait().unwrap().is_some());
+        let mut said = String::new();
+        let mut stderr = self.0.stderr.take().unwrap();
+        stderr.read_to_string(&mut said).unwrap();
+        (self.0.wait().unwrap().code(), said)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -191,5 +235,82 @@ fn a_prompt_without_a_model_fails_and_saves_nothing() {
     for args in [&["--continue"][..], &["--resume", "s1"]] {
         assert_eq!(session(&mote(root, "a", args)), "s1");
     }
+    provider.check_exhausted();
+}
+
+/// Commands run in groups of their own, so no signal to Mote reaches them.
+#[test]
+fn a_terminated_prompt_stops_its_command_and_is_saved() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let provider = FixtureProvider::start();
+    provider.connect(&root.join("home/cfg"));
+    let command = "echo $$ > ../pid.new; mv ../pid.new ../pid; exec sleep 60";
+    provider.call("shell", json!({ "command": command }));
+    let running = Running::start(root, &["--new", "s1", "--prompt", "run it"]);
+    let pid = root.join("pid");
+    until("the command", || pid.exists());
+    let pid: i32 = std::fs::read_to_string(pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let (code, said) = running.terminate();
+    // SAFETY: the command this test started. Signal 0 only asks for it.
+    let kill = |signal| unsafe { libc::kill(pid, signal) } == 0;
+    let start = Instant::now();
+    while kill(0) {
+        if start.elapsed() > Duration::from_secs(10) {
+            kill(libc::SIGKILL);
+            panic!("{pid} still runs");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("mote: stopped"), "{said}");
+
+    // The next prompt goes on from the prompt, its call and how that ended.
+    let next = turn(
+        &provider,
+        root,
+        "a",
+        &["--session", "s1", "--prompt", "go on"],
+    );
+    session(&next);
+    let requests = provider.requests();
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+    let roles: Vec<_> = messages
+        .iter()
+        .skip(1)
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "user"], "{messages:?}");
+    provider.check_exhausted();
+}
+
+#[test]
+fn prompts_from_stdin_run_in_order_and_waiting_for_one_can_be_stopped() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let provider = FixtureProvider::start();
+    provider.connect(&root.join("home/cfg"));
+    let mut running = Running::start(root, &[]);
+    provider.reply("one");
+    provider.reply("two");
+    let stdin = running.0.stdin.as_mut().unwrap();
+    stdin.write_all(b"first\n\n  second\n").unwrap();
+    until("both prompts", || provider.asked().len() == 2);
+    assert_eq!(provider.asked(), ["first", "second"]);
+    let (code, said) = running.terminate();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("mote: stopped"), "{said}");
+
+    // Nothing after `/quit` runs.
+    provider.reply("three");
+    let mut running = Running::start(root, &[]);
+    let stdin = running.0.stdin.as_mut().unwrap();
+    stdin.write_all(b"third\n/quit\nfourth\n").unwrap();
+    assert!(running.0.wait().unwrap().success());
+    assert_eq!(provider.asked(), ["first", "second", "third"]);
     provider.check_exhausted();
 }

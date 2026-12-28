@@ -52,7 +52,7 @@ A client attaches by getting [the current state and a subscription together](../
 - **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
-- **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM, SIGHUP or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1.
+- **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM, SIGHUP or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1. Without `--json`, headless mode does the same on these signals.
 
 ## A step
 
